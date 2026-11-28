@@ -705,6 +705,15 @@ class SettingsResponse(BaseModel):
         default=False,
         description="Whether POST /query/execute is available",
     )
+    model_extensions: Literal["full", "measures_metrics", "none"] = Field(
+        default="full",
+        description=(
+            "What a client may load on top of a model. `full`: no MODEL_FILES, any model "
+            "with full `inherits`. `measures_metrics`: a fragment that inherits a curated "
+            "model may add measures and metrics (CURATED_EXTENSIONS_ENABLED). `none`: curated "
+            "models take no additions."
+        ),
+    )
     flight: FlightSettingsInfo | None = Field(
         default=None,
         description="Arrow Flight SQL server info (present only when Flight is enabled)",
@@ -808,7 +817,19 @@ class ModelLoadRequest(BaseModel):
     )
     inherits: str | None = Field(
         default=None,
-        description="Optional model ID of an already-loaded parent model in the session",
+        description=(
+            "Optional model ID of an already-loaded parent model in the session. With "
+            "MODEL_FILES and CURATED_EXTENSIONS_ENABLED it must be a curated model (the copy a "
+            "new session starts with), and the model may only add measures and metrics."
+        ),
+    )
+    inherits_curated: str | None = Field(
+        default=None,
+        description=(
+            "Name of a curated model (MODEL_FILES, GET /v1/models) the model builds on, "
+            "in place of `inherits`. Only with CURATED_EXTENSIONS_ENABLED; the model may "
+            "then only add measures and metrics, under names the curated model does not have."
+        ),
     )
     dedup: bool = Field(
         default=True,
@@ -832,6 +853,8 @@ class ModelLoadRequest(BaseModel):
     def _parse_model_json_string(self) -> ModelLoadRequest:
         if isinstance(self.model_json, str):
             self.model_json = json.loads(self.model_json)
+        if self.inherits and self.inherits_curated:
+            raise ValueError("Provide either inherits or inherits_curated, not both")
         return self
 
 
@@ -1789,6 +1812,21 @@ class OneshotBatchRequest(BaseModel):
             "Mutually exclusive with `model_yaml`."
         ),
     )
+    inherits: str | None = Field(
+        default=None,
+        description=(
+            "With `model_yaml`: ID of a model in the given session that `model_yaml` builds "
+            "on, as in POST /v1/sessions/{session_id}/models."
+        ),
+    )
+    inherits_curated: str | None = Field(
+        default=None,
+        description=(
+            "Name of a curated model (MODEL_FILES, GET /v1/models) the model builds on, "
+            "in place of `inherits`. Only with CURATED_EXTENSIONS_ENABLED; the model may "
+            "then only add measures and metrics, under names the curated model does not have."
+        ),
+    )
     queries: list[OneshotBatchQueryItem] = Field(
         description="List of queries to run. Min 1, server caps maximum.",
         min_length=1,
@@ -1835,6 +1873,10 @@ class OneshotBatchRequest(BaseModel):
             raise ValueError("Provide either model_yaml or model_id, not both")
         if not has_yaml and not has_id:
             raise ValueError("Provide either model_yaml or model_id")
+        if (self.inherits or self.inherits_curated) and not has_yaml:
+            raise ValueError("inherits and inherits_curated go with model_yaml")
+        if self.inherits and self.inherits_curated:
+            raise ValueError("Provide either inherits or inherits_curated, not both")
         # Auto-assign an id (q0, q1, ...) for any query that omits one. Then
         # check uniqueness across the resulting set so a caller-supplied
         # "q3" can't collide silently with an auto-assigned "q3".

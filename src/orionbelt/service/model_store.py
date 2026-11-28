@@ -270,6 +270,9 @@ class ModelStore:
         # ``SUM("T"."")`` for any parent computed column whose ``code:``
         # the resolver had derived from its ``expression``.
         self._raws: dict[str, dict[str, object]] = {}
+        # Models loaded from MODEL_FILES: the curated rules
+        # (``service/curated_extensions.py``) key on this mark.
+        self._curated_ids: set[str] = set()
         self._graphs: dict[str, GraphArtifact] = {}
         # Per-store summary cache so dedup hits can return the original
         # data_objects/dimensions/measures/metrics counts without re-walking
@@ -400,6 +403,7 @@ class ModelStore:
         raw_dict: dict[str, object] | None = None,
         extends_yaml: list[str] | None = None,
         inherits_model_id: str | None = None,
+        inherits_raw: dict[str, object] | None = None,
         datasource: str | None = None,
     ) -> tuple[SemanticModel, dict[str, object], list[ErrorInfo], list[ErrorInfo]]:
         """Parse YAML (or accept pre-parsed dict), resolve references, validate.
@@ -441,7 +445,6 @@ class ModelStore:
 
         # 1b. Merge extends/inherits if provided
         try:
-            inherits_raw: dict[str, object] | None = None
             if inherits_model_id is not None:
                 # Prefer the parent's stored raw dict — captured at load
                 # time so every field round-trips intact. Fall back to
@@ -696,6 +699,7 @@ class ModelStore:
         raw_dict: dict[str, object] | None = None,
         extends_yaml: list[str] | None = None,
         inherits_model_id: str | None = None,
+        inherits_raw: dict[str, object] | None = None,
         dedup: bool = True,
         datasource: str | None = None,
         execution_dialect: str | None = None,
@@ -714,6 +718,10 @@ class ModelStore:
         the effective content depends on inputs not captured by the YAML
         bytes alone.
 
+        ``inherits_raw`` is the raw dict of a parent held by another store (a
+        curated model in its protected session), in place of
+        ``inherits_model_id``.
+
         ``datasource`` names the data source the model's queries run on,
         replacing its ``settings.defaultDataSource``. ``execution_dialect``,
         given where queries execute, is the dialect of a model that sets no
@@ -729,6 +737,7 @@ class ModelStore:
             and raw_dict is None
             and not extends_yaml
             and inherits_model_id is None
+            and inherits_raw is None
         )
         content_hash: str | None = None
         if dedup_eligible:
@@ -788,8 +797,13 @@ class ModelStore:
             raw_dict=raw_dict,
             extends_yaml=extends_yaml,
             inherits_model_id=inherits_model_id,
+            inherits_raw=inherits_raw,
             datasource=datasource,
         )
+        if not errors and (inherits_model_id is not None or inherits_raw is not None):
+            # A model that inherits is only a part of one, which the request
+            # boundary cannot hold to the schema: the merged model is held to it.
+            errors = self._schema_errors(merged_raw)
         if not errors and execution_dialect is not None:
             errors = _named_source_errors(model, execution_dialect)
         if errors:
@@ -901,6 +915,18 @@ class ModelStore:
             return self._model_to_raw(model)
         return copy.deepcopy(raw)
 
+    def mark_curated(self, model_id: str) -> None:
+        """Mark a loaded model as curated (loaded from ``MODEL_FILES``)."""
+        with self._lock:
+            if model_id not in self._models:
+                raise KeyError(f"No model loaded with id '{model_id}'")
+            self._curated_ids.add(model_id)
+
+    def is_curated(self, model_id: str) -> bool:
+        """Whether the model was marked with :meth:`mark_curated`."""
+        with self._lock:
+            return model_id in self._curated_ids
+
     def describe(self, model_id: str) -> ModelDescription:
         """Return a structured summary suitable for LLM consumption."""
         model = self.get_model(model_id)
@@ -981,6 +1007,7 @@ class ModelStore:
             except KeyError:
                 raise KeyError(f"No model loaded with id '{model_id}'") from None
             self._raws.pop(model_id, None)
+            self._curated_ids.discard(model_id)
             self._graphs.pop(model_id, None)
             self._summaries.pop(model_id, None)
             stale_hashes = [h for h, mid in self._content_hash_index.items() if mid == model_id]

@@ -383,6 +383,12 @@ class SessionManager:
             self._sessions[session_id] = session
             return session.store
 
+    def is_protected(self, session_id: str) -> bool:
+        """Whether ``session_id`` is an admin-managed session (``MODEL_FILES``)."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+            return session is not None and session.protected
+
     def list_protected_session_ids(self) -> list[str]:
         """Return the ids of all admin-managed (protected) sessions.
 

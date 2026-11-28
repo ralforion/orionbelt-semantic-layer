@@ -148,6 +148,9 @@ class Settings(BaseSettings):
     #     See design/PLAN_flight_natural_sql.md §3.x multi-model.
     model_dir: str | None = None  # base directory (set by Docker)
     model_files: str | None = None  # comma-separated paths
+    # With MODEL_FILES: let a session load a fragment that adds measures and
+    # metrics on top of a curated model (service/curated_extensions.py).
+    curated_extensions_enabled: bool = False
 
     # Query execution
     query_execute: bool = False  # enable POST /v1/query/execute

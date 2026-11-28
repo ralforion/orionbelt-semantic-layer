@@ -647,6 +647,51 @@ query filter operators; `exists` is not allowed), `all`, `any`, `not`, or `rule`
 - Errors: `UNKNOWN_RULE_FIELD`, `UNKNOWN_RULE`, `UNKNOWN_RULE_GRAIN`, `RULE_GRAIN_REQUIRED`, \
 `RULE_GRAIN_NOT_ALLOWED`, `INVALID_RULE_CONDITION`, `INVALID_RULE_SEVERITY`, `RULE_PARSE_ERROR`.
 
+## 9. Extending a model: inherits and extends
+
+A model can build on another one instead of repeating it.
+
+- `inherits`: load a child with `inherits: <model_id>` of a parent in the same \
+session. The child declares no `dataObjects`; its dimensions, measures and metrics \
+are added to the parent's, and one with a parent's name replaces it (with a \
+warning). Static filters only accumulate (AND).
+- `extends`: inline fragments merged, in order, into the model being loaded. A \
+fragment declares no `dataObjects` and no `name`.
+
+### On a curated model
+
+When `GET /v1/settings` says `model_extensions: measures_metrics`, a curated model \
+(`MODEL_FILES`) takes measures and metrics on top, for your session only:
+
+- Load a fragment with `inherits: <model_id>` (the curated copy your session \
+started with) or `inherits_curated: <name>` (a name from `GET /v1/models`). A \
+one-shot batch takes `model_yaml` with `inherits_curated`.
+- The fragment holds only `measures` and `metrics`, under names the curated model \
+does not have (no dimension, measure, synthesized count or metric of it).
+- No `datasource` and no `extends`. The parent is always the curated model itself, \
+never a model extended from one: to fix a fragment, load the corrected one over \
+the curated model.
+- Measures read the curated model's data object columns; metrics read its measures \
+and the fragment's own. Refusals are 403 with a code: `CURATED_FRAGMENT_KEYS`, \
+`CURATED_NAME_TAKEN`, `CURATED_DATASOURCE`, `CURATED_BASE_REQUIRED`, \
+`CURATED_SESSION`, `CURATED_FRAGMENT_REQUIRED`, `CURATED_EXTENSIONS_DISABLED`.
+
+```yaml
+measures:
+  Average Order Amount:
+    columns:
+      - dataObject: Orders
+        column: Amount
+    resultType: float
+    aggregation: avg
+metrics:
+  Revenue per Customer:
+    expression: '{[Total Revenue]} / {[Customers Count]}'
+```
+
+With `model_extensions: none`, curated models take no additions; with `full` \
+(no `MODEL_FILES`), any model loads, `inherits` included.
+
 {FUNCTION_CATALOG_SECTION}
 
 ## Key Rules

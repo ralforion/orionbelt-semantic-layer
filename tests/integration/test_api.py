@@ -1065,7 +1065,9 @@ class TestSingleModelMode:
             json={"model_yaml": SAMPLE_MODEL_YAML},
         )
         assert response.status_code == 403
-        assert "model upload is disabled" in response.json()["detail"]
+        detail = response.json()["detail"]
+        assert detail["code"] == "CURATED_EXTENSIONS_DISABLED"
+        assert "model upload is disabled" in detail["message"]
 
     async def test_model_removal_blocked(self, single_model_client: AsyncClient) -> None:
         models = (
@@ -1076,7 +1078,9 @@ class TestSingleModelMode:
             f"/v1/sessions/{SINGLE_MODEL_PROTECTED_NAME}/models/{mid}"
         )
         assert response.status_code == 403
-        assert "model removal is disabled" in response.json()["detail"]
+        detail = response.json()["detail"]
+        assert detail["code"] == "CURATED_MODEL"
+        assert "model removal is disabled" in detail["message"]
 
     async def test_query_against_protected_session(self, single_model_client: AsyncClient) -> None:
         models = (

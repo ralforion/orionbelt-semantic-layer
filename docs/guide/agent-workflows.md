@@ -176,7 +176,10 @@ and model context when extending queries over a retained or shared model.
 
 In [admin-curated mode](../reference/configuration.md#admin-curated-mode), model
 uploads are disabled. One-shot batches still work with the existing model's
-`session_id` and `model_id`; inline authoring requires a deployment that permits
-model uploads.
+`session_id` and `model_id`. With `CURATED_EXTENSIONS_ENABLED=true`, an agent can
+also add measures and metrics on top of a curated model, in a session or in one
+batch with `inherits_curated`; see
+[adding measures and metrics to a curated model](model-format.md#adding-measures-and-metrics-to-a-curated-model).
+`GET /v1/settings` says which applies, in `model_extensions`.
 
 For framework adapters and MCP connections, see [AI Integrations](integrations.md).
