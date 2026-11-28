@@ -25,8 +25,9 @@ from orionbelt.compiler.filters import (
     static_filter_unreachable_error,
 )
 from orionbelt.compiler.period_literals import column_is_date_bearing, dimension_is_date_bearing
-from orionbelt.models.errors import SemanticError
+from orionbelt.models.errors import REASON_NOT_SELECTED, SemanticError
 from orionbelt.models.query import (
+    DimensionRef,
     FilterOperator,
     QueryFilter,
     QueryFilterGroup,
@@ -591,6 +592,12 @@ def resolve_order_by_field(
         )
         return None
 
+    # Raw mode orders only by a selected field; otherwise a dimension of the
+    # model that the query does not select is the request's to fix, not a name
+    # the model lacks.
+    context: dict[str, str] = {"field": field_name}
+    if ctx.result.fields or _is_model_dimension(ctx.model, field_name):
+        context["reason"] = REASON_NOT_SELECTED
     ctx.errors.append(
         SemanticError(
             code="UNKNOWN_ORDER_BY_FIELD",
@@ -599,9 +606,18 @@ def resolve_order_by_field(
                 "or a measure or metric of the model"
             ),
             path="orderBy",
+            context=context,
         )
     )
     return None
+
+
+def _is_model_dimension(model: SemanticModel, reference: str) -> bool:
+    """Whether ``reference`` names a dimension of the model, at a time grain or not."""
+    try:
+        return DimensionRef.parse(reference).name in model.dimensions
+    except ValueError:
+        return False
 
 
 def _unknown_filter_field(

@@ -7,6 +7,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+#: ``context["reason"]`` of an ``UNKNOWN_ORDER_BY_FIELD`` that orders by a
+#: dimension or raw column the query does not select, rather than by a name the
+#: model does not have. Selecting it, or ordering by something selected, fixes it.
+REASON_NOT_SELECTED = "not_selected"
+
 
 class SourceSpan(BaseModel):
     """Points to exact location in YAML source for error reporting."""

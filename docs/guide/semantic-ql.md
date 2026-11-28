@@ -385,7 +385,7 @@ stable error codes:
 |------|--------------|
 | `UNKNOWN_SELECT_ITEM` | SELECT item that's not a known dim / measure / metric. |
 | `UNKNOWN_FILTER_FIELD` | WHERE / HAVING field that's not a known dim / measure / metric. |
-| `UNKNOWN_ORDER_BY_FIELD` | ORDER BY identifier missing from SELECT. |
+| `UNKNOWN_ORDER_BY_FIELD` | ORDER BY identifier missing from SELECT. For a raw-mode column, or a dimension of the model, the error's `context.reason` is `not_selected`. |
 | `INVALID_ORDER_BY_POSITION` | Numeric position outside `[1, n]`. |
 | `UNSUPPORTED_SQL_FEATURE` | JOIN, CTE, subquery, UNION, window function, `SELECT *`, aggregate call wrapped around a measure, top-level `OR`. |
 | `RAW_SQL_REJECTED` | Flight: FROM target is not the virtual table and not a catalog source. Raw warehouse SQL is **never** accepted (no flag to bypass). |
