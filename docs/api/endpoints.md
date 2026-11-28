@@ -149,7 +149,7 @@ With these, `POST /v1/sessions/sales/query/sql` and `{"model_id": "5947b71571b8e
 Load an OBML semantic model into a session. The model is parsed, validated, and stored.
 
 !!! note "Admin-curated mode"
- Returns **403 Forbidden** when `MODEL_FILES` is configured. Address the preloaded model via its named protected session instead (`/v1/sessions/<model_name>/...`).
+ Returns **403 Forbidden** when `MODEL_FILES` is configured. Address the preloaded model via its named protected session instead (`/v1/sessions/<model_name>/...`). With `CURATED_EXTENSIONS_ENABLED=true`, a fragment that adds measures and metrics to a curated model still loads ([adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model)).
 
 **Request:**
 
@@ -165,7 +165,8 @@ Load an OBML semantic model into a session. The model is parsed, validated, and 
 | `model_yaml` | string | — | OBML YAML (or use `model_json`). |
 | `model_json` | object/string | — | OBML as JSON (or use `model_yaml`). |
 | `extends` | array | — | Inline YAML fragments to merge; see [Composing Models](../guide/model-format.md#composing-models-extends-and-inherits) for how each key merges. |
-| `inherits` | string | — | Parent model_id to inherit from. |
+| `inherits` | string | — | Parent model_id to inherit from, in the same session. With `MODEL_FILES` it must be a curated model: the copy a new session starts with. |
+| `inherits_curated` | string | — | Name of a curated model (`GET /v1/models`) to inherit from, in place of `inherits`. Only with `MODEL_FILES` and `CURATED_EXTENSIONS_ENABLED=true`. |
 | `dedup` | bool | `true` | When true, identical OBML content already loaded in this session reuses the existing `model_id`. Set `false` to force a fresh parse. |
 | `datasource` | string | — | Name of a configured data source ([`GET /v1/datasources`](#get-v1datasources)) to run this model's queries on, replacing its `settings.defaultDataSource`. The same YAML loaded with another data source is another model, with its own `model_id` and cache entries. |
 
@@ -234,7 +235,9 @@ Every `warnings` list in this API uses the same shape so agents can branch on st
 
 Initial warning code taxonomy: `GRAIN_OVERRIDE_INCOMPATIBLE`, `FILTER_CONTEXT_OVERRIDE_INCOMPATIBLE`, `POP_CONSTRAINT_VIOLATED`, `CUMULATIVE_CONSTRAINT_VIOLATED`, `FAN_TRAP_RISK`, `ORPHAN_DATA_OBJECT`, `SHARED_TABLE_CONTRACT_DISAGREEMENT`, `LARGE_RESULT_SET`, `CACHE_TTL_FLOOR_HIT`, `INCOMPATIBLE_COMBINATION`, `SQL_VALIDATION`, `MERGE_WARNING`, `DECLARED_TYPE_NOT_APPLIED`, `STATIC_FILTER_NOT_APPLIED`, `FILTER_NOT_APPLIED`. Codes are extended over time, never repurposed.
 
-**Error (403):** Single-model mode: model upload is disabled.
+**Error (403):** With `MODEL_FILES`, a load that is not a fragment adding measures and metrics to a curated model. `detail` has a `code` and a `message`: `CURATED_EXTENSIONS_DISABLED` (the message starts with "Single-model mode: model upload is disabled"), `CURATED_FRAGMENT_REQUIRED`, `CURATED_FRAGMENT_SHAPE`, `CURATED_FRAGMENT_KEYS`, `CURATED_NAME_TAKEN`, `CURATED_DATASOURCE`, `CURATED_BASE_REQUIRED` or `CURATED_SESSION`; see [adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model).
+
+**Error (404):** With `inherits_curated`, no curated model of that name.
 
 **Error (422):** Model has validation errors. `errors` and `warnings` have the shape of the validate endpoint's, each with its `path` in the model and, where they apply, a `hint`, `suggestions` (the names a misspelt reference probably meant) and `context`. `message` repeats them on one line for clients that only print it:
 
@@ -314,11 +317,11 @@ Describe a model's contents — data objects (with fields and joins), dimensions
 Remove a model from a session.
 
 !!! note "Admin-curated mode"
- Returns **403 Forbidden** when `MODEL_FILES` is configured.
+ A curated model, and the copy of it a new session starts with, cannot be removed. A model extended from one can.
 
 **Response (204):** No content.
 
-**Error (403):** Single-model mode: model removal is disabled.
+**Error (403):** A curated model (`MODEL_FILES`): `detail.code` is `CURATED_MODEL`, and the message starts with "Single-model mode: model removal is disabled".
 
 **Error (404):** Model or session not found.
 
@@ -851,6 +854,8 @@ Load (or reference) a model and run multiple independent queries against it in a
 | `session_id` | string | auto-create | Existing session, otherwise OBSL creates one. |
 | `model_yaml` | string | — | OBML YAML. Mutually exclusive with `model_id`. |
 | `model_id` | string | — | ID of an already-loaded model in the session. Mutually exclusive with `model_yaml`. |
+| `inherits` | string | — | With `model_yaml`: a model of the session that `model_yaml` builds on, as in a session load. |
+| `inherits_curated` | string | — | With `model_yaml`: a curated model by name that `model_yaml` adds measures and metrics to ([adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model)). |
 | `queries` | array | required | List of queries (1..max_queries). |
 | `queries[].id` | string | auto (`q0`,`q1`,...) | Optional caller ID. Must be unique within the batch when supplied. Omit to let the server assign positional IDs. |
 | `queries[].execute` | bool | inherits batch | Per-query override for compile-only vs. execute. |
@@ -1959,6 +1964,7 @@ Return public configuration for API clients (UI, MCP, etc.).
 | `max_sessions` | int | Global concurrent session cap |
 | `max_models_per_session` | int | Maximum models per session |
 | `query_execute` | bool | Whether `POST /query/execute` is available |
+| `model_extensions` | string | What a client may load on top of a model: `full` (no `MODEL_FILES`), `measures_metrics` (`CURATED_EXTENSIONS_ENABLED=true`) or `none` ([adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model)) |
 | `flight` | object \| null | Arrow Flight SQL info (when Flight is enabled) |
 | `model_settings` | object \| null | Loaded model's `settings:` block (single-model mode) |
 | `timezone` | object \| null | Timezone resolution chain (single-model mode) |

@@ -59,7 +59,13 @@ from orionbelt.api.schemas import (
     ValidateRequest,
     ValidateResponse,
 )
-from orionbelt.api.services.model_loading import _load_obml, _model_load_fields
+from orionbelt.api.services.model_loading import (
+    _load_obml,
+    _model_load_fields,
+    curated_base,
+    curated_refusal,
+    load_curated_fragment,
+)
 from orionbelt.api.services.query_compilation import (
     _join_path_steps,
     _obsql_translation_errors,
@@ -178,7 +184,8 @@ async def create_session(
         if preload_yaml and len(protected_ids) == 1:
             try:
                 user_store = mgr.get_store(info.session_id)
-                user_store.load_model(preload_yaml)
+                copy = user_store.load_model(preload_yaml)
+                user_store.mark_curated(copy.model_id)
                 info = mgr.get_session(info.session_id)
             except Exception:
                 logger.exception("Failed to preload protected model into new user session")
@@ -250,12 +257,38 @@ async def load_model(
     body: ModelLoadRequest,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ModelLoadResponse:
-    """Load an OBML model into a session."""
-    if is_single_model_mode():
-        raise HTTPException(status_code=403, detail="Single-model mode: model upload is disabled")
+    """Load an OBML model into a session.
+
+    With ``MODEL_FILES`` (curated mode) only a fragment that adds measures and
+    metrics to a curated model loads, and only with
+    ``CURATED_EXTENSIONS_ENABLED``: ``inherits`` names the curated copy the
+    session started with, ``inherits_curated`` a curated model by name.
+    """
     if not body.model_yaml and not body.model_json:
         raise HTTPException(status_code=422, detail="Provide either model_yaml or model_json")
     store = _get_store(session_id, mgr)
+    if is_single_model_mode():
+        base = curated_base(
+            mgr,
+            store,
+            session_id,
+            inherits=body.inherits,
+            inherits_curated=body.inherits_curated,
+        )
+        result = load_curated_fragment(
+            store,
+            base,
+            yaml_str=body.model_yaml,
+            raw_dict=body.model_json,
+            extends=body.extends,
+            datasource=body.datasource,
+        )
+        return ModelLoadResponse(**_model_load_fields(result))
+    if body.inherits_curated:
+        raise HTTPException(
+            status_code=422,
+            detail="inherits_curated names a curated model (MODEL_FILES); this server has none",
+        )
     result = _load_obml(
         store,
         body.model_yaml,
@@ -444,10 +477,17 @@ async def remove_model(
     model_id: str,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> None:
-    """Remove a model from a session."""
-    if is_single_model_mode():
-        raise HTTPException(status_code=403, detail="Single-model mode: model removal is disabled")
+    """Remove a model from a session.
+
+    A curated model (``MODEL_FILES``) is refused with 403, also the copy a
+    new session starts with; a model extended from one can be removed.
+    """
     store = _get_store(session_id, mgr)
+    if is_single_model_mode() and (mgr.is_protected(session_id) or store.is_curated(model_id)):
+        raise curated_refusal(
+            "CURATED_MODEL",
+            "Single-model mode: model removal is disabled for a curated model (MODEL_FILES)",
+        )
     try:
         store.remove_model(model_id)
     except KeyError:

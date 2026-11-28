@@ -67,7 +67,7 @@ See `.env.template` for the full list including database credentials.
 
 ### Admin-Curated Mode
 
-Set `MODEL_FILES` to pre-load one or more OBML models. Each model lands in its own named protected session (addressing name = OBML `name:` field or filename stem); REST model upload/removal endpoints return 403 while the flag is on. A single path is fine — that's the simplest production layout.
+Set `MODEL_FILES` to pre-load one or more OBML models. Each model lands in its own named protected session (addressing name = OBML `name:` field or filename stem); REST model upload/removal endpoints return 403 while the flag is on, except for a fragment that adds measures and metrics to a curated model when `CURATED_EXTENSIONS_ENABLED=true` ([adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model)). A single path is fine — that's the simplest production layout.
 
 ## Start the Servers
 

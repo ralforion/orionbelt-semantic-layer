@@ -92,6 +92,60 @@ Every top-level key of a fragment or child is either merged or refused. The frag
 
 A fragment that uses `inherits` is refused (`EXTENDS_CONTAINS_INHERITS`), and so is an inline fragment that uses `extends` (`EXTENDS_NESTED_INLINE`), since it has no location to resolve file paths against. Any other key is refused with `UNKNOWN_PROPERTY`, and a section of the wrong shape (`settings` that is not a mapping, `filters` that is not a list) with `INVALID_FRAGMENT_SECTION`.
 
+Through the API, `inherits` is the `model_id` of a model already loaded in the same session. The child is only part of a model, so it is checked against the OBML JSON Schema (`schema/obml-schema.json`) after the merge, as a whole model.
+
+### Adding measures and metrics to a curated model
+
+With `MODEL_FILES`, the server serves curated models, and a session cannot upload a model of its own. With `CURATED_EXTENSIONS_ENABLED=true`, a session can still load one kind of model: a fragment that inherits a curated model and adds measures and metrics to it. An agent can define the measure a question needs, query it, and hand the fragment to the model's owner.
+
+```yaml
+measures:
+  Average Order Amount:
+    columns:
+      - dataObject: Orders
+        column: Amount
+    resultType: float
+    aggregation: avg
+metrics:
+  Revenue per Customer:
+    expression: '{[Total Revenue]} / {[Customers Count]}'
+```
+
+Load it with a curated model as its parent:
+
+| Request | The curated model it builds on |
+|---|---|
+| `POST /v1/sessions/{session_id}/models` with `inherits: <model_id>` | The copy of the curated model a new session starts with (with one curated model) |
+| `POST /v1/sessions/{session_id}/models` with `inherits_curated: <name>` | A curated model by name, as `GET /v1/models` lists it |
+| `POST /v1/oneshot/batch` with `model_yaml` and `inherits` or `inherits_curated` | Either, for one call |
+
+The fragment's measures read the curated model's data object columns, and its metrics read the curated model's measures and the fragment's own. The extended model is validated like any model, every refusal of a query (fanout, grain) applies to it, and the curated model's static filters stay in force.
+
+Anything else is refused with **403** and a code:
+
+| Rule | Code |
+|---|---|
+| The fragment is a mapping, each of its sections maps names to definitions, and it adds at least one measure or metric | `CURATED_FRAGMENT_SHAPE` |
+| The fragment holds only `measures` and `metrics` (and `version`), and the load has no `extends` | `CURATED_FRAGMENT_KEYS` |
+| Every name is new: a dimension, measure, synthesized count or metric of the curated model is refused, so "Revenue" always means what the curated model says. Names are compared without case, as OBSQL compares them: `total revenue` is `Total Revenue` | `CURATED_NAME_TAKEN` |
+| The load has no `datasource`: queries run on the curated model's data source | `CURATED_DATASOURCE` |
+| The parent is the curated model itself, never a model extended from one. To change a fragment, load the corrected one over the curated model | `CURATED_BASE_REQUIRED` |
+| The fragment loads into a session of your own, not into a curated model's session | `CURATED_SESSION` |
+| The load names a curated parent (`inherits` or `inherits_curated`) | `CURATED_FRAGMENT_REQUIRED` |
+| `CURATED_EXTENSIONS_ENABLED` is on; it is off by default | `CURATED_EXTENSIONS_DISABLED` |
+
+The extended model belongs to your session and expires with it. You can remove it with `DELETE`; the curated model and your session's copy of it stay. Other users do not see it, and neither do BI tools, which select curated models by name.
+
+To make a measure part of the curated model, paste it from the fragment into the model file. OrionBelt never changes `MODEL_FILES`.
+
+`GET /v1/settings` says what a client may load, in `model_extensions`:
+
+| Deployment | `model_extensions` |
+|---|---|
+| No `MODEL_FILES` | `full`: any model, with full `inherits` |
+| `MODEL_FILES` and `CURATED_EXTENSIONS_ENABLED=true` | `measures_metrics` |
+| `MODEL_FILES` (default) | `none` |
+
 ## Data Objects
 
 A **data object** maps to a database table or custom SQL statement. Each data object declares its columns and optional join relationships.

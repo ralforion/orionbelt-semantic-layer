@@ -44,6 +44,7 @@ Configuration is via environment variables or a `.env` file. See `.env.template`
 | `OIDC_CLIENT_ID`           | —           | OrionBelt's own client at the IdP, which asks it for a Snowflake token on a signed-in user's behalf ([Snowflake through Entra ID](../guide/warehouse-sso/snowflake.md)) |
 | `OIDC_CLIENT_SECRET`, `OIDC_CLIENT_SECRET_FILE` | — | That client's secret, or a file holding it; one of them with `OIDC_CLIENT_ID` |
 | `MODEL_FILES`              | —           | Comma-separated OBML YAML paths for admin-curated mode. Each file is loaded into its own named protected session (addressing name = OBML `name:` field or filename stem). A single path is fine. |
+| `CURATED_EXTENSIONS_ENABLED` | `false`   | With `MODEL_FILES`: a session may load a fragment that adds measures and metrics to a curated model ([adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model)). Without `MODEL_FILES` it has no effect, and the server logs a warning |
 | `API_BASE_URL`             | —           | API URL for standalone UI                 |
 | `ROOT_PATH`                | —           | ASGI root path for UI behind LB           |
 | `METRICS_ENABLED`          | `false`     | Serve Prometheus metrics at `/metrics` on a port of their own ([metrics](metrics.md)) |
@@ -117,7 +118,7 @@ When `MODEL_FILES` is set to one or more OBML YAML paths, the server starts in *
 
 - Every model file is validated at startup (the server refuses to start if any is invalid)
 - Each model loads into its own *named protected session* — the addressing name comes from the OBML top-level `name:` field, falling back to the filename stem
-- Model upload (`POST /v1/sessions/{id}/models`) and removal (`DELETE /v1/sessions/{id}/models/{id}`) return **403 Forbidden** while the flag is on
+- Model upload (`POST /v1/sessions/{id}/models`) and removal (`DELETE /v1/sessions/{id}/models/{id}`) return **403 Forbidden** while the flag is on. With `CURATED_EXTENSIONS_ENABLED=true`, a session may still load a fragment that adds measures and metrics to a curated model, and remove it again ([adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model))
 - BI tools select the model via the Flight `database` header, the pgwire `database=` URL parameter, or by addressing the named REST routes (`POST /v1/sessions/<model_name>/query/semantic-ql`)
 - All other endpoints (sessions, query, validate, diagram, etc.) work normally
 

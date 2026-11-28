@@ -498,6 +498,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         named_preloads.append((name, yaml_str))
 
     is_admin_curated = bool(preloads)  # disables POST /models
+    if settings.curated_extensions_enabled and not is_admin_curated:
+        logger.warning(
+            "CURATED_EXTENSIONS_ENABLED is set without MODEL_FILES and has no effect: "
+            "without curated models, any model may be loaded, with full inherits"
+        )
 
     mgr = SessionManager(
         ttl_seconds=settings.session_ttl_seconds,
@@ -544,10 +549,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     for name, yaml_str in named_preloads:
         store = mgr.get_or_create_named(name)
         # Where queries execute, a data source the model names must exist.
-        store.load_model(
+        loaded = store.load_model(
             yaml_str,
             execution_dialect=settings.db_vendor if query_execute_enabled else None,
         )
+        store.mark_curated(loaded.model_id)
         logger.info("Loaded model '%s' into protected session", name)
     if named_preloads:
         logger.info(
@@ -648,6 +654,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         disable_session_list=settings.disable_session_list,
         admin_curated=is_admin_curated,
         curated_model_yamls=dict(named_preloads),
+        curated_extensions=settings.curated_extensions_enabled,
         flight_info=flight_info,
         query_execute_enabled=query_execute_enabled,
         db_vendor=settings.db_vendor,

@@ -213,6 +213,18 @@ class TrackedLoader:
                     pass
                 self._extract_positions(item, filename, item_path, source_map)
 
+    def load_value(self, content: str) -> Any:
+        """Load YAML from a string as its plain value, whatever its root is.
+
+        A mapping, a list or a scalar, and ``None`` for an empty document, where
+        :meth:`load_string` makes every root that is not a mapping ``{}``. The
+        same safety checks, without source positions.
+        """
+        self._check_yaml_safety(content)
+        data = self._parser().load(content)
+        self._check_node_count(data)
+        return self._to_plain_value(data)
+
     def _to_plain_dict(self, data: Any) -> dict[str, Any]:
         """Convert ruamel.yaml CommentedMap/Seq to plain Python dict/list."""
         if isinstance(data, CommentedMap):

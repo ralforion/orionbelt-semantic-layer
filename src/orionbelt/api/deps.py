@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
+from typing import Literal
 
 from fastapi import Request
 
@@ -65,6 +66,7 @@ class AppRuntime:
     disable_session_list: bool = False
     admin_curated: bool = False
     curated_model_yamls: dict[str, str] = field(default_factory=dict)
+    curated_extensions: bool = False
     flight_info: dict[str, object] | None = None
     query_execute_enabled: bool = False
     db_vendor: str = "duckdb"
@@ -124,6 +126,7 @@ def init_session_manager(
     disable_session_list: bool = False,
     admin_curated: bool = False,
     curated_model_yamls: Mapping[str, str] | None = None,
+    curated_extensions: bool = False,
     flight_info: dict[str, object] | None = None,
     query_execute_enabled: bool = False,
     db_vendor: str = "duckdb",
@@ -147,7 +150,9 @@ def init_session_manager(
     the YAML it was loaded from. ``GET /v1/models/{name}`` serves it, so UI
     clients can render the read-only model editor for any curated model. With
     exactly one entry it is also ``/v1/settings.model_yaml`` and seeds each new
-    user session (``POST /v1/sessions``).
+    user session (``POST /v1/sessions``). ``curated_extensions`` is
+    ``CURATED_EXTENSIONS_ENABLED``: whether a session may add measures and
+    metrics on top of a curated model.
     """
     global _runtime  # noqa: PLW0603 — single process-level runtime handle
     _runtime = AppRuntime(
@@ -155,6 +160,7 @@ def init_session_manager(
         disable_session_list=disable_session_list,
         admin_curated=admin_curated,
         curated_model_yamls=dict(curated_model_yamls or {}),
+        curated_extensions=curated_extensions,
         flight_info=flight_info,
         query_execute_enabled=query_execute_enabled,
         db_vendor=db_vendor,
@@ -216,6 +222,27 @@ def is_single_model_mode() -> bool:
     ``/v1/sessions/{id}/models`` (returns 403) and several shortcut routes.
     """
     return _active_runtime().admin_curated
+
+
+def are_curated_extensions_enabled() -> bool:
+    """Whether a session may add measures and metrics on top of a curated model.
+
+    ``CURATED_EXTENSIONS_ENABLED``, which has no effect without ``MODEL_FILES``.
+    """
+    runtime = _active_runtime()
+    return runtime.admin_curated and runtime.curated_extensions
+
+
+def get_model_extensions() -> Literal["full", "measures_metrics", "none"]:
+    """What a client may load on top of a model, for ``/v1/settings``.
+
+    ``full`` without ``MODEL_FILES`` (any model, ``inherits`` included);
+    ``measures_metrics`` when a fragment may add measures and metrics to a
+    curated model; ``none`` when curated models take no additions.
+    """
+    if not is_single_model_mode():
+        return "full"
+    return "measures_metrics" if are_curated_extensions_enabled() else "none"
 
 
 def get_flight_info() -> dict[str, object] | None:

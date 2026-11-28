@@ -19,6 +19,7 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
+from orionbelt.api.deps import is_single_model_mode
 from orionbelt.models.errors import SemanticError
 from orionbelt.parser.schema_validation import (
     validate_obml_document,
@@ -80,14 +81,26 @@ def _model_json_errors(model_json: object) -> list[SemanticError]:
     return validate_obml_document(public)
 
 
+def _inherits(body: dict[str, Any]) -> bool:
+    """Whether the body's model builds on a parent, so the store checks it after the merge.
+
+    Such a model is only a part of one, without the ``dataObjects`` the schema
+    requires; the store holds the merged model to the schema instead
+    (``ModelStore.load_model``). With ``MODEL_FILES`` every load is such a
+    part or refused, and the refusal says what a load may be.
+    """
+    return bool(body.get("inherits") or body.get("inherits_curated")) or is_single_model_mode()
+
+
 async def validate_model_body(request: Request) -> None:
     """Validate a request's ``model_yaml`` / ``model_json`` against the schema.
 
     Both forms reach the same load path, so both must be gated: ``model_json``
-    may be a JSON object or an auto-parsed JSON string.
+    may be a JSON object or an auto-parsed JSON string. A model that inherits
+    is checked after the merge.
     """
     raw = await _json_body(request)
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or _inherits(raw):
         return
     errors: list[SemanticError] = []
     text = raw.get("model_yaml")
@@ -116,7 +129,7 @@ async def validate_oneshot_body(request: Request) -> None:
         return
     errors: list[SemanticError] = []
     text = raw.get("model_yaml")
-    if isinstance(text, str) and text.strip():
+    if isinstance(text, str) and text.strip() and not _inherits(raw):
         errors.extend(validate_obml_yaml(text))
     queries = raw.get("queries")
     if isinstance(queries, list):

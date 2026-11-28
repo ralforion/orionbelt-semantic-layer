@@ -45,7 +45,11 @@ from orionbelt.api.schemas import (
     QueryExecuteResponse,
     StructuredWarning,
 )
-from orionbelt.api.services.model_loading import model_validation_http_error
+from orionbelt.api.services.model_loading import (
+    curated_base,
+    load_curated_fragment,
+    model_validation_http_error,
+)
 from orionbelt.api.services.query_compilation import federation_response
 from orionbelt.api.warnings_adapter import semantic_error_to_detail, semantic_error_to_warning
 from orionbelt.cache import (
@@ -134,12 +138,16 @@ def _resolve_session_and_store(
 def _resolve_model(
     *,
     body: OneshotBatchRequest,
+    mgr: SessionManager,
+    session_id: str,
     store: ModelStore,
 ) -> tuple[str, str]:
     """Resolve the model the batch should run against.
 
     Returns ``(model_id, model_load)`` where ``model_load`` is one of
     ``"fresh"``, ``"reused"``, or ``"referenced"`` (existing model_id supplied).
+    With ``MODEL_FILES``, ``model_yaml`` must be a fragment that adds measures
+    and metrics to a curated model, as in a session load.
     """
     if body.model_id:
         try:
@@ -152,8 +160,25 @@ def _resolve_model(
 
     # body.model_yaml is non-empty (validated in OneshotBatchRequest)
     assert body.model_yaml is not None
+    if is_single_model_mode():
+        base = curated_base(
+            mgr,
+            store,
+            session_id,
+            inherits=body.inherits,
+            inherits_curated=body.inherits_curated,
+        )
+        result = load_curated_fragment(store, base, yaml_str=body.model_yaml)
+        return result.model_id, result.model_load
+    if body.inherits_curated:
+        raise HTTPException(
+            status_code=422,
+            detail="inherits_curated names a curated model (MODEL_FILES); this server has none",
+        )
     try:
-        result = store.load_model(body.model_yaml, dedup=body.dedup)
+        result = store.load_model(
+            body.model_yaml, inherits_model_id=body.inherits, dedup=body.dedup
+        )
     except ModelCapacityError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from None
     except ModelValidationError as exc:
@@ -670,13 +695,6 @@ async def oneshot_batch(
     """
     batch_warnings: list[StructuredWarning] = []
 
-    # Single-model mode disallows model uploads via this endpoint too.
-    if body.model_yaml and is_single_model_mode():
-        raise HTTPException(
-            status_code=403,
-            detail="Single-model mode: model upload is disabled",
-        )
-
     if len(body.queries) > cfg.max_queries:
         raise HTTPException(
             status_code=422,
@@ -706,7 +724,9 @@ async def oneshot_batch(
     session_id, store, session_created = _resolve_session_and_store(body, mgr)
 
     try:
-        model_id, model_load = _resolve_model(body=body, store=store)
+        model_id, model_load = _resolve_model(
+            body=body, mgr=mgr, session_id=session_id, store=store
+        )
     except HTTPException:
         # Don't leave a freshly-created session sitting around if model load fails.
         if session_created:
