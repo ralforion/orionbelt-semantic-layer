@@ -32,7 +32,7 @@ import sqlglot
 import sqlglot.expressions as exp
 from sqlglot.errors import ParseError, SqlglotError
 
-from orionbelt.models.errors import SemanticError
+from orionbelt.models.errors import REASON_NOT_SELECTED, SemanticError
 from orionbelt.models.query import (
     FilterOperator,
     Grouping,
@@ -991,7 +991,7 @@ def _build_raw_mode_query(
                         SemanticError(
                             code="UNKNOWN_ORDER_BY_FIELD",
                             message=(f"ORDER BY field `{ref}` is not in the SELECT list."),
-                            context={"field": ref},
+                            context={"field": ref, "reason": REASON_NOT_SELECTED},
                         )
                     )
                     continue

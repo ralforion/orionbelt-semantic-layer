@@ -110,6 +110,25 @@ class TestNoAuth:
         assert resp.status_code == 400, resp.text
         assert (await _gaps(client, sid, mid, {}))["gaps"] == []
 
+    async def test_ordering_by_something_not_selected_is_not_a_gap(
+        self, client: AsyncClient
+    ) -> None:
+        sid, mid = await _session_with_model(client, {})
+        resp = await client.post(
+            f"/v1/sessions/{sid}/query/semantic-ql/compile",
+            json={
+                "model_id": mid,
+                "sql": 'SELECT "Customers"."Customer ID" FROM m ORDER BY "Customers"."Country"',
+            },
+        )
+        assert resp.status_code == 400, resp.text
+        query = {
+            "select": {"measures": ["Total Revenue"]},
+            "orderBy": [{"field": "Customer Country"}],
+        }
+        await _refused_query(client, sid, mid, {}, query)
+        assert (await _gaps(client, sid, mid, {}))["gaps"] == []
+
     async def test_an_obsql_refusal_keeps_what_did_translate(self, client: AsyncClient) -> None:
         gap_log.configure(gap_log.GAP_FULL, 100)
         sid, mid = await _session_with_model(client, {})

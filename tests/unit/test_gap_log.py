@@ -297,6 +297,10 @@ class TestObsql:
         assert record.dimensions == ("Customer Country",)
         assert record.filters == ({"field": "Customer Country", "op": "equals", "value": "DE"},)
 
+    def test_ordering_by_a_column_not_selected_is_not_a_gap(self, model: SemanticModel) -> None:
+        sql = 'SELECT "Customers"."Customer ID" FROM m ORDER BY "Customers"."Country"'
+        assert self._record(model, sql) == []
+
     def test_sql_text_is_never_kept(self, model: SemanticModel) -> None:
         gap_log.configure(gap_log.GAP_FULL, 10)
         sql = 'SELECT CONCAT("Customer Country", \'sensitive_value\'), "Bogus" FROM m'
@@ -364,3 +368,27 @@ class TestModelStore:
         [record] = gap_log.read(model_id, caller=caller_key(USER), see_all=False)
         assert (record.code, record.subject) == ("UNKNOWN_MEASURE", "Total Revnue")
         assert "Total Revenue" in record.suggestions
+
+    @pytest.mark.parametrize(
+        ("select", "order_by", "kept"),
+        [
+            ({"measures": ["Total Revenue"]}, "Customer Country", []),
+            ({"measures": ["Total Revenue"]}, "Customer Country:year", []),
+            ({"fields": ["Customers.Customer ID"]}, "Customers.Country", []),
+            ({"measures": ["Total Revenue"]}, "Bogus", ["Bogus"]),
+        ],
+    )
+    def test_ordering_by_something_not_selected_is_not_a_gap(
+        self, select: dict[str, list[str]], order_by: str, kept: list[str]
+    ) -> None:
+        store = ModelStore()
+        model_id = store.load_model(SAMPLE_MODEL_YAML).model_id
+        query = QueryObject.model_validate({"select": select, "orderBy": [{"field": order_by}]})
+        binding = bind_principal(USER)
+        try:
+            with pytest.raises(ResolutionError):
+                store.compile_query(model_id, query, "postgres")
+        finally:
+            reset_principal(binding)
+        records = gap_log.read(model_id, caller=caller_key(USER), see_all=False)
+        assert [r.subject for r in records] == kept

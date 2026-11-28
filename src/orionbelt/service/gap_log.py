@@ -40,7 +40,7 @@ from orionbelt.dialect.base import (
     UnsupportedGroupingError,
     UnsupportedNestedAccessError,
 )
-from orionbelt.models.errors import SemanticError
+from orionbelt.models.errors import REASON_NOT_SELECTED, SemanticError
 from orionbelt.models.query import CoalesceDimension, QueryObject
 from orionbelt.service import metrics
 
@@ -65,7 +65,9 @@ REFUSALS: tuple[type[Exception], ...] = (
 #: Errors in the request itself, which no change to the model fixes: SQL that
 #: does not parse or that OBSQL does not support, an item listed twice, an
 #: option given a value it does not take, and options combined in a way
-#: OrionBelt does not support. A refusal is recorded only for its other errors.
+#: OrionBelt does not support. An ``UNKNOWN_ORDER_BY_FIELD`` is one too when it
+#: orders by something the query does not select (``REASON_NOT_SELECTED``). A
+#: refusal is recorded only for its other errors.
 REQUEST_ERRORS: frozenset[str] = frozenset(
     {
         # OBSQL: how the statement is written
@@ -267,7 +269,7 @@ def summarize(records: Iterable[GapRecord]) -> list[GapSummary]:
 def _records_for(
     mode: str, model_id: str, exc: Exception, query: QueryObject | None
 ) -> list[GapRecord]:
-    errors = [e for e in _refusal_errors(exc) if e.code not in REQUEST_ERRORS]
+    errors = [e for e in _refusal_errors(exc) if not _is_request_error(e)]
     if not errors:
         return []
     full = mode == GAP_FULL
@@ -312,6 +314,12 @@ def _refusal_errors(exc: Exception) -> list[SemanticError]:
     if isinstance(exc, UnsupportedNestedAccessError):
         return [_dialect_error("UNSUPPORTED_NESTED_ACCESS", exc, {"dataObject": exc.alias})]
     return []
+
+
+def _is_request_error(error: SemanticError) -> bool:
+    """Whether the error is the request's own, which no change to the model fixes."""
+    reason = (error.context or {}).get("reason")
+    return error.code in REQUEST_ERRORS or reason == REASON_NOT_SELECTED
 
 
 def _dialect_error(code: str, exc: Exception, context: dict[str, Any]) -> SemanticError:

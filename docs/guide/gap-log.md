@@ -21,6 +21,7 @@ An error in the request itself is not a gap, since no change to the model fixes 
 |---|---|
 | OBSQL that does not parse, or that OBSQL does not support, such as `SELECT *` or a join | `UNSUPPORTED_SQL_FEATURE`, `MIXED_RAW_AND_AGGREGATE_MODE` |
 | An item listed twice, or an option given a value it does not take | `DUPLICATE_DIMENSION`, `INVALID_TIME_GRAIN`, `INVALID_FILTER_OPERATOR` |
+| ORDER BY a dimension or column the query does not select | `UNKNOWN_ORDER_BY_FIELD` with `context.reason` `not_selected` |
 | A metric whose time dimension the query does not select | `POP_TIME_DIMENSION_NOT_IN_SELECT`, `WINDOW_TIME_DIMENSION_NOT_IN_SELECT` |
 | A grouping or a combination of options that no model supports | `UNSUPPORTED_GROUPING`, `FILL_COMBINATION_NOT_SUPPORTED`, `REAGGREGATE_WITH_ROLLUP` |
 
