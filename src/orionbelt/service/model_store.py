@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from pydantic import ValidationError
 from rdflib import Graph
 
 from orionbelt.cache.ttl import RefreshContract
@@ -554,7 +555,48 @@ class ModelStore:
                 )
             )
 
+        # 5. Every example's query compiles, so an example an agent copies
+        # asks what it says it asks. Only a model that is valid can compile.
+        if not errors:
+            errors.extend(self._example_errors(model))
+
         return model, raw, errors, warnings
+
+    def _example_errors(self, model: SemanticModel) -> list[ErrorInfo]:
+        """One ``EXAMPLE_QUERY_INVALID`` per example whose query does not compile.
+
+        Compiled, not executed, in the model's ``defaultDialect`` or else
+        ``postgres``, so a model is valid or not whatever server loads it.
+        """
+        dialect = (model.settings.default_dialect if model.settings else None) or "postgres"
+        errors: list[ErrorInfo] = []
+        for index, example in enumerate(model.examples):
+            try:
+                self._pipeline.compile(QueryObject.model_validate(example.query), model, dialect)
+            except ValidationError as exc:
+                codes = ["QUERY_VALIDATION"]
+                texts = [
+                    f"{'.'.join(str(part) for part in err['loc']) or 'query'}: {err['msg']}"
+                    for err in exc.errors()
+                ]
+                suggestions: list[str] = []
+            except gap_log.REFUSALS as exc:
+                refused = gap_log.refusal_errors(exc)
+                codes = [e.code for e in refused]
+                texts = [e.as_text() for e in refused] or [str(exc)]
+                suggestions = [s for e in refused for s in e.suggestions]
+            else:
+                continue
+            errors.append(
+                ErrorInfo(
+                    code="EXAMPLE_QUERY_INVALID",
+                    message=f"Example '{example.name}' does not compile: {'; '.join(texts)}",
+                    path=f"examples[{index}].query",
+                    suggestions=suggestions,
+                    context={"example": example.name, "codes": codes},
+                )
+            )
+        return errors
 
     @staticmethod
     def _model_to_raw(model: SemanticModel) -> dict[str, object]:

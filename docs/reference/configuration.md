@@ -116,7 +116,7 @@ Configuration is via environment variables or a `.env` file. See `.env.template`
 
 When `MODEL_FILES` is set to one or more OBML YAML paths, the server starts in **admin-curated mode**:
 
-- Every model file is validated at startup (the server refuses to start if any is invalid)
+- Every model file is validated at startup (the server refuses to start if any is invalid, an [example](../guide/model-format.md#examples) whose query does not compile included)
 - Each model loads into its own *named protected session* — the addressing name comes from the OBML top-level `name:` field, falling back to the filename stem
 - Model upload (`POST /v1/sessions/{id}/models`) and removal (`DELETE /v1/sessions/{id}/models/{id}`) return **403 Forbidden** while the flag is on. With `CURATED_EXTENSIONS_ENABLED=true`, a session may still load a fragment that adds measures and metrics to a curated model, and remove it again ([adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model))
 - BI tools select the model via the Flight `database` header, the pgwire `database=` URL parameter, or by addressing the named REST routes (`POST /v1/sessions/<model_name>/query/semantic-ql`)

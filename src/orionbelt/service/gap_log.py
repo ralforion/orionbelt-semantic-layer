@@ -269,7 +269,7 @@ def summarize(records: Iterable[GapRecord]) -> list[GapSummary]:
 def _records_for(
     mode: str, model_id: str, exc: Exception, query: QueryObject | None
 ) -> list[GapRecord]:
-    errors = [e for e in _refusal_errors(exc) if not _is_request_error(e)]
+    errors = [e for e in refusal_errors(exc) if not _is_request_error(e)]
     if not errors:
         return []
     full = mode == GAP_FULL
@@ -301,7 +301,7 @@ def _records_for(
     ]
 
 
-def _refusal_errors(exc: Exception) -> list[SemanticError]:
+def refusal_errors(exc: Exception) -> list[SemanticError]:
     """The errors a refusal carries; a dialect refusal gets the code the API reports."""
     if isinstance(exc, ResolutionError | FanoutError | SQLTranslationError):
         return list(exc.errors)

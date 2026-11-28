@@ -11,6 +11,7 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ### Changed
 
+- **A model whose example does not compile no longer loads.** Every example's query is compiled, not run, when a model loads and when it is validated (`obsl validate`, `POST /v1/validate`), in the model's `defaultDialect` or else `postgres`. One that does not compile refuses the model with `EXAMPLE_QUERY_INVALID` at `examples[i].query`, naming the example and the compile's error codes (`context.codes`) and suggestions. A model change that renames a measure an example uses now fails validation instead of leaving the example broken for the agents that copy it. With `MODEL_FILES`, the server does not start with such a model: run `obsl validate` on your model files before upgrading. See [Examples](docs/guide/model-format.md#examples).
 - **With `MODEL_FILES`, the 403 for a model upload or removal has a `code`.** `detail` is an object with `code` and `message` instead of a string: `CURATED_EXTENSIONS_DISABLED` for an upload, `CURATED_MODEL` for a removal. The message still starts with "Single-model mode: model upload is disabled" (or "model removal"). Removing a model is refused only for a curated model and the copy of it a new session starts with.
 
 

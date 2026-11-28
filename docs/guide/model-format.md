@@ -2417,7 +2417,19 @@ examples:
 | `intent_tags` | list of strings | no | Free-form tags. The `?intent=` query parameter on the examples list endpoint matches against these (exact → contains → fuzzy fallback). camelCase alias `intentTags` is accepted. |
 | `query` | object | yes | Full QueryObject payload — same shape accepted by `/query/sql`. |
 
-The single-example endpoint (`GET .../examples/{name}`) returns the full query plus a best-effort `compiled_sql_preview` so agents can inspect what the example would produce without executing it.
+The single-example endpoint (`GET .../examples/{name}`) returns the full query plus a `compiled_sql_preview` so agents can inspect what the example would produce without executing it.
+
+Every example's query is compiled, not run, when the model loads and when it is validated (`obsl validate`, `POST /v1/validate`). It compiles in the model's `defaultDialect`, or else in `postgres`, so a model is valid or not on whatever server loads it. A query that does not compile refuses the model with `EXAMPLE_QUERY_INVALID`, one error per example:
+
+| Field | Example |
+|---|---|
+| `path` | `examples[1].query` |
+| `message` | `Example 'top_customers' does not compile: [UNKNOWN_MEASURE] Unknown measure 'Revnue'` |
+| `context.example` | `top_customers` |
+| `context.codes` | `["UNKNOWN_MEASURE"]`: the compile's error codes, or `QUERY_VALIDATION` for a query of the wrong shape |
+| `suggestions` | `["Revenue"]`, the names the compile suggests |
+
+So a model change that renames a measure an example uses fails validation, instead of leaving the example broken for every agent that copies it. With `MODEL_FILES`, the server does not start. Fix the example, or the change.
 
 ## Validation Rules
 
@@ -2433,6 +2445,7 @@ OrionBelt validates models against these rules:
 7. **References resolve** — All dimension references (dataObject/column) must resolve
 8. **Static filters resolve** — Filter `dataObject` and `column` must reference existing data objects and columns
 9. **External concept mappings resolve** — Every `concept` expands to an absolute IRI with a declared or built-in prefix, `relation` is required, and one IRI carries one relation per artefact; see [External Concept Mappings](concept-mappings.md#rules-the-resolver-enforces) for the error codes
+10. **Examples compile** — Every example's query compiles against the model (`EXAMPLE_QUERY_INVALID`); see [Examples](#examples)
 
 Validation errors include source positions (line/column) when available.
 
