@@ -101,6 +101,34 @@ class TestNoAuth:
         [gap] = (await _gaps(client, sid, mid, {}))["gaps"]
         assert gap["subject"] == "Bogus Column"
 
+    async def test_obsql_that_does_not_parse_is_not_a_gap(self, client: AsyncClient) -> None:
+        sid, mid = await _session_with_model(client, {})
+        resp = await client.post(
+            f"/v1/sessions/{sid}/query/semantic-ql/compile",
+            json={"model_id": mid, "sql": 'SELECT "Customer Country" FROM m WHERE ('},
+        )
+        assert resp.status_code == 400, resp.text
+        assert (await _gaps(client, sid, mid, {}))["gaps"] == []
+
+    async def test_an_obsql_refusal_keeps_what_did_translate(self, client: AsyncClient) -> None:
+        gap_log.configure(gap_log.GAP_FULL, 100)
+        sid, mid = await _session_with_model(client, {})
+        sql = (
+            'SELECT "Customer Country", "Bogus", CONCAT("Customer Country", \'secret\') '
+            "FROM m WHERE \"Customer Country\" = 'DE'"
+        )
+        resp = await client.post(
+            f"/v1/sessions/{sid}/query/semantic-ql/compile", json={"model_id": mid, "sql": sql}
+        )
+        assert resp.status_code == 400, resp.text
+        body = await _gaps(client, sid, mid, {})
+        [gap] = body["gaps"]
+        assert (gap["code"], gap["subject"]) == ("UNKNOWN_SELECT_ITEM", "Bogus")
+        event = body["recent"][0]
+        assert event["dimensions"] == ["Customer Country"]
+        assert event["filters"] == [{"field": "Customer Country", "op": "equals", "value": "DE"}]
+        assert event["message"] is None
+
     async def test_limit_and_code_narrow_the_answer(self, client: AsyncClient) -> None:
         sid, mid = await _session_with_model(client, {})
         await _refused_query(client, sid, mid, {}, TYPO_QUERY)

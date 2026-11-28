@@ -6,15 +6,27 @@ The gap log is on by default. It keeps names and error codes, never values.
 
 ## What counts as a gap
 
-A query is recorded when the model cannot answer it:
+A query is recorded when the model cannot answer it and a change to the model could fix that:
 
 | Refusal | Example codes |
 |---|---|
 | A name the model does not have | `UNKNOWN_MEASURE`, `UNKNOWN_DIMENSION`, `UNKNOWN_SELECT_ITEM` (OBSQL) |
+| A join the model does not have, or has twice | `UNREACHABLE_REQUIRED_OBJECT`, `AMBIGUOUS_JOIN_PATH` |
 | A query OrionBelt refuses rather than return a wrong number | `FANOUT`, `GRAIN_NOT_SUBSET` |
 | Something the database cannot do | `UNSUPPORTED_AGGREGATION`, `UNSUPPORTED_FUNCTION` |
 
-Not recorded: a malformed request, an unknown model or dialect, warnings, and queries that return no rows.
+An error in the request itself is not a gap, since no change to the model fixes it. It is not recorded:
+
+| Not a gap | Example codes |
+|---|---|
+| OBSQL that does not parse, or that OBSQL does not support, such as `SELECT *` or a join | `UNSUPPORTED_SQL_FEATURE`, `MIXED_RAW_AND_AGGREGATE_MODE` |
+| An item listed twice, or an option given a value it does not take | `DUPLICATE_DIMENSION`, `INVALID_TIME_GRAIN`, `INVALID_FILTER_OPERATOR` |
+| A metric whose time dimension the query does not select | `POP_TIME_DIMENSION_NOT_IN_SELECT`, `WINDOW_TIME_DIMENSION_NOT_IN_SELECT` |
+| A grouping or a combination of options that no model supports | `UNSUPPORTED_GROUPING`, `FILL_COMBINATION_NOT_SUPPORTED`, `REAGGREGATE_WITH_ROLLUP` |
+
+When a query has both kinds of error, only the gaps are recorded. The full list of codes that are not recorded is `REQUEST_ERRORS` in `src/orionbelt/service/gap_log.py`.
+
+Also not recorded: a request body that is not valid, an unknown model or dialect, warnings, and queries that return no rows.
 
 ## What is kept
 
@@ -24,10 +36,12 @@ Not recorded: a malformed request, an unknown model or dialect, warnings, and qu
 | The name the error is about, and the names suggested instead | yes | yes |
 | The dimensions, measures and fields the query asked for | yes | yes |
 | Where the query came in: `rest` or `pgwire` | yes | yes |
-| The error message | no | yes |
+| The error message | no | yes, except for OBSQL |
 | The query's filters, with their values | no | yes |
 
 Filter values can be customer data, such as an email address or a customer name. Use `full` only where keeping them is acceptable.
+
+For an OBSQL query, the dimensions, measures and filters kept are the ones OrionBelt understood, and the name it did not know is the subject. Its error message is never kept, because it can quote the statement.
 
 Never kept: SQL text, result rows, tokens or keys. Who asked is kept only as a short key that cannot be turned back into a name (see [Who sees what](#who-sees-what)).
 

@@ -120,9 +120,14 @@ class SQLTranslationError(Exception):
     Carries a list of :class:`SemanticError` so the REST/Flight surface can
     return precise per-clause diagnostics (one error per offending
     SELECT/WHERE/ORDER BY item).
+
+    ``partial_query`` holds what the statement asked for that did translate:
+    its SELECT items and filters, for the gap log. It is never compiled.
     """
 
-    def __init__(self, errors: list[SemanticError]) -> None:
+    def __init__(
+        self, errors: list[SemanticError], partial_query: QueryObject | None = None
+    ) -> None:
         if not errors:
             errors = [
                 SemanticError(
@@ -131,6 +136,7 @@ class SQLTranslationError(Exception):
                 )
             ]
         self.errors = errors
+        self.partial_query = partial_query
         messages = "; ".join(e.as_text() for e in errors)
         super().__init__(messages)
 
@@ -442,7 +448,14 @@ def translate_sql_to_query(sql: str, model: SemanticModel) -> QueryObject:
     offset_value = _integer_clause(ast.args.get("offset"), "OFFSET", errors)
 
     if errors:
-        raise SQLTranslationError(errors)
+        raise SQLTranslationError(
+            errors,
+            partial_query=QueryObject(
+                select=QuerySelect(dimensions=list(select_dims), measures=list(select_measures)),
+                where=list(where_filters),
+                having=list(having_filters),
+            ),
+        )
 
     return QueryObject(
         select=QuerySelect(dimensions=list(select_dims), measures=list(select_measures)),
@@ -1032,7 +1045,12 @@ def _build_raw_mode_query(
         )
 
     if errors:
-        raise SQLTranslationError(errors)
+        raise SQLTranslationError(
+            errors,
+            partial_query=QueryObject(
+                select=QuerySelect(fields=list(raw_refs)), where=list(where_filters)
+            ),
+        )
 
     return QueryObject(
         select=QuerySelect(fields=list(raw_refs), distinct=distinct_flag),

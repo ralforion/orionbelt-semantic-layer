@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+import orionbelt.compiler
 from orionbelt.auth import (
     FULL_SCOPES,
     Principal,
@@ -18,15 +20,80 @@ from orionbelt.auth import (
 )
 from orionbelt.auth.principal import ANONYMOUS, API_KEY_PRINCIPAL
 from orionbelt.compiler.resolution import ResolutionError
-from orionbelt.dialect.base import UnsupportedAggregationError
+from orionbelt.compiler.sql_translator import SQLTranslationError, translate_sql_to_query
+from orionbelt.dialect.base import UnsupportedAggregationError, UnsupportedGroupingError
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import QueryObject
+from orionbelt.models.semantic import SemanticModel
 from orionbelt.service import gap_log, metrics
 from orionbelt.service.model_store import ModelStore
 from tests.conftest import SAMPLE_MODEL_YAML
 
 USER = Principal(kind="user", sub="ada", scopes=frozenset({"obsl:read"}))
 ADMIN = Principal(kind="user", sub="grace", scopes=FULL_SCOPES)
+
+#: Every code a refusal can carry is either one of these or one of
+#: ``gap_log.REQUEST_ERRORS``: a name the model does not have, a query the
+#: model's joins or grains cannot answer, or a declaration the model gets wrong.
+MODEL_GAPS = frozenset(
+    {
+        "UNKNOWN_MEASURE",
+        "UNKNOWN_DIMENSION",
+        "UNKNOWN_DATA_OBJECT",
+        "UNKNOWN_PATH_NAME",
+        "UNKNOWN_SELECT_ITEM",
+        "UNKNOWN_FILTER_FIELD",
+        "UNKNOWN_ORDER_BY_FIELD",
+        "UNKNOWN_FILTER_COLUMN",
+        "UNKNOWN_FILTER_DATA_OBJECT",
+        "UNKNOWN_PARTITION_DIMENSION",
+        "UNKNOWN_SUBQUERY_DATA_OBJECT",
+        "UNKNOWN_SUBQUERY_FILTER_COLUMN",
+        "RAW_FIELD_UNKNOWN_COLUMN",
+        "RAW_FIELD_UNKNOWN_OBJECT",
+        "POP_UNKNOWN_TIME_DIMENSION",
+        "AMBIGUOUS_JOIN",
+        "AMBIGUOUS_JOIN_PATH",
+        "ANCHOR_REQUIRED_AMBIGUOUS_KEY",
+        "UNREACHABLE_REQUIRED_OBJECT",
+        "UNREACHABLE_FILTER_OBJECT",
+        "UNREACHABLE_SUBQUERY_FILTER_OBJECT",
+        "NO_JOIN_PATH_TO_SUBQUERY",
+        "SUBQUERY_FILTER_OBJECT_NOT_JOINABLE",
+        "STATIC_FILTER_UNREACHABLE",
+        "FANOUT",
+        "NESTED_FANOUT",
+        "ANCHOR_NOT_CONFORMABLE",
+        "ANCHORED_FILTER_NOT_SUPPORTED",
+        "GRAIN_DEDUP_UNSUPPORTED",
+        "GRAIN_NOT_SUBSET",
+        "GRAIN_FINER_THAN_DECLARED",
+        "RESULT_TYPE_LOSES_GRAIN",
+        "TIME_GRAIN_ON_NON_TEMPORAL",
+        "FILTER_ADMITS_ROWS_WITHOUT",
+        "FILTER_ON_CONFORMED_OBJECT",
+        "INCOMPATIBLE_COMBINATION",
+        "NESTED_OBJECT_IN_MULTI_FACT",
+        "NESTED_OBJECT_IN_SUBQUERY",
+        "NESTED_WITHIN_NESTED_UNSUPPORTED",
+        "INVALID_COLUMN_EXPRESSION",
+        "INVALID_METRIC",
+        "INVALID_METRIC_EXPRESSION",
+        "INVALID_LAG_LEAD",
+        "INVALID_NTILE_BUCKETS",
+        "INVALID_MEASURE_FILTER",
+        "INVALID_MEASURE_FILTER_OPERATOR",
+        "INEXACT_DECIMAL_VALUE",
+        "POP_INVALID_OFFSET",
+        "POP_MULTI_MEASURE_NOT_SUPPORTED",
+        "REAGGREGATE_CARRY_FORWARD_AXIS",
+        "REAGGREGATE_COMBINATION_NOT_SUPPORTED",
+        "REAGGREGATE_POPULATION_GROUPING",
+        "UNSUPPORTED_AGGREGATION",
+        "UNSUPPORTED_FUNCTION",
+        "UNSUPPORTED_NESTED_ACCESS",
+    }
+)
 
 
 @pytest.fixture(autouse=True)
@@ -174,6 +241,69 @@ class TestWhatIsKept:
 
         monkeypatch.setattr(gap_log._log, "add", broken)
         gap_log.record_refusal("m1", _unknown_measure())  # logged, not raised
+
+
+class TestWhatIsAGap:
+    def test_an_error_in_the_request_is_not_kept(self) -> None:
+        duplicate = SemanticError(code="DUPLICATE_DIMENSION", message="x")
+        caller = _record_as(USER, ResolutionError([duplicate, *_unknown_measure().errors]))
+        codes = [r.code for r in gap_log.read("m1", caller=caller, see_all=False)]
+        assert codes == ["UNKNOWN_MEASURE"]
+
+    def test_a_refusal_with_request_errors_only_keeps_nothing(self) -> None:
+        caller = _record_as(USER, UnsupportedGroupingError("mysql", "cube"))
+        assert gap_log.read("m1", caller=caller, see_all=False) == []
+
+    def test_every_refusal_code_is_a_gap_or_a_request_error(self) -> None:
+        compiler = Path(orionbelt.compiler.__file__).parent
+        found = {
+            code
+            for path in compiler.glob("*.py")
+            for code in re.findall(r'code ?= ?"([A-Z_]+)"', path.read_text())
+        }
+        found |= set(
+            re.findall(r'_dialect_error\(\s*"([A-Z_]+)"', Path(gap_log.__file__).read_text())
+        )
+        assert not gap_log.REQUEST_ERRORS & MODEL_GAPS
+        unsorted = found - gap_log.REQUEST_ERRORS - MODEL_GAPS
+        assert not unsorted, f"Add to MODEL_GAPS or gap_log.REQUEST_ERRORS: {sorted(unsorted)}"
+        assert not (gap_log.REQUEST_ERRORS | MODEL_GAPS) - found, "a code no refusal carries"
+
+
+class TestObsql:
+    @pytest.fixture
+    def model(self) -> SemanticModel:
+        store = ModelStore()
+        return store.get_model(store.load_model(SAMPLE_MODEL_YAML).model_id)
+
+    def _record(self, model: SemanticModel, sql: str) -> list[gap_log.GapRecord]:
+        with pytest.raises(SQLTranslationError) as refused:
+            translate_sql_to_query(sql, model)
+        binding = bind_principal(USER)
+        try:
+            gap_log.record_refusal("m1", refused.value)
+        finally:
+            reset_principal(binding)
+        return gap_log.read("m1", caller=caller_key(USER), see_all=False)
+
+    def test_sql_that_does_not_parse_is_not_a_gap(self, model: SemanticModel) -> None:
+        assert self._record(model, 'SELECT "Customer Country" FROM m WHERE (') == []
+
+    def test_what_did_translate_is_kept(self, model: SemanticModel) -> None:
+        gap_log.configure(gap_log.GAP_FULL, 10)
+        sql = 'SELECT "Customer Country", "Bogus" FROM m WHERE "Customer Country" = \'DE\''
+        [record] = self._record(model, sql)
+        assert (record.code, record.subject) == ("UNKNOWN_SELECT_ITEM", "Bogus")
+        assert record.dimensions == ("Customer Country",)
+        assert record.filters == ({"field": "Customer Country", "op": "equals", "value": "DE"},)
+
+    def test_sql_text_is_never_kept(self, model: SemanticModel) -> None:
+        gap_log.configure(gap_log.GAP_FULL, 10)
+        sql = 'SELECT CONCAT("Customer Country", \'sensitive_value\'), "Bogus" FROM m'
+        [record] = self._record(model, sql)
+        assert record.subject == "Bogus"
+        assert record.message is None
+        assert "sensitive_value" not in repr(record)
 
 
 class TestWhoReads:

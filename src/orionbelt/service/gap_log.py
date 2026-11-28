@@ -3,8 +3,9 @@
 ``GAP_LOG`` sets what is kept. ``names`` (the default) keeps each error's code,
 the name it is about and the names suggested instead, with the dimensions,
 measures and fields the query asked for. ``full`` also keeps the error's
-message and the query's filters, which can hold customer data. ``off`` keeps
-nothing.
+message (not for OBSQL, whose messages can quote the statement) and the query's
+filters, which can hold customer data. ``off`` keeps nothing. Errors in the
+request itself (:data:`REQUEST_ERRORS`) are not gaps and are never kept.
 
 Records stay in memory, the newest ``GAP_LOG_SIZE`` across all models, and each
 one is also written through the logger ``orionbelt.gaps`` (a JSON line with
@@ -59,6 +60,48 @@ REFUSALS: tuple[type[Exception], ...] = (
     UnsupportedFunctionError,
     UnsupportedGroupingError,
     UnsupportedNestedAccessError,
+)
+
+#: Errors in the request itself, which no change to the model fixes: SQL that
+#: does not parse or that OBSQL does not support, an item listed twice, an
+#: option given a value it does not take, and options combined in a way
+#: OrionBelt does not support. A refusal is recorded only for its other errors.
+REQUEST_ERRORS: frozenset[str] = frozenset(
+    {
+        # OBSQL: how the statement is written
+        "UNSUPPORTED_SQL_FEATURE",
+        "MIXED_RAW_AND_AGGREGATE_MODE",
+        "INVALID_ORDER_BY_POSITION",
+        "PARAMETER_COUNT_MISMATCH",
+        # The query contradicts itself or gives an option a value it does not take
+        "DUPLICATE_DIMENSION",
+        "DUPLICATE_MEASURE",
+        "DUPLICATE_COALESCE_ALIAS",
+        "COALESCE_MISSING_ALIAS",
+        "COALESCE_ALIAS_COLLISION",
+        "COALESCE_TOO_FEW_MEMBERS",
+        "COALESCE_TYPE_MISMATCH",
+        "DIMENSIONS_EXCLUDE_WITH_MEASURES",
+        "DIMENSIONS_EXCLUDE_INSUFFICIENT",
+        "INVALID_TIME_GRAIN",
+        "INVALID_FILTER_OPERATOR",
+        "INVALID_FILTER_VALUE",
+        "INVALID_RELATIVE_FILTER",
+        "RAW_FIELD_INVALID_REF",
+        # Options or metrics the query combines in a way no model supports, such
+        # as a window metric without its time dimension
+        "FILL_REQUIRES_ONE_TIME_DIMENSION",
+        "FILL_GRAIN_NOT_SUPPORTED",
+        "FILL_COMBINATION_NOT_SUPPORTED",
+        "ORDER_BY_COMBINATION_NOT_SUPPORTED",
+        "UNSUPPORTED_GROUPING",
+        "REAGGREGATE_WITH_ROLLUP",
+        "WINDOW_FRAME_NOT_SUPPORTED",
+        "WINDOW_SPAN_NOT_SUPPORTED",
+        "POP_TIME_DIMENSION_NOT_IN_SELECT",
+        "WINDOW_TIME_DIMENSION_NOT_IN_SELECT",
+        "CUMULATIVE_TIME_DIMENSION_NOT_IN_SELECT",
+    }
 )
 
 # Context keys whose value names an artefact, a query item or an engine
@@ -165,7 +208,11 @@ def may_read_all(principal: Principal | None) -> bool:
 
 
 def record_refusal(model_id: str, exc: Exception, query: QueryObject | None = None) -> None:
-    """Keep one record per error of a refused query; nothing while the log is off."""
+    """Keep one record per error of a refused query; nothing while the log is off.
+
+    Errors in :data:`REQUEST_ERRORS` are not kept. An OBSQL refusal without
+    ``query`` is recorded with the part of the statement that translated.
+    """
     log = _log
     if log is None:
         return
@@ -220,7 +267,14 @@ def summarize(records: Iterable[GapRecord]) -> list[GapSummary]:
 def _records_for(
     mode: str, model_id: str, exc: Exception, query: QueryObject | None
 ) -> list[GapRecord]:
+    errors = [e for e in _refusal_errors(exc) if e.code not in REQUEST_ERRORS]
+    if not errors:
+        return []
     full = mode == GAP_FULL
+    # An OBSQL message can quote the statement, and SQL text is never kept.
+    keep_message = full and not isinstance(exc, SQLTranslationError)
+    if query is None and isinstance(exc, SQLTranslationError):
+        query = exc.partial_query
     at = datetime.now(UTC)
     surface = metrics.SURFACE.get()
     caller = current_caller()
@@ -238,10 +292,10 @@ def _records_for(
             dimensions=dimensions,
             measures=measures,
             fields=fields,
-            message=error.message if full else None,
+            message=error.message if keep_message else None,
             filters=filters,
         )
-        for error in _refusal_errors(exc)
+        for error in errors
     ]
 
 
