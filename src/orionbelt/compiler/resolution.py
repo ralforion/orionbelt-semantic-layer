@@ -2165,7 +2165,7 @@ class QueryResolver:
         names its own.
         """
         held = column.held_grain if column is not None else None
-        if held is None or grain_derives(grain, held):
+        if held is None or grain_derives(grain, held, ctx.model.fiscal_start_month):
             return True
         ctx.errors.append(
             SemanticError(

@@ -66,7 +66,10 @@ _TOTAL_REAGG = {"min": "MIN", "max": "MAX"}
 _TEMPORAL_CASTS = {"date": "DATE", "timestamp": "TIMESTAMP", "time": "TIME"}
 
 _CUMULATIVE_FUNCS = {"sum", "avg", "min", "max", "count"}
-_GRAIN_TO_DATE = {"year", "quarter", "month", "week"}
+_GRAIN_TO_DATE = {"year", "quarter", "month", "week", "fiscal_year", "fiscal_quarter"}
+
+# A fiscal grain, and the calendar grain of its length and the months it has.
+_FISCAL_GRAINS = {"fiscal_quarter": ("quarter", 3), "fiscal_year": ("year", 12)}
 _WINDOW_FUNCS = {
     "rank",
     "dense_rank",
@@ -448,6 +451,8 @@ class PortableRenderer:
         self.measures: dict[str, Any] = obml.get("measures") or {}
         self.metrics: dict[str, Any] = obml.get("metrics") or {}
         self.counts = synthesized_counts(obml)
+        settings = obml.get("settings") or {}
+        self.fiscal_start = int(settings.get("fiscalYearStartMonth") or 1)
         self._resolving: set[str] = set()
         # Names a bare reference could not tell apart: dataset names across the
         # model, field names within each data object.
@@ -485,9 +490,25 @@ class PortableRenderer:
         grain = dim.get("timeGrain")
         if not grain:
             return column
-        truncated = f"DATE_TRUNC({_string_literal(grain)}, {column})"
+        truncated = self._truncate(str(grain), column)
         cast = _TEMPORAL_CASTS.get(str(dim.get("resultType", "")).lower())
         return f"CAST({truncated} AS {cast})" if cast else truncated
+
+    def _truncate(self, grain: str, value: str) -> str:
+        """``DATE_TRUNC`` of *value* to *grain*, a fiscal grain per the model's calendar.
+
+        Ossie has no fiscal calendar, so a fiscal quarter or year is written as
+        the compiler renders it: the calendar truncation of the date moved back by
+        the months ``fiscalYearStartMonth`` starts late, moved forward again.
+        """
+        if grain not in _FISCAL_GRAINS:
+            return f"DATE_TRUNC({_string_literal(grain)}, {value})"
+        calendar, months = _FISCAL_GRAINS[grain]
+        shift = (self.fiscal_start - 1) % months
+        if not shift:
+            return f"DATE_TRUNC({_string_literal(calendar)}, {value})"
+        back = f"DATEADD(month, {-shift}, {value})"
+        return f"DATEADD(month, {shift}, DATE_TRUNC({_string_literal(calendar)}, {back}))"
 
     def _expression(self, template: str) -> str:
         sql = _sql_casts(_COLUMN_REF.sub(lambda m: self.column(m.group(1), m.group(2)), template))
@@ -762,7 +783,7 @@ class PortableRenderer:
         if grain:
             if grain not in _GRAIN_TO_DATE:
                 raise NotPortableError(f"metric '{name}' has unknown grainToDate '{grain}'")
-            partitions.insert(0, f"DATE_TRUNC({_string_literal(grain)}, {time})")
+            partitions.insert(0, self._truncate(grain, time))
         partition = f"PARTITION BY {', '.join(partitions)} " if partitions else ""
         return f"{func.upper()}({inner}) OVER ({partition}ORDER BY {time} {frame})"
 

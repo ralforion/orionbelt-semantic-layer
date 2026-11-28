@@ -26,6 +26,8 @@ from orionbelt.models.semantic import (
     SemanticModel,
     TimeGrain,
     WindowFunctionKind,
+    grain_derives,
+    grain_rank,
 )
 from orionbelt.models.warnings import WarningCode, warning
 
@@ -37,32 +39,24 @@ if TYPE_CHECKING:
         _ResolutionContext,
     )
 
-_GRAIN_RANK = {
-    TimeGrain.SECOND: 0,
-    TimeGrain.MINUTE: 1,
-    TimeGrain.HOUR: 2,
-    TimeGrain.DAY: 3,
-    TimeGrain.WEEK: 4,
-    TimeGrain.MONTH: 5,
-    TimeGrain.QUARTER: 6,
-    TimeGrain.YEAR: 7,
-}
+#: Finest (0) to coarsest; a fiscal grain ranks with the calendar grain of its length.
+_GRAIN_RANK = {grain: grain_rank(grain) for grain in TimeGrain}
 
 
-def _nests_in(inner: TimeGrain | None, outer: TimeGrain | None) -> bool:
+def _nests_in(inner: TimeGrain | None, outer: TimeGrain | None, start_month: int) -> bool:
     """Whether every *inner* bucket lies within one *outer* bucket.
 
     ``None`` is the dimension's value itself, which lies within any bucket. A
     week crosses month, quarter and year boundaries, so it nests only in
-    itself, and only days and finer nest in it.
+    itself, and only days and finer nest in it. A calendar quarter nests in a
+    fiscal year only when the fiscal year starts in a quarter's month
+    (*start_month*): it is the outer bucket made of whole inner ones.
     """
     if inner == outer or inner is None:
         return True
     if outer is None:
         return False
-    if TimeGrain.WEEK in (inner, outer):
-        return outer is TimeGrain.WEEK and _GRAIN_RANK[inner] <= _GRAIN_RANK[TimeGrain.DAY]
-    return _GRAIN_RANK[inner] < _GRAIN_RANK[outer]
+    return grain_derives(outer, inner, start_month)
 
 
 def _metric_input_error(kind: str, name: str, ref: str, ctx: _ResolutionContext) -> SemanticError:
@@ -110,7 +104,7 @@ def reaggregate_per_covered(
             continue
         declared = model.dimensions.get(d.dimension)
         grain = d.grain or (declared.time_grain if declared else None)
-        if _nests_in(grain, ref.grain):
+        if _nests_in(grain, ref.grain, model.fiscal_start_month):
             return True
     return False
 

@@ -392,6 +392,7 @@ class CompilationPipeline:
         # calendar can be set on it without leaking into another query.
         if model.settings is not None:
             dialect.week_start = model.settings.week_start
+            dialect.fiscal_year_start_month = model.settings.fiscal_year_start_month
         # Today is counted in the zone the model reads its timestamps in. A
         # federated combine step's model leaves that zone out, its legs having
         # read the timestamps in it already, so the plan passes it in.

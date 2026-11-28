@@ -33,6 +33,7 @@ from orionbelt.models.semantic import (
     SemanticModel,
     TimeGrain,
     WindowSpan,
+    calendar_grain,
 )
 
 # ---------------------------------------------------------------------------
@@ -246,7 +247,8 @@ _DURATION_PARTS: dict[TimeGrain, tuple[str, int]] = {
 
 def _span_duration(span: WindowSpan) -> Literal:
     """A window span as an ``xsd:duration``, which has no weeks or quarters."""
-    pattern, factor = _DURATION_PARTS[span.unit]
+    # A fiscal quarter (year) is as long as a calendar one.
+    pattern, factor = _DURATION_PARTS[calendar_grain(span.unit)]
     return Literal(pattern.format(span.count * factor), datatype=XSD.duration)
 
 

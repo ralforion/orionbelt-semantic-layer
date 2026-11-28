@@ -67,7 +67,7 @@ from orionbelt.compiler.type_resolver import (
 )
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, QueryFilter, Subquery
-from orionbelt.models.semantic import PeriodOverPeriodComparison, SemanticModel
+from orionbelt.models.semantic import PeriodOverPeriodComparison, SemanticModel, calendar_unit
 
 if TYPE_CHECKING:
     from orionbelt.dialect.base import Dialect
@@ -316,9 +316,10 @@ def wrap_with_pop(
         spine_sql = dialect.render_date_spine_cte_sql(
             min_date=f"(SELECT min_date FROM {date_range_ref})",
             max_date=f"(SELECT max_date FROM {date_range_ref})",
-            grain=grain,
+            # The spine starts at a bucket, so a fiscal one steps by its length.
+            grain=calendar_unit(grain),
             offset=offset,
-            offset_grain=offset_grain,
+            offset_grain=calendar_unit(offset_grain),
         )
         # RawSQL: per-dialect date-spine generator (recursive CTE /
         # generate_series / sequence) — not expressible as a typed Select.
@@ -1194,7 +1195,7 @@ def _build_pop_compare_sql(
             )
         else:
             alias = f"pop_prev_{len(alias_by_key)}"
-            grain_val = m.pop_offset_grain.value if m.pop_offset_grain else "month"
+            grain_val = calendar_unit(m.pop_offset_grain.value) if m.pop_offset_grain else "month"
             prev_date = dialect.date_add_sql(f"{base_cte}.{time_q}", grain_val, m.pop_offset or 0)
             prior_date_of[alias] = prev_date
             join_clauses.append(

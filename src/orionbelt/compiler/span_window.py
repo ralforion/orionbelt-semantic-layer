@@ -67,7 +67,7 @@ from orionbelt.compiler.time_lookback import (
 from orionbelt.compiler.window_wrap import group_dimensions
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import QueryObject, QuerySelect
-from orionbelt.models.semantic import DataType, TimeGrain
+from orionbelt.models.semantic import DataType, TimeGrain, calendar_unit
 
 if TYPE_CHECKING:
     from orionbelt.dialect.base import Dialect
@@ -110,13 +110,23 @@ def span_select(rows: SpanRows, keys: str, names: list[str], time_name: str, nam
     def row(column: str) -> ColumnRef:
         return ColumnRef(table=rows.alias, name=column)
 
+    # A fiscal quarter (year) is as long as a calendar one, and the key starts
+    # one, so the calendar unit steps from period to period.
     end = FunctionCall(
         name="date_add",
-        args=[Literal.string(rows.period.value), Literal.number(1), key(time_name)],
+        args=[
+            Literal.string(calendar_unit(rows.period.value)),
+            Literal.number(1),
+            key(time_name),
+        ],
     )
     start = FunctionCall(
         name="date_add",
-        args=[Literal.string(rows.span.unit.value), Literal.number(-rows.span.count), end],
+        args=[
+            Literal.string(calendar_unit(rows.span.unit.value)),
+            Literal.number(-rows.span.count),
+            end,
+        ],
     )
     on: Expr = BinaryOp(
         left=BinaryOp(left=row(rows.time), op=">=", right=start),

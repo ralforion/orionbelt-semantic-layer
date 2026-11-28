@@ -606,6 +606,14 @@ class ModelSettingsInfo(BaseModel):
         alias="weekStart",
         description="Day a week begins on for weekly truncation: 'monday' (ISO) or 'sunday'",
     )
+    fiscal_year_start_month: int = Field(
+        default=1,
+        alias="fiscalYearStartMonth",
+        description=(
+            "Month (1-12) the fiscal year starts in, for the fiscal_quarter and fiscal_year "
+            "grains; a fiscal year is named after the year it ends in"
+        ),
+    )
     expression_mode: str | None = Field(
         default=ExpressionMode.PERMISSIVE.value,
         alias="expressionMode",

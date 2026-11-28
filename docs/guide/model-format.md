@@ -409,8 +409,11 @@ columns:
 | Asked of a month column | Result |
 |---|---|
 | `month`, `quarter`, `year` | Answered: each is a set of whole months |
+| `fiscal_quarter`, `fiscal_year` | Answered: each is a set of whole months, whatever month the [fiscal year](#fiscal-year) starts in |
 | `day`, `hour`, ... | Refused: the month starts would be labelled as days |
 | `week` | Refused: a week is no set of whole months, nor a month of whole weeks |
+
+A column of calendar quarters answers `fiscal_quarter` and `fiscal_year` only when the fiscal year starts in January, April, July or October, and a column of calendar years answers `fiscal_year` only when it starts in January: a fiscal quarter from February to April is no set of whole calendar quarters.
 
 A week column answers only `week`. A computed column whose whole expression is
 one `date_trunc('<grain>', ...)` call needs no declaration; a physical column of
@@ -647,7 +650,7 @@ dimensions:
 | `dataObject` | string | Yes | Source data object name |
 | `column` | string | Yes | Column name in the data object |
 | `resultType` | enum | Yes | Data type of the result. A temporal `resultType` over a `timeGrain` is emitted as a CAST, so the dimension keeps its declared type rather than whatever the engine's truncation returns. It must be wide enough to hold the bucket: an hour, minute or second grain needs `timestamp`, and neither `time` nor `time_tz` ever holds a grain, because a grain always carries a date. A narrower declaration is rejected at load with `RESULT_TYPE_LOSES_GRAIN`, because the cast is applied in the `GROUP BY` too and would merge buckets and change the measures. The same rule holds a query-time `"dimension:grain"` override, which names a grain the model never declared |
-| `timeGrain` | enum | No | Time grain: `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`. The underlying column's `abstractType` must be `date`, `timestamp`, or `timestamp_tz` — validation rejects `timeGrain` on string/numeric columns (error code `TIME_GRAIN_ON_NON_TEMPORAL`). For text columns that encode dates (e.g. `'2024-03'`), define a computed column with `to_date()` first and point the dimension at that. |
+| `timeGrain` | enum | No | Time grain: `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, and the [fiscal](#fiscal-year) `fiscal_quarter` and `fiscal_year`. The underlying column's `abstractType` must be `date`, `timestamp`, or `timestamp_tz` — validation rejects `timeGrain` on string/numeric columns (error code `TIME_GRAIN_ON_NON_TEMPORAL`). For text columns that encode dates (e.g. `'2024-03'`), define a computed column with `to_date()` first and point the dimension at that. |
 | `via` | string | No | Force join path through this intermediate data object (role-playing dimensions) |
 | `pathName` | string | No | Pin the dimension to the join of this `pathName` from `via` to `dataObject` (primary or secondary); each such role is joined under its own alias. Requires `via`. See [Several roles in one query](#several-roles-in-one-query-pathname) |
 | `format` | string | No | Display format pattern (e.g. `#,##0.00`, `0.00%`) |
@@ -1144,6 +1147,7 @@ A **cumulative metric** applies a window function to an existing measure, ordere
 | Running total | (default — no `window` or `grainToDate`) | `ROWS UNBOUNDED PRECEDING` |
 | Rolling window | `window: N` | the N periods ending at each period: a self-join on `date_diff(grain, prior, current) <= N-1` |
 | Grain-to-date | `grainToDate: month` | `PARTITION BY DATE_TRUNC('month', ...)` + unbounded |
+| Fiscal year to date | `grainToDate: fiscal_year` (or `fiscal_quarter`) | `PARTITION BY` the [fiscal year](#fiscal-year) + unbounded |
 | Rolling time span | `windowSpan: {count: 90, unit: day}` | the measure over its rows in the span ending at each period's end: a range join on the rows |
 
 ```yaml
@@ -2027,6 +2031,7 @@ settings:
 | `expressionMode` | `permissive` \| `portable` | `permissive` | How function calls in expressions are held to the catalog. See [The escape hatch](functions.md#the-escape-hatch). |
 | `queryTimezone` | string | — | IANA zone (e.g. `Europe/Zagreb`) that timestamp columns are read in, so which day or week a row falls in is the model's decision rather than the warehouse session's. Today's date, for `current_date()` and `relative` filters, is counted in it too, and so is the clock of `current_timestamp()` and `current_time()`. See below. |
 | `weekStart` | `monday` \| `sunday` | `monday` | Which day a week begins on, for `date_trunc('week', …)` and the boundaries `date_diff('week', …)` counts. ISO 8601 by default; `sunday` for a US retail calendar. Week *numbering* from `extract('week', …)` stays ISO either way — see below. |
+| `fiscalYearStartMonth` | integer 1-12 | `1` | The month the fiscal year starts in, for the `fiscal_quarter` and `fiscal_year` grains. See [Fiscal Year](#fiscal-year). |
 
 ### Resolution Order
 
@@ -2101,6 +2106,31 @@ measures:
 ```
 
 When executing this model, timestamps in the `Order Date` column will be serialized with the `Europe/Zagreb` offset (e.g. `+01:00` in winter, `+02:00` in summer).
+
+## Fiscal Year
+
+`settings.fiscalYearStartMonth` (1 to 12, default 1) is the month the model's fiscal year starts in. A fiscal year is named after the year it ends in: with `fiscalYearStartMonth: 7`, FY2027 runs from 1 July 2026 to 30 June 2027, and its first quarter is July to September 2026.
+
+```yaml
+settings:
+  fiscalYearStartMonth: 7
+```
+
+| Where | Fiscal form |
+|---|---|
+| A dimension's `timeGrain`, a query's `"dimension:grain"` | `fiscal_quarter`, `fiscal_year`: `"Order Date:fiscal_quarter"` |
+| A cumulative metric's `grainToDate` | `fiscal_year` (fiscal year to date), `fiscal_quarter` |
+| A period-over-period metric | `grain: fiscal_quarter`, `offset: -1`, `offsetGrain: fiscal_year`: the same fiscal quarter a year before |
+| A `relative` filter's `unit` | `{unit: fiscal_year, count: 1, calendar: true}`: this fiscal year |
+| A period literal | `'FY2027'`, `'FY2027-Q1'`; see [Period Literals](query-language.md#period-literals) |
+
+A fiscal bucket is the period's first day, as for the other grains: with a July start, every sale from July to September 2026 is in `2026-07-01`. With the default January start, `fiscal_quarter` is `quarter` and `fiscal_year` is `year`.
+
+- A fiscal quarter can be read from a column of months for any start month, but from a column of calendar quarters only when the fiscal year starts in January, April, July or October. See [Columns that hold a grain](#columns-that-hold-a-grain).
+- A rolling `window`, or a `windowSpan` in fiscal quarters or years, is the same as one in calendar quarters or years: they are as long.
+- `date_trunc` in an expression takes no fiscal unit; a dimension's grain does.
+
+Apache Ossie has no fiscal calendar. The [Ossie export](osi.md) keeps `fiscalYearStartMonth` and a fiscal `timeGrain` for the round trip, and writes a metric over a fiscal period with `DATEADD` and `DATE_TRUNC`, so another tool computes the same periods.
 
 ## Synonyms
 

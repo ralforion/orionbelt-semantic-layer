@@ -390,6 +390,7 @@ def _parse_settings(
     default_data_source = raw.get("defaultDataSource")
     default_locale = raw.get("defaultLocale")
     week_start = raw.get("weekStart")
+    fiscal_year_start_month = raw.get("fiscalYearStartMonth")
     query_timezone = raw.get("queryTimezone")
     expression_mode = raw.get("expressionMode")
     # Presence, not truthiness: ``weekStart: ""`` and ``defaultTimezone: ""``
@@ -405,6 +406,7 @@ def _parse_settings(
             "defaultDataSource",
             "defaultLocale",
             "weekStart",
+            "fiscalYearStartMonth",
             "queryTimezone",
             "expressionMode",
         )
@@ -429,6 +431,9 @@ def _parse_settings(
     # wrong value rather than an unset one and has to reach Pydantic.
     if "expressionMode" in raw:
         settings["expression_mode"] = expression_mode
+    # And for the fiscal year: an explicit null is a wrong month, not January.
+    if "fiscalYearStartMonth" in raw:
+        settings["fiscal_year_start_month"] = fiscal_year_start_month
     try:
         return ModelSettings(**settings)
     except PydanticValidationError as exc:

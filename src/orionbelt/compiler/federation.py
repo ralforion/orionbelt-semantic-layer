@@ -5194,6 +5194,7 @@ def _combine_settings(model: SemanticModel) -> ModelSettings:
         update=(
             {
                 "week_start": model.settings.week_start,
+                "fiscal_year_start_month": model.settings.fiscal_year_start_month,
                 "default_numeric_data_type": model.settings.default_numeric_data_type,
             }
             if model.settings

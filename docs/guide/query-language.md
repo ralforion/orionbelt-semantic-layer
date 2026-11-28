@@ -90,7 +90,7 @@ select:
     - "Order Date:year"      # truncate to year
 ```
 
-Supported grains: `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`.
+Supported grains: `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, and `fiscal_quarter` and `fiscal_year`, which follow the model's [`fiscalYearStartMonth`](model-format.md#fiscal-year).
 
 This overrides any `timeGrain` set on the dimension definition.
 
@@ -751,7 +751,7 @@ Useful for filtering on padded codes, fixed-width identifiers, or detecting trun
 
 The `relative` operator expects an object with the following keys:
 
-- `unit`: one of `day`, `week`, `month`, `quarter`, `year`
+- `unit`: one of `day`, `week`, `month`, `quarter`, `year`, `fiscal_quarter`, `fiscal_year`
 - `count`: positive integer number of units
 - `direction` (optional): `past` (default) or `future`
 - `include_current` (optional): boolean, default `true`
@@ -781,8 +781,10 @@ Without `calendar`, the window rolls: `{unit: month, count: 3}` is the three mon
 | `{unit: month, count: 3, calendar: true}` | This month and the two before: 2025-03-01 to 2025-05-31 |
 | `{unit: year, count: 1, calendar: true, toDate: true}` | Year to date: 2025-01-01 to 2025-05-20 |
 | `{unit: month, count: 2, calendar: true, direction: future, include_current: false}` | The next two full months: 2025-06-01 to 2025-07-31 |
+| `{unit: fiscal_year, count: 1, calendar: true}`, `fiscalYearStartMonth: 7` | This fiscal year (FY2025): 2024-07-01 to 2025-06-30 |
+| `{unit: fiscal_quarter, count: 1, calendar: true, include_current: false}`, `fiscalYearStartMonth: 2` | The last full fiscal quarter: 2025-02-01 to 2025-04-30 |
 
-A week starts on the model's `weekStart` (Monday by default). `toDate` needs `calendar: true`, `include_current: true` and `direction: past`; anything else is `INVALID_RELATIVE_FILTER`.
+A week starts on the model's `weekStart` (Monday by default), a fiscal quarter or year in its [`fiscalYearStartMonth`](model-format.md#fiscal-year). `toDate` needs `calendar: true`, `include_current: true` and `direction: past`; anything else is `INVALID_RELATIVE_FILTER`.
 
 Today is the date in the model's [`queryTimezone`](functions.md#which-time-zone-a-timestamp-is-read-in) where it sets one, the zone its timestamps are read in; else the database session's.
 
@@ -797,6 +799,16 @@ A filter on a date or timestamp field also accepts a **period** as its value: a 
 | `{op: ">", value: "2025-Q1"}` | From 2025-04-01 |
 | `{op: between, value: ["2025-01", "2025-03"]}` | 2025-01-01 up to, not including, 2025-04-01 |
 | `{op: in, value: ["2025-Q1", "2025-07-04"]}` | The first quarter, or 4 July |
+
+A fiscal year (`'FY2027'`) or fiscal quarter (`'FY2027-Q1'`) follows the model's [`fiscalYearStartMonth`](model-format.md#fiscal-year), and a fiscal year is named after the year it ends in (`fy` and `q` may be lower case):
+
+| Filter, `fiscalYearStartMonth: 7` | Means |
+|---|---|
+| `{op: "=", value: "FY2027"}` | 2026-07-01 up to, not including, 2027-07-01 |
+| `{op: "=", value: "FY2027-Q2"}` | 2026-10-01 up to, not including, 2027-01-01 |
+| `{op: ">=", value: "FY2027"}` | From 2026-07-01 |
+
+With the default January start, `'FY2027'` is `'2027'`.
 
 `=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not_in`, `between` and `notbetween` take periods, and a period can sit beside an ISO date in a list. Another operator with a period value is `INVALID_FILTER_VALUE`. A value that is not one of these shapes, such as `'2025-01-15'`, is compared as before, and a field that is not a date keeps the value as it is: `Batch = '2025'` compares the string. Periods are read the same way wherever a filter names a date field: in `where`, inside an `exists` subquery's `filter`, in a measure's `filterContext.include` and in a static model filter. A period whose bounds fall outside 0001-01-01 to 9999-12-31 (`'0000'`, `'9999-12'`) is `INVALID_FILTER_VALUE`.
 

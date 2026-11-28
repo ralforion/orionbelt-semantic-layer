@@ -93,17 +93,23 @@ class RelativeFilterParsed(TypedDict):
 
 
 def build_filter_expr(
-    col: Expr, qf: QueryFilter, errors: list[SemanticError], *, date_bearing: bool = False
+    col: Expr,
+    qf: QueryFilter,
+    errors: list[SemanticError],
+    *,
+    date_bearing: bool = False,
+    fiscal_start: int = 1,
 ) -> Expr | None:
     """Build a filter expression from operator and value.
 
-    On a *date_bearing* field a period literal (``'2025-Q1'``) is read as its
-    bounds (``period_literals``).
+    On a *date_bearing* field a period literal (``'2025-Q1'``, ``'FY2027'``) is
+    read as its bounds (``period_literals``), a fiscal one from *fiscal_start*,
+    the month the model's fiscal year starts in.
     """
     op = qf.op
     val = qf.value
     if date_bearing and has_period_literal(val):
-        return build_period_filter_expr(col, qf, errors)
+        return build_period_filter_expr(col, qf, errors, fiscal_start)
 
     match op:
         case FilterOperator.EQUALS | FilterOperator.EQ:
@@ -294,7 +300,7 @@ def parse_relative_filter(
         )
         return None
     unit = unit.lower()
-    if unit not in {"day", "week", "month", "quarter", "year"}:
+    if unit not in {"day", "week", "month", "quarter", "year", "fiscal_quarter", "fiscal_year"}:
         errors.append(
             SemanticError(
                 code="INVALID_RELATIVE_FILTER",
@@ -1183,7 +1189,13 @@ def build_exists_filter_expr(
                 if dim is None
                 else dimension_is_date_bearing(dim)
             )
-            sub_expr = build_filter_expr(col_expr, sub_qf, errors, date_bearing=date_bearing)
+            sub_expr = build_filter_expr(
+                col_expr,
+                sub_qf,
+                errors,
+                date_bearing=date_bearing,
+                fiscal_start=model.fiscal_start_month,
+            )
         if sub_expr is not None:
             where_parts.append(sub_expr)
 
@@ -1234,7 +1246,9 @@ def static_filter_predicate(
     value = mf.value if mf.value is not None else (mf.values or None)
     qf = QueryFilter(field=mf.column, op=mf.operator, value=value)
     date_bearing = column_is_date_bearing(model, mf.data_object, mf.column)
-    return build_filter_expr(col_expr, qf, errors, date_bearing=date_bearing)
+    return build_filter_expr(
+        col_expr, qf, errors, date_bearing=date_bearing, fiscal_start=model.fiscal_start_month
+    )
 
 
 def static_filter_unreachable_error(label: str, unreachable: str, where: str) -> SemanticError:
