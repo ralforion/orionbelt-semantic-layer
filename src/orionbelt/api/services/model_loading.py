@@ -160,7 +160,7 @@ def load_curated_fragment(
     base: CuratedBase,
     *,
     yaml_str: str | None,
-    raw_dict: dict[str, object] | None = None,
+    raw_dict: object = None,
     extends: list[str] | None = None,
     datasource: str | None = None,
 ) -> LoadResult:
@@ -179,25 +179,25 @@ def load_curated_fragment(
             "A fragment over a curated model runs on the curated model's data source; "
             "datasource is not allowed",
         )
-    fragment = raw_dict if raw_dict is not None else _parse_fragment(yaml_str or "")
+    parsed = raw_dict if raw_dict is not None else _parse_fragment(yaml_str or "")
     try:
-        check_fragment(fragment, base.model)
+        fragment = check_fragment(parsed, base.model)
     except CuratedExtensionError as exc:
         raise curated_refusal(exc.code, exc.message) from None
     return _load_obml(store, raw_dict=fragment, inherits_raw=base.raw)
 
 
-def _parse_fragment(yaml_str: str) -> dict[str, object]:
-    """Parse a fragment as a model upload is parsed, or raise the same 422."""
+def _parse_fragment(yaml_str: str) -> object:
+    """Parse a fragment as a model upload is parsed, keeping a root that is no mapping.
+
+    A YAML error raises the 422 a model upload raises; the shape is
+    :func:`check_fragment`'s to judge.
+    """
     try:
-        raw, _source_map = TrackedLoader().load_string(yaml_str)
+        return TrackedLoader().load_value(yaml_str)
     except YAMLSafetyError as exc:
         error = ErrorInfo(code="YAML_SAFETY_ERROR", message=str(exc))
         raise model_validation_http_error(ModelValidationError([error], [])) from None
     except Exception as exc:
         error = ErrorInfo(code="YAML_PARSE_ERROR", message=str(exc))
         raise model_validation_http_error(ModelValidationError([error], [])) from None
-    if not isinstance(raw, dict):
-        error = ErrorInfo(code="YAML_PARSE_ERROR", message="The fragment must be a mapping")
-        raise model_validation_http_error(ModelValidationError([error], []))
-    return raw

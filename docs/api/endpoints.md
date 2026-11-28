@@ -235,7 +235,7 @@ Every `warnings` list in this API uses the same shape so agents can branch on st
 
 Initial warning code taxonomy: `GRAIN_OVERRIDE_INCOMPATIBLE`, `FILTER_CONTEXT_OVERRIDE_INCOMPATIBLE`, `POP_CONSTRAINT_VIOLATED`, `CUMULATIVE_CONSTRAINT_VIOLATED`, `FAN_TRAP_RISK`, `ORPHAN_DATA_OBJECT`, `SHARED_TABLE_CONTRACT_DISAGREEMENT`, `LARGE_RESULT_SET`, `CACHE_TTL_FLOOR_HIT`, `INCOMPATIBLE_COMBINATION`, `SQL_VALIDATION`, `MERGE_WARNING`, `DECLARED_TYPE_NOT_APPLIED`, `STATIC_FILTER_NOT_APPLIED`, `FILTER_NOT_APPLIED`. Codes are extended over time, never repurposed.
 
-**Error (403):** With `MODEL_FILES`, a load that is not a fragment adding measures and metrics to a curated model. `detail` has a `code` and a `message`: `CURATED_EXTENSIONS_DISABLED` (the message starts with "Single-model mode: model upload is disabled"), `CURATED_FRAGMENT_REQUIRED`, `CURATED_FRAGMENT_KEYS`, `CURATED_NAME_TAKEN`, `CURATED_DATASOURCE`, `CURATED_BASE_REQUIRED` or `CURATED_SESSION`; see [adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model).
+**Error (403):** With `MODEL_FILES`, a load that is not a fragment adding measures and metrics to a curated model. `detail` has a `code` and a `message`: `CURATED_EXTENSIONS_DISABLED` (the message starts with "Single-model mode: model upload is disabled"), `CURATED_FRAGMENT_REQUIRED`, `CURATED_FRAGMENT_SHAPE`, `CURATED_FRAGMENT_KEYS`, `CURATED_NAME_TAKEN`, `CURATED_DATASOURCE`, `CURATED_BASE_REQUIRED` or `CURATED_SESSION`; see [adding measures and metrics](../guide/model-format.md#adding-measures-and-metrics-to-a-curated-model).
 
 **Error (404):** With `inherits_curated`, no curated model of that name.
 

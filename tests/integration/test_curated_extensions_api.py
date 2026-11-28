@@ -148,6 +148,8 @@ class TestTurnedOn:
             (FRAGMENT + "dimensions: {}\n", "CURATED_FRAGMENT_KEYS"),
             (FRAGMENT.replace("Average Order Amount", "Total Revenue"), "CURATED_NAME_TAKEN"),
             (FRAGMENT.replace("Average Order Amount", "Orders Count"), "CURATED_NAME_TAKEN"),
+            (FRAGMENT.replace("Average Order Amount", "total revenue"), "CURATED_NAME_TAKEN"),
+            ("measures: []\n", "CURATED_FRAGMENT_SHAPE"),
         ],
     )
     async def test_a_fragment_that_does_more_is_refused(
@@ -170,6 +172,24 @@ class TestTurnedOn:
         sid, copy_id = await _session(on)
         status, body = await _load(on, sid, inherits=copy_id, **extra)
         assert _refusal(status, body) == code
+
+    @pytest.mark.parametrize(
+        ("fragment", "kind"), [("hello\n", "a str"), ("- measures\n", "a list")]
+    )
+    async def test_a_root_that_is_no_mapping_is_named(
+        self, on: AsyncClient, fragment: str, kind: str
+    ) -> None:
+        sid, copy_id = await _session(on)
+        status, body = await _load(on, sid, model_yaml=fragment, inherits=copy_id)
+        assert _refusal(status, body) == "CURATED_FRAGMENT_SHAPE"
+        assert f"this one is {kind}" in body["detail"]["message"]
+
+    async def test_model_json_of_the_wrong_shape_is_refused(self, on: AsyncClient) -> None:
+        sid, copy_id = await _session(on)
+        resp = await on.post(
+            f"/v1/sessions/{sid}/models", json={"model_json": "[1, 2]", "inherits": copy_id}
+        )
+        assert _refusal(resp.status_code, resp.json()) == "CURATED_FRAGMENT_SHAPE"
 
     async def test_a_model_without_a_curated_base_is_refused(self, on: AsyncClient) -> None:
         sid, _ = await _session(on)

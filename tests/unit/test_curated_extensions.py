@@ -25,7 +25,7 @@ def base() -> SemanticModel:
     return store.get_model(store.load_model(SAMPLE_MODEL_YAML).model_id)
 
 
-def _code(fragment: dict[str, object], base: SemanticModel) -> str:
+def _code(fragment: object, base: SemanticModel) -> str:
     with pytest.raises(CuratedExtensionError) as refused:
         check_fragment(fragment, base)
     return refused.value.code
@@ -33,7 +33,8 @@ def _code(fragment: dict[str, object], base: SemanticModel) -> str:
 
 class TestCheckFragment:
     def test_new_measures_and_metrics_pass(self, base: SemanticModel) -> None:
-        check_fragment({"version": 1.0, "measures": NEW_MEASURE, "metrics": NEW_METRIC}, base)
+        fragment = {"version": 1.0, "measures": NEW_MEASURE, "metrics": NEW_METRIC}
+        assert check_fragment(fragment, base) == fragment
 
     @pytest.mark.parametrize("key", ["dimensions", "dataObjects", "filters", "settings", "name"])
     def test_anything_but_measures_and_metrics_is_refused(
@@ -49,6 +50,10 @@ class TestCheckFragment:
             ("measures", "Customer Country"),  # a dimension
             ("metrics", "Revenue per Order"),  # a metric
             ("metrics", "Order Count"),  # a measure, as a metric
+            ("measures", "total revenue"),  # OBSQL compares names without case
+            ("measures", "ORDERS COUNT"),
+            ("metrics", "customer country"),
+            ("metrics", "Revenue Per Order"),
         ],
     )
     def test_a_name_the_model_has_is_refused(
@@ -56,8 +61,27 @@ class TestCheckFragment:
     ) -> None:
         assert _code({section: {name: {}}}, base) == "CURATED_NAME_TAKEN"
 
-    def test_a_section_that_is_no_mapping_is_refused(self, base: SemanticModel) -> None:
-        assert _code({"measures": ["Average Order Amount"]}, base) == "CURATED_FRAGMENT_KEYS"
+    def test_a_case_only_clash_names_the_curated_spelling(self, base: SemanticModel) -> None:
+        with pytest.raises(CuratedExtensionError, match=r"'Total Revenue' \(as 'total revenue'\)"):
+            check_fragment({"measures": {"total revenue": {}}}, base)
+
+    @pytest.mark.parametrize(
+        "fragment",
+        [
+            "hello",  # a scalar root
+            ["measures"],  # a list root
+            None,  # an empty document
+            {"measures": []},  # a section that is no mapping
+            {"measures": "Average Order Amount"},
+            {"measures": None, "metrics": NEW_METRIC},
+            {},  # nothing added
+            {"version": 1.0, "measures": {}},
+        ],
+    )
+    def test_a_fragment_of_the_wrong_shape_is_refused(
+        self, base: SemanticModel, fragment: object
+    ) -> None:
+        assert _code(fragment, base) == "CURATED_FRAGMENT_SHAPE"
 
 
 class TestModelStore:

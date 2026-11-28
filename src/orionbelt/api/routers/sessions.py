@@ -279,7 +279,7 @@ async def load_model(
             store,
             base,
             yaml_str=body.model_yaml,
-            raw_dict=cast("dict[str, object] | None", body.model_json),
+            raw_dict=body.model_json,
             extends=body.extends,
             datasource=body.datasource,
         )

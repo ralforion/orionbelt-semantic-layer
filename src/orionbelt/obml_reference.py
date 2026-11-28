@@ -666,13 +666,15 @@ When `GET /v1/settings` says `model_extensions: measures_metrics`, a curated mod
 - Load a fragment with `inherits: <model_id>` (the curated copy your session \
 started with) or `inherits_curated: <name>` (a name from `GET /v1/models`). A \
 one-shot batch takes `model_yaml` with `inherits_curated`.
-- The fragment holds only `measures` and `metrics`, under names the curated model \
-does not have (no dimension, measure, synthesized count or metric of it).
+- The fragment is a mapping that adds at least one measure or metric, and holds \
+only `measures` and `metrics`, under names the curated model does not have (no \
+dimension, measure, synthesized count or metric of it; compared without case).
 - No `datasource` and no `extends`. The parent is always the curated model itself, \
 never a model extended from one: to fix a fragment, load the corrected one over \
 the curated model.
 - Measures read the curated model's data object columns; metrics read its measures \
-and the fragment's own. Refusals are 403 with a code: `CURATED_FRAGMENT_KEYS`, \
+and the fragment's own. Refusals are 403 with a code: `CURATED_FRAGMENT_SHAPE`, \
+`CURATED_FRAGMENT_KEYS`, \
 `CURATED_NAME_TAKEN`, `CURATED_DATASOURCE`, `CURATED_BASE_REQUIRED`, \
 `CURATED_SESSION`, `CURATED_FRAGMENT_REQUIRED`, `CURATED_EXTENSIONS_DISABLED`.
 

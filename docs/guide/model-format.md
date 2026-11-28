@@ -125,8 +125,9 @@ Anything else is refused with **403** and a code:
 
 | Rule | Code |
 |---|---|
+| The fragment is a mapping, each of its sections maps names to definitions, and it adds at least one measure or metric | `CURATED_FRAGMENT_SHAPE` |
 | The fragment holds only `measures` and `metrics` (and `version`), and the load has no `extends` | `CURATED_FRAGMENT_KEYS` |
-| Every name is new: a dimension, measure, synthesized count or metric of the curated model is refused, so "Revenue" always means what the curated model says | `CURATED_NAME_TAKEN` |
+| Every name is new: a dimension, measure, synthesized count or metric of the curated model is refused, so "Revenue" always means what the curated model says. Names are compared without case, as OBSQL compares them: `total revenue` is `Total Revenue` | `CURATED_NAME_TAKEN` |
 | The load has no `datasource`: queries run on the curated model's data source | `CURATED_DATASOURCE` |
 | The parent is the curated model itself, never a model extended from one. To change a fragment, load the corrected one over the curated model | `CURATED_BASE_REQUIRED` |
 | The fragment loads into a session of your own, not into a curated model's session | `CURATED_SESSION` |
