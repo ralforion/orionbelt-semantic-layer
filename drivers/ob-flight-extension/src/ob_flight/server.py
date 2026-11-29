@@ -465,6 +465,11 @@ class OBFlightServer(flight.FlightServerBase):  # type: ignore[misc]
     def _get_model(self, context: flight.ServerCallContext | None = None) -> tuple[Any, str]:
         return server_routing.get_model(self, context)
 
+    def _resolve_target(
+        self, context: flight.ServerCallContext | None = None
+    ) -> tuple[Any, Any, str]:
+        return server_routing.resolve_target(self, context)
+
     def _stamp_model(self, store: Any, session_id: str) -> tuple[Any, str]:
         return server_routing.stamp_model(self, store, session_id)
 

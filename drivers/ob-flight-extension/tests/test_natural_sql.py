@@ -112,6 +112,7 @@ def _make_server(model: object) -> OBFlightServer:
     store = MagicMock()
     store.list_models.return_value = [MagicMock(model_id="sample_model")]
     store.get_model.return_value = model
+    store.perspective_for.return_value = None  # a session in no perspective
     mgr = MagicMock()
     mgr.compilation_cache = CompilationCache()
     mgr.get_store.return_value = store

@@ -472,11 +472,9 @@ def _prepare_sql(
         translate_sql_to_query,
     )
 
-    from ob_flight import server_routing
-
-    model, dialect = server._get_model(context)
-    # The session's perspective, for a query naming none.
-    scope = server_routing.session_perspective(server, context, model)
+    store, model, dialect = server._resolve_target(context)
+    # The session's perspective, for a query naming none (as ModelStore.compile_query).
+    scope = store.perspective_for(model, None)
 
     # Write-op early reject — covers DDL/DML/TCL across all paths.
     # OBML YAML detection happens after this so YAML-wrapped writes

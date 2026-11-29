@@ -591,6 +591,9 @@ class TestFlight:
 
         server = MagicMock()
         server._get_model.return_value = (model, "duckdb")
+        store = MagicMock()
+        store.perspective_for.return_value = None  # a session in no perspective
+        server._resolve_target.return_value = (store, model, "duckdb")
         server._cache = None
         server._cache_config = None
         server._detect_virtual_table.return_value = None
