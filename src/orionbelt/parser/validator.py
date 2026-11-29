@@ -1029,7 +1029,7 @@ class SemanticValidator:
             obj = model.data_objects.get(dim.view) if dim and dim.view else None
             column = obj.columns.get(dim.column) if obj and dim else None
             held = column.held_grain if column else None
-            if held is None or dim is None or grain_derives(grain, held):
+            if held is None or dim is None or grain_derives(grain, held, model.fiscal_start_month):
                 return
             errors.append(
                 SemanticError(

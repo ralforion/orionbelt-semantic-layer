@@ -71,7 +71,7 @@ from orionbelt.compiler.resolution import (
 )
 from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.dialect.base import Dialect
-from orionbelt.models.semantic import SemanticModel
+from orionbelt.models.semantic import SemanticModel, calendar_unit
 from orionbelt.models.types import parse_data_type
 
 _SOURCE = "fill_source"
@@ -120,9 +120,10 @@ def wrap_with_fill(
     spine_sql = dialect.render_date_spine_cte_sql(
         min_date=f"(SELECT {dialect.quote_identifier('min_date')} FROM {range_ref})",
         max_date=f"(SELECT {dialect.quote_identifier('max_date')} FROM {range_ref})",
-        grain=time.grain.value,
+        # The range starts at a bucket, so a fiscal one steps by its length.
+        grain=calendar_unit(time.grain.value),
         offset=-1,
-        offset_grain=time.grain.value,
+        offset_grain=calendar_unit(time.grain.value),
     )
     # The generator names its column bare, which Snowflake folds to upper
     # case; it is re-exposed under the quoted name the typed nodes use.

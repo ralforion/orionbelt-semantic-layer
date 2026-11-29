@@ -503,7 +503,13 @@ def resolve_filter(
             touched_objects=ctx.result.subquery_objects,
         )
     else:
-        filter_expr = build_filter_expr(col_expr, qf, ctx.errors, date_bearing=date_bearing)
+        filter_expr = build_filter_expr(
+            col_expr,
+            qf,
+            ctx.errors,
+            date_bearing=date_bearing,
+            fiscal_start=ctx.model.fiscal_start_month,
+        )
 
     if filter_expr is None:
         return None

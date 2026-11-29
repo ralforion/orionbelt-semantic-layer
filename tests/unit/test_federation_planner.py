@@ -6147,28 +6147,30 @@ class TestMeasuresOfIndependentFacts:
         assert names == [["Region", *measures]] * 2
 
     @pytest.mark.parametrize(
-        ("literal", "months"),
-        [("2024", 12), ("2024-Q2", 3)],
-        ids=["a_year", "a_quarter_without_orders"],
+        ("grain", "literal", "periods"),
+        [("fiscal_quarter", "FY2025", 4), ("month", "2024", 12), ("month", "2024-Q2", 3)],
+        ids=["a_fiscal_year", "a_calendar_year", "a_calendar_quarter_without_orders"],
     )
     def test_fill_spans_the_period_a_period_literal_names(
-        self, independent_files: dict[str, dict[str, str]], literal: str, months: int
+        self, independent_files: dict[str, dict[str, str]], grain: str, literal: str, periods: int
     ) -> None:
-        """The orders fall in January to March 2024: the combine step fills
-        every month of the period from its bounds, as one database does, not
-        only the months with orders. The tickets, which have no date, are a
-        row of their own."""
+        """The orders fall in January to March 2024. FY2025 of a February start
+        runs from February 2024 to January 2025: the combine step fills its
+        four quarters from its bounds, as one database does, not only the
+        quarters with orders. The tickets, which have no date, are a row of
+        their own."""
         paths = independent_files["crm"]
         query = {
-            "select": {"dimensions": ["Order Date:month"], "measures": REVENUE_AND_TICKETS},
+            "select": {"dimensions": [f"Order Date:{grain}"], "measures": REVENUE_AND_TICKETS},
             "where": [{"field": "Order Date", "op": "=", "value": literal}],
             "fill": True,
         }
+        settings = "  fiscalYearStartMonth: 2\n"
 
-        single = _run_on(paths, independent_model(False), query)
+        single = _run_on(paths, independent_model(False, settings=settings), query)
 
-        assert _run_on(paths, independent_model(True), query) == single
-        assert len([row for row in single if row[0] is not None]) == months
+        assert _run_on(paths, independent_model(True, settings=settings), query) == single
+        assert len([row for row in single if row[0] is not None]) == periods
 
     @pytest.mark.parametrize("query", INDEPENDENT_QUERIES.values(), ids=INDEPENDENT_QUERIES.keys())
     def test_federated_returns_what_one_source_returns(

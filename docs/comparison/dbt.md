@@ -98,7 +98,7 @@ SQL produced:
 | Grain-to-date | `SUM(x) OVER (PARTITION BY DATE_TRUNC(grain, time) ORDER BY time ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` |
 
 Aggregations: `sum`, `avg`, `min`, `max`, `count` (`CumulativeAggType`).
-Grains for grain-to-date: `year`, `quarter`, `month`, `week` (`GrainToDate`).
+Grains for grain-to-date: `year`, `quarter`, `month`, `week`, `fiscal_year`, `fiscal_quarter` (`GrainToDate`).
 
 **`partitionBy` extension (OBSL-only):** add a per-dimension partition to any rolling window:
 
@@ -311,7 +311,7 @@ To match dbt SL feature-for-feature, OBSL would need:
 
 1. **`conversion` metric type** — funnel-style metric: count of base events that converted to a target event within a window.
 2. **`metric_time` virtual dimension** — a unified time axis across heterogeneous fact tables, abstracting per-table date columns. (Partially achievable today via dimensions on each data object, but not as a single canonical handle.)
-3. **Custom granularities / custom calendars** — dbt lets you register an extra time spine and map columns to named granularities (`fiscal_year`, `fiscal_week`, retail weeks) via `custom_granularities`, available since dbt Core 1.9. OBSL's `TimeGrain` set is fixed, so a fiscal calendar has to be modeled as ordinary dimensions.
+3. **Custom granularities / custom calendars** — dbt lets you register an extra time spine and map columns to named granularities (`fiscal_year`, `fiscal_week`, retail weeks) via `custom_granularities`, available since dbt Core 1.9. OBSL has fiscal quarters and years (`fiscalYearStartMonth`), but no custom granularities, so a fiscal week or a retail calendar has to be modeled as ordinary dimensions.
 4. **(Nice to have) GraphQL or JDBC surface** — for BI tool integration parity.
 
 Conversely, dbt SL would need to add to match OBSL's strengths:

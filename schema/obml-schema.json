@@ -186,7 +186,9 @@
         "day",
         "hour",
         "minute",
-        "second"
+        "second",
+        "fiscal_quarter",
+        "fiscal_year"
       ]
     },
     "numClass": {
@@ -981,7 +983,9 @@
         "year",
         "quarter",
         "month",
-        "week"
+        "week",
+        "fiscal_year",
+        "fiscal_quarter"
       ]
     },
     "periodOverPeriodComparison": {
@@ -1899,6 +1903,13 @@
           ],
           "description": "Which day a week begins on, for date_trunc('week', ...) and the week boundaries date_diff('week', ...) counts. ISO 8601 (monday) by default; 'sunday' for a US retail calendar. Week numbering from extract('week', ...) stays ISO either way, because a Sunday-start week number has no definition the engines agree on.",
           "default": "monday"
+        },
+        "fiscalYearStartMonth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12,
+          "description": "The month (1-12) the fiscal year starts in, for the fiscal_quarter and fiscal_year grains, fiscal relative filters, FY period literals and fiscal grain-to-date. 1 (January, the calendar year) by default. A fiscal year is named after the year it ends in: with 7, FY2027 runs from July 2026 to June 2027.",
+          "default": 1
         },
         "defaultLocale": {
           "type": "string",

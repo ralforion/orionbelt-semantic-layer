@@ -165,10 +165,46 @@ class TimeGrain(StrEnum):
     HOUR = "hour"
     MINUTE = "minute"
     SECOND = "second"
+    #: The quarter and the year of the model's fiscal calendar, which start in
+    #: ``settings.fiscalYearStartMonth``. A bucket is the period's first day.
+    FISCAL_QUARTER = "fiscal_quarter"
+    FISCAL_YEAR = "fiscal_year"
 
 
 #: Grains whose bucket carries a time of day, which a ``date`` cannot hold.
 SUB_DAY_GRAINS = frozenset({TimeGrain.HOUR, TimeGrain.MINUTE, TimeGrain.SECOND})
+
+#: The fiscal grains, each a calendar grain of the same length shifted to the
+#: month the fiscal year starts in.
+FISCAL_GRAINS = frozenset({TimeGrain.FISCAL_QUARTER, TimeGrain.FISCAL_YEAR})
+FISCAL_UNITS = frozenset(grain.value for grain in FISCAL_GRAINS)
+
+_CALENDAR_GRAIN = {
+    TimeGrain.FISCAL_QUARTER: TimeGrain.QUARTER,
+    TimeGrain.FISCAL_YEAR: TimeGrain.YEAR,
+}
+
+
+def calendar_grain(grain: TimeGrain) -> TimeGrain:
+    """The calendar grain of *grain*'s length: a fiscal quarter is three months
+    long like a quarter, so counting, stepping or shifting by one is the same."""
+    return _CALENDAR_GRAIN.get(grain, grain)
+
+
+def calendar_unit(unit: str) -> str:
+    """:func:`calendar_grain` for a grain spelled as a string."""
+    return _CALENDAR_GRAIN[TimeGrain(unit)].value if unit in FISCAL_UNITS else unit
+
+
+def fiscal_shift(grain: TimeGrain, start_month: int) -> int:
+    """How many months a fiscal *grain*'s periods start after the calendar's.
+
+    ``0`` when they coincide: a fiscal year starting in July has its quarters
+    start in July, October, January and April, the calendar quarters.
+    """
+    length = 3 if calendar_grain(grain) is TimeGrain.QUARTER else 12
+    return (start_month - 1) % length
+
 
 #: Temporal declarations OBML can cast to. ``timestamp_tz`` and ``time_tz`` are
 #: absent because the format has no cast target for them, so a dimension
@@ -219,7 +255,8 @@ def result_type_holds_grain(grain: TimeGrain, declared: DataType) -> bool:
 
 
 #: Grains from finest to coarsest. A week sits between day and month, but it
-#: nests in neither month nor quarter nor year.
+#: nests in neither month nor quarter nor year. A fiscal grain ranks with the
+#: calendar grain of its length (:func:`grain_rank`).
 _GRAIN_ORDER = (
     TimeGrain.SECOND,
     TimeGrain.MINUTE,
@@ -232,7 +269,26 @@ _GRAIN_ORDER = (
 )
 
 
-def grain_derives(requested: TimeGrain, held: TimeGrain) -> bool:
+def grain_rank(grain: TimeGrain) -> int:
+    """*grain*'s place from finest (0) to coarsest; a fiscal grain shares its
+    calendar grain's place, being as long."""
+    return _GRAIN_ORDER.index(calendar_grain(grain))
+
+
+def _months(grain: TimeGrain, start_month: int) -> tuple[int, int] | None:
+    """A month-based grain's period length in months and the month (0 = January)
+    its periods start on, modulo that length; ``None`` for a grain finer than a
+    month or a week."""
+    length = {TimeGrain.MONTH: 1, TimeGrain.QUARTER: 3, TimeGrain.YEAR: 12}.get(
+        calendar_grain(grain)
+    )
+    if length is None:
+        return None
+    shift = fiscal_shift(grain, start_month) if grain in FISCAL_GRAINS else 0
+    return length, shift
+
+
+def grain_derives(requested: TimeGrain, held: TimeGrain, start_month: int = 1) -> bool:
     """Whether buckets of *requested* can be read from values that hold *held*.
 
     A column of month starts answers a quarter or a year: each is a set of
@@ -241,31 +297,49 @@ def grain_derives(requested: TimeGrain, held: TimeGrain) -> bool:
     per month where the query asked for one per day. A week is no set of whole
     months either, and a month is no set of whole weeks (a week spans two), so
     weeks derive only weeks, and a week bucket only from a grain finer than it.
+
+    A fiscal grain (*start_month* is the month its year starts in) is a set of
+    whole months, and of whole calendar quarters only when its quarters start
+    in a calendar quarter's month: a fiscal year starting in July is four
+    calendar quarters, one starting in February is not. Likewise a fiscal year
+    is a calendar year only when it starts in January.
     """
     if TimeGrain.WEEK in (requested, held):
         return requested == held or (
-            requested is TimeGrain.WEEK and _GRAIN_ORDER.index(held) < _GRAIN_ORDER.index(requested)
+            requested is TimeGrain.WEEK and grain_rank(held) < grain_rank(requested)
         )
-    return _GRAIN_ORDER.index(requested) >= _GRAIN_ORDER.index(held)
+    asked, holding = _months(requested, start_month), _months(held, start_month)
+    if asked is None or holding is None:
+        # A day or finer on either side: a finer value answers any coarser grain.
+        return grain_rank(requested) >= grain_rank(held)
+    (asked_length, asked_start), (held_length, held_start) = asked, holding
+    return asked_length % held_length == 0 and (asked_start - held_start) % held_length == 0
 
 
 def held_grain_cost(grain: TimeGrain, held: TimeGrain) -> str:
     """Why *grain* cannot be read from values holding *held*, and what to ask
     for instead: the tail of a ``GRAIN_FINER_THAN_DECLARED`` message."""
-    if TimeGrain.WEEK in (grain, held):
+    asked, holding = _label(grain), _label(held)
+    if TimeGrain.WEEK in (grain, held) or grain_rank(grain) >= grain_rank(held):
+        # A week, or a grain as coarse but not made of whole periods of *held*.
         why = (
-            f"a {grain.value} is no set of whole {held.value}s, so a '{held.value}' "
+            f"a {asked} is no set of whole {holding}s, so a '{held.value}' "
             f"value would land in one '{grain.value}' bucket it only partly belongs to."
         )
     else:
         why = (
-            f"truncating a '{held.value}' value to a {grain.value} returns it "
-            f"unchanged, one row per {held.value} labelled as a {grain.value}."
+            f"truncating a '{held.value}' value to a {asked} returns it "
+            f"unchanged, one row per {holding} labelled as a {asked}."
         )
     return (
         f"{why} Ask for '{held.value}' or a grain it divides into, or use the "
         f"column the values were truncated from."
     )
+
+
+def _label(grain: TimeGrain) -> str:
+    """*grain* in a sentence: ``fiscal quarter`` for ``fiscal_quarter``."""
+    return grain.value.replace("_", " ")
 
 
 #: ``date_trunc('<grain>', ...)`` at the start of an expression.
@@ -314,7 +388,12 @@ def truncation_grain(expression: str) -> TimeGrain | None:
     while text.startswith("(") and _closing_parenthesis(text, 0) == len(text) - 1:
         text = text[1:-1].strip()
     match = _TRUNCATION.match(text)
-    if match is None or match.group(1).lower() not in TimeGrain:
+    # A fiscal grain is no unit of the expression catalog's date_trunc.
+    if (
+        match is None
+        or match.group(1).lower() not in TimeGrain
+        or match.group(1).lower() in FISCAL_UNITS
+    ):
         return None
     # The match starts the expression, so its first parenthesis is the call's.
     if _closing_parenthesis(text, text.index("(")) != len(text) - 1:
@@ -454,6 +533,8 @@ class GrainToDate(StrEnum):
     QUARTER = "quarter"
     MONTH = "month"
     WEEK = "week"
+    FISCAL_YEAR = "fiscal_year"
+    FISCAL_QUARTER = "fiscal_quarter"
 
 
 class GrainMode(StrEnum):
@@ -1873,6 +1954,19 @@ class ModelSettings(BaseModel):
             "week number has no definition the engines agree on."
         ),
     )
+    fiscal_year_start_month: int = Field(
+        1,
+        alias="fiscalYearStartMonth",
+        ge=1,
+        le=12,
+        strict=True,
+        description=(
+            "The month (1-12) the fiscal year starts in, for the fiscal_quarter and "
+            "fiscal_year grains, fiscal relative filters and fiscal grain-to-date. "
+            "1 (January, the calendar year) by default. A fiscal year is named after "
+            "the year it ends in: with 7, FY2027 runs from July 2026 to June 2027."
+        ),
+    )
     default_locale: str | None = Field(
         None,
         alias="defaultLocale",
@@ -2320,6 +2414,11 @@ class SemanticModel(BaseModel):
             seen.add(cursor)
             cursor = obj.nested_in.data_object
         return cursor
+
+    @property
+    def fiscal_start_month(self) -> int:
+        """The month (1-12) the fiscal year starts in: ``settings.fiscalYearStartMonth``."""
+        return self.settings.fiscal_year_start_month if self.settings else 1
 
     @property
     def effective_measures(self) -> dict[str, Measure]:

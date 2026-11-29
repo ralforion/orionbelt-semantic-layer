@@ -44,7 +44,7 @@ enums:
     values: ['RELATIVE', 'FIXED']
   GrainToDate:
     python: orionbelt.models.semantic.GrainToDate
-    values: ['year', 'quarter', 'month', 'week']
+    values: ['year', 'quarter', 'month', 'week', 'fiscal_year', 'fiscal_quarter']
   JoinType:
     python: orionbelt.models.semantic.JoinType
     values: ['left', 'inner', 'right', 'full']
@@ -65,7 +65,7 @@ enums:
     values: ['permissive', 'portable']
   TimeGrain:
     python: orionbelt.models.semantic.TimeGrain
-    values: ['year', 'quarter', 'month', 'week', 'day', 'hour', 'minute', 'second']
+    values: ['year', 'quarter', 'month', 'week', 'day', 'hour', 'minute', 'second', 'fiscal_quarter', 'fiscal_year']
   WindowFunctionKind:
     python: orionbelt.models.semantic.WindowFunctionKind
     values: ['rank', 'dense_rank', 'row_number', 'ntile', 'lag', 'lead', 'first_value', 'last_value', 'sum', 'avg', 'min', 'max', 'count']
@@ -1182,6 +1182,12 @@ classes:
       week_start:
         alias: weekStart
         type: "WeekStart"
+        json_schema: true
+        ontology_property: null
+        osi_roundtrip: true
+      fiscal_year_start_month:
+        alias: fiscalYearStartMonth
+        type: "int"
         json_schema: true
         ontology_property: null
         osi_roundtrip: true

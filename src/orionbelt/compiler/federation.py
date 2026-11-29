@@ -2371,10 +2371,14 @@ def _fill_bounds(
             subject = subjects.get(on.time_grain)
             if subject is None:
                 continue
-            # A period literal (``'2024'``, ``'2024-Q1'``) bounds its period,
+            # A period literal (``'FY2025'``, ``'2024-Q1'``) bounds its period,
             # as the parts read it.
             predicate = build_filter_expr(
-                subject, condition, [], date_bearing=dimension_is_date_bearing(on)
+                subject,
+                condition,
+                [],
+                date_bearing=dimension_is_date_bearing(on),
+                fiscal_start=model.fiscal_start_month,
             )
             if predicate is not None:
                 bounds.append(predicate)
@@ -5202,6 +5206,7 @@ def _combine_settings(model: SemanticModel) -> ModelSettings:
         update=(
             {
                 "week_start": model.settings.week_start,
+                "fiscal_year_start_month": model.settings.fiscal_year_start_month,
                 "default_numeric_data_type": model.settings.default_numeric_data_type,
             }
             if model.settings

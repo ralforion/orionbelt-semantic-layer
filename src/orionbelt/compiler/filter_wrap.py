@@ -142,7 +142,11 @@ def _resolve_include_filters(
                     continue
                 qf = QueryFilter(field=incl.field, op=op, value=incl.value)
                 filter_expr = build_filter_expr(
-                    col_expr, qf, errors, date_bearing=dimension_is_date_bearing(dim)
+                    col_expr,
+                    qf,
+                    errors,
+                    date_bearing=dimension_is_date_bearing(dim),
+                    fiscal_start=model.fiscal_start_month,
                 )
                 if filter_expr:
                     results.append(
@@ -167,6 +171,7 @@ def _resolve_include_filters(
                     qf,
                     errors,
                     date_bearing=column_is_date_bearing(model, obj_name, col_name),
+                    fiscal_start=model.fiscal_start_month,
                 )
                 if filter_expr:
                     results.append(

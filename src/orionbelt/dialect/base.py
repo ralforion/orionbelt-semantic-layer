@@ -50,7 +50,15 @@ from orionbelt.models.functions import (
     FunctionSpec,
     lookup_function,
 )
-from orionbelt.models.semantic import TimeGrain, WeekStart
+from orionbelt.models.semantic import (
+    FISCAL_GRAINS,
+    FISCAL_UNITS,
+    TimeGrain,
+    WeekStart,
+    calendar_grain,
+    calendar_unit,
+    fiscal_shift,
+)
 from orionbelt.models.types import DecimalType, OBMLType, SimpleType, parse_data_type
 
 #: The ordered-set percentile aggregates, rendered by :meth:`Dialect._compile_percentile`.
@@ -87,6 +95,22 @@ def _unit_of(arg: Expr) -> str:
     """
     assert isinstance(arg, Literal) and isinstance(arg.value, str)
     return arg.value.lower()
+
+
+def _fiscal_grain_of(name: str, args: list[Expr]) -> TimeGrain | None:
+    """The fiscal grain of a ``date_trunc('fiscal_...', x)`` call, else ``None``.
+
+    Only the compiler writes one, for a filter on a fiscal-grained dimension
+    (``make_period_expr``): the expression validator accepts the catalog's units
+    only, so an author's expression never reaches the renderer with it.
+    """
+    if name.lower() != "date_trunc" or len(args) != 2:
+        return None
+    unit = args[0]
+    if not (isinstance(unit, Literal) and isinstance(unit.value, str)):
+        return None
+    grain = unit.value.lower()
+    return TimeGrain(grain) if grain in FISCAL_UNITS else None
 
 
 def _is_unit_literal(arg: Expr, units: tuple[str, ...] = TIME_UNITS) -> bool:
@@ -1365,6 +1389,8 @@ class Dialect(ABC):
             # RawSQL: re-wraps SQL this dialect just rendered, so the weekly
             # floor has one implementation rather than one per entry point.
             return RawSQL(sql=self._render_week_floor(column))
+        if grain in FISCAL_GRAINS:
+            return self._fiscal_floor(column, grain)
         return self._render_time_grain(column, grain)
 
     @abstractmethod
@@ -1501,11 +1527,14 @@ class Dialect(ABC):
         calendar for the same reason it does in ``render_time_grain``: a weekly
         PoP and a weekly dimension have to agree on where a week starts.
         """
+        if grain != TimeGrain.WEEK.value and grain not in FISCAL_UNITS:
+            return self._render_date_trunc_sql(column_sql, grain)
+        # RawSQL: the caller already has SQL text, and the week's and the fiscal
+        # floors are defined over expressions.
+        column = RawSQL(sql=column_sql)
         if grain == TimeGrain.WEEK.value:
-            # RawSQL: the caller already has SQL text, and the floor is defined
-            # over expressions.
-            return self._render_week_floor(RawSQL(sql=column_sql))
-        return self._render_date_trunc_sql(column_sql, grain)
+            return self._render_week_floor(column)
+        return self.compile_expr(self._fiscal_floor(column, TimeGrain(grain)))
 
     @abstractmethod
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
@@ -2129,6 +2158,13 @@ class Dialect(ABC):
     _SQL_UNITS: dict[str, str] = {unit: unit.upper() for unit in TIME_UNITS}
     """Canonical unit → the keyword this dialect spells it with."""
 
+    fiscal_year_start_month: int = 1
+    """The month (1-12) a fiscal quarter's and year's periods are counted from.
+
+    Set per compile from ``settings.fiscalYearStartMonth`` by the pipeline, like
+    :attr:`week_start`.
+    """
+
     week_start: WeekStart = WeekStart.MONDAY
     """Which day ``date_trunc('week', …)`` rounds down to.
 
@@ -2215,6 +2251,25 @@ class Dialect(ABC):
     def _render_date_diff(self, unit: str, start: Expr, end: Expr) -> str:
         """Default: ``DATE_DIFF('unit', start, end)``, counting boundaries."""
         return f"DATE_DIFF('{unit}', {self.compile_expr(start)}, {self.compile_expr(end)})"
+
+    def _fiscal_floor(self, value: Expr, grain: TimeGrain) -> Expr:
+        """The first day of *value*'s fiscal quarter or year, per the model's calendar.
+
+        The calendar truncation of the date moved back by the months the fiscal
+        periods start late, moved forward again: with a July start, 2026-08-15
+        moves back to 2026-02-15, whose year starts 2026-01-01, so its fiscal year
+        (FY2027) starts 2026-07-01. Written as the catalog's own ``date_trunc`` and
+        ``date_add``, so each engine's handling of those carries over, and plain
+        calendar truncation when the periods coincide.
+        """
+        calendar = Literal.string(calendar_grain(grain).value)
+        shift = fiscal_shift(grain, self.fiscal_year_start_month)
+        if shift == 0:
+            return FunctionCall(name="date_trunc", args=[calendar, value])
+        month = Literal.string("month")
+        back = FunctionCall(name="date_add", args=[month, Literal.number(-shift), value])
+        floor = FunctionCall(name="date_trunc", args=[calendar, back])
+        return FunctionCall(name="date_add", args=[month, Literal.number(shift), floor])
 
     def _render_week_floor(self, value: Expr) -> str:
         """The start of *value*'s week, per the model's calendar."""
@@ -2982,6 +3037,9 @@ class Dialect(ABC):
                 # verbatim path below — the model validator reports it, and
                 # emitting the author's own call keeps the database error
                 # recognisable instead of raising from codegen.
+                fiscal = _fiscal_grain_of(fname, args)
+                if fiscal is not None and not distinct:
+                    return self.compile_expr(self._fiscal_floor(args[1], fiscal))
                 spec = lookup_function(fname)
                 if (
                     spec is not None
@@ -3192,14 +3250,17 @@ class Dialect(ABC):
         """
         col_sql = self.compile_expr(column)
         base = self._render_today(self.current_date_sql())
+        # A fiscal quarter (year) is as long as a calendar one: periods step by it.
+        step = calendar_unit(unit)
 
         if calendar:
             # The start of the current period, through the same truncation the
-            # date spine and a week's model calendar use.
+            # date spine and a week's model calendar use; the fiscal calendar's
+            # for a fiscal unit.
             current = self.render_date_trunc_sql(base, unit)
 
             def shifted(periods: int) -> str:
-                return self.date_add_sql(current, unit, periods) if periods else current
+                return self.date_add_sql(current, step, periods) if periods else current
 
             # The first period taken, counted from the current one (0).
             first = (0 if include_current else 1) if direction == "future" else -count
@@ -3211,10 +3272,10 @@ class Dialect(ABC):
 
         if direction == "future":
             start = base if include_current else self.date_add_sql(base, "day", 1)
-            end = self.date_add_sql(start, unit, count)
+            end = self.date_add_sql(start, step, count)
         else:
             end = self.date_add_sql(base, "day", 1) if include_current else base
-            start = self.date_add_sql(end, unit, -count)
+            start = self.date_add_sql(end, step, -count)
 
         return f"({col_sql} >= {start} AND {col_sql} < {end})"
 

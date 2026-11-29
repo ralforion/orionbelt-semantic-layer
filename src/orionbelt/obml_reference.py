@@ -120,6 +120,7 @@ dimensions:
     column: Country               # column within that data object
     resultType: string            # data type of the result (informative only)
     timeGrain: month              # optional: year | quarter | month | week | day | hour
+                                  # | fiscal_quarter | fiscal_year (settings.fiscalYearStartMonth)
                                   # REQUIRES the underlying column's abstractType to be
                                   # date, timestamp, or timestamp_tz. Setting timeGrain on
                                   # a string/int column is rejected at validation time

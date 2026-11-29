@@ -65,7 +65,13 @@ from orionbelt.compiler.window_wrap import (
 )
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import QueryObject, QuerySelect
-from orionbelt.models.semantic import CumulativeAggType, GrainToDate, TimeGrain
+from orionbelt.models.semantic import (
+    FISCAL_GRAINS,
+    CumulativeAggType,
+    GrainToDate,
+    TimeGrain,
+    calendar_unit,
+)
 
 if TYPE_CHECKING:
     from orionbelt.dialect.base import Dialect
@@ -82,7 +88,7 @@ _CUMULATIVE_AGG_MAP: dict[CumulativeAggType, str] = {
 
 #: Grains whose period can start before the day a date names.
 _COARSER_THAN_A_DAY = frozenset(
-    {TimeGrain.WEEK, TimeGrain.MONTH, TimeGrain.QUARTER, TimeGrain.YEAR}
+    {TimeGrain.WEEK, TimeGrain.MONTH, TimeGrain.QUARTER, TimeGrain.YEAR, *FISCAL_GRAINS}
 )
 
 # Map GrainToDate → DATE_TRUNC grain string
@@ -91,6 +97,8 @@ _GRAIN_TRUNC_MAP: dict[GrainToDate, str] = {
     GrainToDate.QUARTER: "quarter",
     GrainToDate.MONTH: "month",
     GrainToDate.WEEK: "week",
+    GrainToDate.FISCAL_YEAR: "fiscal_year",
+    GrainToDate.FISCAL_QUARTER: "fiscal_quarter",
 }
 
 
@@ -691,7 +699,9 @@ def _as_of_ctes(
             as_of = ColumnRef(table=point_name, name="as_of")
 
         period = ColumnRef(table=periods_name, name=time_dim_name)
-        unit = time_dim.grain.value if time_dim.grain is not None else "day"
+        # Fiscal periods start whole quarters (years) apart, so the calendar
+        # unit of their length counts them exactly.
+        unit = calendar_unit(time_dim.grain.value) if time_dim.grain is not None else "day"
         periods_back = FunctionCall(name="date_diff", args=[Literal.string(unit), period, as_of])
         columns: list[Expr] = [
             AliasedExpr(expr=ColumnRef(table=periods_name, name=d.name), alias=d.name)
@@ -733,6 +743,13 @@ def _as_of_reach(m: ResolvedMeasure, periods_back: Expr, period: Expr, as_of: Ex
     """
     if m.cumulative_grain_to_date is not None:
         grain = _GRAIN_TRUNC_MAP[m.cumulative_grain_to_date]
+        if grain != calendar_unit(grain):
+            # A fiscal year is no calendar year: compare the fiscal periods.
+            return BinaryOp(
+                left=FunctionCall(name="date_trunc", args=[Literal.string(grain), period]),
+                op="=",
+                right=FunctionCall(name="date_trunc", args=[Literal.string(grain), as_of]),
+            )
         same = FunctionCall(name="date_diff", args=[Literal.string(grain), period, as_of])
         return BinaryOp(left=same, op="=", right=Literal.number(0))
     if m.cumulative_window is not None:
@@ -777,7 +794,7 @@ def _rolling_query(
     the join.
     """
     time_dim = next(d for d in resolved.dimensions if d.name == time_dim_name)
-    unit = time_dim.grain.value if time_dim.grain is not None else "day"
+    unit = calendar_unit(time_dim.grain.value) if time_dim.grain is not None else "day"
     current, prior = "cumulative_current", "cumulative_prior"
     periods_back = FunctionCall(
         name="date_diff",

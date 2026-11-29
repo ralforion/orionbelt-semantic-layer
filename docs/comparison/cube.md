@@ -10,7 +10,7 @@ A feature comparison between **OrionBelt Semantic Layer (OBSL)** and **Cube** (f
 
 ## TL;DR
 
-- **Cube wins on**: **pre-aggregations** (its flagship feature — materialized rollups with refresh, partitioning, and lambda strategies), GraphQL alongside REST, first-class multi-tenancy and row-level security via `query_rewrite` + JWT security contexts + **data access policies with conditional masking**, Twig templating for dynamic models, a **curated-view surface** (folders, view groups, hierarchies, AI context), **custom granularities and calendar cubes** (fiscal / 4-5-4), **multi-stage calculations**, and the broadest data-source portfolio of the OSS semantic layers.
+- **Cube wins on**: **pre-aggregations** (its flagship feature — materialized rollups with refresh, partitioning, and lambda strategies), GraphQL alongside REST, first-class multi-tenancy and row-level security via `query_rewrite` + JWT security contexts + **data access policies with conditional masking**, Twig templating for dynamic models, a **curated-view surface** (folders, view groups, hierarchies, AI context), **custom granularities and calendar cubes** (4-5-4, custom periods), **multi-stage calculations**, and the broadest data-source portfolio of the OSS semantic layers.
 - **OBSL wins on**: **first-class declarative metric types** for cumulative (with `partitionBy`), period-over-period, and **window** (rank / lag / lead / ntile / first_value / last_value, moving sum / avg / min / max / count over a row frame) where Cube has `rolling_window`, `time_shift`, and multi-stage measures but no declarative rank/lag metric *type*; **9 statistical aggregates** (CORR / COVAR_* / REGR_* / STDDEV_* / VAR_*); **named secondary join paths with per-query selection** (`pathName` + `usePathNames`), which Cube has no primitive for; an **RDF/SPARQL graph view** of the model and a matching **interactive ontology-graph playground**; **two SQL wire protocols** — PostgreSQL wire AND Arrow Flight SQL (v2.5.0+) — where Cube ships Postgres wire only; 8 first-class **DB-API 2.0 drivers**; a **`UNION ALL` CFL multi-fact planner** that needs no per-fact-to-shared-dimension direct join; **per-query lineage**; and a simpler operational footprint (no Redis, no scheduler, no separate query orchestrator).
 - **Changed since the 2026-05 capture**: multi-fact modeling is **no longer an OBSL-only capability**. Cube Core v1.7 made **Tesseract** the default planner and graduated **multi-fact views** to GA — a view spanning several fact tables now compiles to one aggregating subquery per fact, `FULL JOIN`ed on the shared dimensions. The remaining topology difference is narrower and more specific (see [§6](#6-data-modeling-topology-still-a-differentiator-but-a-narrower-one)).
 - **Different niches**: Cube is "the production semantic-layer + caching + API gateway" — built to serve high-volume embedded analytics with millisecond response times. OBSL is "an embeddable semantic compiler with a clean REST surface and rich modeling primitives" — best when you don't need pre-aggregation infrastructure and want a smaller dependency footprint.
@@ -423,7 +423,7 @@ For a small embedded-analytics use case OBSL is operationally simpler. For high-
 | Field-level masking | ❌ | ✅ via Twig conditionals **and** conditional masking in access policies (v1.7) |
 | Curated business-facing surface | Global namespace + `examples` | ✅ views with folders, view groups, hierarchies, AI context |
 | Dimension hierarchies / drill paths | ❌ | ✅ `hierarchies` on cubes, surfaced through views |
-| Custom granularities / fiscal calendars | ❌ (fixed `TimeGrain` set) | ✅ custom granularities + calendar cubes (4-5-4, fiscal) |
+| Custom granularities / fiscal calendars | ⚠️ fiscal quarters and years (`fiscalYearStartMonth`); no custom granularities or 4-5-4 | ✅ custom granularities + calendar cubes (4-5-4, fiscal) |
 | Multi-stage / staged calculations | Partial: a typed `reaggregate` metric, nestable for more stages, with a first-stage `having`, a population of every dimension member, and window / cumulative metrics over it (or it over a cumulative); no generic stage DAG | ✅ `multi_stage` measures (Tesseract) |
 | First-class PoP metric type | ✅ (4 comparison modes) | ❌ (`time_shift` at query time) |
 | First-class cumulative metric type | ✅ (running, rolling over N periods or a `windowSpan` of time, grain-to-date, `partitionBy`) | Partial (`rolling_window` only) |
@@ -455,7 +455,7 @@ For a small embedded-analytics use case OBSL is operationally simpler. For high-
 - Your model needs **dynamic SQL via templating** (Twig/Jinja) — per-tenant table names, masking, conditional logic.
 - You're building **high-throughput embedded analytics** with thousands of concurrent dashboard requests.
 - You're willing to operate Node.js + Cube Store + Redis, or pay for Cube Cloud.
-- Your model needs **hierarchies, folders, custom granularities, or a fiscal / 4-5-4 calendar** — all first-class in Cube, none present in OBSL.
+- Your model needs **hierarchies, folders, custom granularities, or a 4-5-4 calendar** — all first-class in Cube, none present in OBSL (which has fiscal quarters and years, through `fiscalYearStartMonth`).
 - You need **staged calculations** (`multi_stage`) beyond what a typed metric system anticipates.
 
 ### Pick **OBSL** when:
@@ -488,7 +488,7 @@ A workable hybrid: use Cube as the production query gateway with pre-aggregation
 7. **Shared cache backend** for multi-replica deployments — current file backend is per-replica; Cube's Redis/Cube-Store layer is shared across the cluster.
 8. **A curated view / perspective construct** — Cube's `views` are now the primary user-facing surface, carrying folders, view groups, hidden members, access policy, and AI context. OBSL exposes one global namespace, so consumers see every member unless the host filters them.
 9. **Dimension hierarchies and drill paths** — `hierarchies` on cubes, surfaced through views for BI drill-down.
-10. **Custom granularities and calendar cubes** — fiscal years, retail 4-5-4, weeks starting Sunday. OBSL's `TimeGrain` set is fixed.
+10. **Custom granularities and calendar cubes** — retail 4-5-4, custom periods. OBSL has fiscal quarters and years (`fiscalYearStartMonth`) and Sunday weeks (`weekStart`), but no custom granularities.
 11. **Multi-stage calculations** — a generic staged-aggregation surface (`group_by` / `reduce_by` / `add_group_by`) alongside the existing typed metrics. The `reaggregate` metric covers nested aggregates at any depth (one nested in another) with a first-stage `having`, a population of every dimension member (every customer, also in every month), window and cumulative metrics over it, and itself over a cumulative metric (not over a window metric); shapes outside those typed combinations are not expressible.
 12. **Joins beyond a role** — a role dimension (`via` + `pathName`) reaches only its own data object's columns; Cube's extended cube inherits the parent's joins, so the support employee's department is one more member.
 

@@ -91,6 +91,8 @@ _EXCLUDED_FIELDS = frozenset(
         "defaultLocale",
         "week_start",
         "weekStart",
+        "fiscal_year_start_month",
+        "fiscalYearStartMonth",
         "query_timezone",
         "queryTimezone",
         "expression_mode",
