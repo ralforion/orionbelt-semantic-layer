@@ -82,14 +82,24 @@ def _join_path_steps(result: Any) -> list[JoinPathStep]:
     return steps
 
 
-def compile_query_or_raise(*, store: ModelStore, model_id: str, query: Any, dialect: str) -> Any:
+def compile_query_or_raise(
+    *,
+    store: ModelStore,
+    model_id: str,
+    query: Any,
+    dialect: str,
+    session_perspective: bool = True,
+) -> Any:
     """Compile a query, translating compile-stage domain errors to HTTPException.
 
     Used by the ``query/sql`` and ``query/execute`` handlers, which surface
-    compile failures as 4xx HTTP errors.
+    compile failures as 4xx HTTP errors. *session_perspective* as
+    :meth:`ModelStore.compile_query` takes it.
     """
     try:
-        return store.compile_query(model_id, query, dialect)
+        return store.compile_query(
+            model_id, query, dialect, session_perspective=session_perspective
+        )
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found") from None
     except UnsupportedDialectError:

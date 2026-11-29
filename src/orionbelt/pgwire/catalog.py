@@ -31,6 +31,7 @@ from typing import Any
 
 import duckdb
 
+from orionbelt.compiler.model_table import MODEL_TABLE, model_table_columns
 from orionbelt.compiler.type_resolver import governed_measure_data_type, passthrough_decimal_width
 from orionbelt.models.semantic import (
     DataType,
@@ -1065,6 +1066,8 @@ class CatalogEmulator:
         # (DBeaver, pgjdbc, psql ``\d``) keep matching across the
         # rapid-fire catalog probes a schema-tree refresh emits.
         self._schema_ddl_fingerprints: dict[str, str] = {}
+        # The perspective tables created in each model schema, beside ``model``.
+        self._perspective_tables: dict[str, list[str]] = {}
         with contextlib.suppress(Exception):
             self._con.execute(f"ATTACH ':memory:' AS \"{CATALOG_SCHEMA}\"")
         # Stub macros and shadow views live in the orionbelt DB so they
@@ -1125,6 +1128,7 @@ class CatalogEmulator:
                         f'DROP SCHEMA IF EXISTS "{CATALOG_SCHEMA}"."{schema}" CASCADE'
                     )
                 self._schema_ddl_fingerprints.pop(schema, None)
+                self._perspective_tables.pop(schema, None)
             self._registered_schemas = [s for s in self._registered_schemas if s in desired_schemas]
 
             for store_target, model in self._loaded_models(session_manager):
@@ -1149,11 +1153,29 @@ class CatalogEmulator:
                 # zero columns. The fingerprint covers the metadata
                 # views too because their DDLs are deterministic
                 # functions of the same model.
-                fingerprint = _ddl_fingerprint(ddl, model)
+                # A table per perspective beside ``model``, of its columns.
+                perspective_ddls = {
+                    name: table_ddl
+                    for name in model.perspectives
+                    if (table_ddl := _build_table_ddl(schema, model, name)) is not None
+                }
+                fingerprint = _ddl_fingerprint("\n".join([ddl, *perspective_ddls.values()]), model)
                 if self._schema_ddl_fingerprints.get(schema) == fingerprint:
                     continue
                 with contextlib.suppress(Exception):
                     self._con.execute(f'DROP TABLE IF EXISTS "{CATALOG_SCHEMA}"."{schema}"."model"')
+                for table in self._perspective_tables.pop(schema, []):
+                    with contextlib.suppress(Exception):
+                        self._con.execute(
+                            f'DROP TABLE IF EXISTS "{CATALOG_SCHEMA}"."{schema}"."{table}"'
+                        )
+                for table, table_ddl in perspective_ddls.items():
+                    try:
+                        self._con.execute(table_ddl)
+                    except duckdb.Error:  # pragma: no cover - defensive guard
+                        logger.exception("Failed to register perspective table '%s'", table)
+                        continue
+                    self._perspective_tables.setdefault(schema, []).append(table)
                 # Per-model metadata views (dimensions / measures /
                 # metrics + their _<name>_metadata siblings). BI-tool
                 # schema browsers show them under the model's schema so
@@ -1320,19 +1342,23 @@ def _ddl_fingerprint(table_ddl: str, model: SemanticModel) -> str:
     return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
-def _build_table_ddl(schema: str, model: SemanticModel) -> str | None:
-    """Build the ``CREATE TABLE`` for a model.
+def _build_table_ddl(
+    schema: str, model: SemanticModel, perspective: str | None = None
+) -> str | None:
+    """Build the ``CREATE TABLE`` for a model, or for one of its perspectives.
 
     Path: ``"orionbelt"."<schema>"."model"`` — schema = model name,
     table = literal ``model``. Columns are every dimension, measure,
     and metric the model exposes (names quoted because OBSL labels
-    routinely contain spaces / punctuation). Returns ``None`` if no
-    columns survive deduplication — DuckDB rejects empty column lists.
+    routinely contain spaces / punctuation). A perspective's table is
+    ``"orionbelt"."<schema>"."<perspective>"``, of its members. Returns
+    ``None`` if no columns survive deduplication — DuckDB rejects empty
+    column lists.
     """
 
     columns: list[str] = []
     seen: set[str] = set()
-    for label, sql_type in _model_columns(model):
+    for label, sql_type in _model_columns(model, perspective):
         if label in seen:
             continue
         seen.add(label)
@@ -1341,22 +1367,29 @@ def _build_table_ddl(schema: str, model: SemanticModel) -> str | None:
     if not columns:
         return None
     qschema = schema.replace('"', '""')
-    return f'CREATE TABLE "{CATALOG_SCHEMA}"."{qschema}"."model" ({", ".join(columns)})'
+    table = perspective or MODEL_TABLE
+    return f'CREATE TABLE "{CATALOG_SCHEMA}"."{qschema}"."{table}" ({", ".join(columns)})'
 
 
-def _model_columns(model: SemanticModel) -> Iterator[tuple[str, str]]:
+def _model_columns(
+    model: SemanticModel, perspective: str | None = None
+) -> Iterator[tuple[str, str]]:
     # Mirror build_type_map: a numeric measure/metric with no explicit dataType
     # falls back to settings.defaultNumericDataType, so the catalog's column type
     # agrees with the RowDescription / compiler (issue #116).
     default_num = None
     if model.settings is not None and model.settings.default_numeric_data_type:
         default_num = model.settings.default_numeric_data_type
+    shown = set(model_table_columns(model, perspective))
     for label, dim in model.dimensions.items():
-        yield label, _dim_sql_type(dim, model)
+        if label in shown:
+            yield label, _dim_sql_type(dim, model)
     for label, measure in model.effective_measures.items():
-        yield label, _measure_sql_type(measure, model)
+        if label in shown:
+            yield label, _measure_sql_type(measure, model)
     for label, metric in model.metrics.items():
-        yield label, _metric_sql_type(metric, default_num)
+        if label in shown:
+            yield label, _metric_sql_type(metric, default_num)
 
 
 def _build_metadata_views(schema: str, model: SemanticModel) -> Iterator[str]:

@@ -30,6 +30,7 @@ orderBy:
     nulls: last        # optional — "first" | "last"; omit for dialect default
 limit: 1000
 offset: 0              # optional, paired with limit for pagination
+perspective: finance   # optional: name only this perspective's members
 ```
 
 ### In Python
@@ -453,6 +454,26 @@ reads those rows is refused with it: `grouping: rollup/cube`, `having`, a
 metric over another time dimension, and a cumulative metric over a reaggregate
 metric (`FILL_COMBINATION_NOT_SUPPORTED`). The SQL surfaces (OBSQL, Flight SQL, the
 Postgres wire) have no `fill`.
+
+## In a Perspective (`perspective`)
+
+A model can declare [perspectives](model-format.md#perspectives): named subsets of its dimensions, measures and metrics. A query with `perspective` names only that perspective's members:
+
+```json
+{
+  "select": { "dimensions": ["Country Name"], "measures": ["Total Sales", "Gross Margin"] },
+  "perspective": "finance"
+}
+```
+
+| The query names | Result |
+|---|---|
+| Only members of `finance` | The same SQL and rows as without `perspective`. A metric still reads the measures it is built on. |
+| A dimension, measure or metric `finance` does not list | `NOT_IN_PERSPECTIVE`, with `context.perspective` and the name, and suggestions from `finance`. |
+| A column (`Sales.Amount` in `select.fields` or a filter) | `NOT_IN_PERSPECTIVE`: a perspective has no columns. Query without the perspective. |
+| A perspective the model does not declare | `UNKNOWN_PERSPECTIVE`, with `context.perspectives`. |
+
+Without `perspective`, a query is in the session's perspective, if the session has one (`PATCH /v1/sessions/{id}` `{"perspective": "finance"}`). A query naming another perspective is in that one.
 
 ## Filters
 
@@ -962,6 +983,8 @@ Invalid queries return error responses:
 | `UNKNOWN_DIMENSION` | 400 | Dimension name not in model |
 | `INVALID_TIME_GRAIN` | 422 | A dimension's `:grain` suffix is not one of `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second` |
 | `UNKNOWN_MEASURE` | 400 | Measure name not in model |
+| `NOT_IN_PERSPECTIVE` | 422 | The query names a dimension, measure, metric or column outside its [perspective](#in-a-perspective-perspective) |
+| `UNKNOWN_PERSPECTIVE` | 422 | `perspective` names a perspective the model does not declare |
 | `DUPLICATE_DIMENSION` | 422 | A dimension is selected twice at the same grain (`Order Date` beside `Order Date:month` when it declares `timeGrain: month`); one column would be named twice. The same dimension at two grains is two columns and allowed |
 | `DUPLICATE_MEASURE` | 422 | A measure or metric is selected twice |
 | `UNKNOWN_FILTER_FIELD` | 400 | Filter field is not a dimension (WHERE) or measure (HAVING) |

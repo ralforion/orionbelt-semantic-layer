@@ -23,7 +23,7 @@ from orionbelt.api.deps import (
     get_db_vendor,
     get_session_manager,
 )
-from orionbelt.api.routers.composables import build_composables
+from orionbelt.api.routers.composables import composables_for_anchors, composables_for_query
 from orionbelt.api.routers.lineage import (
     LINEAGE_RESPONSES,
     LineageFormat,
@@ -31,10 +31,20 @@ from orionbelt.api.routers.lineage import (
     query_lineage,
 )
 from orionbelt.api.routers.model_api import (
-    _build_explain,
+    PerspectiveParam,
     _build_join_graph,
-    _build_schema,
-    _build_search_response,
+    explain_artefact,
+    find_artefacts,
+    get_dimension,
+    get_example,
+    get_measure,
+    get_metric,
+    get_schema,
+    list_dimensions,
+    list_examples,
+    list_measures,
+    list_metrics,
+    list_perspectives,
 )
 from orionbelt.api.schema_guards import validate_query_body
 from orionbelt.api.schemas import (
@@ -54,6 +64,7 @@ from orionbelt.api.schemas import (
     LineageResponse,
     MeasureDetail,
     MetricDetail,
+    PerspectiveDetail,
     QueryCompileResponse,
     QueryExecuteResponse,
     QueryPlanRequest,
@@ -210,94 +221,106 @@ def _session_id_for_store(mgr: SessionManager, store: ModelStore) -> str:
 
 @router.get("/schema", response_model=SchemaResponse, tags=["model-discovery"])
 async def shortcut_schema(
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> SchemaResponse:
     """Full model structure (auto-resolves session/model)."""
-    _, model_id, model = _resolve_single_model(mgr)
-    return _build_schema(model_id, model)
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await get_schema(session_id, model_id, perspective=perspective, mgr=mgr)
+
+
+@router.get("/perspectives", response_model=list[PerspectiveDetail], tags=["model-discovery"])
+async def shortcut_perspectives(
+    mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
+) -> list[PerspectiveDetail]:
+    """List the model's perspectives (auto-resolves session/model)."""
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await list_perspectives(session_id, model_id, mgr)
 
 
 @router.get("/dimensions", response_model=list[DimensionDetail], tags=["model-discovery"])
 async def shortcut_dimensions(
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> list[DimensionDetail]:
     """List all dimensions (auto-resolves session/model)."""
-    _, model_id, model = _resolve_single_model(mgr)
-    return _build_schema(model_id, model).dimensions
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await list_dimensions(session_id, model_id, perspective=perspective, mgr=mgr)
 
 
 @router.get("/dimensions/{name}", response_model=DimensionDetail, tags=["model-discovery"])
 async def shortcut_dimension(
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> DimensionDetail:
     """Get a dimension by name (auto-resolves session/model)."""
-    from orionbelt.api.routers.model_api import get_dimension
-
     session_id, model_id, _ = _resolve_single_model(mgr)
-    return await get_dimension(session_id, model_id, name, mgr)
+    return await get_dimension(session_id, model_id, name, perspective=perspective, mgr=mgr)
 
 
 @router.get("/measures", response_model=list[MeasureDetail], tags=["model-discovery"])
 async def shortcut_measures(
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> list[MeasureDetail]:
     """List all measures (auto-resolves session/model)."""
-    _, model_id, model = _resolve_single_model(mgr)
-    return _build_schema(model_id, model).measures
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await list_measures(session_id, model_id, perspective=perspective, mgr=mgr)
 
 
 @router.get("/measures/{name}", response_model=MeasureDetail, tags=["model-discovery"])
 async def shortcut_measure(
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> MeasureDetail:
     """Get a measure by name (auto-resolves session/model)."""
-    from orionbelt.api.routers.model_api import get_measure
-
     session_id, model_id, _ = _resolve_single_model(mgr)
-    return await get_measure(session_id, model_id, name, mgr)
+    return await get_measure(session_id, model_id, name, perspective=perspective, mgr=mgr)
 
 
 @router.get("/metrics", response_model=list[MetricDetail], tags=["model-discovery"])
 async def shortcut_metrics(
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> list[MetricDetail]:
     """List all metrics (auto-resolves session/model)."""
-    _, model_id, model = _resolve_single_model(mgr)
-    return _build_schema(model_id, model).metrics
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await list_metrics(session_id, model_id, perspective=perspective, mgr=mgr)
 
 
 @router.get("/metrics/{name}", response_model=MetricDetail, tags=["model-discovery"])
 async def shortcut_metric(
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> MetricDetail:
     """Get a metric by name (auto-resolves session/model)."""
-    from orionbelt.api.routers.model_api import get_metric
-
     session_id, model_id, _ = _resolve_single_model(mgr)
-    return await get_metric(session_id, model_id, name, mgr)
+    return await get_metric(session_id, model_id, name, perspective=perspective, mgr=mgr)
 
 
 @router.get("/explain/{name}", response_model=ExplainResponse, tags=["model-discovery"])
 async def shortcut_explain(
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ExplainResponse:
     """Explain lineage of a dimension, measure, or metric (auto-resolves)."""
-    _, _, model = _resolve_single_model(mgr)
-    return _build_explain(name, model)
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await explain_artefact(session_id, model_id, name, perspective=perspective, mgr=mgr)
 
 
 @router.post("/find", response_model=SearchResponse, tags=["model-discovery"])
 async def shortcut_find(
     body: SearchRequest,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> SearchResponse:
     """Search model artefacts (auto-resolves session/model)."""
-    _, _, model = _resolve_single_model(mgr)
-    return _build_search_response(model, body.query, body.types)
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await find_artefacts(session_id, model_id, body, perspective=perspective, mgr=mgr)
 
 
 @router.post("/values", response_model=ValueSearchResponse, tags=["model-discovery"])
@@ -330,19 +353,22 @@ async def shortcut_composables_for_query(
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ComposablesResponse:
     """Resolve composables for an in-progress query (auto-resolves session/model)."""
-    _, _, model = _resolve_single_model(mgr)
-    return build_composables(model, query=query)
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await composables_for_query(session_id, model_id, query, mgr=mgr)
 
 
 @router.get("/composables", response_model=ComposablesResponse, tags=["model-discovery"])
 async def shortcut_composables_for_anchors(
     anchor: Annotated[list[str], Query()] = [],  # noqa: B006 — FastAPI query list
     anchor_type: Annotated[str | None, Query(alias="anchorType")] = None,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ComposablesResponse:
     """Resolve composables for named anchors (auto-resolves session/model)."""
-    _, _, model = _resolve_single_model(mgr)
-    return build_composables(model, anchors=anchor, anchor_type=anchor_type)
+    session_id, model_id, _ = _resolve_single_model(mgr)
+    return await composables_for_anchors(
+        session_id, model_id, anchor, anchor_type, perspective=perspective, mgr=mgr
+    )
 
 
 @router.get("/diagram/er", response_model=DiagramResponse, tags=["model-discovery"])
@@ -702,12 +728,13 @@ async def shortcut_rules(
     dialect: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
     db_vendor: str | None = Depends(get_db_vendor),  # noqa: B008
+    perspective: PerspectiveParam = None,
 ) -> RuleListResponse:
     """List business rules with statistics (auto-resolves session/model)."""
     from orionbelt.api.routers.rules import list_rules
 
     session_id, model_id, _ = _resolve_single_model(mgr)
-    return await list_rules(session_id, model_id, dialect, mgr, db_vendor)
+    return await list_rules(session_id, model_id, dialect, mgr, db_vendor, perspective)
 
 
 @router.post("/rules/compile", response_model=RuleCompileAllResponse, tags=["rules"])
@@ -762,12 +789,13 @@ async def shortcut_rule(
     dialect: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
     db_vendor: str | None = Depends(get_db_vendor),  # noqa: B008
+    perspective: PerspectiveParam = None,
 ) -> RuleDetail:
     """Describe one business rule (auto-resolves session/model)."""
     from orionbelt.api.routers.rules import get_rule
 
     session_id, model_id, _ = _resolve_single_model(mgr)
-    return await get_rule(session_id, model_id, name, dialect, mgr, db_vendor)
+    return await get_rule(session_id, model_id, name, dialect, mgr, db_vendor, perspective)
 
 
 @router.post("/rules/{name}/compile", response_model=RuleCompileResponse, tags=["rules"])
@@ -911,13 +939,12 @@ async def shortcut_gaps(
 )
 async def shortcut_list_examples(
     intent: str | None = None,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ExampleListResponse:
     """List canonical example queries (auto-resolves session/model)."""
-    from orionbelt.api.routers.model_api import list_examples
-
     session_id, model_id, _ = _resolve_single_model(mgr)
-    return await list_examples(session_id, model_id, intent, mgr)
+    return await list_examples(session_id, model_id, intent, perspective=perspective, mgr=mgr)
 
 
 @router.get(
@@ -927,10 +954,9 @@ async def shortcut_list_examples(
 )
 async def shortcut_get_example(
     example_name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ExampleDetail:
     """Get a single example by name (auto-resolves session/model)."""
-    from orionbelt.api.routers.model_api import get_example
-
     session_id, model_id, _ = _resolve_single_model(mgr)
-    return await get_example(session_id, model_id, example_name, mgr)
+    return await get_example(session_id, model_id, example_name, perspective=perspective, mgr=mgr)

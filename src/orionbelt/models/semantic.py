@@ -2073,6 +2073,37 @@ class ModelFilter(BaseModel):
     model_config = {"populate_by_name": True, "extra": "forbid"}
 
 
+class Perspective(BaseModel):
+    """A named subset of a model: the dimensions, measures, metrics and rules
+    an agent or a BI tool working in it sees.
+
+    A query in it that names anything else is refused (``NOT_IN_PERSPECTIVE``),
+    and the listings, ``find`` and ACR list only its members. The measures and
+    metrics it lists still read what they are built on. Not a security
+    boundary: a caller may query the whole model, or another perspective.
+    """
+
+    description: str | None = Field(
+        default=None,
+        description=(
+            "What the perspective is for, written for agents: e.g. 'revenue here "
+            "means net of returns'"
+        ),
+    )
+    dimensions: list[str] = Field(default_factory=list)
+    measures: list[str] = Field(
+        default_factory=list, description="Measures, synthesized counts included"
+    )
+    metrics: list[str] = Field(default_factory=list)
+    rules: list[str] = Field(default_factory=list)
+
+    model_config = {"populate_by_name": True, "extra": "forbid"}
+
+    def has(self, kind: str, name: str) -> bool:
+        """Whether the perspective lists *name* as a *kind* (``"dimension"``, ...)."""
+        return name in getattr(self, f"{kind}s")
+
+
 class ModelExample(BaseModel):
     """Canonical example query authored alongside a model.
 
@@ -2147,6 +2178,7 @@ class SemanticModel(BaseModel):
     metrics: dict[str, Metric] = {}
     filters: list[ModelFilter] = Field(default_factory=list)
     rules: dict[str, Rule] = {}
+    perspectives: dict[str, Perspective] = {}
     examples: list[ModelExample] = Field(default_factory=list)
     extends_sources: list[str] = Field(default_factory=list)
     inherits_source: str | None = None

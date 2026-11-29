@@ -282,6 +282,7 @@ _NAME_REMAP = {
     # Rule. ``type`` resolves through the Metric remap above to obsl:metricType;
     # the rule's own property is obsl:ruleType, emitted by the exporter.
     "rules": "hasRule",
+    "perspectives": "hasPerspective",
     "condition": "ruleCondition",
     "severity": "ruleSeverity",
     # ``comment`` on a mapping is obsl:mappingComment; the generic

@@ -359,6 +359,16 @@ class QueryObject(BaseModel):
             "period."
         ),
     )
+    perspective: str | None = Field(
+        default=None,
+        description=(
+            "The model perspective the query is written in. A dimension, measure "
+            "or metric it names outside the perspective, or a column, is refused "
+            "with NOT_IN_PERSPECTIVE; the measures and metrics it lists still read "
+            "what they are built on. Without it, the session's perspective applies, "
+            "if the session has one."
+        ),
+    )
 
     model_config = {"populate_by_name": True, "extra": "forbid"}
 

@@ -23,7 +23,7 @@ _INHERITING_MODEL = "inheriting model"
 
 # Name-keyed sections: the fragment's or child's definition replaces one of the
 # same name, with a warning.
-_NAMED_SECTIONS = ("dimensions", "measures", "metrics", "rules")
+_NAMED_SECTIONS = ("dimensions", "measures", "metrics", "rules", "perspectives")
 # Scalars whose value changes how every query is compiled or counted: the
 # fragment's or child's value wins, with a warning when it changes one.
 _BEHAVIOUR_SCALARS = ("exposeCounts", "countLabelPattern")

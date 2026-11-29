@@ -301,6 +301,22 @@ statement using that word fail with `MODEL_MISMATCH`:
 `DESCRIBE TABLE sales.model TYPE = COLUMNS` fails while a model named
 `columns` is loaded. Give the model another name.
 
+## Perspectives — a table per perspective
+
+A model's [perspectives](model-format.md#perspectives) are tables too, named
+as the perspective. A statement reading one is a query in that perspective:
+
+```sql
+SELECT "Country Name", "Total Sales" FROM finance
+SELECT "Country Name", "Total Sales" FROM commerce.finance
+```
+
+Its columns are the perspective's dimensions, measures and metrics, and
+`SELECT *` lists exactly those. A column outside the perspective is refused
+with `NOT_IN_PERSPECTIVE`, and an unknown column's suggestions come from the
+perspective. Over REST, `FROM finance` works the same:
+`POST /v1/sessions/{id}/query/semantic-ql` with the model's `model_id`.
+
 ## No-FROM mode — implicit model
 
 On a connection with a resolved model (single-model, or multi-model with

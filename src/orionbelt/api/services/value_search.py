@@ -83,7 +83,7 @@ async def run_value_search(
 
     async def run(query: QueryObject) -> QueryRun:
         compiled = compile_query_or_raise(
-            store=store, model_id=model_id, query=query, dialect=dialect
+            store=store, model_id=model_id, query=query, dialect=dialect, session_perspective=False
         )
         declared = declared_arrow_types(model, query)
         shared: dict[str, Any] = {

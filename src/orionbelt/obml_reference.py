@@ -693,7 +693,33 @@ metrics:
 ```
 
 With `model_extensions: none`, curated models take no additions; with `full` \
-(no `MODEL_FILES`), any model loads, `inherits` included.
+(no `MODEL_FILES`), any model loads, `inherits` included. The measures and \
+metrics a fragment adds are in every perspective of the curated model.
+
+## 10. perspectives — named subsets of the model (optional)
+
+```yaml
+perspectives:
+  finance:
+    description: Sales here are net of returns.
+    dimensions: [Region Name, Country Name]
+    measures: [Total Sales, Sales Count]
+    metrics: [Gross Margin]
+    rules: [High Value Client]
+```
+
+- A name is lower case (a letter, then letters, digits, `_`), not reserved, not \
+the model's own: it is also the perspective's table in OBSQL and the BI wires.
+- A query with `"perspective": "finance"` names only its dimensions, measures and \
+metrics; anything else, or a column, is `NOT_IN_PERSPECTIVE`. Its metrics still \
+read the measures they are built on. The SQL is the same as without it.
+- Listings take `?perspective=finance`; `GET .../perspectives` lists them. A \
+session's perspective (`PATCH /v1/sessions/{id}` `{"perspective": "finance"}`) \
+applies to every query and listing that names none.
+- OBSQL: `SELECT "Country Name", "Total Sales" FROM finance`.
+- Not a security boundary. Errors: `NOT_IN_PERSPECTIVE`, `UNKNOWN_PERSPECTIVE`, \
+`UNKNOWN_PERSPECTIVE_MEMBER`, `INVALID_PERSPECTIVE_NAME`, `EMPTY_PERSPECTIVE`, \
+`PERSPECTIVE_PARSE_ERROR`.
 
 {FUNCTION_CATALOG_SECTION}
 

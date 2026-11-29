@@ -32,6 +32,8 @@ import sqlglot
 import sqlglot.expressions as exp
 from sqlglot.errors import ParseError, SqlglotError
 
+from orionbelt.compiler.model_table import read_perspective
+from orionbelt.compiler.perspectives import scoped_suggestions
 from orionbelt.models.errors import REASON_NOT_SELECTED, SemanticError
 from orionbelt.models.query import (
     FilterOperator,
@@ -148,7 +150,40 @@ def translate_sql_to_query(sql: str, model: SemanticModel) -> QueryObject:
     failure. Diagnostics carry stable error codes documented in the OBSL
     reference (``UNKNOWN_SELECT_ITEM``, ``UNSUPPORTED_SQL_FEATURE``,
     ``UNKNOWN_ORDER_BY_FIELD``, ``INVALID_ORDER_BY_POSITION``).
+
+    A statement reading a perspective's table (``FROM finance``, ``FROM
+    <model>.finance``) is a query in that perspective: one naming anything
+    outside it is refused when it compiles (``NOT_IN_PERSPECTIVE``), and the
+    names an unknown one suggests are its own.
     """
+    perspective = _from_perspective(sql, model)
+    try:
+        query = _translate_sql_to_query(sql, model)
+    except SQLTranslationError as exc:
+        if perspective is None:
+            raise
+        partial = exc.partial_query
+        raise SQLTranslationError(
+            scoped_suggestions(exc.errors, model, perspective),
+            partial_query=(
+                None if partial is None else partial.model_copy(update={"perspective": perspective})
+            ),
+        ) from None
+    return query if perspective is None else query.model_copy(update={"perspective": perspective})
+
+
+def _from_perspective(sql: str, model: SemanticModel) -> str | None:
+    """The perspective whose table *sql* reads, if it reads one."""
+    if not model.perspectives:
+        return None
+    try:
+        ast = sqlglot.parse_one(_strip_trailing_grouping(sql)[0], read=_DIALECT)
+    except SqlglotError:
+        return None  # the translation reports it
+    return read_perspective(ast, model)
+
+
+def _translate_sql_to_query(sql: str, model: SemanticModel) -> QueryObject:
     errors: list[SemanticError] = []
 
     grouping = _strip_trailing_grouping(sql)

@@ -48,6 +48,8 @@ class SessionInfo:
     max_expires_at: datetime
     # ``sub`` of the principal that created the session; None means shared.
     owner: str | None = None
+    # The session's perspective (``ModelStore.perspective``).
+    perspective: str | None = None
 
 
 @dataclass
@@ -451,6 +453,7 @@ class SessionManager:
             expires_at=expires_at,
             max_expires_at=max_expires_at,
             owner=session.owner,
+            perspective=session.store.perspective,
         )
 
     def _purge_expired(self) -> None:

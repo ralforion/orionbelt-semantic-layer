@@ -1654,6 +1654,45 @@
         "condition"
       ],
       "additionalProperties": false
+    },
+    "perspective": {
+      "type": "object",
+      "description": "A named subset of the model an agent or BI tool works in. A query in it that names anything else is refused (NOT_IN_PERSPECTIVE). Not a security boundary.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "What the perspective is for, written for agents"
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Dimension names"
+        },
+        "measures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Measure names, synthesized counts included"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Metric names"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Business rule names"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "type": "object",
@@ -1798,6 +1837,16 @@
       "description": "Business rules keyed by name",
       "additionalProperties": {
         "$ref": "#/definitions/rule"
+      }
+    },
+    "perspectives": {
+      "type": "object",
+      "description": "Perspectives keyed by name: named subsets of the model's dimensions, measures, metrics and rules. A perspective's name is also its table in OBSQL, pgwire and Flight SQL.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,62}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/perspective"
       }
     },
     "examples": {

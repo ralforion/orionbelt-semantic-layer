@@ -9,6 +9,7 @@ these endpoints show that query and its SQL. Evaluation is a separate step.
 from __future__ import annotations
 
 import time
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,7 +24,13 @@ from orionbelt.api.deps import (
     get_session_manager,
     is_query_execute_enabled,
 )
-from orionbelt.api.routers.model_api import _concept_mappings, _get_model, _get_store
+from orionbelt.api.routers.model_api import (
+    PerspectiveParam,
+    _concept_mappings,
+    _get_model,
+    _get_store,
+    _scope,
+)
 from orionbelt.api.schemas import (
     QueryExecuteResponse,
     RuleCompileAllResponse,
@@ -69,7 +76,11 @@ def _try_compile(
     """``(result, None)`` when the rule's query compiles, ``(None, why)`` when not."""
     try:
         return compile_query_or_raise(
-            store=store, model_id=model_id, query=plan.query, dialect=dialect
+            store=store,
+            model_id=model_id,
+            query=plan.query,
+            dialect=dialect,
+            session_perspective=False,
         ), None
     except HTTPException as exc:
         return None, _error_text(exc)
@@ -98,13 +109,21 @@ def _dialect_for(model: SemanticModel, requested: str | None, db_vendor: str | N
 
 
 def build_rule_list(
-    store: ModelStore, model_id: str, model: SemanticModel, dialect: str
+    store: ModelStore,
+    model_id: str,
+    model: SemanticModel,
+    dialect: str,
+    only: Collection[str] | None = None,
 ) -> RuleListResponse:
-    """Every rule with its plan facts and whether it compiles, plus counts."""
+    """Every rule with its plan facts and whether it compiles, plus counts.
+
+    Only the rules named in *only* when given: a perspective's.
+    """
     compiler = RuleCompiler(model)
     summaries: list[RuleSummary] = []
-    stats = RuleStatistics(total=len(model.rules))
-    for rule in model.rules.values():
+    rules = [rule for name, rule in model.rules.items() if only is None or name in only]
+    stats = RuleStatistics(total=len(rules))
+    for rule in rules:
         plan = compiler.plan(rule)
         _, error = _try_compile(store, model_id, plan, dialect)
         summary = _summary(plan, rule, error is None, error)
@@ -146,7 +165,7 @@ def build_rule_compile(
         raise HTTPException(status_code=404, detail=f"Rule '{name}' not found")
     plan = RuleCompiler(model).plan(rule)
     result = compile_query_or_raise(
-        store=store, model_id=model_id, query=plan.query, dialect=dialect
+        store=store, model_id=model_id, query=plan.query, dialect=dialect, session_perspective=False
     )
     return RuleCompileResponse(
         name=name,
@@ -209,7 +228,9 @@ async def _execute_plan(
 ) -> tuple[Any, QueryExecuteResponse]:
     """Run a rule's query through the same cache-aware pipeline as query/execute."""
     query = plan.query.model_copy(update={"limit": limit})
-    result = compile_query_or_raise(store=store, model_id=model_id, query=query, dialect=dialect)
+    result = compile_query_or_raise(
+        store=store, model_id=model_id, query=query, dialect=dialect, session_perspective=False
+    )
     response = await _run_with_cache(
         query=query,
         store=store,
@@ -385,6 +406,7 @@ async def list_rules(
     dialect: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
     db_vendor: str | None = Depends(get_db_vendor),  # noqa: B008
+    perspective: PerspectiveParam = None,
 ) -> RuleListResponse:
     """List the model's business rules with statistics.
 
@@ -392,11 +414,12 @@ async def list_rules(
     returns (matches or violations), its grain, what it reads, the rules it
     depends on, and whether its query compiles for the dialect (with the
     reason when it does not). ``statistics`` counts by type, level and
-    severity, and executable versus not.
+    severity, and executable versus not. In a perspective, only its rules.
     """
     store = _get_store(session_id, mgr)
-    model = _get_model(session_id, model_id, mgr)
-    return build_rule_list(store, model_id, model, _dialect_for(model, dialect, db_vendor))
+    model, scope = _scope(session_id, model_id, perspective, mgr)
+    only = model.perspectives[scope].rules if scope is not None else None
+    return build_rule_list(store, model_id, model, _dialect_for(model, dialect, db_vendor), only)
 
 
 @router.post(
@@ -471,10 +494,15 @@ async def get_rule(
     dialect: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
     db_vendor: str | None = Depends(get_db_vendor),  # noqa: B008
+    perspective: PerspectiveParam = None,
 ) -> RuleDetail:
     """One rule: its authored condition, what it reads, and the query behind it."""
     store = _get_store(session_id, mgr)
-    model = _get_model(session_id, model_id, mgr)
+    model, scope = _scope(session_id, model_id, perspective, mgr)
+    if scope is not None and name not in model.perspectives[scope].rules:
+        raise HTTPException(
+            status_code=404, detail=f"Rule '{name}' is not in perspective '{scope}'"
+        )
     return build_rule_detail(store, model_id, model, name, _dialect_for(model, dialect, db_vendor))
 
 

@@ -44,6 +44,9 @@ from orionbelt.compiler.model_table import (
     expand_model_star,
     is_metadata_probe,
     model_table_columns,
+    read_perspective,
+    table_perspective,
+    unqualify_perspective,
 )
 from orionbelt.compiler.resolution import ResolutionError
 from orionbelt.compiler.sql_translator import SQLTranslationError, translate_sql_to_query
@@ -321,7 +324,10 @@ class SemanticRouter:
             semantic_sql = expand_model_star(sql, target.model) or sql
 
         try:
-            query = translate_sql_to_query(_normalize_for_obsql(semantic_sql), target.model)
+            query = translate_sql_to_query(
+                unqualify_perspective(_normalize_for_obsql(semantic_sql), target.model),
+                target.model,
+            )
         except SQLTranslationError as exc:
             gap_log.record_refusal(target.model_id, exc)
             return _encode_translation_error(exc)
@@ -654,10 +660,24 @@ class SemanticRouter:
             # translator sees ``FROM "<model>"``. Routing it to the
             # catalog instead returns an empty column-shape table.
             if schema and schema in model_names and tname != "model":
+                # So is a perspective's table, ``<model>.<perspective>``.
+                if self._is_perspective_table(schema, tname):
+                    continue
                 return True
             if schema == "model" and tname in _METADATA_VIEW_NAMES:
                 return True
         return False
+
+    def _is_perspective_table(self, schema: str, table: str) -> bool:
+        """Whether *table* of model schema *schema* is one of its perspectives."""
+        try:
+            store = self._sessions.get_store(schema)
+        except Exception:  # noqa: BLE001 - a name that is no session is no perspective
+            return False
+        summaries = store.list_models()
+        if not summaries:
+            return False
+        return table_perspective(store.get_model(summaries[0].model_id), table) is not None
 
     def _resolve_target(self, database: str, sql: str = "") -> _ResolvedTarget:
         """Pick a (store, model_id, model) tuple for the requested DB.
@@ -1717,12 +1737,13 @@ def project_the_whole_model(sql: str, model: SemanticModel) -> str | None:
     columns at all, which leaves the translator to reject the query as before
     rather than inventing an answer.
     """
-    names = model_table_columns(model)
-    if not names:
-        return None
     try:
         parsed = sqlglot.parse_one(sql, read="postgres")
     except Exception:  # noqa: BLE001
+        return None
+    # A perspective's table has its own columns.
+    names = model_table_columns(model, read_perspective(parsed, model))
+    if not names:
         return None
     parsed.set("expressions", [exp.column(name, quoted=True) for name in names])
     return parsed.sql(dialect="postgres")

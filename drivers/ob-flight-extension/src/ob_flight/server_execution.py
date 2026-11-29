@@ -16,7 +16,13 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 import pyarrow.compute as pc
 from ob_driver_core.detection import is_obml, parse_obml
-from orionbelt.compiler.model_table import MODEL_TABLE, expand_model_star, is_metadata_probe
+from orionbelt.compiler.model_table import (
+    MODEL_TABLE,
+    expand_model_star,
+    is_metadata_probe,
+    table_perspective,
+    unqualify_perspective,
+)
 from orionbelt.service.db_executor import arrow_type_to_hint, try_fetch_arrow
 from pyarrow import flight
 
@@ -355,6 +361,11 @@ def classify_sql(server: OBFlightServer, sql: str, model: Any) -> str:
     stamped_name = (getattr(model, "_ob_model_id", "") or "").lower()
     obml_name = (getattr(model, "name", "") or "").lower()
     model_schemas = {n for n in (stamped_name, obml_name) if n}
+    # A perspective's table, ``[<model>.]<perspective>``, is a table of the
+    # model too: a query of it is a query in the perspective, its zero-row
+    # probe included (``SELECT *`` expands to its columns).
+    if table_perspective(model, bare) is not None and (not schema or schema in model_schemas):
+        return _MODE_SEMANTIC
     if (
         schema
         and schema in model_schemas
@@ -512,7 +523,9 @@ def _prepare_sql(
     if mode == _MODE_SEMANTIC:
         logger.info("OBSQL request:\n%s", sql)
         try:
-            query = translate_sql_to_query(expand_model_star(sql, model) or sql, model)
+            query = translate_sql_to_query(
+                unqualify_perspective(expand_model_star(sql, model) or sql, model), model
+            )
         except SQLTranslationError as exc:
             detail = "; ".join(f"[{e.code}] {e.message}" for e in exc.errors)
             raise flight.FlightServerError(
@@ -841,12 +854,22 @@ def compile_obml(
 def _compile(server: OBFlightServer, pipeline: Any, query: Any, model: Any, dialect: str) -> Any:
     """Compile through the session manager's compilation cache when there is one.
 
-    Standalone Flight has no session manager and compiles every time.
+    Standalone Flight has no session manager and compiles every time. A query
+    the model refuses (an unknown name, one outside the query's perspective,
+    a fan-out) is a Flight error carrying each refusal's code, as a
+    translation failure is: it used to reach the client as a traceback.
     """
+    from orionbelt.compiler.fanout import FanoutError
+    from orionbelt.compiler.resolution import ResolutionError
+
     manager = server._session_manager
-    if manager is None:
-        return pipeline.compile(query, model, dialect)
-    return manager.compilation_cache.compile(pipeline, query, model, dialect)
+    try:
+        if manager is None:
+            return pipeline.compile(query, model, dialect)
+        return manager.compilation_cache.compile(pipeline, query, model, dialect)
+    except (ResolutionError, FanoutError) as exc:
+        detail = "; ".join(f"[{e.code}] {e.message}" for e in exc.errors)
+        raise flight.FlightServerError(f"OrionBelt query refused: {detail}") from None
 
 
 def align_cached_table(table: pa.Table, schema: pa.Schema | None) -> pa.Table:

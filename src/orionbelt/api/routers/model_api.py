@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -33,6 +34,7 @@ from orionbelt.api.schemas import (
     MeasureDetail,
     MetricDetail,
     ModelFilterDetail,
+    PerspectiveDetail,
     SchemaResponse,
     SearchRequest,
     SearchResponse,
@@ -43,7 +45,10 @@ from orionbelt.api.schemas import (
     ValueSearchResponse,
 )
 from orionbelt.api.services.value_search import run_value_search
+from orionbelt.api.warnings_adapter import semantic_error_details
 from orionbelt.auth import current_caller, current_principal
+from orionbelt.compiler.perspectives import perspective_view
+from orionbelt.compiler.resolution import ResolutionError
 from orionbelt.models.concept_links import ConceptIriError
 from orionbelt.models.expressions import find_qualified_refs
 from orionbelt.models.semantic import (
@@ -85,6 +90,55 @@ def _get_model(session_id: str, model_id: str, mgr: SessionManager) -> SemanticM
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found") from None
 
 
+PerspectiveParam = Annotated[
+    str | None,
+    Query(
+        description=(
+            "List only the members of this model perspective. Without it, the "
+            "session's perspective applies where the model declares it."
+        )
+    ),
+]
+
+
+def _scope(
+    session_id: str, model_id: str, perspective: str | None, mgr: SessionManager
+) -> tuple[SemanticModel, str | None]:
+    """The model and the perspective a listing is in: *perspective*, else the
+    session's where the model declares it; 422 for one the model lacks."""
+    store = _get_store(session_id, mgr)
+    model = _get_model(session_id, model_id, mgr)
+    try:
+        return model, store.perspective_for(model, perspective)
+    except ResolutionError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Unknown perspective", "errors": semantic_error_details(exc.errors)},
+        ) from None
+
+
+def _scoped_model(
+    session_id: str, model_id: str, perspective: str | None, mgr: SessionManager
+) -> SemanticModel:
+    """The model as a listing shows it (:func:`_scope`, :func:`perspective_view`)."""
+    model, name = _scope(session_id, model_id, perspective, mgr)
+    return model if name is None else perspective_view(model, name)
+
+
+def _perspectives(model: SemanticModel) -> list[PerspectiveDetail]:
+    return [
+        PerspectiveDetail(
+            name=name,
+            description=p.description,
+            dimensions=list(p.dimensions),
+            measures=list(p.measures),
+            metrics=list(p.metrics),
+            rules=list(p.rules),
+        )
+        for name, p in model.perspectives.items()
+    ]
+
+
 def _concept_mappings(mappings: list[ExternalConceptMapping]) -> list[ConceptMappingDetail]:
     return [
         ConceptMappingDetail(
@@ -101,8 +155,11 @@ def _concept_mappings(mappings: list[ExternalConceptMapping]) -> list[ConceptMap
     ]
 
 
-def _build_schema(model_id: str, model: SemanticModel) -> SchemaResponse:
-    """Build a SchemaResponse from a SemanticModel."""
+def _build_schema(
+    model_id: str, model: SemanticModel, perspective: str | None = None
+) -> SchemaResponse:
+    """Build a SchemaResponse from a SemanticModel, as *perspective* shows it if given
+    (:func:`perspective_view`)."""
     data_objects = []
     for name, obj in model.data_objects.items():
         cols = [
@@ -221,6 +278,8 @@ def _build_schema(model_id: str, model: SemanticModel) -> SchemaResponse:
         inherits=model.inherits_source,
         ontology_prefixes=dict(model.ontology.prefixes) if model.ontology else {},
         external_concept_mappings=_concept_mappings(model.external_concept_mappings),
+        perspective=perspective,
+        perspectives=_perspectives(model),
     )
 
 
@@ -455,11 +514,27 @@ def _build_join_graph(model: SemanticModel) -> JoinGraphResponse:
 async def get_schema(
     session_id: str,
     model_id: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> SchemaResponse:
     """Return full model structure as JSON."""
-    model = _get_model(session_id, model_id, mgr)
-    return _build_schema(model_id, model)
+    model, name = _scope(session_id, model_id, perspective, mgr)
+    shown = model if name is None else perspective_view(model, name)
+    return _build_schema(model_id, shown, name)
+
+
+@router.get(
+    "/{session_id}/models/{model_id}/perspectives",
+    response_model=list[PerspectiveDetail],
+    tags=["model-discovery"],
+)
+async def list_perspectives(
+    session_id: str,
+    model_id: str,
+    mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
+) -> list[PerspectiveDetail]:
+    """List the model's perspectives: named subsets to query and list it in."""
+    return _perspectives(_get_model(session_id, model_id, mgr))
 
 
 @router.get(
@@ -470,10 +545,11 @@ async def get_schema(
 async def list_dimensions(
     session_id: str,
     model_id: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> list[DimensionDetail]:
     """List all dimensions in a model."""
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     return _build_schema(model_id, model).dimensions
 
 
@@ -486,10 +562,11 @@ async def get_dimension(
     session_id: str,
     model_id: str,
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> DimensionDetail:
     """Get a single dimension by name."""
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     dim = model.dimensions.get(name)
     if not dim:
         raise HTTPException(status_code=404, detail=f"Dimension '{name}' not found")
@@ -517,10 +594,11 @@ async def get_dimension(
 async def list_measures(
     session_id: str,
     model_id: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> list[MeasureDetail]:
     """List all measures in a model."""
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     return _build_schema(model_id, model).measures
 
 
@@ -533,10 +611,11 @@ async def get_measure(
     session_id: str,
     model_id: str,
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> MeasureDetail:
     """Get a single measure by name."""
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     m = model.effective_measures.get(name)
     if not m:
         raise HTTPException(status_code=404, detail=f"Measure '{name}' not found")
@@ -565,10 +644,11 @@ async def get_measure(
 async def list_metrics(
     session_id: str,
     model_id: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> list[MetricDetail]:
     """List all metrics in a model."""
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     return _build_schema(model_id, model).metrics
 
 
@@ -581,10 +661,11 @@ async def get_metric(
     session_id: str,
     model_id: str,
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> MetricDetail:
     """Get a single metric by name."""
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     met = model.metrics.get(name)
     if not met:
         raise HTTPException(status_code=404, detail=f"Metric '{name}' not found")
@@ -614,10 +695,18 @@ async def explain_artefact(
     session_id: str,
     model_id: str,
     name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ExplainResponse:
-    """Explain the lineage of a dimension, measure, or metric."""
-    model = _get_model(session_id, model_id, mgr)
+    """Explain the lineage of a dimension, measure, or metric.
+
+    In a perspective, only of one of its own; its lineage reads the whole model.
+    """
+    model, scope = _scope(session_id, model_id, perspective, mgr)
+    if scope is not None:
+        shown = perspective_view(model, scope)
+        if name not in {*shown.dimensions, *shown.measures, *shown.metrics}:
+            raise HTTPException(status_code=404, detail=f"'{name}' is not in perspective '{scope}'")
     return _build_explain(name, model)
 
 
@@ -630,6 +719,7 @@ async def find_artefacts(
     session_id: str,
     model_id: str,
     body: SearchRequest,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> SearchResponse:
     """Search across model artefacts by name or synonym.
@@ -638,7 +728,7 @@ async def find_artefacts(
     (Levenshtein + trigram overlap) returns near-miss candidates with scores.
     See ``design/PLAN_agent_api_improvements.md`` §4.
     """
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     return _build_search_response(model, body.query, body.types)
 
 
@@ -876,13 +966,14 @@ async def list_examples(
     session_id: str,
     model_id: str,
     intent: str | None = None,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ExampleListResponse:
     """List canonical example queries authored alongside the model.
 
     See ``design/PLAN_agent_api_improvements.md`` §5.
     """
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     if intent:
         matches = _filter_by_intent(model, intent)
         if not matches:
@@ -910,11 +1001,12 @@ async def get_example(
     session_id: str,
     model_id: str,
     example_name: str,
+    perspective: PerspectiveParam = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> ExampleDetail:
     """Return a single example by name, with an optional compiled SQL preview."""
     store = _get_store(session_id, mgr)
-    model = _get_model(session_id, model_id, mgr)
+    model = _scoped_model(session_id, model_id, perspective, mgr)
     example = next((e for e in model.examples if e.name == example_name), None)
     if example is None:
         raise HTTPException(status_code=404, detail=f"Example '{example_name}' not found in model")

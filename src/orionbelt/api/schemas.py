@@ -757,6 +757,28 @@ class SessionCreateRequest(BaseModel):
     """Request body for POST /sessions."""
 
     metadata: dict[str, str] = Field(default_factory=dict)
+    perspective: str | None = Field(
+        default=None,
+        description=(
+            "The session's perspective: every query and listing on a model of the "
+            "session that declares it is in it, unless it names another. A model "
+            "without it is read whole."
+        ),
+    )
+
+
+class SessionUpdateRequest(BaseModel):
+    """Request body for PATCH /sessions/{session_id}."""
+
+    perspective: str | None = Field(
+        description=(
+            "The session's perspective, or null for none: every query and listing "
+            "on a model of the session that declares it is in it, unless it names "
+            "another. A model without it is read whole."
+        ),
+    )
+
+    model_config = {"extra": "forbid"}
 
 
 class SessionResponse(BaseModel):
@@ -769,6 +791,7 @@ class SessionResponse(BaseModel):
     metadata: dict[str, str] = Field(default_factory=dict)
     expires_at: datetime = Field(description="Idle TTL deadline (refreshed on each access)")
     max_expires_at: datetime = Field(description="Absolute lifetime deadline (fixed at creation)")
+    perspective: str | None = Field(default=None, description="The session's perspective, if any")
 
 
 class SessionListResponse(BaseModel):
@@ -1564,6 +1587,17 @@ class ModelFilterDetail(BaseModel):
     )
 
 
+class PerspectiveDetail(BaseModel):
+    """A perspective of a model: the subset an agent or BI tool working in it sees."""
+
+    name: str = Field(description="Its name, also its table in OBSQL, pgwire and Flight SQL")
+    description: str | None = None
+    dimensions: list[str] = Field(default_factory=list)
+    measures: list[str] = Field(default_factory=list)
+    metrics: list[str] = Field(default_factory=list)
+    rules: list[str] = Field(default_factory=list)
+
+
 class SchemaResponse(BaseModel):
     """Response for GET /schema — full model structure."""
 
@@ -1580,6 +1614,16 @@ class SchemaResponse(BaseModel):
     inherits: str | None = None
     ontology_prefixes: dict[str, str] = Field(default_factory=dict)
     external_concept_mappings: list[ConceptMappingDetail] = Field(default_factory=list)
+    perspective: str | None = Field(
+        default=None,
+        description=(
+            "The perspective this schema shows, if any: only its dimensions, measures "
+            "and metrics are listed, and no data objects"
+        ),
+    )
+    perspectives: list[PerspectiveDetail] = Field(
+        default_factory=list, description="Every perspective the model declares"
+    )
 
 
 class ExplainLineageItem(BaseModel):

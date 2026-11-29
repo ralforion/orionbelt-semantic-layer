@@ -36,9 +36,12 @@ Create a new session. Each session has its own model store.
  "metadata": {
  "user": "alice",
  "purpose": "revenue analysis"
- }
+ },
+ "perspective": "finance"
 }
 ```
+
+`perspective` (optional) is the session's [perspective](../guide/model-format.md#perspectives): every query and listing on a model of the session that declares it is in it, unless it names another. A model without it is read whole.
 
 **Response (201):**
 
@@ -84,6 +87,18 @@ Get info for a specific session. Also refreshes the session's last-accessed time
 **Error (404):** Session not found.
 
 **Error (410):** Session expired. Answered once: the session is dropped then, and its ID gets 404 afterwards (see [Session-Based Workflow](overview.md#session-based-workflow)).
+
+### `PATCH /v1/sessions/{session_id}`
+
+Set or clear the session's perspective.
+
+```json
+{"perspective": "finance"}
+```
+
+`{"perspective": null}` clears it. **Response (200):** the session, with `perspective`.
+
+**Error (422):** `UNKNOWN_PERSPECTIVE` when the session holds models and none of them declares that perspective. A session without models takes any name.
 
 ### `DELETE /v1/sessions/{session_id}`
 
@@ -1009,6 +1024,12 @@ The `model_name`, `model_description`, and `ai_instructions` fields are optional
 ## Model Discovery
 
 These endpoints provide structured access to model metadata. All fields include an optional `owner` property when set in the OBML model.
+
+`schema`, `dimensions`, `measures`, `metrics` (and one of each by name), `explain`, `find`, `composables`, `rules` and `examples` take `?perspective=<name>`: they then show only that [perspective's](../guide/model-format.md#perspectives) members, and `schema` no data objects. Without it, the session's perspective applies where the model declares it. A perspective the model does not declare is a 422 `UNKNOWN_PERSPECTIVE`; a member outside it, asked by name, is a 404.
+
+### `GET /v1/sessions/{session_id}/models/{model_id}/perspectives`
+
+The model's perspectives: each with its `name`, `description`, `dimensions`, `measures`, `metrics` and `rules`. `schema` lists them too, under `perspectives`, and names the one it shows in `perspective`.
 
 ### `GET /v1/sessions/{session_id}/models/{model_id}/schema`
 

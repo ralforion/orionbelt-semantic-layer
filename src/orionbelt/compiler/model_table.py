@@ -27,14 +27,65 @@ if TYPE_CHECKING:
 MODEL_TABLE = "model"
 
 
-def model_table_columns(model: SemanticModel) -> list[str]:
+def model_table_columns(model: SemanticModel, perspective: str | None = None) -> list[str]:
     """The ``model`` table's columns, in order: dimensions, measures, metrics.
 
     Measures include the synthesized counts (``effective_measures``): they are
     measures a query can name, so a table that leaves them out is not the
-    model's table.
+    model's table. A perspective's table (*perspective*) has its members, in
+    the same order.
     """
-    return [*model.dimensions, *model.effective_measures, *model.metrics]
+    columns = [*model.dimensions, *model.effective_measures, *model.metrics]
+    if perspective is None:
+        return columns
+    scope = model.perspectives[perspective]
+    listed = {*scope.dimensions, *scope.measures, *scope.metrics}
+    return [name for name in columns if name in listed]
+
+
+def read_perspective(statement: exp.Expr, model: SemanticModel) -> str | None:
+    """The perspective whose table *statement* reads FROM, if it reads one."""
+    source = statement.args.get("from_") if isinstance(statement, exp.Select) else None
+    table = source.this if source is not None else None
+    return table_perspective(model, table.name) if isinstance(table, exp.Table) else None
+
+
+def unqualify_perspective(sql: str, model: SemanticModel) -> str:
+    """*sql* with the columns it qualifies by a perspective's table unqualified.
+
+    BI tools qualify every column (``"finance"."Region"`` or by the table's
+    alias); the translator reads a qualified name as a data object's column,
+    as it does after the ``"model".`` prefix is stripped. Unchanged unless the
+    statement reads a perspective's table.
+    """
+    if not model.perspectives:
+        return sql
+    try:
+        parsed = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        return sql  # the translator reports it
+    tables = {
+        table.alias_or_name.lower()
+        for table in parsed.find_all(exp.Table)
+        if table_perspective(model, table.name) is not None
+    }
+    if not tables:
+        return sql
+    for column in parsed.find_all(exp.Column):
+        if column.table.lower() in tables:
+            for part in ("table", "db", "catalog"):
+                column.set(part, None)
+    return parsed.sql(dialect="postgres")
+
+
+def table_perspective(model: SemanticModel, table: str) -> str | None:
+    """The perspective a table of the model's schema named *table* is, if any.
+
+    Beside ``model``, the schema holds one table per perspective, named as the
+    perspective is; an unquoted name reads lower case, as the names are.
+    """
+    name = table.lower()
+    return name if name in model.perspectives else None
 
 
 def _parse_select(sql: str) -> exp.Select | None:
@@ -121,6 +172,8 @@ def is_metadata_probe(sql: str) -> bool:
 def expand_model_star(sql: str, model: SemanticModel) -> str | None:
     """Rewrite ``SELECT * FROM [<schema>.]model ...`` to name every column.
 
+    So too over a perspective's table (``SELECT * FROM finance``): its columns.
+
     The star becomes :func:`model_table_columns`, the same list the catalogs
     announce, so the result has exactly the shape a client bound from the
     catalog. ``WHERE`` / ``ORDER BY`` / ``LIMIT`` are kept. A qualified star
@@ -132,18 +185,20 @@ def expand_model_star(sql: str, model: SemanticModel) -> str | None:
     can bind to, an OBSQL query names what it wants. Returns ``None`` when the
     statement is not that shape, or the model exposes no columns.
     """
-    columns = model_table_columns(model)
-    if not columns:
-        return None
     parsed = _parse_select(sql)
     if parsed is None or parsed.args.get("joins"):
         return None
     source = parsed.args.get("from_")
     if source is None or not isinstance(source.this, exp.Table):
         return None
-    if source.this.name.lower() != MODEL_TABLE:
+    table = source.this.name
+    perspective = table_perspective(model, table)
+    if table.lower() != MODEL_TABLE and perspective is None:
         return None
     if not _is_lone_plain_star(parsed):
+        return None
+    columns = model_table_columns(model, perspective)
+    if not columns:
         return None
     parsed.set("expressions", [exp.column(name, quoted=True) for name in columns])
     return parsed.sql(dialect="postgres")

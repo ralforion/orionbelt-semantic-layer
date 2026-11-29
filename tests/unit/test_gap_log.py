@@ -37,6 +37,8 @@ ADMIN = Principal(kind="user", sub="grace", scopes=FULL_SCOPES)
 #: model's joins or grains cannot answer, or a declaration the model gets wrong.
 MODEL_GAPS = frozenset(
     {
+        # A name the model has, outside the query's perspective
+        "NOT_IN_PERSPECTIVE",
         "UNKNOWN_MEASURE",
         "UNKNOWN_DIMENSION",
         "UNKNOWN_DATA_OBJECT",
