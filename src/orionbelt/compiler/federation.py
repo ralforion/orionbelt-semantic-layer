@@ -87,6 +87,7 @@ from orionbelt.compiler.graph import JoinGraph, JoinStep
 from orionbelt.compiler.metric_resolution import reaggregate_per_ref
 from orionbelt.compiler.null_rejection import is_null_without
 from orionbelt.compiler.passes import refuse_grain_under_grouping
+from orionbelt.compiler.period_literals import dimension_is_date_bearing
 from orionbelt.compiler.raw_resolution import raw_field_aliases
 from orionbelt.compiler.resolution import (
     LegZone,
@@ -2368,7 +2369,18 @@ def _fill_bounds(
             ):
                 continue
             subject = subjects.get(on.time_grain)
-            if subject is not None and (predicate := build_filter_expr(subject, condition, [])):
+            if subject is None:
+                continue
+            # A period literal (``'FY2025'``, ``'2024-Q1'``) bounds its period,
+            # as the parts read it.
+            predicate = build_filter_expr(
+                subject,
+                condition,
+                [],
+                date_bearing=dimension_is_date_bearing(on),
+                fiscal_start=model.fiscal_start_month,
+            )
+            if predicate is not None:
                 bounds.append(predicate)
     return bounds
 
