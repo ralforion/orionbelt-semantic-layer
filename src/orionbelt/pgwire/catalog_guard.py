@@ -7,8 +7,8 @@ serves two things, and this module admits nothing else:
 
 * **the catalog**: ``pg_catalog`` and ``information_schema``, including the
   ``pg_*`` names clients use without a schema;
-* **the OBSL objects** of each loaded model: the synthetic ``model`` table and
-  its metadata views.
+* **the OBSL objects** of each loaded model: the synthetic ``model`` table, a
+  table per perspective, and its metadata views.
 
 Plus ``"#..."`` temp tables, which a BI connect check creates, fills, reads and
 drops. A statement is checked as a whole: one statement, of an allowed kind,
@@ -17,6 +17,8 @@ is refused rather than guessed at.
 """
 
 from __future__ import annotations
+
+from collections.abc import Collection, Mapping
 
 import sqlglot
 from sqlglot import exp
@@ -73,7 +75,9 @@ def _function_allowed(node: exp.Expr) -> bool:
     return name in _TABLE_FUNCTIONS or name.startswith(("pg_", "_pg_"))
 
 
-def _relation_allowed(table: exp.Table, model_schemas: set[str]) -> bool:
+def _relation_allowed(
+    table: exp.Table, model_schemas: set[str], perspective_tables: Mapping[str, Collection[str]]
+) -> bool:
     """Whether an *external* relation (not a CTE or derived table) may be read.
 
     CTE and derived-table references never reach here: :func:`_relation_rejection`
@@ -92,7 +96,9 @@ def _relation_allowed(table: exp.Table, model_schemas: set[str]) -> bool:
         return name.lower().startswith("pg_") or name.lower() in OBSL_OBJECTS
     if schema in _CATALOG_SCHEMAS:
         return True
-    return schema in model_schemas and name.lower() in OBSL_OBJECTS
+    return schema in model_schemas and (
+        name.lower() in OBSL_OBJECTS or name.lower() in perspective_tables.get(schema, ())
+    )
 
 
 def _writes_only_temp_tables(stmt: exp.Expr) -> bool:
@@ -119,7 +125,9 @@ def _is_statement_local(table: exp.Table, scope: Scope) -> bool:
     return isinstance(scope.sources.get(table.alias_or_name), Scope)
 
 
-def _relation_rejection(stmt: exp.Expr, model_schemas: set[str]) -> str | None:
+def _relation_rejection(
+    stmt: exp.Expr, model_schemas: set[str], perspective_tables: Mapping[str, Collection[str]]
+) -> str | None:
     """Reject any FROM/JOIN source that is not the catalog, an OBSL object or a temp table.
 
     Every source is checked, not only ``exp.Table`` nodes:
@@ -147,17 +155,22 @@ def _relation_rejection(stmt: exp.Expr, model_schemas: set[str]) -> str | None:
         for table in scope.tables:
             if _is_statement_local(table, scope):
                 continue  # a CTE or derived table defined within this statement
-            if not _relation_allowed(table, model_schemas):
+            if not _relation_allowed(table, model_schemas, perspective_tables):
                 return (
                     f"'{table.sql(dialect='postgres')}' is not part of the catalog or an OBSL model"
                 )
     return None
 
 
-def catalog_rejection(sql: str, model_schemas: set[str]) -> str | None:
+def catalog_rejection(
+    sql: str,
+    model_schemas: set[str],
+    perspective_tables: Mapping[str, Collection[str]] | None = None,
+) -> str | None:
     """Why the catalog connection must not run *sql*, or ``None`` when it may.
 
-    *model_schemas* are the schemas holding a loaded model's OBSL objects.
+    *model_schemas* are the schemas holding a loaded model's OBSL objects;
+    *perspective_tables* the perspective tables each of them holds besides.
     """
     stmt = _parse(sql)
     if stmt is None:
@@ -167,4 +180,4 @@ def catalog_rejection(sql: str, model_schemas: set[str]) -> str | None:
             return 'only temporary tables named "#..." may be created, filled or dropped'
     elif not isinstance(stmt, _READS):
         return f"{stmt.key.upper()} statements are not accepted"
-    return _relation_rejection(stmt, model_schemas)
+    return _relation_rejection(stmt, model_schemas, perspective_tables or {})

@@ -153,13 +153,15 @@ def _show_describe_models(sql: str) -> set[str] | None:
     return models
 
 
-def _named_models(sql: str) -> set[str]:
+def _named_models(sql: str, model: Any) -> set[str]:
     """The names by which a statement addresses a model, lowercased.
 
     For SHOW / DESCRIBE, see :func:`_show_describe_models`. For a ``SELECT``,
     the schema of each table in its own FROM and JOINs, or a bare name that is
-    not one of the model's views (``FROM shop``). A table in a subquery names a
-    data object, whose name a model may share: it does not count.
+    not one of the model's views (``FROM shop``) nor one of *model*'s
+    perspectives: the connection's own tables, though a loaded model shares a
+    name (``<model>.<table>`` still names that model). A table in a subquery
+    names a data object, whose name a model may share: it does not count.
     """
     import sqlglot
     import sqlglot.expressions as exp
@@ -183,7 +185,7 @@ def _named_models(sql: str) -> set[str]:
             continue
         if table.db:
             names.add(table.db.lower())
-        elif table.name.lower() not in _VIEW_NAMES:
+        elif table.name.lower() not in _VIEW_NAMES and table_perspective(model, table.name) is None:
             names.add(table.name.lower())
     return names
 
@@ -194,7 +196,7 @@ def other_model_named(server: OBFlightServer, sql: str, model: Any) -> str | Non
     if not available:
         return None
     own = (getattr(model, "_ob_model_id", "") or "").lower()
-    others = sorted((_named_models(sql) & available) - {own})
+    others = sorted((_named_models(sql, model) & available) - {own})
     return others[0] if others else None
 
 

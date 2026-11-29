@@ -161,13 +161,16 @@ def translate_sql_to_query(sql: str, model: SemanticModel) -> QueryObject:
     names an unknown one suggests are its own. Its ``SELECT *`` is every
     column of the perspective, and a column qualified by the table is its own.
     """
+    # A trailing ``WITH ROLLUP`` / ``WITH CUBE`` is no SQL sqlglot reads: strip
+    # it before anything parses the statement, and keep it for the query.
+    sql, forced_grouping = _strip_trailing_grouping(sql)
     perspective = _from_perspective(sql, model)
     if perspective is not None:
         # As a BI tool writes it: every column (``SELECT *``), and columns
         # qualified by the table's name or alias.
         sql = unqualify_perspective(expand_model_star(sql, model) or sql, model)
     try:
-        query = _translate_sql_to_query(sql, model)
+        query = _translate_sql_to_query(sql, forced_grouping, model)
     except SQLTranslationError as exc:
         if perspective is None:
             raise
@@ -182,22 +185,22 @@ def translate_sql_to_query(sql: str, model: SemanticModel) -> QueryObject:
 
 
 def _from_perspective(sql: str, model: SemanticModel) -> str | None:
-    """The perspective whose table *sql* reads, if it reads one."""
+    """The perspective whose table *sql* (no trailing grouping modifier) reads, if any."""
     if not model.perspectives:
         return None
     try:
-        ast = sqlglot.parse_one(_strip_trailing_grouping(sql)[0], read=_DIALECT)
+        ast = sqlglot.parse_one(sql, read=_DIALECT)
     except SqlglotError:
         return None  # the translation reports it
     return read_perspective(ast, model)
 
 
-def _translate_sql_to_query(sql: str, model: SemanticModel) -> QueryObject:
+def _translate_sql_to_query(
+    cleaned_sql: str, forced_grouping: Grouping | None, model: SemanticModel
+) -> QueryObject:
+    """*cleaned_sql*, its trailing ``WITH ROLLUP`` / ``WITH CUBE`` stripped into
+    *forced_grouping* (:func:`_strip_trailing_grouping`), as a query."""
     errors: list[SemanticError] = []
-
-    grouping = _strip_trailing_grouping(sql)
-    cleaned_sql = grouping[0]
-    forced_grouping = grouping[1]
 
     try:
         ast = sqlglot.parse_one(cleaned_sql, read=_DIALECT)

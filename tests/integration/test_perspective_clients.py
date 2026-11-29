@@ -138,6 +138,20 @@ class TestPgwire:
             assert [d.name for d in cur.description] == ["Customer Country", "Total Revenue"]
             assert _rows(cur.fetchall()) == REVENUE
 
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM sales.revenue LIMIT 0",
+            'SELECT * FROM "orionbelt"."sales"."revenue" WHERE 1=0',
+        ],
+    )
+    def test_its_zero_row_probe_answers_its_columns(self, pgwire_port: int, sql: str) -> None:
+        """How a BI tool discovers a table's columns."""
+        with self._connect(pgwire_port) as conn, conn.cursor() as cur:
+            cur.execute(sql)
+            assert [d.name for d in cur.description] == ["Customer Country", "Total Revenue"]
+            assert cur.fetchall() == []
+
     def test_a_column_it_does_not_list_is_refused(self, pgwire_port: int) -> None:
         psycopg = pytest.importorskip("psycopg")
         with (

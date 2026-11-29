@@ -86,6 +86,16 @@ def test_obsl_objects_of_an_unloaded_model_are_rejected() -> None:
     assert catalog_rejection("SELECT * FROM retired.model", MODELS) is not None
 
 
+def test_a_perspective_table_of_a_model_schema_is_accepted() -> None:
+    perspectives = {"commerce": {"finance"}}
+
+    assert (
+        catalog_rejection("SELECT * FROM commerce.finance WHERE 1=0", MODELS, perspectives) is None
+    )
+    assert catalog_rejection("SELECT * FROM commerce.finance WHERE 1=0", MODELS) is not None
+    assert catalog_rejection("SELECT * FROM commerce.clients", MODELS, perspectives) is not None
+
+
 def test_router_refuses_a_non_catalog_relation_in_a_model_schema() -> None:
     """Routed to the catalog by its model-schema qualifier, then refused there."""
     mgr, _ = _make_manager_with_model()

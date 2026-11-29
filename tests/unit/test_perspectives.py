@@ -653,10 +653,42 @@ class TestOBSQL:
         assert query.select.dimensions == ["Client Name"]
         assert query.perspective == "clients"
 
+    @pytest.mark.parametrize(
+        ("sql", "grouping"),
+        [
+            ("SELECT * FROM clients WITH ROLLUP", "rollup"),
+            ('SELECT clients."Client Name", clients."Total Sales" FROM clients WITH CUBE', "cube"),
+            (
+                'SELECT c."Client Name", c."Total Sales" FROM commerce.clients AS c '
+                "WITH ROLLUP ORDER BY 2 DESC",
+                "rollup",
+            ),
+        ],
+        ids=["every_column", "qualified_by_its_name", "qualified_by_its_alias"],
+    )
+    def test_a_trailing_grouping_modifier_is_kept(self, sql: str, grouping: str) -> None:
+        """``WITH ROLLUP`` after the FROM: its table is read as without it, and the
+        modifier stays."""
+        model, _ = _resolve(MODEL)
+
+        query = translate_sql_to_query(sql, model)
+
+        assert query.select.dimensions == ["Client Name"]
+        assert query.select.measures == ["Total Sales"]
+        assert query.grouping == grouping
+        assert query.perspective == "clients"
+
 
 def _manager() -> SessionManager:
     mgr = SessionManager()
     mgr.get_or_create_named("commerce").load_model(MODEL)
+    return mgr
+
+
+def _beside_a_model_named_clients() -> SessionManager:
+    """``commerce``, with perspective ``clients``, and a loaded model named ``clients``."""
+    mgr = _manager()
+    mgr.get_or_create_named("clients").load_model(SAMPLE_MODEL_YAML)
     return mgr
 
 
@@ -722,6 +754,38 @@ class TestPgwire:
 
         assert b"NOT_IN_PERSPECTIVE" in reply
 
+    def test_a_perspective_named_like_another_model_is_the_connected_models(self) -> None:
+        """On ``database=commerce``, bare ``clients`` is commerce's table; ``clients.model``
+        still names the other model."""
+        router = SemanticRouter(
+            session_manager=_beside_a_model_named_clients(), default_dialect="duckdb"
+        )
+
+        def reply(sql: str) -> bytes:
+            return asyncio.run(router.handle(sql, database="commerce"))
+
+        # Read in commerce's perspective: a name outside it is refused as such.
+        assert b"NOT_IN_PERSPECTIVE" in reply('SELECT "Client Name", "Sales Count" FROM clients')
+        assert b"MODEL_MISMATCH" in reply('SELECT "Customer Country" FROM clients.model')
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM commerce.clients LIMIT 0",
+            'SELECT * FROM "orionbelt"."commerce"."clients" WHERE 1=0',
+        ],
+    )
+    def test_the_zero_row_probe_of_its_table_answers_its_columns(self, sql: str) -> None:
+        """A BI tool discovers a table's columns this way; the catalog answers it."""
+        router = SemanticRouter(session_manager=_manager(), default_dialect="duckdb")
+
+        reply = asyncio.run(router.handle(sql, database="commerce"))
+
+        assert reply[:1] == b"T", reply  # a RowDescription, no ErrorResponse
+        assert b"Client Name" in reply
+        assert b"Total Sales" in reply
+        assert b"Client Gender" not in reply
+
 
 class TestFlight:
     def _model(self) -> Any:
@@ -752,6 +816,22 @@ class TestFlight:
         from ob_flight.server_execution import _MODE_SEMANTIC, classify_sql
 
         assert classify_sql(None, sql, self._model()) == _MODE_SEMANTIC  # type: ignore[arg-type]
+
+    def test_a_perspective_named_like_another_model_is_the_connected_models(self) -> None:
+        """Bare ``clients`` is the connection's table; ``clients.model`` names the model."""
+        from unittest.mock import MagicMock
+
+        from ob_flight.server_execution import other_model_named
+
+        server = MagicMock()
+        server._list_available_model_names.return_value = ["commerce", "clients"]
+        own = self._model()
+
+        assert other_model_named(server, 'SELECT "Total Sales" FROM clients', own) is None
+        assert other_model_named(server, "SELECT * FROM clients WITH ROLLUP", own) is None
+        assert other_model_named(server, 'SELECT "Total Sales" FROM clients.model', own) == (
+            "clients"
+        )
 
 
 class TestExtending:

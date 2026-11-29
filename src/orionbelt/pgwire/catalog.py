@@ -1099,6 +1099,11 @@ class CatalogEmulator:
         """Schemas holding a loaded model's OBSL objects, as of the last refresh."""
         return set(self._registered_schemas)
 
+    @property
+    def perspective_tables(self) -> dict[str, set[str]]:
+        """Each model schema's perspective tables, as of the last refresh."""
+        return {schema: set(tables) for schema, tables in self._perspective_tables.items()}
+
     # ------------------------------------------------------------------
     # Refresh — rebuild the in-memory schema from a SessionManager.
     # ------------------------------------------------------------------
