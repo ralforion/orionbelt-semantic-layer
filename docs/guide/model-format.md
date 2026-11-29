@@ -2426,7 +2426,7 @@ A perspective's name is also its table in SQL clients, so it must be lower case:
 | A metric in the perspective | It still reads the measures it is built on, listed or not: `Gross Margin` works without `Total Purchases` in the list. |
 | "Did you mean" suggestions | Only the perspective's names. |
 | The listings with `?perspective=finance` | `schema`, `dimensions`, `measures`, `metrics`, `find`, `explain`, `rules`, `composables` and `examples` show only its members, and no data objects. An example is listed when its query names only members. |
-| The session | Set once with `POST /v1/sessions` `{"perspective": "finance"}` or `PATCH /v1/sessions/{id}`: every query and listing in the session that names no other perspective is in it. A model of the session without that perspective is read whole. `{"perspective": null}` clears it. |
+| The session | Set once with `POST /v1/sessions` `{"perspective": "finance"}` or `PATCH /v1/sessions/{id}`: every query and listing in the session that names no other perspective is in it, over REST, the Postgres wire and Flight SQL. A model of the session without that perspective is read whole. `{"perspective": null}` clears it. A session every caller shares (an admin-managed model's, `__default__`) takes none: `SHARED_SESSION`. |
 | OBSQL, Postgres wire, Flight SQL | The perspective is a table in the model's schema: `SELECT "Country Name", "Total Sales" FROM finance`, or `FROM <model>.finance`. BI tools list it with its columns, beside `model`. |
 | A curated model (`CURATED_EXTENSIONS_ENABLED`) | The measures and metrics a session adds are in every perspective. |
 | `extends` and `inherits` | A fragment's perspective replaces the one of the same name. |

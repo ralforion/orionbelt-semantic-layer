@@ -167,6 +167,13 @@ def get_model(
     Stamps ``_ob_model_id`` on the returned model so downstream
     catalog code can produce a stable virtual-table name.
     """
+    return server._stamp_model(*target_store(server, context))
+
+
+def target_store(
+    server: OBFlightServer, context: flight.ServerCallContext | None = None
+) -> tuple[Any, str]:
+    """The ``(store, session_id)`` the current call reads, in :func:`get_model`'s order."""
     if server._session_manager is None:
         raise flight.FlightUnavailableError("No session manager configured")
 
@@ -181,20 +188,18 @@ def get_model(
             raise flight.FlightUnavailableError(
                 format_unknown_model_error(selector, available)
             ) from None
-        return server._stamp_model(store, selector)
+        return store, selector
 
     # 2. Legacy __default__ session (single-model mode)
     try:
-        default_store = server._session_manager.get_store("__default__")
-        return server._stamp_model(default_store, "__default__")
+        return server._session_manager.get_store("__default__"), "__default__"
     except Exception:
         pass
 
     # 3. Auto-resolve when exactly one admin-loaded model exists
     protected = list_available_model_names(server)
     if len(protected) == 1:
-        store = server._session_manager.get_store(protected[0])
-        return server._stamp_model(store, protected[0])
+        return server._session_manager.get_store(protected[0]), protected[0]
 
     # 4. Ambiguous or empty → rich error
     if not protected:
@@ -205,6 +210,19 @@ def get_model(
             "via POST /v1/sessions + POST /v1/sessions/{id}/models."
         )
     raise flight.FlightUnavailableError(format_ambiguous_model_error(protected))
+
+
+def session_perspective(
+    server: OBFlightServer, context: flight.ServerCallContext | None, model: Any
+) -> str | None:
+    """The perspective of the session the call reads, where *model* declares it.
+
+    A query naming no perspective is in it, as over REST and pgwire, which
+    compile through ``ModelStore.compile_query``.
+    """
+    store, _ = target_store(server, context)
+    perspective_for = getattr(store, "perspective_for", None)
+    return perspective_for(model, None) if perspective_for is not None else None
 
 
 def stamp_model(server: OBFlightServer, store: Any, session_id: str) -> tuple[Any, str]:

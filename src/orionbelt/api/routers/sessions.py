@@ -235,8 +235,26 @@ async def update_session(
     body: SessionUpdateRequest,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> SessionResponse:
-    """Set or clear the session's perspective."""
-    _set_perspective(_get_store(session_id, mgr), body.perspective)
+    """Set or clear the session's perspective.
+
+    Only of a session of the caller's own: a session the server shares with
+    every caller (an admin-managed model, ``__default__``) is refused (403
+    ``SHARED_SESSION``), since its perspective would scope everyone's queries.
+    """
+    store = _get_store(session_id, mgr)
+    if mgr.is_shared_by_the_server(session_id):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "SHARED_SESSION",
+                "message": (
+                    f"Session '{session_id}' is shared by every caller, so its perspective "
+                    "cannot be set. Name the perspective in each query, or create a session "
+                    'of your own: POST /v1/sessions {"perspective": "<name>"}'
+                ),
+            },
+        )
+    _set_perspective(store, body.perspective)
     return _session_response(mgr.get_session(session_id))
 
 

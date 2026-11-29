@@ -59,6 +59,10 @@ def _manager() -> SessionManager:
     return mgr
 
 
+#: A session of a caller's own, in perspective ``revenue`` (``PATCH /v1/sessions``).
+_SCOPED: dict[str, str] = {}
+
+
 @pytest.fixture(scope="module")
 def pgwire_port(duckdb_file: Path) -> Iterator[int]:
     from orionbelt.pgwire.router import SemanticRouter
@@ -150,9 +154,12 @@ def flight_uri(duckdb_file: Path) -> Iterator[str]:
     pytest.importorskip("ob_flight", reason="ob-flight-extension not installed")
     from ob_flight.server import OBFlightServer
 
-    server = OBFlightServer(
-        "grpc://127.0.0.1:0", session_manager=_manager(), default_dialect="duckdb"
-    )
+    mgr = _manager()
+    scoped = mgr.create_session().session_id
+    mgr.get_store(scoped).load_model(MODEL, dedup=False)
+    mgr.get_store(scoped).perspective = "revenue"
+    _SCOPED["flight"] = scoped
+    server = OBFlightServer("grpc://127.0.0.1:0", session_manager=mgr, default_dialect="duckdb")
     thread = threading.Thread(target=server.serve, daemon=True)
     thread.start()
     try:
@@ -164,10 +171,29 @@ def flight_uri(duckdb_file: Path) -> Iterator[str]:
 
 @pytest.mark.adbc_flight
 class TestFlight:
-    def _connect(self, uri: str) -> Any:
+    def _connect(self, uri: str, session: str | None = None) -> Any:
         from adbc_driver_flightsql import dbapi
 
-        return dbapi.connect(uri)
+        header = {"adbc.flight.sql.rpc.call_header.x-obsl-model": session} if session else {}
+        return dbapi.connect(uri, db_kwargs=header)
+
+    def test_a_session_perspective_scopes_a_query_naming_none(self, flight_uri: str) -> None:
+        """As over REST and pgwire: the model's table, read in the session's perspective."""
+        session = _SCOPED["flight"]
+        conn = self._connect(flight_uri, session)
+        try:
+            cur = conn.cursor()
+            cur.execute(f'SELECT "Customer Country", "Total Revenue" FROM "{session}".model')
+            assert _rows(list(zip(*cur.fetch_arrow_table().to_pydict().values(), strict=True))) == (
+                REVENUE
+            )
+            with pytest.raises(Exception, match="NOT_IN_PERSPECTIVE"):
+                cur.execute(f'SELECT "Customer Country", "Order Count" FROM "{session}".model')
+            # An OBML query too.
+            with pytest.raises(Exception, match="NOT_IN_PERSPECTIVE"):
+                cur.execute("select:\n  measures: [Order Count]\n")
+        finally:
+            conn.close()
 
     def test_its_table_is_listed_with_its_columns(self, flight_uri: str) -> None:
         conn = self._connect(flight_uri)

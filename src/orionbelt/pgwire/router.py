@@ -46,7 +46,6 @@ from orionbelt.compiler.model_table import (
     model_table_columns,
     read_perspective,
     table_perspective,
-    unqualify_perspective,
 )
 from orionbelt.compiler.resolution import ResolutionError
 from orionbelt.compiler.sql_translator import SQLTranslationError, translate_sql_to_query
@@ -324,10 +323,7 @@ class SemanticRouter:
             semantic_sql = expand_model_star(sql, target.model) or sql
 
         try:
-            query = translate_sql_to_query(
-                unqualify_perspective(_normalize_for_obsql(semantic_sql), target.model),
-                target.model,
-            )
+            query = translate_sql_to_query(_normalize_for_obsql(semantic_sql), target.model)
         except SQLTranslationError as exc:
             gap_log.record_refusal(target.model_id, exc)
             return _encode_translation_error(exc)

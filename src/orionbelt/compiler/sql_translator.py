@@ -32,7 +32,11 @@ import sqlglot
 import sqlglot.expressions as exp
 from sqlglot.errors import ParseError, SqlglotError
 
-from orionbelt.compiler.model_table import read_perspective
+from orionbelt.compiler.model_table import (
+    expand_model_star,
+    read_perspective,
+    unqualify_perspective,
+)
 from orionbelt.compiler.perspectives import scoped_suggestions
 from orionbelt.models.errors import REASON_NOT_SELECTED, SemanticError
 from orionbelt.models.query import (
@@ -154,9 +158,14 @@ def translate_sql_to_query(sql: str, model: SemanticModel) -> QueryObject:
     A statement reading a perspective's table (``FROM finance``, ``FROM
     <model>.finance``) is a query in that perspective: one naming anything
     outside it is refused when it compiles (``NOT_IN_PERSPECTIVE``), and the
-    names an unknown one suggests are its own.
+    names an unknown one suggests are its own. Its ``SELECT *`` is every
+    column of the perspective, and a column qualified by the table is its own.
     """
     perspective = _from_perspective(sql, model)
+    if perspective is not None:
+        # As a BI tool writes it: every column (``SELECT *``), and columns
+        # qualified by the table's name or alias.
+        sql = unqualify_perspective(expand_model_star(sql, model) or sql, model)
     try:
         query = _translate_sql_to_query(sql, model)
     except SQLTranslationError as exc:

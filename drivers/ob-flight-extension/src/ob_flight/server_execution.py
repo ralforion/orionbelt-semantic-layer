@@ -21,7 +21,6 @@ from orionbelt.compiler.model_table import (
     expand_model_star,
     is_metadata_probe,
     table_perspective,
-    unqualify_perspective,
 )
 from orionbelt.service.db_executor import arrow_type_to_hint, try_fetch_arrow
 from pyarrow import flight
@@ -473,7 +472,11 @@ def _prepare_sql(
         translate_sql_to_query,
     )
 
+    from ob_flight import server_routing
+
     model, dialect = server._get_model(context)
+    # The session's perspective, for a query naming none.
+    scope = server_routing.session_perspective(server, context, model)
 
     # Write-op early reject — covers DDL/DML/TCL across all paths.
     # OBML YAML detection happens after this so YAML-wrapped writes
@@ -485,6 +488,8 @@ def _prepare_sql(
     if is_obml(sql):
         obml = parse_obml(sql)
         logger.info("OBML request:\n%s", sql)
+        if scope is not None and obml.get("perspective") is None:
+            obml = {**obml, "perspective": scope}
         query, compiled = server._compile_obml(obml, model, dialect)
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:
@@ -523,14 +528,14 @@ def _prepare_sql(
     if mode == _MODE_SEMANTIC:
         logger.info("OBSQL request:\n%s", sql)
         try:
-            query = translate_sql_to_query(
-                unqualify_perspective(expand_model_star(sql, model) or sql, model), model
-            )
+            query = translate_sql_to_query(expand_model_star(sql, model) or sql, model)
         except SQLTranslationError as exc:
             detail = "; ".join(f"[{e.code}] {e.message}" for e in exc.errors)
             raise flight.FlightServerError(
                 f"OrionBelt Semantic QL translation failed: {detail}"
             ) from None
+        if scope is not None and query.perspective is None:
+            query = query.model_copy(update={"perspective": scope})
         compiled = _compile(server, CompilationPipeline(), query, model, dialect)
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:

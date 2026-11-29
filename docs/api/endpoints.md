@@ -100,6 +100,8 @@ Set or clear the session's perspective.
 
 **Error (422):** `UNKNOWN_PERSPECTIVE` when the session holds models and none of them declares that perspective. A session without models takes any name.
 
+**Error (403):** `SHARED_SESSION` for a session the server shares with every caller: an admin-managed model's (`MODEL_FILES`) and `__default__`. Its perspective would scope everyone's queries. Name the perspective in each query, or create a session of your own with `perspective`.
+
 ### `DELETE /v1/sessions/{session_id}`
 
 Close a session and release its resources.

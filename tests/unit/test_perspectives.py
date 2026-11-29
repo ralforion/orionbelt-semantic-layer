@@ -530,6 +530,51 @@ class TestRest:
         assert error["code"] == "UNKNOWN_PERSPECTIVE"
         assert (await client.get(f"/v1/sessions/{sid}")).json()["perspective"] is None
 
+    @pytest.mark.parametrize("shared", ["commerce", "__default__"])
+    async def test_a_session_every_caller_reads_takes_no_perspective(self, shared: str) -> None:
+        """A reader setting it would scope everyone's queries on that model."""
+        app = create_app(settings=Settings(session_ttl_seconds=3600, session_cleanup_interval=9999))
+        mgr = SessionManager(ttl_seconds=3600, cleanup_interval=9999)
+        store = (
+            mgr.get_or_create_default()
+            if shared == "__default__"
+            else mgr.get_or_create_named(shared)
+        )
+        store.load_model(MODEL)
+        init_session_manager(mgr)
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+                resp = await c.patch(f"/v1/sessions/{shared}", json={"perspective": "finance"})
+        finally:
+            reset_session_manager()
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"]["code"] == "SHARED_SESSION"
+        assert store.perspective is None
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM clients",
+            'SELECT clients."Client Name", clients."Total Sales" FROM clients',
+            'SELECT c."Client Name", c."Total Sales" FROM commerce.clients AS c',
+        ],
+        ids=["every_column", "qualified_by_its_name", "qualified_by_its_alias"],
+    )
+    async def test_an_obsql_query_written_as_a_bi_tool_writes_it(
+        self, client: AsyncClient, sql: str
+    ) -> None:
+        """REST reads it as the wire surfaces do: ``clients`` is the table, not
+        data object ``Clients``."""
+        sid, mid = await _session(client)
+
+        resp = await client.post(
+            f"/v1/sessions/{sid}/query/semantic-ql/compile", json={"model_id": mid, "sql": sql}
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert '"Client Name"' in resp.json()["sql"]
+
     async def test_an_obsql_query_of_its_table(self, client: AsyncClient) -> None:
         sid, mid = await _session(client)
         url = f"/v1/sessions/{sid}/query/semantic-ql/compile"
