@@ -773,6 +773,7 @@ class TestPgwire:
         [
             "SELECT * FROM commerce.clients LIMIT 0",
             'SELECT * FROM "orionbelt"."commerce"."clients" WHERE 1=0',
+            "SELECT * FROM clients LIMIT 0",  # in the connection's schema
         ],
     )
     def test_the_zero_row_probe_of_its_table_answers_its_columns(self, sql: str) -> None:

@@ -14,6 +14,9 @@ Plus ``"#..."`` temp tables, which a BI connect check creates, fills, reads and
 drops. A statement is checked as a whole: one statement, of an allowed kind,
 reading only allowed relations. What cannot be parsed cannot be checked, so it
 is refused rather than guessed at.
+
+The catalog holds the OBSL objects only in their model's schema, so
+:func:`qualify_bare_names` first names the connection's schema on a bare one.
 """
 
 from __future__ import annotations
@@ -181,3 +184,38 @@ def catalog_rejection(
     elif not isinstance(stmt, _READS):
         return f"{stmt.key.upper()} statements are not accepted"
     return _relation_rejection(stmt, model_schemas, perspective_tables or {})
+
+
+def qualify_bare_names(sql: str, schema: str, perspective_tables: Collection[str] = ()) -> str:
+    """*sql* with *schema* named on each bare reference to one of its tables.
+
+    *schema* is the connection's, the one ``current_schema()`` reports, and
+    Postgres reads a bare name there: ``SELECT * FROM model LIMIT 0`` is
+    ``"<schema>".model``'s column probe. So are a bare metadata view and a
+    bare perspective table (*perspective_tables*). A CTE or derived table of
+    the same name stays itself. *sql* comes back unchanged when it names none,
+    or is not one statement the guard could analyse either.
+    """
+    try:
+        statements = sqlglot.parse(sql, read="postgres")
+        if len(statements) != 1 or statements[0] is None:
+            return sql
+        stmt = statements[0]
+        scopes = traverse_scope(stmt)
+    except Exception:  # noqa: BLE001 - left to the guard, which refuses it
+        return sql
+    names = OBSL_OBJECTS | {table.lower() for table in perspective_tables}
+    bare = [
+        table
+        for scope in scopes
+        for table in scope.tables
+        if not (table.db or table.catalog)
+        and isinstance(table.this, exp.Identifier)
+        and table.name.lower() in names
+        and not _is_statement_local(table, scope)
+    ]
+    if not bare:
+        return sql
+    for table in bare:
+        table.set("db", exp.to_identifier(schema, quoted=True))
+    return stmt.sql(dialect="postgres")

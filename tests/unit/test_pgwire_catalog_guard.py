@@ -7,9 +7,13 @@ import struct
 
 import pytest
 
-from orionbelt.pgwire.catalog_guard import catalog_rejection
+from orionbelt.pgwire.catalog_guard import catalog_rejection, qualify_bare_names
 from orionbelt.pgwire.router import SemanticRouter
-from tests.unit.test_pgwire_router import _make_manager_with_model, _parse_frames
+from tests.unit.test_pgwire_router import (
+    _make_manager_with_model,
+    _make_manager_with_two_models,
+    _parse_frames,
+)
 
 MODELS = {"commerce"}
 
@@ -94,6 +98,66 @@ def test_a_perspective_table_of_a_model_schema_is_accepted() -> None:
     )
     assert catalog_rejection("SELECT * FROM commerce.finance WHERE 1=0", MODELS) is not None
     assert catalog_rejection("SELECT * FROM commerce.clients", MODELS, perspectives) is not None
+
+
+@pytest.mark.parametrize(
+    ("sql", "qualified"),
+    [
+        ("SELECT * FROM model LIMIT 0", 'SELECT * FROM "commerce".model LIMIT 0'),
+        (
+            "SELECT * FROM finance AS f WHERE 1 = 0",
+            'SELECT * FROM "commerce".finance AS f WHERE 1 = 0',
+        ),
+        (
+            "SELECT name FROM (SELECT * FROM measures) AS m",
+            'SELECT name FROM (SELECT * FROM "commerce".measures) AS m',
+        ),
+    ],
+)
+def test_a_bare_obsl_object_is_read_in_the_connections_schema(sql: str, qualified: str) -> None:
+    assert qualify_bare_names(sql, "commerce", {"finance"}) == qualified
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM commerce.model LIMIT 0",
+        "SELECT * FROM clients LIMIT 0",  # no perspective of this schema
+        "SELECT relname FROM pg_class",
+        "WITH model AS (SELECT 1 AS x) SELECT * FROM model",
+        "SELECT * FROM model; SELECT * FROM model",  # the guard refuses two statements
+    ],
+)
+def test_any_other_name_is_left_as_written(sql: str) -> None:
+    assert qualify_bare_names(sql, "commerce", {"finance"}) == sql
+
+
+@pytest.mark.parametrize("database", ["commerce", "orionbelt"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM model LIMIT 0",
+        'SELECT * FROM "model" WHERE 1=0',
+        "SELECT * FROM dimensions LIMIT 0",
+    ],
+)
+def test_router_answers_a_probe_of_a_bare_obsl_object(database: str, sql: str) -> None:
+    """``current_schema()`` is the model's, so a bare name reads its tables, as in Postgres."""
+    mgr, _ = _make_manager_with_model()
+    router = SemanticRouter(session_manager=mgr, default_dialect="duckdb")
+    frames = _parse_frames(asyncio.run(router.handle(sql, database=database)))
+    assert [tag for tag, _ in frames] == [b"T", b"C"]
+
+
+def test_router_leaves_a_bare_name_bare_among_several_models() -> None:
+    """On the brand database a query refuses bare ``model`` as ambiguous; so does its probe."""
+    router = SemanticRouter(
+        session_manager=_make_manager_with_two_models(), default_dialect="duckdb"
+    )
+    frames = _parse_frames(
+        asyncio.run(router.handle("SELECT * FROM model LIMIT 0", database="orionbelt"))
+    )
+    assert [tag for tag, _ in frames] == [b"E"]
 
 
 def test_router_refuses_a_non_catalog_relation_in_a_model_schema() -> None:
