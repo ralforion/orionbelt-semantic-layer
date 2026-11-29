@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pyarrow as pa
+from orionbelt.compiler.model_table import model_table_columns
 from orionbelt.service.result_schema import (
     column_arrow_type,
     dimension_arrow_type,
@@ -195,26 +196,38 @@ def model_virtual_table_name(model: Any) -> str:
     return "sales_model"
 
 
-def model_to_virtual_table_schema(model: Any) -> pa.Schema:
-    """Build the virtual-table Arrow schema for a model.
+def model_to_virtual_table_schema(model: Any, perspective: str | None = None) -> pa.Schema:
+    """Build the virtual-table Arrow schema for a model, or for a perspective of it.
 
     Columns are the union of dimensions + measures + metrics, typed as each
     artefact's column arrives. This is the schema BI tools see when they
     pick from the catalog tree. Measures include the synthesized counts, as
     in ``model_table.model_table_columns``: ``SELECT *`` expands to that list,
-    and a client checks the result against this schema.
+    and a client checks the result against this schema. A perspective's
+    table has its members, in the same order.
     """
+    shown = set(model_table_columns(model, perspective)) if perspective else None
+
+    def kept(label: str) -> bool:
+        return shown is None or label in shown
+
     fields: list[pa.Field] = []
     if hasattr(model, "dimensions") and model.dimensions:
         for label, dim in model.dimensions.items():
+            if not kept(label):
+                continue
             display = getattr(dim, "label", label) or label
             fields.append(pa.field(display, dimension_arrow_type(dim, model)))
     if hasattr(model, "effective_measures") and model.effective_measures:
         for label, meas in model.effective_measures.items():
+            if not kept(label):
+                continue
             display = getattr(meas, "label", label) or label
             fields.append(pa.field(display, measure_arrow_type(meas, model)))
     if hasattr(model, "metrics") and model.metrics:
         for label, met in model.metrics.items():
+            if not kept(label):
+                continue
             display = getattr(met, "label", label) or label
             # Metrics have no result_type; default to float (matches OBML default
             # for ratio/derived metrics).
@@ -405,6 +418,13 @@ def model_to_flight_infos(
     if len(vt_schema) > 0:
         descriptor = flight.FlightDescriptor.for_path(model_id, vt_name)
         infos.append(flight.FlightInfo(vt_schema, descriptor, [], -1, -1))
+
+    # A table per perspective, of its members.
+    for name in getattr(model, "perspectives", {}):
+        schema = model_to_virtual_table_schema(model, name)
+        if len(schema) > 0:
+            descriptor = flight.FlightDescriptor.for_path(model_id, name)
+            infos.append(flight.FlightInfo(schema, descriptor, [], -1, -1))
 
     # Opt-in: data-object pass-through tables.
     if expose_data_objects:

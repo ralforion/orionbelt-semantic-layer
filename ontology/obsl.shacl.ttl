@@ -774,6 +774,38 @@ obsl:ExternalConceptMappingShape a sh:NodeShape ;
 # Rule --- declarative business rule
 # -----------------------------------------------------------------------------
 
+obsl:PerspectiveShape a sh:NodeShape ;
+    sh:targetClass obsl:Perspective ;
+    rdfs:label "OBSL Perspective Shape" ;
+    rdfs:comment "Validates that every perspective has a label and lists only dimensions, measures, metrics and rules." ;
+    sh:property [
+        sh:path rdfs:label ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "label" ;
+        sh:message "Every Perspective must have exactly one rdfs:label."
+    ] ;
+    sh:property [
+        sh:path obsl:perspectiveDimension ;
+        sh:class obsl:Dimension ;
+        sh:name "perspective dimension"
+    ] ;
+    sh:property [
+        sh:path obsl:perspectiveMeasure ;
+        sh:class obsl:Measure ;
+        sh:name "perspective measure"
+    ] ;
+    sh:property [
+        sh:path obsl:perspectiveMetric ;
+        sh:class obsl:Metric ;
+        sh:name "perspective metric"
+    ] ;
+    sh:property [
+        sh:path obsl:perspectiveRule ;
+        sh:class obsl:Rule ;
+        sh:name "perspective rule"
+    ] .
+
 obsl:RuleShape a sh:NodeShape ;
     sh:targetClass obsl:Rule ;
     rdfs:label "OBSL Rule Shape" ;

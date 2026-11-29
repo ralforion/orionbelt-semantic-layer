@@ -103,6 +103,8 @@ REQUEST_ERRORS: frozenset[str] = frozenset(
         "POP_TIME_DIMENSION_NOT_IN_SELECT",
         "WINDOW_TIME_DIMENSION_NOT_IN_SELECT",
         "CUMULATIVE_TIME_DIMENSION_NOT_IN_SELECT",
+        # A perspective the model does not declare: the request names it
+        "UNKNOWN_PERSPECTIVE",
     }
 )
 

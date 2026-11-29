@@ -19,6 +19,7 @@ from orionbelt.models.concept_links import (
 )
 from orionbelt.models.errors import SemanticError, SourceSpan, ValidationResult
 from orionbelt.models.expressions import find_malformed_measure_refs, find_qualified_refs
+from orionbelt.models.identifiers import ModelNameError, is_table_name, normalize_model_name
 from orionbelt.models.query import DimensionRef, time_per_entries
 from orionbelt.models.rules import (
     AGGREGATE,
@@ -55,6 +56,7 @@ from orionbelt.models.semantic import (
     NestedSource,
     OntologyConfig,
     PeriodOverPeriod,
+    Perspective,
     ReaggregateAggType,
     ReaggregatePopulation,
     RefreshPolicy,
@@ -170,6 +172,7 @@ _EXTERNAL_CONCEPT_MAPPING_KEYS = _allowed_keys(
 _PERIOD_OVER_PERIOD_KEYS = _allowed_keys(PeriodOverPeriod)
 _METRIC_KEYS = _allowed_keys(Metric, exclude=("name",))
 _RULE_KEYS = _allowed_keys(Rule, exclude=("name",))
+_PERSPECTIVE_KEYS = _allowed_keys(Perspective)
 _RULE_CONDITION_KEYS = _allowed_keys(RuleCondition)
 
 
@@ -1625,6 +1628,19 @@ class ReferenceResolver:
             source_map,
         )
 
+        perspectives = _parse_perspectives(
+            raw.get("perspectives"),
+            raw.get("name"),
+            {
+                "dimension": set(dimensions),
+                "measure": set(measures) | synthesized_measure_names,
+                "metric": set(metrics),
+                "rule": set(rules),
+            },
+            errors,
+            source_map,
+        )
+
         # Parse examples block (PLAN_agent_api_improvements §5)
         examples = self._parse_examples(raw.get("examples"), errors)
 
@@ -1638,6 +1654,7 @@ class ReferenceResolver:
             metrics=metrics,
             filters=model_filters,
             rules=rules,
+            perspectives=perspectives,
             examples=examples,
             extends_sources=raw.get("_extends_sources", []),
             inherits_source=raw.get("_inherits_source"),
@@ -2543,6 +2560,97 @@ def _average_path(ref: str, measures: dict[str, Measure], raw_metrics: dict[str,
             return []
         current = raw.get("measure")
     return []
+
+
+def _parse_perspectives(
+    raw: object,
+    model_name: object,
+    members: dict[str, set[str]],
+    errors: list[SemanticError],
+    source_map: SourceMap | None,
+) -> dict[str, Perspective]:
+    """Parse the ``perspectives:`` block: each a subset of *members*, by kind.
+
+    A perspective's name is its table in OBSQL, pgwire and Flight SQL, so it
+    is an identifier no SQL client needs to quote, and neither a reserved name
+    nor the model's own (the model's table).
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        errors.append(
+            SemanticError(
+                code="PERSPECTIVE_PARSE_ERROR",
+                message="'perspectives' must be a YAML mapping keyed by perspective name",
+                path="perspectives",
+                span=source_map.get("perspectives") if source_map else None,
+            )
+        )
+        return {}
+    try:
+        own_table = normalize_model_name(model_name) if isinstance(model_name, str) else None
+    except ModelNameError:
+        own_table = None
+    perspectives: dict[str, Perspective] = {}
+    for name, entry in raw.items():
+        path = f"perspectives.{name}"
+        span = source_map.get(path) if source_map else None
+
+        def refuse(
+            code: str,
+            message: str,
+            at: str = path,
+            span: SourceSpan | None = span,
+            **detail: Any,
+        ) -> None:
+            errors.append(SemanticError(code=code, message=message, path=at, span=span, **detail))
+
+        if not is_table_name(name) or name == own_table:
+            refuse(
+                "INVALID_PERSPECTIVE_NAME",
+                f"Perspective name '{name}' must be lower case: a letter, then letters, "
+                "digits or underscores, at most 63 in all. BI tools see it as a table, so "
+                "it can be neither a reserved name (model, dimensions, measures, metrics, "
+                "public, ...) nor the model's own name.",
+            )
+            continue
+        if not isinstance(entry, dict):
+            refuse("PERSPECTIVE_PARSE_ERROR", f"Perspective '{name}' must be a mapping")
+            continue
+        _check_unknown_keys(entry, _PERSPECTIVE_KEYS, path, errors, source_map)
+        description = entry.get("description")
+        if description is not None and not isinstance(description, str):
+            refuse("PERSPECTIVE_PARSE_ERROR", f"{path}.description must be a string")
+            description = None
+        listed: dict[str, list[str]] = {}
+        for kind, names in members.items():
+            key = f"{kind}s"
+            value = entry.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                refuse("PERSPECTIVE_PARSE_ERROR", f"{path}.{key} must be a list of names")
+                value = []
+            for member in value:
+                if member in names:
+                    continue
+                elsewhere = [k for k, others in members.items() if k != kind and member in others]
+                where = (
+                    f" It is a {elsewhere[0]}: list it under {elsewhere[0]}s." if elsewhere else ""
+                )
+                refuse(
+                    "UNKNOWN_PERSPECTIVE_MEMBER",
+                    f"Perspective '{name}' lists unknown {kind} '{member}'.{where}",
+                    f"{path}.{key}",
+                    suggestions=[] if elsewhere else _suggest_similar(member, sorted(names)),
+                    context={"perspective": name, "kind": kind, "name": member},
+                )
+            listed[key] = list(dict.fromkeys(value))
+        if not (listed["dimensions"] or listed["measures"] or listed["metrics"]):
+            refuse(
+                "EMPTY_PERSPECTIVE",
+                f"Perspective '{name}' lists no dimension, measure or metric",
+            )
+        perspectives[name] = Perspective(description=description, **listed)
+    return perspectives
 
 
 def _suggest_similar(name: str, candidates: list[str], max_suggestions: int = 3) -> list[str]:

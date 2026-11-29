@@ -184,7 +184,35 @@ def load_curated_fragment(
         fragment = check_fragment(parsed, base.model)
     except CuratedExtensionError as exc:
         raise curated_refusal(exc.code, exc.message) from None
-    return _load_obml(store, raw_dict=fragment, inherits_raw=base.raw)
+    return _load_obml(
+        store, raw_dict=fragment, inherits_raw=_in_every_perspective(base.raw, fragment)
+    )
+
+
+def _in_every_perspective(raw: dict[str, object], fragment: dict[str, object]) -> dict[str, object]:
+    """The curated model's *raw* form, with *fragment*'s measures and metrics in
+    each of its perspectives.
+
+    A perspective scopes what the curated model offers; what a session adds on
+    top of it is the session's own, so a query in a perspective may name it.
+    """
+    perspectives = raw.get("perspectives")
+    if not isinstance(perspectives, dict) or not perspectives:
+        return raw
+    added = {
+        key: list(section)
+        for key in ("measures", "metrics")
+        if isinstance(section := fragment.get(key), dict) and section
+    }
+    widened = {
+        name: (
+            {**entry, **{key: [*entry.get(key, []), *names] for key, names in added.items()}}
+            if isinstance(entry, dict)
+            else entry
+        )
+        for name, entry in perspectives.items()
+    }
+    return {**raw, "perspectives": widened}
 
 
 def _parse_fragment(yaml_str: str) -> object:

@@ -47,7 +47,8 @@ AtScale is the only peer in this comparison set that natively speaks **MDX**, th
 | `DataObjectJoin` | Relationships between dimensions and facts | |
 | `secondary: true` + `pathName` | Multiple relationships / role-playing dimensions | |
 | `QueryObject` JSON | Queries arrive via MDX, DAX, SQL, or REST | |
-| `Filter` (named, reusable) | Perspectives (curated subsets of a model) + named sets | Conceptually similar |
+| `Filter` (named, reusable) | Named sets | Conceptually similar |
+| `perspectives` | Perspectives (curated subsets of a model) | Same idea: a named subset of a model. AtScale exposes one to user groups; an OBSL perspective is not a security boundary |
 | OBSL session-scoped REST | AtScale Engine + JDBC/ODBC/MDX/DAX endpoints | |
 | OBSL `PGWIRE_TLS_*` / `FLIGHT_TLS_*` / `API_TLS_*` (TLS + mutual TLS on all three surfaces) | AtScale TLS on ODBC/JDBC (SQL engine) and XMLA (MDX) | Parity. Both terminate TLS in the listener rather than relying on a proxy in front |
 
@@ -230,7 +231,7 @@ The free **Developer Community Edition** lowers AtScale's barrier for evaluation
 | Time intelligence (YTD, MTD, parallel period) | Via `cumulative` and `period_over_period` metric types | First-class MDX functions |
 | Role-playing dimensions | Via `secondary: true` + `pathName` (different mechanism) | First-class OLAP idiom |
 | Enterprise RLS / governance | ❌ | ✅ |
-| Perspectives (model subsets) | Via separate models | ✅ |
+| Perspectives (model subsets) | ✅ [`perspectives`](../guide/model-format.md#perspectives): a query in one names only its members, a table per perspective for BI tools; not a security boundary | ✅, exposed to user groups |
 | Lineage / impact analysis | ✅ lineage for each dimension, measure, metric and rule and per query, down to columns, tables and joins (REST, CLI, UI, Turtle); downstream impact via SPARQL over the model graph | ✅ Lineage panel over SML objects within a repository, upstream and downstream |
 | Multi-rooted DAG modeling | ✅ via CFL | ❌ (cube-rooted) |
 | Named secondary join paths (per-query) | ✅ | Role-playing dimensions are model-time, not query-time |
@@ -261,7 +262,7 @@ The free **Developer Community Edition** lowers AtScale's barrier for evaluation
 - You're running **Power BI** with live (DirectQuery / non-import) connections to a centrally-governed model via DAX.
 - You need **autonomous aggregates** maintained by the platform without DIY rollup engineering.
 - You need first-class **OLAP hierarchies**, parent-child structures, ragged hierarchies, and time intelligence as model primitives.
-- You need **enterprise governance**: RLS, perspectives, lineage, AD integration, SAML/OAuth, audit trails.
+- You need **enterprise governance**: RLS, perspectives per user group, lineage, AD integration, SAML/OAuth, audit trails.
 - You're already buying enterprise BI tools (Tableau, Power BI, Excel, MicroStrategy) and the per-seat math works.
 - Your warehouse is **Synapse, Hive, or Iceberg** (AtScale's lakehouse story is mature).
 - You're **evaluating** an OLAP/MDX semantic layer — the free Developer Community Edition lets you prototype before committing.
@@ -291,7 +292,7 @@ In a Microsoft-stack enterprise: AtScale serves the human BI audience (Excel, Po
 2. **DAX support** for Power BI live connections — separate but related effort.
 3. **Multi-level hierarchies, parent-child, ragged** — first-class OLAP dimension structures beyond simple grains.
 4. **Autonomous aggregates / pre-aggregations** — automated rollup creation and query routing (also a Cube gap).
-5. **Enterprise governance primitives** — RLS, perspectives, dimension/measure-level security, AD integration.
+5. **Enterprise governance primitives** — RLS, perspectives per user group, dimension/measure-level security, AD integration.
 6. **Impact analysis as a view** — OBSL traces lineage upstream, per artefact and per query, and answers the downstream question (*"what reads this column?"*) with SPARQL; AtScale's Design Center shows both directions in one Lineage panel.
 7. **Time intelligence library** richer than the current `cumulative` + `period_over_period` types — full MDX-equivalent functions like `ParallelPeriod`, `OpeningPeriod`, `ClosingPeriod`.
 8. **Visual model designer** for non-developer authors.

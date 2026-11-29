@@ -26,6 +26,12 @@ Every loaded model exposes **one** virtual table named ``<model_id>``.
 Columns are the union of dimensions, measures, and metrics. There is no
 ``JOIN`` syntax — the model defines all joins; the compiler emits them.
 
+Each of the model's perspectives is a table too, named as the perspective
+(``FROM finance`` or ``FROM <model>.finance``). Its columns are the
+perspective's dimensions, measures and metrics, and a statement reading it
+is a query in that perspective: a column outside it is refused with
+``NOT_IN_PERSPECTIVE``.
+
 ## 2. Aggregate-mode grammar
 
 ```
@@ -201,7 +207,8 @@ client that reads it gets those columns:
   model's count measures: a model has no fixed rows to count.
 
 ``SELECT * FROM <model>`` (the OBSQL form) stays refused: an OBSQL query names
-what it wants.
+what it wants. ``SELECT * FROM [<model>.]<perspective>`` expands to the
+perspective's columns, as ``<model>.model`` does to the model's.
 
 ## 5. Hard rejections (no flag to bypass)
 
@@ -213,6 +220,7 @@ what it wants.
 | ``INVALID_ORDER_BY_POSITION`` | Numeric position outside 1..n |
 | ``UNSUPPORTED_SQL_FEATURE`` | JOIN, CTE, subquery, UNION, window, ``SELECT *`` (except over ``<model>.model``), ``COUNT(*)``, mismatched aggregate wrap, metric wrapped in aggregate, top-level OR |
 | ``MIXED_RAW_AND_AGGREGATE_MODE`` | Raw qualified columns mixed with bare aggregate labels |
+| ``NOT_IN_PERSPECTIVE`` | A statement reading a perspective's table names a column the perspective does not list |
 | ``RAW_SQL_REJECTED`` | FROM target is neither the virtual table nor a catalog source |
 | ``WRITE_OPERATION_REJECTED`` | DDL / DML / TCL — OBSL is read-only |
 | ``UNKNOWN_PROPERTY`` | Unknown key on an OBML object (e.g. ``filtter:``) or QueryObject — strict parsing rejects typos implicitly (v2.7.2+) |

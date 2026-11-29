@@ -30,7 +30,7 @@ Cube is the closest peer to OBSL — both are self-hostable, both target embedde
 | Object scoping | Each `DataObject` has `columns:`; dimensions/measures/metrics live at model scope | Measures and dimensions live *inside* each `cube`; `view`s expose a curated subset for end users |
 | Templating | None (static YAML) | Twig (Jinja2-like) — `COMPILE_CONTEXT` for compile-time multi-tenancy, dynamic SQL, masking |
 | Runtime | Source-available (BUSL-1.1), self-hosted (single Python service) | OSS Cube Core (Node.js + Cube Store + optional Redis) **or** Cube Cloud (managed, paid). Since v1.7 the **Tesseract** planner and the native query orchestrator are on by default |
-| Curation layer | None — one global namespace of dimensions / measures / metrics / filters | `views` are the primary consumer-facing surface: curated members, folders, view groups, hierarchies, access policies, AI context |
+| Curation layer | [`perspectives`](../guide/model-format.md#perspectives): named subsets of dimensions, measures, metrics and rules, with a description for agents; a query in one names only its members; a table per perspective over the Postgres wire and Flight SQL. No folders, hidden members or access policy: not a security boundary | `views` are the primary consumer-facing surface: curated members, folders, view groups, hierarchies, access policies, AI context |
 
 ---
 
@@ -421,7 +421,7 @@ For a small embedded-analytics use case OBSL is operationally simpler. For high-
 | Multi-tenancy primitives | Session-scoped only | ✅ first-class (compile-time + runtime) |
 | Row-level security in model | ❌ | ✅ via `query_rewrite` **and** declarative data access policies |
 | Field-level masking | ❌ | ✅ via Twig conditionals **and** conditional masking in access policies (v1.7) |
-| Curated business-facing surface | Global namespace + `examples` | ✅ views with folders, view groups, hierarchies, AI context |
+| Curated business-facing surface | ✅ [`perspectives`](../guide/model-format.md#perspectives) with a description for agents, plus `examples`; no folders or hierarchies | ✅ views with folders, view groups, hierarchies, AI context |
 | Dimension hierarchies / drill paths | ❌ | ✅ `hierarchies` on cubes, surfaced through views |
 | Custom granularities / fiscal calendars | ⚠️ fiscal quarters and years (`fiscalYearStartMonth`); no custom granularities or 4-5-4 | ✅ custom granularities + calendar cubes (4-5-4, fiscal) |
 | Multi-stage / staged calculations | Partial: a typed `reaggregate` metric, nestable for more stages, with a first-stage `having`, a population of every dimension member, and window / cumulative metrics over it (or it over a cumulative); no generic stage DAG | ✅ `multi_stage` measures (Tesseract) |
@@ -486,7 +486,7 @@ A workable hybrid: use Cube as the production query gateway with pre-aggregation
 5. **Field-level masking and access grants** — analogous to LookML's `required_access_grants`.
 6. **More dialects** — Trino/Presto, Redshift, MSSQL, Oracle if those markets matter.
 7. **Shared cache backend** for multi-replica deployments — current file backend is per-replica; Cube's Redis/Cube-Store layer is shared across the cluster.
-8. **A curated view / perspective construct** — Cube's `views` are now the primary user-facing surface, carrying folders, view groups, hidden members, access policy, and AI context. OBSL exposes one global namespace, so consumers see every member unless the host filters them.
+8. **Folders, hidden members and access policy on curated views** — Cube's `views` are now the primary user-facing surface, carrying folders, view groups, hidden members, access policy, and AI context. OBSL has [perspectives](../guide/model-format.md#perspectives) (a named subset with a description for agents, a table per perspective for BI tools), but no folders or hidden members, and a perspective is not a security boundary.
 9. **Dimension hierarchies and drill paths** — `hierarchies` on cubes, surfaced through views for BI drill-down.
 10. **Custom granularities and calendar cubes** — retail 4-5-4, custom periods. OBSL has fiscal quarters and years (`fiscalYearStartMonth`) and Sunday weeks (`weekStart`), but no custom granularities.
 11. **Multi-stage calculations** — a generic staged-aggregation surface (`group_by` / `reduce_by` / `add_group_by`) alongside the existing typed metrics. The `reaggregate` metric covers nested aggregates at any depth (one nested in another) with a first-stage `having`, a population of every dimension member (every customer, also in every month), window and cumulative metrics over it, and itself over a cumulative metric (not over a window metric); shapes outside those typed combinations are not expressible.

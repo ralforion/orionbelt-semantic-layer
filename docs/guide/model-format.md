@@ -42,6 +42,9 @@ filters: # Optional: static WHERE conditions applied to every query
 
 rules: # Optional: business rules (see Business Rules)
   ...
+
+perspectives: # Optional: named subsets of the model (see Perspectives)
+  ...
 ```
 
 The four main sections (`dataObjects`, `dimensions`, `measures`, `metrics`) are dictionaries keyed by name. The optional `filters` section is a list.
@@ -2391,6 +2394,56 @@ rules:
 
 The full syntax, the condition tree, the validation rules and the API are in [Business Rules](business-rules.md).
 
+## Perspectives
+
+A perspective is a named subset of a model: the dimensions, measures, metrics and rules one task or one team needs. An agent working in a perspective sees a shorter list of names, so it picks the right one more often. A BI tool sees the perspective as a table of its own.
+
+```yaml
+perspectives:
+  finance:
+    description: Sales here are net of returns.
+    dimensions: [Region Name, Country Name, Sales Date]
+    measures: [Total Sales, Total Returns, Sales Count]
+    metrics: [Gross Margin, Return Rate]
+    rules: [High Value Client]
+  clients:
+    dimensions: [Client Name]
+    measures: [Total Sales]
+```
+
+| Property | Meaning |
+|---|---|
+| `description` | What the perspective is for, written for agents. Say here what a word means in it, for example "revenue here means net of returns". |
+| `dimensions`, `measures`, `metrics`, `rules` | Names from the model. `measures` takes the synthesized counts too (`Sales Count`). |
+
+A perspective's name is also its table in SQL clients, so it must be lower case: a letter, then letters, digits or underscores, at most 63 characters. It cannot be a reserved name (`model`, `dimensions`, `measures`, `metrics`, `public`, ...) or the model's own name.
+
+### What changes in a perspective
+
+| Where | In perspective `finance` |
+|---|---|
+| A query with `"perspective": "finance"` | It may name only the perspective's dimensions, measures and metrics. Any other name, or a column (`Sales.Amount` in raw mode or in a filter), is refused with `NOT_IN_PERSPECTIVE`. The SQL is the same as without the perspective. |
+| A metric in the perspective | It still reads the measures it is built on, listed or not: `Gross Margin` works without `Total Purchases` in the list. |
+| "Did you mean" suggestions | Only the perspective's names. |
+| The listings with `?perspective=finance` | `schema`, `dimensions`, `measures`, `metrics`, `find`, `explain`, `rules`, `composables` and `examples` show only its members, and no data objects. An example is listed when its query names only members. |
+| The session | Set once with `POST /v1/sessions` `{"perspective": "finance"}` or `PATCH /v1/sessions/{id}`: every query and listing in the session that names no other perspective is in it, over REST, the Postgres wire and Flight SQL. A model of the session without that perspective is read whole. `{"perspective": null}` clears it. A session every caller shares (an admin-managed model's, `__default__`) takes none: `SHARED_SESSION`. |
+| OBSQL, Postgres wire, Flight SQL | The perspective is a table in the model's schema: `SELECT "Country Name", "Total Sales" FROM finance`, or `FROM <model>.finance`. BI tools list it with its columns, beside `model`. A trailing `WITH ROLLUP` / `WITH CUBE` works as on `model`. On a connection to the model, `FROM finance` is the perspective even when another loaded model is named `finance`: write `FROM finance.model` for that model. |
+| A curated model (`CURATED_EXTENSIONS_ENABLED`) | The measures and metrics a session adds are in every perspective. |
+| `extends` and `inherits` | A fragment's perspective replaces the one of the same name. |
+
+A perspective is not a security boundary: a caller can query the whole model, or another perspective. To limit the rows a user sees, sign in to the warehouse as that user ([warehouse sign-in](warehouse-sso/index.md)).
+
+### Errors
+
+| Code | When | What to do |
+|---|---|---|
+| `NOT_IN_PERSPECTIVE` | A query names a dimension, measure or metric the perspective does not list, or a column. `context` names the perspective and the artefact. | Use a suggested name, add the name to the perspective, or query without the perspective. |
+| `UNKNOWN_PERSPECTIVE` | A query, listing or session names a perspective the model does not declare. | Use one of `context.perspectives`. |
+| `UNKNOWN_PERSPECTIVE_MEMBER` | The model lists a name it does not have, or lists it under the wrong key (`metrics: [Total Sales]`). | Fix the name, or list it where the message says. |
+| `INVALID_PERSPECTIVE_NAME` | The name is not lower case, is reserved, or is the model's name. | Rename it: `finance`, `sales_ops`. |
+| `EMPTY_PERSPECTIVE` | The perspective lists no dimension, measure or metric. | List at least one. |
+| `PERSPECTIVE_PARSE_ERROR` | `perspectives` is not a mapping, or a list is not a list of names. | Write it as in the example above. |
+
 ## Refresh contracts
 
 The optional `refresh:` block on a `dataObject` declares the freshness contract of the physical table that the dataObject maps to. It drives the result-cache TTL: a query's effective TTL is the minimum across the refresh contracts of every physical table it touches. See the dedicated guide page for full details: [Freshness contracts](freshness-contracts.md).
@@ -2463,6 +2516,7 @@ OrionBelt validates models against these rules:
 7. **References resolve** — All dimension references (dataObject/column) must resolve
 8. **Static filters resolve** — Filter `dataObject` and `column` must reference existing data objects and columns
 9. **External concept mappings resolve** — Every `concept` expands to an absolute IRI with a declared or built-in prefix, `relation` is required, and one IRI carries one relation per artefact; see [External Concept Mappings](concept-mappings.md#rules-the-resolver-enforces) for the error codes
+10. **Perspectives resolve** — Every name a perspective lists is a dimension, measure, metric or rule of the model, under its own key; see [Perspectives](#perspectives)
 
 Validation errors include source positions (line/column) when available.
 

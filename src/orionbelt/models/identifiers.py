@@ -66,6 +66,12 @@ RESERVED_NAMES: frozenset[str] = frozenset(
 schemas. Rejected at startup with a clear error pointing at this list."""
 
 
+def is_table_name(name: object) -> bool:
+    """Whether *name* addresses a table as it stands: an identifier no SQL
+    client needs to quote, and not a reserved name (a perspective's table)."""
+    return isinstance(name, str) and bool(_VALID_NAME.match(name)) and name not in RESERVED_NAMES
+
+
 class ModelNameError(ValueError):
     """Raised when an OBML ``name:`` value or filename stem cannot be
     normalized into a valid model identifier.

@@ -101,6 +101,10 @@ obsl:Rule a owl:Class ;
     rdfs:label "Rule" ;
     rdfs:comment "A declarative business rule over the model's dimensions, measures and metrics: a classification, eligibility, validation or constraint with a Boolean condition tree (comparisons, all/any/not, references to other rules).  A rule that reads dimensions only is row-level; one that reads a measure or metric is aggregate and evaluated at a declared grain.  The condition is carried as a serialized document; no SQL or code." .
 
+obsl:Perspective a owl:Class ;
+    rdfs:label "Perspective" ;
+    rdfs:comment "A named subset of a semantic model: the dimensions, measures, metrics and rules an agent or a BI tool working in it sees.  A query in a perspective that names anything else is refused.  Its name is also its table in OBSQL, pgwire and Flight SQL.  Not a security boundary." .
+
 obsl:ExternalConceptMapping a owl:Class ;
     rdfs:label "External Concept Mapping" ;
     rdfs:comment "A qualified link from a modeling element (SemanticModel, DataObject, Dimension, Measure, Metric) to a concept in an external ontology, with the SKOS mapping relation and its provenance (justification, source, ontology version, confidence).  Descriptive metadata: it never affects SQL planning or execution.  The exporter also states the link directly as a skos:*Match triple from the element to the external IRI." .
@@ -821,6 +825,36 @@ obsl:hasRule a owl:ObjectProperty ;
     rdfs:label "has rule" ;
     rdfs:comment "Links a semantic model to one of its business rules." ;
     rdfs:domain obsl:SemanticModel ;
+    rdfs:range obsl:Rule .
+
+obsl:hasPerspective a owl:ObjectProperty ;
+    rdfs:label "has perspective" ;
+    rdfs:comment "Links a semantic model to one of its perspectives." ;
+    rdfs:domain obsl:SemanticModel ;
+    rdfs:range obsl:Perspective .
+
+obsl:perspectiveDimension a owl:ObjectProperty ;
+    rdfs:label "perspective dimension" ;
+    rdfs:comment "A dimension the perspective lists." ;
+    rdfs:domain obsl:Perspective ;
+    rdfs:range obsl:Dimension .
+
+obsl:perspectiveMeasure a owl:ObjectProperty ;
+    rdfs:label "perspective measure" ;
+    rdfs:comment "A measure the perspective lists (a synthesized count included)." ;
+    rdfs:domain obsl:Perspective ;
+    rdfs:range obsl:Measure .
+
+obsl:perspectiveMetric a owl:ObjectProperty ;
+    rdfs:label "perspective metric" ;
+    rdfs:comment "A metric the perspective lists." ;
+    rdfs:domain obsl:Perspective ;
+    rdfs:range obsl:Metric .
+
+obsl:perspectiveRule a owl:ObjectProperty ;
+    rdfs:label "perspective rule" ;
+    rdfs:comment "A business rule the perspective lists." ;
+    rdfs:domain obsl:Perspective ;
     rdfs:range obsl:Rule .
 
 obsl:ruleType a owl:DatatypeProperty ;

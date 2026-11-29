@@ -21,8 +21,14 @@ from orionbelt.compiler.federation import (
 from orionbelt.compiler.grain_dedup import detect_dedup_measures, split_grain_components
 from orionbelt.compiler.graph import JoinStep, reuse_join_graphs
 from orionbelt.compiler.passes import CompileContext, apply_aggregate_passes
+from orionbelt.compiler.perspectives import check_query, scoped_suggestions
 from orionbelt.compiler.raw import RawPlanner
-from orionbelt.compiler.resolution import QueryResolver, ResolvedQuery, key_map_rows
+from orionbelt.compiler.resolution import (
+    QueryResolver,
+    ResolutionError,
+    ResolvedQuery,
+    key_map_rows,
+)
 from orionbelt.compiler.scope_check import out_of_scope_tables
 from orionbelt.compiler.star import QueryPlan, StarSchemaPlanner
 from orionbelt.compiler.validator import validate_sql
@@ -363,13 +369,27 @@ class CompilationPipeline:
         model: SemanticModel,
         dialect_name: str,
     ) -> CompilationResult:
-        """Compile a query to SQL for the specified dialect."""
+        """Compile a query to SQL for the specified dialect.
+
+        A query in a perspective is checked against it here, once: a perspective
+        changes which names a query may write, never its SQL, which nothing
+        below reads it for. A federated query's parts, on models without the
+        perspective, compile through ``_compile`` and are not checked again.
+        """
+        perspective = query.perspective
+        if perspective is not None:
+            check_query(query, model)
         with ExitStack() as scopes:
             if self._reuse_measures:
                 scopes.enter_context(reuse_effective_measures())
             if self._reuse_graphs:
                 scopes.enter_context(reuse_join_graphs())
-            return self._compile(query, model, dialect_name)
+            try:
+                return self._compile(query, model, dialect_name)
+            except ResolutionError as exc:
+                if perspective is None:
+                    raise
+                raise ResolutionError(scoped_suggestions(exc.errors, model, perspective)) from None
 
     def _compile(
         self,

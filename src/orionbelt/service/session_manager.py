@@ -48,6 +48,8 @@ class SessionInfo:
     max_expires_at: datetime
     # ``sub`` of the principal that created the session; None means shared.
     owner: str | None = None
+    # The session's perspective (``ModelStore.perspective``).
+    perspective: str | None = None
 
 
 @dataclass
@@ -383,6 +385,11 @@ class SessionManager:
             self._sessions[session_id] = session
             return session.store
 
+    def is_shared_by_the_server(self, session_id: str) -> bool:
+        """Whether every caller reads ``session_id``: an admin-managed session
+        (``MODEL_FILES``), or the legacy ``__default__`` one."""
+        return session_id == _DEFAULT_SESSION_ID or self.is_protected(session_id)
+
     def is_protected(self, session_id: str) -> bool:
         """Whether ``session_id`` is an admin-managed session (``MODEL_FILES``)."""
         with self._lock:
@@ -451,6 +458,7 @@ class SessionManager:
             expires_at=expires_at,
             max_expires_at=max_expires_at,
             owner=session.owner,
+            perspective=session.store.perspective,
         )
 
     def _purge_expired(self) -> None:

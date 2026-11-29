@@ -509,6 +509,8 @@ class OSItoOBML:
                         obml["ontology"] = ext_data["obml_ontology"]
                     if isinstance(ext_data.get("obml_rules"), dict):
                         obml["rules"] = ext_data["obml_rules"]
+                    if isinstance(ext_data.get("obml_perspectives"), dict):
+                        obml["perspectives"] = ext_data["obml_perspectives"]
                     _restore_concept_links(ext_data, obml)
                     self._restore_unexported(ext_data.get("obml_unexported"), obml)
                 except (json.JSONDecodeError, TypeError):

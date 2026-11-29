@@ -193,7 +193,8 @@ SELECT "Country Name", "Ticket Count" FROM support."model";
 SELECT "Country Name", "Ticket Count" FROM "orionbelt"."support"."model";
 ```
 
-On this connection each model is a schema with one table, `model`. A BI
+On this connection each model is a schema with a table `model`, and a
+table for each of its [perspectives](model-format.md#perspectives). A BI
 tool's schema browser lists every model under the one connection. A
 connection to one model (`database=commerce`) lists that model only.
 
@@ -202,6 +203,21 @@ connection to one model (`database=commerce`) lists that model only.
 | A query names two models (`JOIN`, `UNION`, a subquery) | Refused: a query reads one model | Attach the server in DuckDB and join the models there, see [DuckDB](#7-duckdb) |
 | `FROM model`, no model name, several models loaded | Refused: the server cannot tell which model you mean | Write the model name: `FROM support."model"` |
 | A `database=commerce` connection, a query naming another model (`FROM support`) | Refused (`MODEL_MISMATCH`): this connection reads only `commerce` | Connect with `database=support`, or with `database=orionbelt` and name the model in `FROM` |
+
+### Perspectives
+
+A model's perspective is a table beside `model`, named as the perspective,
+with only its columns. Point a report at it and its field list is the
+perspective's, not the whole model's:
+
+```sql
+SELECT "Country Name", "Total Sales" FROM finance;
+SELECT * FROM commerce.finance;  -- every column of the perspective
+```
+
+A query of a perspective's table that names a column outside it is refused
+with `NOT_IN_PERSPECTIVE`. Query `model` for the whole model. Arrow Flight
+SQL lists the same tables.
 
 ## 2. DBeaver
 

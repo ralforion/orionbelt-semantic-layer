@@ -511,6 +511,11 @@ def build_tables_table(
         vt_schema = model_to_virtual_table_schema(model)
         if len(vt_schema) > 0:
             _emit("model", "TABLE", vt_schema)
+        # A table per perspective, of its members.
+        for perspective in getattr(model, "perspectives", {}):
+            perspective_schema = model_to_virtual_table_schema(model, perspective)
+            if len(perspective_schema) > 0:
+                _emit(perspective, "TABLE", perspective_schema)
 
     # Data-object tables — only exposed when an internal caller passes
     # expose_data_objects=True (none do in v2.4.0+). Preserved for tooling.
@@ -616,6 +621,8 @@ def build_columns_table(
 
     if hasattr(model, "data_objects") and model.data_objects:
         _emit_schema("model", model_to_virtual_table_schema(model))
+        for perspective in getattr(model, "perspectives", {}):
+            _emit_schema(perspective, model_to_virtual_table_schema(model, perspective))
 
         if expose_data_objects:
             for obj_name, obj in model.data_objects.items():

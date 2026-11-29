@@ -16,7 +16,12 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 import pyarrow.compute as pc
 from ob_driver_core.detection import is_obml, parse_obml
-from orionbelt.compiler.model_table import MODEL_TABLE, expand_model_star, is_metadata_probe
+from orionbelt.compiler.model_table import (
+    MODEL_TABLE,
+    expand_model_star,
+    is_metadata_probe,
+    table_perspective,
+)
 from orionbelt.service.db_executor import arrow_type_to_hint, try_fetch_arrow
 from pyarrow import flight
 
@@ -148,13 +153,15 @@ def _show_describe_models(sql: str) -> set[str] | None:
     return models
 
 
-def _named_models(sql: str) -> set[str]:
+def _named_models(sql: str, model: Any) -> set[str]:
     """The names by which a statement addresses a model, lowercased.
 
     For SHOW / DESCRIBE, see :func:`_show_describe_models`. For a ``SELECT``,
     the schema of each table in its own FROM and JOINs, or a bare name that is
-    not one of the model's views (``FROM shop``). A table in a subquery names a
-    data object, whose name a model may share: it does not count.
+    not one of the model's views (``FROM shop``) nor one of *model*'s
+    perspectives: the connection's own tables, though a loaded model shares a
+    name (``<model>.<table>`` still names that model). A table in a subquery
+    names a data object, whose name a model may share: it does not count.
     """
     import sqlglot
     import sqlglot.expressions as exp
@@ -178,7 +185,7 @@ def _named_models(sql: str) -> set[str]:
             continue
         if table.db:
             names.add(table.db.lower())
-        elif table.name.lower() not in _VIEW_NAMES:
+        elif table.name.lower() not in _VIEW_NAMES and table_perspective(model, table.name) is None:
             names.add(table.name.lower())
     return names
 
@@ -189,7 +196,7 @@ def other_model_named(server: OBFlightServer, sql: str, model: Any) -> str | Non
     if not available:
         return None
     own = (getattr(model, "_ob_model_id", "") or "").lower()
-    others = sorted((_named_models(sql) & available) - {own})
+    others = sorted((_named_models(sql, model) & available) - {own})
     return others[0] if others else None
 
 
@@ -355,6 +362,11 @@ def classify_sql(server: OBFlightServer, sql: str, model: Any) -> str:
     stamped_name = (getattr(model, "_ob_model_id", "") or "").lower()
     obml_name = (getattr(model, "name", "") or "").lower()
     model_schemas = {n for n in (stamped_name, obml_name) if n}
+    # A perspective's table, ``[<model>.]<perspective>``, is a table of the
+    # model too: a query of it is a query in the perspective, its zero-row
+    # probe included (``SELECT *`` expands to its columns).
+    if table_perspective(model, bare) is not None and (not schema or schema in model_schemas):
+        return _MODE_SEMANTIC
     if (
         schema
         and schema in model_schemas
@@ -462,7 +474,9 @@ def _prepare_sql(
         translate_sql_to_query,
     )
 
-    model, dialect = server._get_model(context)
+    store, model, dialect = server._resolve_target(context)
+    # The session's perspective, for a query naming none (as ModelStore.compile_query).
+    scope = store.perspective_for(model, None)
 
     # Write-op early reject — covers DDL/DML/TCL across all paths.
     # OBML YAML detection happens after this so YAML-wrapped writes
@@ -474,6 +488,8 @@ def _prepare_sql(
     if is_obml(sql):
         obml = parse_obml(sql)
         logger.info("OBML request:\n%s", sql)
+        if scope is not None and obml.get("perspective") is None:
+            obml = {**obml, "perspective": scope}
         query, compiled = server._compile_obml(obml, model, dialect)
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:
@@ -518,6 +534,8 @@ def _prepare_sql(
             raise flight.FlightServerError(
                 f"OrionBelt Semantic QL translation failed: {detail}"
             ) from None
+        if scope is not None and query.perspective is None:
+            query = query.model_copy(update={"perspective": scope})
         compiled = _compile(server, CompilationPipeline(), query, model, dialect)
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:
@@ -841,12 +859,22 @@ def compile_obml(
 def _compile(server: OBFlightServer, pipeline: Any, query: Any, model: Any, dialect: str) -> Any:
     """Compile through the session manager's compilation cache when there is one.
 
-    Standalone Flight has no session manager and compiles every time.
+    Standalone Flight has no session manager and compiles every time. A query
+    the model refuses (an unknown name, one outside the query's perspective,
+    a fan-out) is a Flight error carrying each refusal's code, as a
+    translation failure is: it used to reach the client as a traceback.
     """
+    from orionbelt.compiler.fanout import FanoutError
+    from orionbelt.compiler.resolution import ResolutionError
+
     manager = server._session_manager
-    if manager is None:
-        return pipeline.compile(query, model, dialect)
-    return manager.compilation_cache.compile(pipeline, query, model, dialect)
+    try:
+        if manager is None:
+            return pipeline.compile(query, model, dialect)
+        return manager.compilation_cache.compile(pipeline, query, model, dialect)
+    except (ResolutionError, FanoutError) as exc:
+        detail = "; ".join(f"[{e.code}] {e.message}" for e in exc.errors)
+        raise flight.FlightServerError(f"OrionBelt query refused: {detail}") from None
 
 
 def align_cached_table(table: pa.Table, schema: pa.Schema | None) -> pa.Table:

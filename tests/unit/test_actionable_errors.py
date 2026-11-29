@@ -140,7 +140,7 @@ class _RaisingStore:
     def __init__(self, exc: Exception) -> None:
         self.exc = exc
 
-    def compile_query(self, *_args: object) -> None:
+    def compile_query(self, *_args: object, **_kwargs: object) -> None:
         raise self.exc
 
 

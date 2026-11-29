@@ -55,6 +55,7 @@ from orionbelt.api.schemas import (
     SessionQueryExecuteRequest,
     SessionQueryRequest,
     SessionResponse,
+    SessionUpdateRequest,
     StructuredWarning,
     ValidateRequest,
     ValidateResponse,
@@ -84,10 +85,13 @@ from orionbelt.api.services.query_execution import (
 from orionbelt.api.services.session_lifecycle import _get_store, _session_response
 from orionbelt.api.warnings_adapter import (
     error_info_to_detail,
+    semantic_error_details,
     semantic_error_to_warning,
 )
 from orionbelt.cache.protocol import Cache
 from orionbelt.compiler.sql_translator import SQLTranslationError, translate_sql_to_query
+from orionbelt.models.errors import SemanticError
+from orionbelt.models.suggestions import suggest_names
 from orionbelt.parser.loader import pin_decimal_digits
 from orionbelt.service import gap_log
 from orionbelt.service.datasource_selection import resolve_query_source
@@ -109,6 +113,7 @@ if TYPE_CHECKING:
     from orionbelt.compiler.federation import FederatedLeg, FederatedPlan
     from orionbelt.models.semantic import SemanticModel
     from orionbelt.service.datasource_probe import Sample
+    from orionbelt.service.model_store import ModelStore
 
 logger = logging.getLogger("orionbelt.api.sessions")
 
@@ -190,7 +195,67 @@ async def create_session(
             except Exception:
                 logger.exception("Failed to preload protected model into new user session")
 
+    if body is not None and body.perspective is not None:
+        try:
+            _set_perspective(mgr.get_store(info.session_id), body.perspective)
+        except HTTPException:
+            mgr.close_session(info.session_id)
+            raise
+        info = mgr.get_session(info.session_id)
     return _session_response(info)
+
+
+def _set_perspective(store: ModelStore, name: str | None) -> None:
+    """Make *name* the perspective of the session holding *store*.
+
+    Refused (422 ``UNKNOWN_PERSPECTIVE``) when the session holds models and
+    none of them declares it; a session without models takes any name.
+    """
+    models = [store.get_model(m.model_id) for m in store.list_models()]
+    if name is not None and models and not any(name in m.perspectives for m in models):
+        declared = {p for m in models for p in m.perspectives}
+        listed = ", ".join(f"'{p}'" for p in sorted(declared)) or "none"
+        error = SemanticError(
+            code="UNKNOWN_PERSPECTIVE",
+            message=f"No model of the session declares perspective '{name}'. Declared: {listed}",
+            path="perspective",
+            suggestions=suggest_names(name, dict.fromkeys(sorted(declared), ())),
+            context={"perspective": name, "perspectives": sorted(declared)},
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Unknown perspective", "errors": semantic_error_details([error])},
+        )
+    store.perspective = name
+
+
+@router.patch("/{session_id}", response_model=SessionResponse)
+async def update_session(
+    session_id: str,
+    body: SessionUpdateRequest,
+    mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
+) -> SessionResponse:
+    """Set or clear the session's perspective.
+
+    Only of a session of the caller's own: a session the server shares with
+    every caller (an admin-managed model, ``__default__``) is refused (403
+    ``SHARED_SESSION``), since its perspective would scope everyone's queries.
+    """
+    store = _get_store(session_id, mgr)
+    if mgr.is_shared_by_the_server(session_id):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "SHARED_SESSION",
+                "message": (
+                    f"Session '{session_id}' is shared by every caller, so its perspective "
+                    "cannot be set. Name the perspective in each query, or create a session "
+                    'of your own: POST /v1/sessions {"perspective": "<name>"}'
+                ),
+            },
+        )
+    _set_perspective(store, body.perspective)
+    return _session_response(mgr.get_session(session_id))
 
 
 @router.get("", response_model=SessionListResponse)

@@ -44,6 +44,8 @@ from orionbelt.compiler.model_table import (
     expand_model_star,
     is_metadata_probe,
     model_table_columns,
+    read_perspective,
+    table_perspective,
 )
 from orionbelt.compiler.resolution import ResolutionError
 from orionbelt.compiler.sql_translator import SQLTranslationError, translate_sql_to_query
@@ -234,8 +236,10 @@ class SemanticRouter:
         ):
             catalog = self._catalog_for(database)
             if catalog is not self._catalog:
+                own = self._first_model_in(database)
+                named = self._extract_model_name_from_sql(sql, own.model if own else None)
                 try:
-                    _refuse_other_model(database, database, self._extract_model_name_from_sql(sql))
+                    _refuse_other_model(database, database, named)
                 except _ModelMismatchError as exc:
                     return protocol.build_error_response(
                         severity="ERROR",
@@ -251,7 +255,9 @@ class SemanticRouter:
                 # client without retyping the schema name the user
                 # just ``SET search_path``'d to.
                 catalog_sql = self._resolve_model_alias(sql, database)
-                rejection = catalog_rejection(catalog_sql, catalog.model_schemas)
+                rejection = catalog_rejection(
+                    catalog_sql, catalog.model_schemas, catalog.perspective_tables
+                )
                 if rejection is not None:
                     return protocol.build_error_response(
                         severity="ERROR",
@@ -654,10 +660,24 @@ class SemanticRouter:
             # translator sees ``FROM "<model>"``. Routing it to the
             # catalog instead returns an empty column-shape table.
             if schema and schema in model_names and tname != "model":
+                # So is a perspective's table, ``<model>.<perspective>``.
+                if self._is_perspective_table(schema, tname):
+                    continue
                 return True
             if schema == "model" and tname in _METADATA_VIEW_NAMES:
                 return True
         return False
+
+    def _is_perspective_table(self, schema: str, table: str) -> bool:
+        """Whether *table* of model schema *schema* is one of its perspectives."""
+        try:
+            store = self._sessions.get_store(schema)
+        except Exception:  # noqa: BLE001 - a name that is no session is no perspective
+            return False
+        summaries = store.list_models()
+        if not summaries:
+            return False
+        return table_perspective(store.get_model(summaries[0].model_id), table) is not None
 
     def _resolve_target(self, database: str, sql: str = "") -> _ResolvedTarget:
         """Pick a (store, model_id, model) tuple for the requested DB.
@@ -684,25 +704,26 @@ class SemanticRouter:
         found: reading that one would answer for the wrong model.
         """
 
-        named = self._extract_model_name_from_sql(sql) if sql else None
+        def named(model: SemanticModel | None = None) -> str | None:
+            return self._extract_model_name_from_sql(sql, model) if sql else None
 
         if database and database != CATALOG_SCHEMA:
             target = self._first_model_in(database)
             if target is not None:
-                _refuse_other_model(database, database, named)
+                _refuse_other_model(database, database, named(target.model))
                 return target
 
         # On a brand-database connection (``database=orionbelt``), the
         # model comes from the SQL itself — the user's FROM clause
         # names the model directly.
-        if database == CATALOG_SCHEMA and named:
-            target = self._first_model_in(named)
+        if database == CATALOG_SCHEMA and (from_model := named()):
+            target = self._first_model_in(from_model)
             if target is not None:
                 return target
 
         target = self._first_model_in("__default__")
         if target is not None:
-            _refuse_other_model(database, "__default__", named)
+            _refuse_other_model(database, "__default__", named(target.model))
             return target
 
         # Last-resort scan across all sessions for the case where the
@@ -719,7 +740,7 @@ class SemanticRouter:
                 matches.append((session_id, target))
         if len(matches) == 1:
             session_id, target = matches[0]
-            _refuse_other_model(database, session_id, named)
+            _refuse_other_model(database, session_id, named(target.model))
             return target
         if len(matches) > 1:
             raise _ModelNotFoundError(
@@ -750,8 +771,14 @@ class SemanticRouter:
             "with MODEL_FILES=<path,...>."
         )
 
-    def _extract_model_name_from_sql(self, sql: str) -> str | None:
+    def _extract_model_name_from_sql(
+        self, sql: str, model: SemanticModel | None = None
+    ) -> str | None:
         """Find the loaded model the query's own FROM names.
+
+        With *model*, the model the connection reads: a bare name it declares
+        as a perspective is that model's table, though a loaded model shares
+        the name (``<model>.<table>`` still names the model).
 
         Handles both bare ``FROM <model>`` (semantic-mode shape) and
         schema-qualified ``FROM <schema>.<table>`` (catalog probe
@@ -782,7 +809,11 @@ class SemanticRouter:
             return None
         if schema and schema in model_names:
             return schema
-        if name and name in model_names:
+        if (
+            name
+            and name in model_names
+            and (model is None or table_perspective(model, name) is None)
+        ):
             return name
         return None
 
@@ -1717,12 +1748,13 @@ def project_the_whole_model(sql: str, model: SemanticModel) -> str | None:
     columns at all, which leaves the translator to reject the query as before
     rather than inventing an answer.
     """
-    names = model_table_columns(model)
-    if not names:
-        return None
     try:
         parsed = sqlglot.parse_one(sql, read="postgres")
     except Exception:  # noqa: BLE001
+        return None
+    # A perspective's table has its own columns.
+    names = model_table_columns(model, read_perspective(parsed, model))
+    if not names:
         return None
     parsed.set("expressions", [exp.column(name, quoted=True) for name in names])
     return parsed.sql(dialect="postgres")

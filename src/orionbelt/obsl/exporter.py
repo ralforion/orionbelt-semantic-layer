@@ -93,6 +93,10 @@ def _rule_uri(model_id: str, name: str) -> URIRef:
     return URIRef(f"{BASE}{model_id}/rule/{_slug(name)}")
 
 
+def _perspective_uri(model_id: str, name: str) -> URIRef:
+    return URIRef(f"{BASE}{model_id}/perspective/{_slug(name)}")
+
+
 def artefact_uri(
     model_id: str,
     kind: str,
@@ -893,8 +897,29 @@ def export_obsl(model: SemanticModel, model_id: str) -> Graph:
         _emit_external_concept_mappings(g, met_uri, met.external_concept_mappings, prefixes)
 
     _emit_rules(g, m_uri, model, model_id, prefixes)
+    _emit_perspectives(g, m_uri, model, model_id)
 
     return g
+
+
+def _emit_perspectives(g: Graph, m_uri: URIRef, model: SemanticModel, model_id: str) -> None:
+    """Emit each perspective and the dimensions, measures, metrics and rules it lists."""
+    for name, perspective in model.perspectives.items():
+        p_uri = _perspective_uri(model_id, name)
+        g.add((m_uri, OBSL.hasPerspective, p_uri))
+        g.add((p_uri, RDF.type, OBSL.Perspective))
+        g.add((p_uri, RDF.type, OWL.NamedIndividual))
+        g.add((p_uri, RDFS.label, Literal(name)))
+        if perspective.description:
+            g.add((p_uri, RDFS.comment, Literal(perspective.description)))
+        for dim in perspective.dimensions:
+            g.add((p_uri, OBSL.perspectiveDimension, _dimension_uri(model_id, dim)))
+        for measure in perspective.measures:
+            g.add((p_uri, OBSL.perspectiveMeasure, _measure_uri(model_id, measure)))
+        for metric in perspective.metrics:
+            g.add((p_uri, OBSL.perspectiveMetric, _metric_uri(model_id, metric)))
+        for rule in perspective.rules:
+            g.add((p_uri, OBSL.perspectiveRule, _rule_uri(model_id, rule)))
 
 
 # ---------------------------------------------------------------------------

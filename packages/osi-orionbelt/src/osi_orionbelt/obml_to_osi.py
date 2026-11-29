@@ -240,6 +240,9 @@ class OBMLtoOSI:
         # Business rules: OSI has no rule concept, so they ride whole.
         if self.obml.get("rules"):
             roundtrip_data["obml_rules"] = self.obml["rules"]
+        # Perspectives: OSI has no named subset of a model either.
+        if self.obml.get("perspectives"):
+            roundtrip_data["obml_perspectives"] = self.obml["perspectives"]
         _stash_concept_links(self.obml, roundtrip_data)
         if self.unexported:
             roundtrip_data["obml_unexported"] = self.unexported

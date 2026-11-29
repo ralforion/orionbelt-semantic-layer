@@ -167,6 +167,17 @@ def get_model(
     Stamps ``_ob_model_id`` on the returned model so downstream
     catalog code can produce a stable virtual-table name.
     """
+    _, model, dialect = resolve_target(server, context)
+    return model, dialect
+
+
+def resolve_target(
+    server: OBFlightServer, context: flight.ServerCallContext | None = None
+) -> tuple[Any, Any, str]:
+    """:func:`get_model`, with the store the model was read from: ``(store, model, dialect)``.
+
+    A caller that reads the session's state (its perspective) resolves once.
+    """
     if server._session_manager is None:
         raise flight.FlightUnavailableError("No session manager configured")
 
@@ -181,12 +192,12 @@ def get_model(
             raise flight.FlightUnavailableError(
                 format_unknown_model_error(selector, available)
             ) from None
-        return server._stamp_model(store, selector)
+        return store, *server._stamp_model(store, selector)
 
-    # 2. Legacy __default__ session (single-model mode)
+    # 2. Legacy __default__ session (single-model mode); an empty one falls through
     try:
         default_store = server._session_manager.get_store("__default__")
-        return server._stamp_model(default_store, "__default__")
+        return default_store, *server._stamp_model(default_store, "__default__")
     except Exception:
         pass
 
@@ -194,7 +205,7 @@ def get_model(
     protected = list_available_model_names(server)
     if len(protected) == 1:
         store = server._session_manager.get_store(protected[0])
-        return server._stamp_model(store, protected[0])
+        return store, *server._stamp_model(store, protected[0])
 
     # 4. Ambiguous or empty → rich error
     if not protected:

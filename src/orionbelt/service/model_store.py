@@ -14,6 +14,7 @@ from rdflib import Graph
 
 from orionbelt.cache.ttl import RefreshContract
 from orionbelt.compiler.health import compute_health
+from orionbelt.compiler.perspectives import get_perspective
 from orionbelt.compiler.pipeline import CompilationPipeline, CompilationResult
 from orionbelt.models.errors import error_text
 from orionbelt.models.query import QueryObject
@@ -283,6 +284,9 @@ class ModelStore:
         # load and consulted before parsing on the next load. See
         # design/PLAN_model_load_dedup.md.
         self._content_hash_index: dict[str, str] = {}
+        # The session's perspective: queries and listings on a model that
+        # declares it are in it unless they name another (``perspective_for``).
+        self.perspective: str | None = None
 
         # Internal pipeline singletons (stateless, safe to share).
         self._loader = TrackedLoader()
@@ -1045,9 +1049,19 @@ class ModelStore:
         model_id: str,
         query: QueryObject,
         dialect: str,
+        *,
+        session_perspective: bool = True,
     ) -> CompilationResult:
-        """Compile a query against a loaded model; a refusal goes to the gap log."""
+        """Compile a query against a loaded model; a refusal goes to the gap log.
+
+        A query naming no perspective is in the session's, where the model
+        declares it, unless *session_perspective* is false: a query OBSL
+        writes itself (a rule's, a value search's) reads what it needs.
+        """
         model = self.get_model(model_id)
+        scope = self.perspective_for(model, None) if session_perspective else None
+        if query.perspective is None and scope is not None:
+            query = query.model_copy(update={"perspective": scope})
         try:
             if self._compilation_cache is None:
                 return self._pipeline.compile(query, model, dialect)
@@ -1055,6 +1069,20 @@ class ModelStore:
         except gap_log.REFUSALS as exc:
             gap_log.record_refusal(model_id, exc, query)
             raise
+
+    def perspective_for(self, model: SemanticModel, requested: str | None) -> str | None:
+        """The perspective a query or listing on *model* is in.
+
+        *requested* if given (``ResolutionError`` ``UNKNOWN_PERSPECTIVE`` when
+        the model lacks it), else the session's perspective where the model
+        declares it: a session's other models are read whole.
+        """
+        if requested is not None:
+            get_perspective(model, requested)
+            return requested
+        if self.perspective is not None and self.perspective in model.perspectives:
+            return self.perspective
+        return None
 
     def refresh_contracts(self, model_id: str) -> dict[str, RefreshContract]:
         """Per-physical-table freshness contracts for the given model.
