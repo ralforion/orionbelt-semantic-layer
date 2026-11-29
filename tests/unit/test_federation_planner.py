@@ -6146,6 +6146,30 @@ class TestMeasuresOfIndependentFacts:
 
         assert names == [["Region", *measures]] * 2
 
+    @pytest.mark.parametrize(
+        ("literal", "months"),
+        [("2024", 12), ("2024-Q2", 3)],
+        ids=["a_year", "a_quarter_without_orders"],
+    )
+    def test_fill_spans_the_period_a_period_literal_names(
+        self, independent_files: dict[str, dict[str, str]], literal: str, months: int
+    ) -> None:
+        """The orders fall in January to March 2024: the combine step fills
+        every month of the period from its bounds, as one database does, not
+        only the months with orders. The tickets, which have no date, are a
+        row of their own."""
+        paths = independent_files["crm"]
+        query = {
+            "select": {"dimensions": ["Order Date:month"], "measures": REVENUE_AND_TICKETS},
+            "where": [{"field": "Order Date", "op": "=", "value": literal}],
+            "fill": True,
+        }
+
+        single = _run_on(paths, independent_model(False), query)
+
+        assert _run_on(paths, independent_model(True), query) == single
+        assert len([row for row in single if row[0] is not None]) == months
+
     @pytest.mark.parametrize("query", INDEPENDENT_QUERIES.values(), ids=INDEPENDENT_QUERIES.keys())
     def test_federated_returns_what_one_source_returns(
         self, independent_files: dict[str, dict[str, str]], query: dict[str, Any]

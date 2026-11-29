@@ -396,9 +396,9 @@ def _bounds(
     on_periods: list[Expr] = []
     # Conjunct by conjunct: a group that also filters another column has no
     # single subject, and its comparisons on the time column bound it all the
-    # same.
-    filters = [p for f in resolved.where_filters for p in conjuncts(f.expression)]
-    for predicate in [*filters, *_EXTRA_BOUNDS.get()]:
+    # same. So does a period literal's pair of bounds.
+    filters = [*(f.expression for f in resolved.where_filters), *_EXTRA_BOUNDS.get()]
+    for predicate in [p for f in filters for p in conjuncts(f)]:
         subject = predicate.expr if isinstance(predicate, Between) else None
         if isinstance(predicate, BinaryOp):
             subject = predicate.left
