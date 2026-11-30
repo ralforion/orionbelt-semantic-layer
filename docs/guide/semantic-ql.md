@@ -312,7 +312,8 @@ SELECT "Country Name", "Total Sales" FROM commerce.finance
 ```
 
 Its columns are the perspective's dimensions, measures and metrics, and
-`SELECT *` lists exactly those. A column outside the perspective is refused
+`SELECT *` lists exactly those (refused with `ALL_COLUMNS_UNANSWERABLE` when
+the model cannot answer them together). A column outside the perspective is refused
 with `NOT_IN_PERSPECTIVE`, and an unknown column's suggestions come from the
 perspective. Over REST, `FROM finance` works the same:
 `POST /v1/sessions/{id}/query/semantic-ql` with the model's `model_id`.
@@ -404,6 +405,7 @@ stable error codes:
 | `UNKNOWN_ORDER_BY_FIELD` | ORDER BY identifier missing from SELECT. For a raw-mode column, or a dimension of the model, the error's `context.reason` is `not_selected`. |
 | `INVALID_ORDER_BY_POSITION` | Numeric position outside `[1, n]`. |
 | `UNSUPPORTED_SQL_FEATURE` | JOIN, CTE, subquery, UNION, window function, `SELECT *`, aggregate call wrapped around a measure, top-level `OR`. |
+| `ALL_COLUMNS_UNANSWERABLE` | `SELECT *` over `<model>.model` or a perspective's table asks for every column in one query, and the model cannot answer them together (two measures that cannot be combined, say). The message gives the reasons, `context.reasons` their codes. Name only the columns you need. |
 | `RAW_SQL_REJECTED` | Flight: FROM target is not the virtual table and not a catalog source. Raw warehouse SQL is **never** accepted (no flag to bypass). |
 | `WRITE_OPERATION_REJECTED` | Flight or REST: `INSERT` / `UPDATE` / `DELETE` / `DROP` / `CREATE` / `ALTER` / `TRUNCATE` / `MERGE` / `GRANT` / `REVOKE` / `COMMIT` / `ROLLBACK`. OBSL is read-only. |
 | `MIXED_RAW_AND_AGGREGATE_MODE` | SELECT mixes qualified raw-mode columns (`"DataObject"."column"`) with bare dim/measure labels. Use one form consistently. |

@@ -10,7 +10,7 @@ from orionbelt.ast.nodes import Select
 from orionbelt.compiler import condition_order
 from orionbelt.compiler.cfl import CFLPlanner
 from orionbelt.compiler.codegen import CodeGenerator
-from orionbelt.compiler.fanout import detect_fanout
+from orionbelt.compiler.fanout import FanoutError, detect_fanout
 from orionbelt.compiler.federation import (
     FederatedPlan,
     columns_as_dimensions,
@@ -20,6 +20,7 @@ from orionbelt.compiler.federation import (
 )
 from orionbelt.compiler.grain_dedup import detect_dedup_measures, split_grain_components
 from orionbelt.compiler.graph import JoinStep, reuse_join_graphs
+from orionbelt.compiler.model_table import MODEL_TABLE, asks_for_every_column
 from orionbelt.compiler.passes import CompileContext, apply_aggregate_passes
 from orionbelt.compiler.perspectives import check_query, scoped_suggestions
 from orionbelt.compiler.raw import RawPlanner
@@ -309,6 +310,34 @@ def _table_qualifier(dialect: Dialect) -> Callable[[DataObject], str]:
     return qualify_table
 
 
+def _every_column_refusal(
+    exc: ResolutionError | FanoutError, query: QueryObject
+) -> ResolutionError:
+    """The refusal of a query asking for every column of its table, saying so.
+
+    ``SELECT *`` over the ``model`` table, or a perspective's, reads as that
+    query. Refused as it is, it named a measure the client never wrote: an
+    ``INCOMPATIBLE_COMBINATION`` for one measure's filter context, say. It is
+    one error now, which says the query asked for every column at once and
+    gives the reasons, and is not a gap of the model (``REQUEST_ERRORS``).
+    """
+    table = query.perspective or MODEL_TABLE
+    reasons = "; ".join(error.as_text() for error in exc.errors)
+    return ResolutionError(
+        [
+            SemanticError(
+                code="ALL_COLUMNS_UNANSWERABLE",
+                message=(
+                    f"The query asks for every column of the table '{table}' at once, as "
+                    f"SELECT * does, and this model cannot answer it: {reasons}"
+                ),
+                hint="Name only the dimensions and measures you need.",
+                context={"table": table, "reasons": [error.code for error in exc.errors]},
+            )
+        ]
+    )
+
+
 class CompilationPipeline:
     """Orchestrates: Query → Resolution → Planning → AST → SQL."""
 
@@ -386,8 +415,10 @@ class CompilationPipeline:
                 scopes.enter_context(reuse_join_graphs())
             try:
                 return self._compile(query, model, dialect_name)
-            except ResolutionError as exc:
-                if perspective is None:
+            except (ResolutionError, FanoutError) as exc:
+                if asks_for_every_column(query, model):
+                    raise _every_column_refusal(exc, query) from None
+                if perspective is None or isinstance(exc, FanoutError):
                     raise
                 raise ResolutionError(scoped_suggestions(exc.errors, model, perspective)) from None
 

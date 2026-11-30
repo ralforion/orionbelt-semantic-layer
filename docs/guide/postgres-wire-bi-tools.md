@@ -215,6 +215,10 @@ SELECT "Country Name", "Total Sales" FROM finance;
 SELECT * FROM commerce.finance;  -- every column of the perspective
 ```
 
+`SELECT *` asks for every column at once. A model that cannot answer them
+together (two measures that cannot be combined, say) refuses it with
+`ALL_COLUMNS_UNANSWERABLE`, naming the reasons: select the columns you need.
+
 A query of a perspective's table that names a column outside it is refused
 with `NOT_IN_PERSPECTIVE`. Query `model` for the whole model. Arrow Flight
 SQL lists the same tables.

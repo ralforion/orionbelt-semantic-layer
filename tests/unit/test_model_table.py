@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from orionbelt.compiler.model_table import (
+    asks_for_every_column,
     expand_model_star,
     is_metadata_probe,
     model_table_columns,
 )
+from orionbelt.compiler.resolution import ResolutionError
+from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel
 from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
+from orionbelt.pgwire.router import SemanticRouter
+from orionbelt.service import gap_log
+from orionbelt.service.model_store import ModelStore
+from orionbelt.service.session_manager import SessionManager
 from tests.conftest import SAMPLE_MODEL_YAML
+
+COMMERCE = (
+    Path(__file__).resolve().parents[2] / "examples" / "orionbelt_1_commerce.yaml"
+).read_text()
 
 
 @pytest.fixture
@@ -109,3 +124,119 @@ def test_anything_else_is_left_alone(model: SemanticModel, sql: str) -> None:
 )
 def test_a_zero_row_probe_needs_the_star_and_the_clause(sql: str, probe: bool) -> None:
     assert is_metadata_probe(sql) is probe
+
+
+def _query(dimensions: list[Any], measures: list[str], **extra: Any) -> QueryObject:
+    return QueryObject.model_validate(
+        {"select": {"dimensions": dimensions, "measures": measures}, **extra}
+    )
+
+
+class TestAsksForEveryColumn:
+    def test_every_column_of_the_model_table(self, model: SemanticModel) -> None:
+        columns = model_table_columns(model)
+        dimensions = [c for c in columns if c in model.dimensions]
+        measures = [c for c in columns if c not in model.dimensions]
+
+        assert asks_for_every_column(_query(dimensions, measures), model)
+        assert asks_for_every_column(_query(dimensions[::-1], measures[::-1]), model)
+        assert not asks_for_every_column(_query(dimensions, measures[1:]), model)
+
+    def test_a_coalesce_group_or_a_grain_is_another_column(self, model: SemanticModel) -> None:
+        columns = model_table_columns(model)
+        dimensions = [c for c in columns if c in model.dimensions]
+        measures = [c for c in columns if c not in model.dimensions]
+        grouped = {"coalesce": dimensions[:1] * 2, "as": "Either"}
+
+        assert not asks_for_every_column(_query([grouped, *dimensions[1:]], measures), model)
+        assert not asks_for_every_column(
+            _query([f"{dimensions[0]}:year", *dimensions[1:]], measures), model
+        )
+
+
+class TestEveryColumnRefused:
+    """``SELECT *`` asks for every column at once; refused, it says so."""
+
+    @pytest.fixture(scope="class")
+    def commerce(self) -> tuple[ModelStore, str, SemanticModel]:
+        store = ModelStore()
+        model_id = store.load_model(COMMERCE).model_id
+        return store, model_id, store.get_model(model_id)
+
+    def test_a_refusal_names_the_table_and_its_reasons(
+        self, commerce: tuple[ModelStore, str, SemanticModel]
+    ) -> None:
+        store, model_id, model = commerce
+        columns = model_table_columns(model)
+        query = _query(
+            [c for c in columns if c in model.dimensions],
+            [c for c in columns if c not in model.dimensions],
+        )
+
+        with pytest.raises(ResolutionError) as caught:
+            store.compile_query(model_id, query, "duckdb")
+
+        [error] = caught.value.errors
+        assert error.code == "ALL_COLUMNS_UNANSWERABLE"
+        assert error.context == {"table": "model", "reasons": ["INCOMPATIBLE_COMBINATION"]}
+        assert "every column of the table 'model'" in error.message
+        assert "'Unfiltered Sales' declare a filterContext" in error.message
+        assert error.hint == "Name only the dimensions and measures you need."
+
+    def test_a_query_naming_its_columns_keeps_its_own_error(
+        self, commerce: tuple[ModelStore, str, SemanticModel]
+    ) -> None:
+        store, model_id, _ = commerce
+        query = _query(["Sales Month"], ["Unfiltered Sales", "Sales YoY Growth"])
+
+        with pytest.raises(ResolutionError) as caught:
+            store.compile_query(model_id, query, "duckdb")
+
+        assert [e.code for e in caught.value.errors] == ["INCOMPATIBLE_COMBINATION"]
+
+    def test_it_is_no_gap_of_the_model(
+        self, commerce: tuple[ModelStore, str, SemanticModel]
+    ) -> None:
+        store, model_id, model = commerce
+        columns = model_table_columns(model)
+        query = _query(
+            [c for c in columns if c in model.dimensions],
+            [c for c in columns if c not in model.dimensions],
+        )
+        gap_log.configure(gap_log.GAP_NAMES, 10)
+        try:
+            with pytest.raises(ResolutionError):
+                store.compile_query(model_id, query, "duckdb")
+            assert gap_log.read(model_id, caller=None, see_all=True) == []
+        finally:
+            gap_log.configure(gap_log.GAP_OFF, 1)
+
+    def test_over_pgwire(self) -> None:
+        mgr = SessionManager()
+        mgr.get_or_create_named("commerce").load_model(COMMERCE)
+        router = SemanticRouter(session_manager=mgr, default_dialect="duckdb")
+
+        reply = asyncio.run(router.handle("SELECT * FROM commerce.model", database="commerce"))
+
+        assert reply[:1] == b"E"
+        assert b"[ALL_COLUMNS_UNANSWERABLE]" in reply
+        assert b"INCOMPATIBLE_COMBINATION" in reply
+
+    def test_over_flight(self, commerce: tuple[ModelStore, str, SemanticModel]) -> None:
+        from types import SimpleNamespace
+
+        from ob_flight.server_execution import _compile
+        from pyarrow import flight
+
+        from orionbelt.compiler.pipeline import CompilationPipeline
+
+        _, _, model = commerce
+        columns = model_table_columns(model)
+        query = _query(
+            [c for c in columns if c in model.dimensions],
+            [c for c in columns if c not in model.dimensions],
+        )
+        server = SimpleNamespace(_session_manager=None)
+
+        with pytest.raises(flight.FlightServerError, match=r"\[ALL_COLUMNS_UNANSWERABLE\]"):
+            _compile(server, CompilationPipeline(), query, model, "duckdb")  # type: ignore[arg-type]

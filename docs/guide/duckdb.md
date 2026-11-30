@@ -201,7 +201,11 @@ SELECT * FROM adbc_scan_table('obsl_flight', 'model', schema := 'commerce');
 
 `SELECT *` returns every column the catalog announced - the dimensions, the
 measures including the synthesized counts, and the metrics - as one semantic
-query, and a filter on it reaches the semantic layer.
+query, and a filter on it reaches the semantic layer. That works where the
+model answers every column together, as a single star schema does. A model
+that cannot (two measures that cannot be combined, say) refuses it with
+`ALL_COLUMNS_UNANSWERABLE`, naming the reasons: select the columns you need
+instead.
 
 ## Where the work happens
 

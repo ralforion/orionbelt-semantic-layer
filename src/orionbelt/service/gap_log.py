@@ -105,6 +105,9 @@ REQUEST_ERRORS: frozenset[str] = frozenset(
         "CUMULATIVE_TIME_DIMENSION_NOT_IN_SELECT",
         # A perspective the model does not declare: the request names it
         "UNKNOWN_PERSPECTIVE",
+        # Every column of a table at once (``SELECT *``), which the model cannot
+        # answer together; each column alone it can
+        "ALL_COLUMNS_UNANSWERABLE",
     }
 )
 
