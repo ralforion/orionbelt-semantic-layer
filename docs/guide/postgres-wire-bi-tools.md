@@ -219,6 +219,13 @@ A query of a perspective's table that names a column outside it is refused
 with `NOT_IN_PERSPECTIVE`. Query `model` for the whole model. Arrow Flight
 SQL lists the same tables.
 
+A BI tool asks for a table's columns with `SELECT * FROM finance LIMIT 0`
+(or `WHERE 1=0`), and gets them with no rows. A table named without its
+schema (`finance`, `model`, `dimensions`) is the connected model's, as
+Postgres reads it from the schema `current_schema()` reports. On
+`database=orionbelt` with several models loaded, name the schema:
+`commerce.finance`.
+
 ## 2. DBeaver
 
 DBeaver Community speaks pgwire natively via its bundled PostgreSQL

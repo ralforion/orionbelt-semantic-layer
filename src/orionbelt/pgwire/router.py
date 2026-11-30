@@ -60,7 +60,7 @@ from orionbelt.models.semantic import SemanticModel
 from orionbelt.pgwire import protocol
 from orionbelt.pgwire.canned import match_canned
 from orionbelt.pgwire.catalog import CATALOG_SCHEMA, CatalogEmulator
-from orionbelt.pgwire.catalog_guard import catalog_rejection
+from orionbelt.pgwire.catalog_guard import catalog_rejection, qualify_bare_names
 from orionbelt.pgwire.statements import without_leading_comments
 from orionbelt.pgwire.types import (
     can_encode_binary,
@@ -254,7 +254,7 @@ class SemanticRouter:
                 # accept it on pgwire so the same SQL works from any
                 # client without retyping the schema name the user
                 # just ``SET search_path``'d to.
-                catalog_sql = self._resolve_model_alias(sql, database)
+                catalog_sql = _in_its_schema(self._resolve_model_alias(sql, database), catalog)
                 rejection = catalog_rejection(
                     catalog_sql, catalog.model_schemas, catalog.perspective_tables
                 )
@@ -880,6 +880,21 @@ def _refuse_other_model(database: str, session_id: str, named: str | None) -> No
             f"database '{database}' reads another model. Connect with database={named}, "
             f"or with database={CATALOG_SCHEMA} to name the model in each query's FROM."
         )
+
+
+def _in_its_schema(sql: str, catalog: CatalogEmulator) -> str:
+    """*sql*, its bare ``model``, perspective and metadata tables read in their schema.
+
+    That is the one model the connection's catalog holds: its own on
+    ``database=<model>``, the only one listed on the brand database. With
+    several listed a query refuses a bare ``model`` as ambiguous, and so the
+    catalog leaves it bare.
+    """
+    schemas = catalog.model_schemas
+    if len(schemas) != 1:
+        return sql
+    [schema] = schemas
+    return qualify_bare_names(sql, schema, catalog.perspective_tables.get(schema, ()))
 
 
 _CATALOG_SCHEMAS: frozenset[str] = frozenset({"pg_catalog", "information_schema"})
