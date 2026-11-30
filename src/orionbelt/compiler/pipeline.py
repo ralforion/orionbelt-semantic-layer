@@ -34,6 +34,7 @@ from orionbelt.compiler.scope_check import out_of_scope_tables
 from orionbelt.compiler.star import QueryPlan, StarSchemaPlanner
 from orionbelt.compiler.validator import validate_sql
 from orionbelt.dialect.base import (
+    AmbiguousTableReferenceError,
     Dialect,
     UnsupportedAggregationError,
     UnsupportedFunctionError,
@@ -446,12 +447,15 @@ class CompilationPipeline:
         except (ResolutionError, FanoutError) as exc:
             return exc.errors
         except (
+            AmbiguousTableReferenceError,
             UnsupportedAggregationError,
             UnsupportedFunctionError,
             UnsupportedGroupingError,
             UnsupportedNestedAccessError,
         ):
-            # The database refuses a column; the model answers the combination.
+            # The database refuses a column or a table name its SQL needs, which
+            # the query's own refusal came before: the model answers the
+            # combination, and the query's own error is raised.
             return []
         return []
 

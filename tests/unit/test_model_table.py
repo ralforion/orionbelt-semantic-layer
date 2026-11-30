@@ -220,6 +220,34 @@ def test_every_column_a_database_refuses_with_a_misspelled_filter_field() -> Non
     assert [e.code for e in caught.value.errors] == ["UNKNOWN_FILTER_FIELD"]
 
 
+@pytest.mark.parametrize("dialect", ["bigquery", "databricks", "snowflake"])
+def test_every_column_of_a_table_without_schema_with_a_misspelled_filter_field(
+    dialect: str,
+) -> None:
+    # A database but no schema cannot be named on a three-part dialect, which
+    # only the SQL of the columns alone reaches: the query's own error stands.
+    from orionbelt.compiler.pipeline import CompilationPipeline
+
+    yaml = TRADES.replace("    schema: PUBLIC\n", "")
+    yaml = yaml.replace("aggregation: last", "aggregation: max")
+    raw, source_map = TrackedLoader().load_string(yaml)
+    trades, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    columns = model_table_columns(trades)
+    query = _query(
+        [c for c in columns if c in trades.dimensions],
+        [c for c in columns if c not in trades.dimensions],
+        where=[{"field": "Tickr", "op": "equals", "value": "ACME"}],
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        CompilationPipeline().compile(query, trades, dialect)
+
+    [error] = caught.value.errors
+    assert error.code == "UNKNOWN_FILTER_FIELD"
+    assert error.suggestions == ["Ticker"]
+
+
 @pytest.fixture(scope="module")
 def commerce() -> tuple[ModelStore, str, SemanticModel]:
     store = ModelStore()
