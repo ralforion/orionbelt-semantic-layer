@@ -33,7 +33,13 @@ from orionbelt.compiler.resolution import (
 from orionbelt.compiler.scope_check import out_of_scope_tables
 from orionbelt.compiler.star import QueryPlan, StarSchemaPlanner
 from orionbelt.compiler.validator import validate_sql
-from orionbelt.dialect.base import Dialect
+from orionbelt.dialect.base import (
+    Dialect,
+    UnsupportedAggregationError,
+    UnsupportedFunctionError,
+    UnsupportedGroupingError,
+    UnsupportedNestedAccessError,
+)
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import QueryFilter, QueryFilterGroup, QueryFilterItem, QueryObject
@@ -310,29 +316,28 @@ def _table_qualifier(dialect: Dialect) -> Callable[[DataObject], str]:
     return qualify_table
 
 
-def _every_column_refusal(
-    exc: ResolutionError | FanoutError, query: QueryObject
-) -> ResolutionError:
+def _every_column_refusal(reasons: list[SemanticError], query: QueryObject) -> ResolutionError:
     """The refusal of a query asking for every column of its table, saying so.
 
     ``SELECT *`` over the ``model`` table, or a perspective's, reads as that
     query. Refused as it is, it named a measure the client never wrote: an
     ``INCOMPATIBLE_COMBINATION`` for one measure's filter context, say. It is
     one error now, which says the query asked for every column at once and
-    gives the reasons, and is not a gap of the model (``REQUEST_ERRORS``).
+    gives the ``reasons`` the columns alone are refused for, and is not a gap of
+    the model (``REQUEST_ERRORS``).
     """
     table = query.perspective or MODEL_TABLE
-    reasons = "; ".join(error.as_text() for error in exc.errors)
+    because = "; ".join(error.as_text() for error in reasons)
     return ResolutionError(
         [
             SemanticError(
                 code="ALL_COLUMNS_UNANSWERABLE",
                 message=(
                     f"The query asks for every column of the table '{table}' at once, as "
-                    f"SELECT * does, and this model cannot answer it: {reasons}"
+                    f"SELECT * does, and this model cannot answer it: {because}"
                 ),
                 hint="Name only the dimensions and measures you need.",
-                context={"table": table, "reasons": [error.code for error in exc.errors]},
+                context={"table": table, "reasons": [error.code for error in reasons]},
             )
         ]
     )
@@ -417,10 +422,38 @@ class CompilationPipeline:
                 return self._compile(query, model, dialect_name)
             except (ResolutionError, FanoutError) as exc:
                 if asks_for_every_column(query, model):
-                    raise _every_column_refusal(exc, query) from None
+                    reasons = self._column_errors(query, model, dialect_name)
+                    codes = {error.code for error in reasons}
+                    if codes and {error.code for error in exc.errors} <= codes:
+                        raise _every_column_refusal(reasons, query) from None
                 if perspective is None or isinstance(exc, FanoutError):
                     raise
                 raise ResolutionError(scoped_suggestions(exc.errors, model, perspective)) from None
+
+    def _column_errors(
+        self, query: QueryObject, model: SemanticModel, dialect_name: str
+    ) -> list[SemanticError]:
+        """Why the query's columns alone are refused: none when they compile.
+
+        The columns alone are the query ``SELECT *`` reads as, without the
+        query's filters, ordering and options. A refusal of the query is one of
+        its columns only when every code of it is among these: a misspelled
+        filter field is the query's own error, and keeps its suggestions.
+        """
+        columns = QueryObject(select=query.select, perspective=query.perspective)
+        try:
+            self._compile(columns, model, dialect_name)
+        except (ResolutionError, FanoutError) as exc:
+            return exc.errors
+        except (
+            UnsupportedAggregationError,
+            UnsupportedFunctionError,
+            UnsupportedGroupingError,
+            UnsupportedNestedAccessError,
+        ):
+            # The database refuses a column; the model answers the combination.
+            return []
+        return []
 
     def _compile(
         self,

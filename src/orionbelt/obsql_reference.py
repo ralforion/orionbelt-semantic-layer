@@ -203,7 +203,8 @@ client that reads it gets those columns:
   the star to every column and runs as one semantic query. That works where the
   model answers every column together, a single star schema for one. Where it
   does not, it is refused with ``ALL_COLUMNS_UNANSWERABLE``, which gives the
-  reasons: name only the columns you need.
+  reasons: name only the columns you need. An error in the ``WHERE`` or
+  ``ORDER BY``, a misspelled column say, is reported as itself.
 * ``SELECT * FROM <model>.model WHERE 1=0`` (or ``LIMIT 0``) returns the
   column shape with no rows.
 * ``SELECT COUNT(*)`` is refused with ``UNSUPPORTED_SQL_FEATURE``, naming the

@@ -154,14 +154,81 @@ class TestAsksForEveryColumn:
         )
 
 
+def test_every_column_with_a_misspelled_filter_field_keeps_its_own_error(
+    model: SemanticModel,
+) -> None:
+    from orionbelt.compiler.pipeline import CompilationPipeline
+
+    columns = model_table_columns(model)
+    dimensions = [c for c in columns if c in model.dimensions]
+    measures = [c for c in columns if c not in model.dimensions]
+    CompilationPipeline().compile(_query(dimensions, measures), model, "duckdb")
+    query = _query(
+        dimensions,
+        measures,
+        where=[{"field": "Customer Countyr", "op": "equals", "value": "DE"}],
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        CompilationPipeline().compile(query, model, "duckdb")
+
+    [error] = caught.value.errors
+    assert error.code == "UNKNOWN_FILTER_FIELD"
+    assert error.suggestions == ["Customer Country"]
+
+
+TRADES = """\
+version: 1.0
+dataObjects:
+  Trades:
+    code: TRADES
+    database: WAREHOUSE
+    schema: PUBLIC
+    columns:
+      Ticker: {code: TICKER, abstractType: string}
+      Price: {code: PRICE, abstractType: float}
+      Traded At: {code: TRADED_AT, abstractType: timestamp}
+dimensions:
+  Ticker: {dataObject: Trades, column: Ticker, resultType: string}
+measures:
+  Close:
+    columns: [{dataObject: Trades, column: Price}]
+    aggregation: last
+    withinGroup: {column: {dataObject: Trades, column: Traded At}}
+"""
+
+
+def test_every_column_a_database_refuses_with_a_misspelled_filter_field() -> None:
+    # MySQL has no ordered aggregate for ``Close``: the database refuses a
+    # column, the model answers them together, and the misspelling is the
+    # query's own error.
+    from orionbelt.compiler.pipeline import CompilationPipeline
+
+    raw, source_map = TrackedLoader().load_string(TRADES)
+    trades, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    columns = model_table_columns(trades)
+    query = _query(
+        [c for c in columns if c in trades.dimensions],
+        [c for c in columns if c not in trades.dimensions],
+        where=[{"field": "Tickr", "op": "equals", "value": "ACME"}],
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        CompilationPipeline().compile(query, trades, "mysql")
+
+    assert [e.code for e in caught.value.errors] == ["UNKNOWN_FILTER_FIELD"]
+
+
+@pytest.fixture(scope="module")
+def commerce() -> tuple[ModelStore, str, SemanticModel]:
+    store = ModelStore()
+    model_id = store.load_model(COMMERCE).model_id
+    return store, model_id, store.get_model(model_id)
+
+
 class TestEveryColumnRefused:
     """``SELECT *`` asks for every column at once; refused, it says so."""
-
-    @pytest.fixture(scope="class")
-    def commerce(self) -> tuple[ModelStore, str, SemanticModel]:
-        store = ModelStore()
-        model_id = store.load_model(COMMERCE).model_id
-        return store, model_id, store.get_model(model_id)
 
     def test_a_refusal_names_the_table_and_its_reasons(
         self, commerce: tuple[ModelStore, str, SemanticModel]
@@ -193,6 +260,47 @@ class TestEveryColumnRefused:
             store.compile_query(model_id, query, "duckdb")
 
         assert [e.code for e in caught.value.errors] == ["INCOMPATIBLE_COMBINATION"]
+
+    def test_a_filter_does_not_hide_it(
+        self, commerce: tuple[ModelStore, str, SemanticModel]
+    ) -> None:
+        store, model_id, model = commerce
+        columns = model_table_columns(model)
+        query = _query(
+            [c for c in columns if c in model.dimensions],
+            [c for c in columns if c not in model.dimensions],
+            where=[{"field": "Country Name", "op": "equals", "value": "Germany"}],
+        )
+
+        with pytest.raises(ResolutionError) as caught:
+            store.compile_query(model_id, query, "duckdb")
+
+        assert [e.code for e in caught.value.errors] == ["ALL_COLUMNS_UNANSWERABLE"]
+
+    def test_a_misspelled_filter_field_keeps_its_own_error(
+        self, commerce: tuple[ModelStore, str, SemanticModel]
+    ) -> None:
+        # The columns alone are refused here too, but the misspelling is the
+        # query's own error: it keeps its suggestion and is a gap of the model.
+        store, model_id, model = commerce
+        columns = model_table_columns(model)
+        query = _query(
+            [c for c in columns if c in model.dimensions],
+            [c for c in columns if c not in model.dimensions],
+            where=[{"field": "Country Nmae", "op": "equals", "value": "Germany"}],
+        )
+        gap_log.configure(gap_log.GAP_NAMES, 10)
+        try:
+            with pytest.raises(ResolutionError) as caught:
+                store.compile_query(model_id, query, "duckdb")
+            records = gap_log.read(model_id, caller=None, see_all=True)
+        finally:
+            gap_log.configure(gap_log.GAP_OFF, 1)
+
+        [error] = caught.value.errors
+        assert error.code == "UNKNOWN_FILTER_FIELD"
+        assert "Country Name" in error.suggestions
+        assert [r.code for r in records] == ["UNKNOWN_FILTER_FIELD"]
 
     def test_it_is_no_gap_of_the_model(
         self, commerce: tuple[ModelStore, str, SemanticModel]
