@@ -21,6 +21,7 @@ import sqlglot
 import sqlglot.expressions as exp
 
 if TYPE_CHECKING:
+    from orionbelt.models.query import QueryObject
     from orionbelt.models.semantic import SemanticModel
 
 #: The name the ``model`` table goes by in every model's schema.
@@ -41,6 +42,21 @@ def model_table_columns(model: SemanticModel, perspective: str | None = None) ->
     scope = model.perspectives[perspective]
     listed = {*scope.dimensions, *scope.measures, *scope.metrics}
     return [name for name in columns if name in listed]
+
+
+def asks_for_every_column(query: QueryObject, model: SemanticModel) -> bool:
+    """Whether *query* selects every column of its table, as ``SELECT *`` over it does.
+
+    Its table is the ``model`` table, or its perspective's. That asks for every
+    dimension, measure and metric in one query, which a single star schema
+    answers and many models do not. A table of one column is not counted:
+    naming the column is the same query.
+    """
+    asked = [*query.select.dimensions, *query.select.measures]
+    if not all(isinstance(name, str) for name in asked):
+        return False
+    columns = model_table_columns(model, query.perspective)
+    return len(columns) > 1 and len(asked) == len(columns) and set(asked) == set(columns)
 
 
 def read_perspective(statement: exp.Expr, model: SemanticModel) -> str | None:

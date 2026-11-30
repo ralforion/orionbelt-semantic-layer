@@ -16,13 +16,15 @@ from __future__ import annotations
 
 from tests.architecture.inventory import build_inventory
 
-# Current core (non-boundary) broad-except sites. As of this baseline they
-# live in the compiler resolution layer:
+# Current core (non-boundary) broad-except sites:
 #   compiler/resolution.py:88            (noqa: BLE001 — preserve prior behaviour)
 #   compiler/metric_resolution.py x2     (expression-resolution fallbacks)
+#   compiler/pipeline.py _column_errors  (noqa: BLE001 — a second compile, run only
+#       to explain a refusal: whatever it raises must not replace that refusal.
+#       Two narrower lists each let an exception through, #863)
 # Lower this number as the exceptions are narrowed; raise it only with a
 # documented reason in the PR.
-BASELINE_CORE_BROAD_EXCEPT = 3
+BASELINE_CORE_BROAD_EXCEPT = 4
 
 
 def test_core_broad_except_does_not_grow() -> None:

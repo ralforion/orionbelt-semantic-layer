@@ -276,7 +276,7 @@ SELECT "Orders"."Amount" FROM sales
 | Statement | Result |
 |---|---|
 | `SELECT * FROM sales` | Refused. An OBSQL query names the dimensions and measures it wants. |
-| `SELECT * FROM sales.model` | Allowed: `model` is the table the catalog announced, and `*` is its announced columns (dimensions, measures including the synthesized counts, metrics), run as one semantic query. With `WHERE 1=0` or `LIMIT 0`, the column shape and no rows. |
+| `SELECT * FROM sales.model` | Allowed: `model` is the table the catalog announced, and `*` is its announced columns (dimensions, measures including the synthesized counts, metrics), run as one semantic query. A model that cannot answer every column together refuses it with `ALL_COLUMNS_UNANSWERABLE`, naming the reasons. With `WHERE 1=0` or `LIMIT 0`, the column shape and no rows. |
 | `SELECT COUNT(*) ...` | Refused, naming the model's count measures. A model has no fixed rows to count. |
 | `SELECT ... FROM nonexistent_relation` | Refused, as an error rather than an empty result. |
 | Arbitrary warehouse SQL | Not forwarded. There is no escape hatch to the underlying database. |

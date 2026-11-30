@@ -985,6 +985,7 @@ Invalid queries return error responses:
 | `UNKNOWN_MEASURE` | 400 | Measure name not in model |
 | `NOT_IN_PERSPECTIVE` | 422 | The query names a dimension, measure, metric or column outside its [perspective](#in-a-perspective-perspective) |
 | `UNKNOWN_PERSPECTIVE` | 422 | `perspective` names a perspective the model does not declare |
+| `ALL_COLUMNS_UNANSWERABLE` | 422 | The query selects every column of the model's table, or of its perspective's, as `SELECT *` does, and the model cannot answer them together. The message gives the reasons, `context.table` the table and `context.reasons` the codes. Name only the columns you need. An error of the rest of the query, such as a misspelled filter field, is reported as itself |
 | `DUPLICATE_DIMENSION` | 422 | A dimension is selected twice at the same grain (`Order Date` beside `Order Date:month` when it declares `timeGrain: month`); one column would be named twice. The same dimension at two grains is two columns and allowed |
 | `DUPLICATE_MEASURE` | 422 | A measure or metric is selected twice |
 | `UNKNOWN_FILTER_FIELD` | 400 | Filter field is not a dimension (WHERE) or measure (HAVING) |

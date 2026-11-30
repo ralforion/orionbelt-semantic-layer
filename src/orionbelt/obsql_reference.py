@@ -200,7 +200,11 @@ its dimensions, measures (declared and synthesized counts) and metrics. A
 client that reads it gets those columns:
 
 * ``SELECT * FROM <model>.model [WHERE ...] [ORDER BY ...] [LIMIT n]`` expands
-  the star to every column and runs as one semantic query.
+  the star to every column and runs as one semantic query. That works where the
+  model answers every column together, a single star schema for one. Where it
+  does not, it is refused with ``ALL_COLUMNS_UNANSWERABLE``, which gives the
+  reasons: name only the columns you need. An error in the ``WHERE`` or
+  ``ORDER BY``, a misspelled column say, is reported as itself.
 * ``SELECT * FROM <model>.model WHERE 1=0`` (or ``LIMIT 0``) returns the
   column shape with no rows.
 * ``SELECT COUNT(*)`` is refused with ``UNSUPPORTED_SQL_FEATURE``, naming the
@@ -221,6 +225,7 @@ perspective's columns, as ``<model>.model`` does to the model's.
 | ``UNSUPPORTED_SQL_FEATURE`` | JOIN, CTE, subquery, UNION, window, ``SELECT *`` (except over ``<model>.model``), ``COUNT(*)``, mismatched aggregate wrap, metric wrapped in aggregate, top-level OR |
 | ``MIXED_RAW_AND_AGGREGATE_MODE`` | Raw qualified columns mixed with bare aggregate labels |
 | ``NOT_IN_PERSPECTIVE`` | A statement reading a perspective's table names a column the perspective does not list |
+| ``ALL_COLUMNS_UNANSWERABLE`` | ``SELECT *`` over ``<model>.model`` or a perspective's table, which the model cannot answer in one query; ``context.reasons`` holds the codes |
 | ``RAW_SQL_REJECTED`` | FROM target is neither the virtual table nor a catalog source |
 | ``WRITE_OPERATION_REJECTED`` | DDL / DML / TCL — OBSL is read-only |
 | ``UNKNOWN_PROPERTY`` | Unknown key on an OBML object (e.g. ``filtter:``) or QueryObject — strict parsing rejects typos implicitly (v2.7.2+) |
