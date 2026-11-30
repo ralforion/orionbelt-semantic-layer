@@ -122,14 +122,11 @@ Without authentication, a request that names no session has no key:
 | A query to `/v1/sessions/{session_id}/...` | Yes | Yes, through the same session |
 | A query to a shortcut, such as `/v1/query/sql` | Yes | No, in the server log only |
 | A Postgres wire protocol query | Yes | No, in the server log only |
+| An Arrow Flight SQL query | Yes | No, in the server log only |
 
 So without authentication, read the gaps through the session route. `GET /v1/gaps` lists nothing then, because it names no session.
 
 All users of one MCP server that signs in with a single service token share that token's key. With per-user sign-in, each user has their own.
-
-## Not recorded yet
-
-Arrow Flight SQL queries are not recorded yet.
 
 ## Settings
 

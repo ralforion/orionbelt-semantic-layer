@@ -598,7 +598,7 @@ class TestFlight:
         server._cache_config = None
         server._detect_virtual_table.return_value = None
         server._batch_size = 100
-        server._compile_obml.side_effect = lambda obml, m, d: (
+        server._compile_obml.side_effect = lambda obml, m, d, store=None: (
             REGION,
             types.SimpleNamespace(sql='SELECT region AS "Region" FROM shop', physical_tables=[]),
         )

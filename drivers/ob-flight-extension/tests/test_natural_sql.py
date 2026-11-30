@@ -15,15 +15,19 @@ Spec: design/PLAN_flight_natural_sql.md.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pyarrow as pa
 import pytest
+from orionbelt.compiler.fanout import FanoutError
+from orionbelt.dialect.base import UnsupportedAggregationError
 from orionbelt.models.semantic import DataType, Measure
 from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
+from orionbelt.service import gap_log
 from orionbelt.service.compilation_cache import CompilationCache
 from pyarrow import flight
 
@@ -785,3 +789,66 @@ class TestAnotherModelNamed:
         server = _make_multi_model_server("commerce", "customers", "measures")
         own = server._get_model(_Context("commerce"))[0]
         assert other_model_named(server, sql, own) is None
+
+
+class TestGapLog:
+    """A refused query is kept in the gap log, as REST and pgwire keep it."""
+
+    @pytest.fixture(autouse=True)
+    def _names_mode(self) -> Iterator[None]:
+        gap_log.configure(gap_log.GAP_NAMES, 100)
+        yield
+        gap_log.configure(gap_log.GAP_OFF, 1)
+
+    @staticmethod
+    def _refused(server: OBFlightServer, sql: str) -> list[gap_log.GapRecord]:
+        with pytest.raises(flight.FlightServerError):
+            server._prepare_sql(sql)
+        return gap_log.read("sample_model", caller=None, see_all=True)
+
+    @pytest.mark.parametrize(
+        ("sql", "code", "subject"),
+        [
+            ('SELECT "Bogus" FROM sample_model', "UNKNOWN_SELECT_ITEM", "Bogus"),
+            (
+                'SELECT "Customer Country", "Total Revenue" FROM sample_model WHERE "Nope" = 1',
+                "UNKNOWN_FILTER_FIELD",
+                "Nope",
+            ),
+        ],
+    )
+    def test_an_obsql_refusal(self, model, sql: str, code: str, subject: str) -> None:
+        [record] = self._refused(_make_server(model), sql)
+        assert (record.code, record.subject, record.surface) == (code, subject, "flight")
+
+    def test_an_obml_refusal_keeps_what_it_asked(self, model) -> None:
+        obml = "select:\n  dimensions: [Customer Country]\n  measures: [Total Revnue]\n"
+        [record] = self._refused(_make_server(model), obml)
+        assert (record.code, record.subject) == ("UNKNOWN_MEASURE", "Total Revnue")
+        assert record.suggestions == ("Total Revenue",)
+        assert record.dimensions == ("Customer Country",)
+        assert record.measures == ("Total Revnue",)
+        assert record.surface == "flight"
+
+    @pytest.mark.parametrize(
+        ("refusal", "raised"),
+        [
+            (FanoutError("Total Revenue would count rows twice"), flight.FlightServerError),
+            (UnsupportedAggregationError("duckdb", "mode"), UnsupportedAggregationError),
+        ],
+    )
+    def test_a_compile_refusal_of_an_obsql_query(
+        self, model, refusal: Exception, raised: type[Exception]
+    ) -> None:
+        """Kept whether Flight answers it with its code or lets it through as before."""
+        server = _make_server(model)
+        server._session_manager.compilation_cache = MagicMock()
+        server._session_manager.compilation_cache.compile.side_effect = refusal
+        with pytest.raises(raised):
+            server._prepare_sql('SELECT "Customer Country", "Total Revenue" FROM sample_model')
+        [record] = gap_log.read("sample_model", caller=None, see_all=True)
+        assert record.measures == ("Total Revenue",)
+        assert record.surface == "flight"
+
+    def test_a_refusal_that_is_no_obsl_query_is_not_kept(self, model) -> None:
+        assert self._refused(_make_server(model), "SELECT * FROM warehouse_only_table") == []
