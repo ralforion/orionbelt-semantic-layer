@@ -5,7 +5,7 @@ Generates four CTEs using the synthetical date pattern:
 | CTE           | Purpose                                                 |
 |---------------|---------------------------------------------------------|
 | date_range    | The extent of the time dimension over the query's rows  |
-| date_spine    | Generate series with spine_date / spine_date_prev       |
+| date_spine    | The periods, with spine_date / spine_date_prev          |
 | pop_base      | Aggregate measures onto the spine, every period kept    |
 | pop_compare   | Self-join pop_base via spine_date_prev for comparison   |
 
@@ -18,6 +18,10 @@ date-spine-driven query, and the comparison layer is added on top.
 query's own filters. Building it once is what keeps the two CTEs agreeing about
 which rows the query is over, and what lets the spine join a plain column rather
 than an expression over tables it has not joined yet.
+
+By the hour, minute or second there is no ``date_range``, and ``date_spine``
+holds the periods the rows are in rather than a generated series
+(:func:`_build_period_spine_sql`).
 """
 
 from __future__ import annotations
@@ -67,7 +71,16 @@ from orionbelt.compiler.type_resolver import (
 )
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, QueryFilter, Subquery
-from orionbelt.models.semantic import PeriodOverPeriodComparison, SemanticModel, calendar_unit
+from orionbelt.models.semantic import (
+    GRAIN_SECONDS,
+    SUB_DAY_GRAINS,
+    DataType,
+    PeriodOverPeriodComparison,
+    SemanticModel,
+    TimeGrain,
+    calendar_unit,
+    result_type_holds_grain,
+)
 
 if TYPE_CHECKING:
     from orionbelt.dialect.base import Dialect
@@ -279,9 +292,11 @@ def wrap_with_pop(
             ]
         )
 
+    for m in pop_measures:
+        _reject_partial_periods(m)
+    _reject_dateless_grain(pop_config, pop_config.pop_grain, model)
+
     grain = pop_config.pop_grain.value
-    offset = pop_config.pop_offset
-    offset_grain = pop_config.pop_offset_grain.value
     time_dim_name = pop_config.pop_time_dimension
 
     # A time filter picks the periods shown, not the ones compared against: the
@@ -299,31 +314,45 @@ def wrap_with_pop(
     # --- CTEs 1-3 per variant: date_range, date_spine, pop_base ---
     variant_ctes: list[CTE] = []
     for variant in variants:
-        # RawSQL: dialect-specific date aggregation/casts the SQL AST does not
-        # model. Covered by the PoP drift snapshots. See
-        # tests/architecture/test_rawsql_guard.py.
-        date_range_sql = _build_date_range_sql(
-            resolved, model, dialect, qualify_table, grain, time_dim_name, variant.without
-        )
-        variant_ctes.append(CTE(name=variant.date_range, query=RawSQL(sql=date_range_sql)))
+        if pop_config.pop_grain in SUB_DAY_GRAINS:
+            spine_sql = _build_period_spine_sql(
+                resolved,
+                model,
+                dialect,
+                qualify_table,
+                grain,
+                time_dim_name,
+                pop_config,
+                variant.without,
+            )
+        else:
+            # RawSQL: dialect-specific date aggregation/casts the SQL AST does not
+            # model. Covered by the PoP drift snapshots. See
+            # tests/architecture/test_rawsql_guard.py.
+            date_range_sql = _build_date_range_sql(
+                resolved, model, dialect, qualify_table, grain, time_dim_name, variant.without
+            )
+            variant_ctes.append(CTE(name=variant.date_range, query=RawSQL(sql=date_range_sql)))
 
-        # Use scalar subqueries so every dialect can resolve date_range
-        # references without needing date_range in their FROM clause
-        # (universally compatible). Quote the CTE name so it matches the quoted
-        # declaration on case-folding dialects (Snowflake folds a bare
-        # ``date_range`` to ``DATE_RANGE``).
-        date_range_ref = dialect.quote_identifier(variant.date_range)
-        spine_sql = dialect.render_date_spine_cte_sql(
-            min_date=f"(SELECT min_date FROM {date_range_ref})",
-            max_date=f"(SELECT max_date FROM {date_range_ref})",
-            # The spine starts at a bucket, so a fiscal one steps by its length.
-            grain=calendar_unit(grain),
-            offset=offset,
-            offset_grain=calendar_unit(offset_grain),
-        )
+            # Use scalar subqueries so every dialect can resolve date_range
+            # references without needing date_range in their FROM clause
+            # (universally compatible). Quote the CTE name so it matches the quoted
+            # declaration on case-folding dialects (Snowflake folds a bare
+            # ``date_range`` to ``DATE_RANGE``).
+            date_range_ref = dialect.quote_identifier(variant.date_range)
+            offset, offset_unit = _offset(pop_config)
+            spine_sql = dialect.render_date_spine_cte_sql(
+                min_date=f"(SELECT min_date FROM {date_range_ref})",
+                max_date=f"(SELECT max_date FROM {date_range_ref})",
+                # The spine starts at a bucket, so a fiscal one steps by its length.
+                grain=calendar_unit(grain),
+                offset=offset,
+                offset_grain=offset_unit,
+            )
         # RawSQL: per-dialect date-spine generator (recursive CTE /
-        # generate_series / sequence) — not expressible as a typed Select.
-        # Covered by PoP drift snapshots.
+        # generate_series / sequence), or the rows' periods and timestamp
+        # arithmetic — not expressible as a typed Select. Covered by PoP drift
+        # snapshots and the sub-day PoP tests.
         variant_ctes.append(CTE(name=variant.date_spine, query=RawSQL(sql=spine_sql)))
 
         # RawSQL: restructured join tree anchored on the date spine with dialect
@@ -426,6 +455,105 @@ def wrap_with_pop(
     )
 
 
+def _reject_partial_periods(measure: ResolvedMeasure) -> None:
+    """Refuse an offset by hours, minutes or seconds that is not whole periods.
+
+    No period starts 90 minutes before an hour, and none starts an hour before
+    a day: the comparison would read every prior period as empty. A month and
+    longer are no fixed number of hours, so no offset in hours is whole months.
+    """
+    grain, unit = measure.pop_grain, measure.pop_offset_grain
+    if grain is None or unit is None or not {grain, unit} & SUB_DAY_GRAINS:
+        return
+    step, length = GRAIN_SECONDS.get(unit), GRAIN_SECONDS.get(grain)
+    if step is None or (length is not None and measure.pop_offset * step % length == 0):
+        return
+    raise ResolutionError(
+        [
+            SemanticError(
+                code="INVALID_METRIC",
+                message=(
+                    f"Period-over-period metric '{measure.name}' compares each "
+                    f"{grain.value} with the one {abs(measure.pop_offset)} {unit.value}(s) "
+                    f"away, which is not a whole number of {grain.value}s: no period "
+                    "starts there."
+                ),
+                path="metrics",
+                hint=f"Use an offset that is a whole number of {grain.value}s.",
+                context={
+                    "metric": measure.name,
+                    "grain": grain.value,
+                    "offset": measure.pop_offset,
+                    "offsetGrain": unit.value,
+                },
+            )
+        ]
+    )
+
+
+def _reject_dateless_grain(
+    measure: ResolvedMeasure, grain: TimeGrain, model: SemanticModel
+) -> None:
+    """Refuse hours, minutes or seconds of a time dimension that holds none.
+
+    A ``date`` column has no time of day: not every engine truncates one to an
+    hour, and where one does, each day is its midnight. A dimension declared
+    ``resultType: date`` would answer a timestamp under that label, which is
+    the rule its own ``timeGrain`` is held to.
+    """
+    if grain not in SUB_DAY_GRAINS:
+        return
+    name = measure.pop_time_dimension or ""
+    dim = model.dimensions[name]
+    column = model.data_objects[dim.view].columns.get(dim.column) if dim.view else None
+    if column is not None and column.abstract_type is DataType.DATE:
+        code = "INVALID_METRIC"
+        why = f"column '{dim.view}.{dim.column}' is a date, which has no time of day."
+        hint = "Compare over a timestamp column, or by the day."
+    elif not result_type_holds_grain(grain, dim.result_type):
+        code = "RESULT_TYPE_LOSES_GRAIN"
+        why = f"it declares resultType '{dim.result_type.value}', which cannot hold it."
+        hint = "Declare the dimension's resultType as timestamp, or compare by the day."
+    else:
+        return
+    raise ResolutionError(
+        [
+            SemanticError(
+                code=code,
+                message=(
+                    f"Period-over-period metric '{measure.name}' compares over the "
+                    f"{grain.value}s of dimension '{name}', but {why}"
+                ),
+                path="metrics",
+                hint=hint,
+                context={"metric": measure.name, "grain": grain.value, "timeDimension": name},
+            )
+        ]
+    )
+
+
+def _offset(measure: ResolvedMeasure) -> tuple[int, str]:
+    """How far *measure*'s prior period is: a count, and the unit it counts.
+
+    An offset in hours between days (24 hours, 168) is counted in days, which
+    is what it is a whole number of: adding hours to a ``DATE`` is not an
+    operation every engine has.
+    """
+    unit = measure.pop_offset_grain or TimeGrain.MONTH
+    if unit in SUB_DAY_GRAINS and measure.pop_grain not in SUB_DAY_GRAINS:
+        seconds = measure.pop_offset * GRAIN_SECONDS[unit]
+        return seconds // GRAIN_SECONDS[TimeGrain.DAY], TimeGrain.DAY.value
+    return measure.pop_offset, calendar_unit(unit.value)
+
+
+def _prior_period_sql(period: str, measure: ResolvedMeasure, dialect: Dialect) -> str:
+    """The period *measure* compares the one in the column *period* with."""
+    count, unit = _offset(measure)
+    if measure.pop_grain in SUB_DAY_GRAINS:
+        return dialect.timestamp_add_sql(period, unit, count)
+    return dialect.date_add_sql(period, unit, count)
+
+
 def _reject_multi_fact(resolved: ResolvedQuery, pop_measures: list[ResolvedMeasure]) -> None:
     """Refuse a period-over-period metric in a query the CFL planner unioned.
 
@@ -524,6 +652,8 @@ class _PopVariant:
 #: the compiler invents, so it cannot collide with a modelled alias.
 _SRC_ALIAS = "__ob_pop_src"
 _BUCKET_COLUMN = "__ob_bucket"
+#: The distinct buckets a sub-day spine reads; see ``_build_period_spine_sql``.
+_PERIODS_ALIAS = "__ob_pop_periods"
 #: Prefix of the column flagging the first source row of each row of a
 #: replicated object, per period and group; see ``_build_pop_base_sql``.
 _FIRST_FLAG = "__ob_first_"
@@ -748,6 +878,22 @@ def _build_date_range_sql(
     already projects keeps this and ``pop_base`` reading one definition of the
     bucket.
     """
+    bucket_ref, source = _buckets_sql(
+        resolved, model, dialect, qualify_table, grain, time_dim_name, without
+    )
+    return f"SELECT MIN({bucket_ref}) AS min_date,\n       MAX({bucket_ref}) AS max_date\n{source}"
+
+
+def _buckets_sql(
+    resolved: ResolvedQuery,
+    model: SemanticModel,
+    dialect: Dialect,
+    qualify_table: Callable[[DataObject], str],
+    grain: str,
+    time_dim_name: str,
+    without: list[Expr] | None,
+) -> tuple[str, str]:
+    """The time dimension's bucket on each source row: the column, and its FROM."""
     time_dim = next(d for d in resolved.dimensions if d.name == time_dim_name)
     bucket_q = dialect.quote_identifier(_BUCKET_COLUMN)
     src_q = dialect.quote_identifier(_SRC_ALIAS)
@@ -759,11 +905,43 @@ def _build_date_range_sql(
         [f"{_bucket_sql(time_dim, model, dialect, grain)} AS {bucket_q}"],
         without,
     )
-    bucket_ref = f"{src_q}.{bucket_q}"
+    return f"{src_q}.{bucket_q}", f"  FROM (\n{indent(source, '    ')}\n  ) AS {src_q}"
+
+
+def _build_period_spine_sql(
+    resolved: ResolvedQuery,
+    model: SemanticModel,
+    dialect: Dialect,
+    qualify_table: Callable[[DataObject], str],
+    grain: str,
+    time_dim_name: str,
+    measure: ResolvedMeasure,
+    without: list[Expr] | None = None,
+) -> str:
+    """Build the raw SQL body for the date_spine CTE of a sub-day grain.
+
+    The periods the rows are in, not a generated series. A year has 31 million
+    seconds, past what an engine's series holds (1000 periods on Dremio and
+    MySQL, 100000 on Snowflake), and a series is of dates on most of them,
+    where an hour is a timestamp of the column's own type. Nothing needs the
+    periods without rows: ``pop_base`` has none, and the comparison reads a
+    prior period as empty when it lies between the first and the last.
+    ``spine_date_prev`` is *measure*'s prior period, also where it lies before
+    the first: no row joins it there, and the comparison tests the range.
+    """
+    bucket_ref, source = _buckets_sql(
+        resolved, model, dialect, qualify_table, grain, time_dim_name, without
+    )
+    bucket_q = dialect.quote_identifier(_BUCKET_COLUMN)
+    periods_q = dialect.quote_identifier(_PERIODS_ALIAS)
+    period = f"{periods_q}.{bucket_q}"
+    periods = (
+        f"SELECT DISTINCT {bucket_ref} AS {bucket_q}\n{source}\n WHERE {bucket_ref} IS NOT NULL"
+    )
     return (
-        f"SELECT MIN({bucket_ref}) AS min_date,\n"
-        f"       MAX({bucket_ref}) AS max_date\n"
-        f"  FROM (\n{indent(source, '    ')}\n  ) AS {src_q}"
+        f"SELECT {period} AS spine_date,\n"
+        f"       {_prior_period_sql(period, measure, dialect)} AS spine_date_prev\n"
+        f"  FROM (\n{indent(periods, '    ')}\n  ) AS {periods_q}"
     )
 
 
@@ -1130,9 +1308,9 @@ def _build_pop_compare_sql(
     first measure's offset is served by the spine's precomputed
     ``spine_date_prev`` (so the common single-offset SQL is unchanged), and
     each additional distinct offset gets its own join whose prior date is
-    computed inline with ``date_add_sql``. The spine is *prior*'s:
-    ``spine_date_prev`` is NULL before the spine's first period, and the
-    look-back's spine starts before the first period shown.
+    computed inline with ``_prior_period_sql``. The spine is *prior*'s:
+    ``spine_date_prev`` is NULL, or joins no row, before the spine's first
+    period, and the look-back's spine starts before the first period shown.
     """
     pop_time_dim = pop_measures[0].pop_time_dimension
     time_q = dialect.quote_identifier(pop_time_dim or "")
@@ -1195,8 +1373,7 @@ def _build_pop_compare_sql(
             )
         else:
             alias = f"pop_prev_{len(alias_by_key)}"
-            grain_val = calendar_unit(m.pop_offset_grain.value) if m.pop_offset_grain else "month"
-            prev_date = dialect.date_add_sql(f"{base_cte}.{time_q}", grain_val, m.pop_offset or 0)
+            prev_date = _prior_period_sql(f"{base_cte}.{time_q}", m, dialect)
             prior_date_of[alias] = prev_date
             join_clauses.append(
                 f"  LEFT JOIN {dated_prior} AS {alias}\n"

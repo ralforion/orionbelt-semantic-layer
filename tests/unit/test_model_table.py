@@ -248,7 +248,7 @@ def test_every_column_of_a_table_without_schema_with_a_misspelled_filter_field(
     assert error.suggestions == ["Ticker"]
 
 
-SALES = """\
+STORES = """\
 version: 1.0
 dataObjects:
   Sales:
@@ -258,28 +258,6 @@ dataObjects:
     columns:
       Region: {code: REGION, abstractType: string}
       Amount: {code: AMOUNT, abstractType: float}
-      Sold At: {code: SOLD_AT, abstractType: timestamp}
-"""
-SALES_FIELDS = """\
-dimensions:
-  Region: {dataObject: Sales, column: Region, resultType: string}
-  Sold Hour: {dataObject: Sales, column: Sold At, resultType: timestamp, timeGrain: hour}
-measures:
-  Revenue: {columns: [{dataObject: Sales, column: Amount}], resultType: float, aggregation: sum}
-"""
-HOURLY = """\
-metrics:
-  Previous Hour:
-    type: period_over_period
-    expression: '{[Revenue]}'
-    periodOverPeriod:
-      timeDimension: Sold Hour
-      grain: hour
-      offset: -1
-      offsetGrain: hour
-      comparison: previousValue
-"""
-STORES = """\
     joins:
       - {joinType: many-to-one, joinTo: Stores, columnsFrom: [], columnsTo: []}
   Stores:
@@ -288,40 +266,33 @@ STORES = """\
     schema: PUBLIC
     columns:
       City: {code: CITY, abstractType: string}
+dimensions:
+  City: {dataObject: Stores, column: City, resultType: string}
+  Region: {dataObject: Sales, column: Region, resultType: string}
+measures:
+  Revenue: {columns: [{dataObject: Sales, column: Amount}], resultType: float, aggregation: sum}
 """
-CITY = "dimensions:\n  City: {dataObject: Stores, column: City, resultType: string}\n"
 
 
-@pytest.mark.parametrize(
-    ("yaml", "dialect"),
-    [
-        pytest.param(SALES + SALES_FIELDS + HOURLY, "databricks", id="unit"),
-        pytest.param(
-            SALES + STORES + SALES_FIELDS.replace("dimensions:\n", CITY), "duckdb", id="join"
-        ),
-    ],
-)
-def test_the_columns_alone_failing_otherwise_leave_the_query_its_own_error(
-    yaml: str, dialect: str
-) -> None:
-    # Neither is a refusal: a unit the database does not take, a join without
-    # columns. The columns alone raise ``ValueError``; the query's error stands.
+def test_the_columns_alone_failing_otherwise_leave_the_query_its_own_error() -> None:
+    # A join without columns is no refusal: the columns alone raise
+    # ``ValueError``, and the query's own error stands.
     from orionbelt.compiler.pipeline import CompilationPipeline
 
-    raw, source_map = TrackedLoader().load_string(yaml)
+    raw, source_map = TrackedLoader().load_string(STORES)
     sales, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
     columns = model_table_columns(sales)
     dimensions = [c for c in columns if c in sales.dimensions]
     measures = [c for c in columns if c not in sales.dimensions]
-    with pytest.raises(ValueError, match="Unsupported unit|no join columns"):
-        CompilationPipeline().compile(_query(dimensions, measures), sales, dialect)
+    with pytest.raises(ValueError, match="no join columns"):
+        CompilationPipeline().compile(_query(dimensions, measures), sales, "duckdb")
     query = _query(
         dimensions, measures, where=[{"field": "Regoin", "op": "equals", "value": "EMEA"}]
     )
 
     with pytest.raises(ResolutionError) as caught:
-        CompilationPipeline().compile(query, sales, dialect)
+        CompilationPipeline().compile(query, sales, "duckdb")
 
     [error] = caught.value.errors
     assert error.code == "UNKNOWN_FILTER_FIELD"

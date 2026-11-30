@@ -655,6 +655,9 @@ class DremioDialect(Dialect):
         # the forward spine in render_date_spine_cte_sql).
         return f"CAST(TIMESTAMPADD({unit.upper()}, {count}, {date_sql}) AS DATE)"
 
+    def timestamp_add_sql(self, timestamp_sql: str, unit: str, count: int) -> str:
+        return f"TIMESTAMPADD({unit.upper()}, {count}, {timestamp_sql})"
+
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         return f"DATE_TRUNC('{grain}', {column_sql})"
 

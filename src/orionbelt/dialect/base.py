@@ -1519,6 +1519,15 @@ class Dialect(ABC):
     def date_add_sql(self, date_sql: str, unit: str, count: int) -> str:
         """Return SQL that adds count units to date_sql."""
 
+    def timestamp_add_sql(self, timestamp_sql: str, unit: str, count: int) -> str:
+        """Add *count* units to a timestamp, keeping its type and time of day.
+
+        *unit* is any calendar time grain, a second to a year. Apart from
+        :meth:`date_add_sql` because an engine's date arithmetic can answer a
+        ``DATE``, which loses the time.
+        """
+        return self.date_add_sql(timestamp_sql, unit, count)
+
     def render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         """Truncate a date/timestamp to the given grain, as a SQL string.
 
@@ -1562,6 +1571,8 @@ class Dialect(ABC):
             SQL expression referencing the maximum date.
         grain : str
             Time grain string: ``day``, ``week``, ``month``, ``quarter``, ``year``.
+            Never finer: a period-over-period metric by the hour or finer reads
+            its periods from the rows (``pop_wrap``), ``fill`` refuses them.
         offset : int
             Signed period offset (e.g. ``-1`` for previous period).
         offset_grain : str
