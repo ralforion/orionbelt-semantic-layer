@@ -22,6 +22,7 @@ from orionbelt.compiler.model_table import (
     is_metadata_probe,
     table_perspective,
 )
+from orionbelt.service import gap_log, metrics
 from orionbelt.service.db_executor import arrow_type_to_hint, try_fetch_arrow
 from pyarrow import flight
 
@@ -419,8 +420,15 @@ def prepare_sql(
     ``cache_meta["query"]`` names the model and the data source whether or not
     the query is cacheable (caching is off by default), so its execution, and
     its failure, can say what was queried.
+
+    It runs as the ``flight`` surface, so the gap log records a refusal it
+    finds as Flight's.
     """
-    planned = _prepare_sql(server, sql, context)
+    surface = metrics.SURFACE.set("flight")
+    try:
+        planned = _prepare_sql(server, sql, context)
+    finally:
+        metrics.SURFACE.reset(surface)
     final, dialect, model, schema, mode, cache_meta = planned
     if mode != _MODE_SEMANTIC:
         return planned
@@ -490,7 +498,7 @@ def _prepare_sql(
         logger.info("OBML request:\n%s", sql)
         if scope is not None and obml.get("perspective") is None:
             obml = {**obml, "perspective": scope}
-        query, compiled = server._compile_obml(obml, model, dialect)
+        query, compiled = server._compile_obml(obml, model, dialect, store)
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:
             return _federated(server, compiled, model, query, dialect, context)
@@ -530,13 +538,14 @@ def _prepare_sql(
         try:
             query = translate_sql_to_query(expand_model_star(sql, model) or sql, model)
         except SQLTranslationError as exc:
+            _record_refusal(store, exc)
             detail = "; ".join(f"[{e.code}] {e.message}" for e in exc.errors)
             raise flight.FlightServerError(
                 f"OrionBelt Semantic QL translation failed: {detail}"
             ) from None
         if scope is not None and query.perspective is None:
             query = query.model_copy(update={"perspective": scope})
-        compiled = _compile(server, CompilationPipeline(), query, model, dialect)
+        compiled = _compile(server, CompilationPipeline(), query, model, dialect, store)
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:
             return _federated(server, compiled, model, query, dialect, context)
@@ -837,7 +846,7 @@ def reject_write_operation(sql: str) -> None:
 
 
 def compile_obml(
-    server: OBFlightServer, obml: dict[str, Any], model: Any, dialect: str
+    server: OBFlightServer, obml: dict[str, Any], model: Any, dialect: str, store: Any = None
 ) -> tuple[Any, Any]:
     """Compile OBML to SQL using the OrionBelt pipeline directly.
 
@@ -847,22 +856,26 @@ def compile_obml(
     built from. The query used to be parsed here and dropped, which left the
     OBML path advertising a schema inferred from the rows while the OBSQL path
     advertised the model's own - the same request answered two ways depending
-    on which spelling asked it.
+    on which spelling asked it. *store* is as for :func:`_compile`.
     """
     from orionbelt.compiler.pipeline import CompilationPipeline
     from orionbelt.models.query import QueryObject
 
     query = QueryObject.model_validate(obml)
-    return query, _compile(server, CompilationPipeline(), query, model, dialect)
+    return query, _compile(server, CompilationPipeline(), query, model, dialect, store)
 
 
-def _compile(server: OBFlightServer, pipeline: Any, query: Any, model: Any, dialect: str) -> Any:
+def _compile(
+    server: OBFlightServer, pipeline: Any, query: Any, model: Any, dialect: str, store: Any = None
+) -> Any:
     """Compile through the session manager's compilation cache when there is one.
 
     Standalone Flight has no session manager and compiles every time. A query
     the model refuses (an unknown name, one outside the query's perspective,
     a fan-out) is a Flight error carrying each refusal's code, as a
-    translation failure is: it used to reach the client as a traceback.
+    translation failure is: it used to reach the client as a traceback. With
+    *store*, the session store the model is loaded in, a refusal is kept in
+    the gap log (:func:`_record_refusal`).
     """
     from orionbelt.compiler.fanout import FanoutError
     from orionbelt.compiler.resolution import ResolutionError
@@ -872,9 +885,25 @@ def _compile(server: OBFlightServer, pipeline: Any, query: Any, model: Any, dial
         if manager is None:
             return pipeline.compile(query, model, dialect)
         return manager.compilation_cache.compile(pipeline, query, model, dialect)
-    except (ResolutionError, FanoutError) as exc:
+    except gap_log.REFUSALS as exc:
+        if store is not None:
+            _record_refusal(store, exc, query)
+        if not isinstance(exc, ResolutionError | FanoutError):
+            raise
         detail = "; ".join(f"[{e.code}] {e.message}" for e in exc.errors)
         raise flight.FlightServerError(f"OrionBelt query refused: {detail}") from None
+
+
+def _record_refusal(store: Any, exc: Exception, query: Any = None) -> None:
+    """Keep a refused query in the gap log, as REST and pgwire do.
+
+    Under the model's id in its session store, the model :func:`stamp_model
+    <ob_flight.server_routing.stamp_model>` reads, so the model's
+    ``GET .../gaps`` lists it beside the other surfaces' records.
+    """
+    models = store.list_models()
+    if models:
+        gap_log.record_refusal(models[0].model_id, exc, query)
 
 
 def align_cached_table(table: pa.Table, schema: pa.Schema | None) -> pa.Table:
@@ -1021,8 +1050,6 @@ def execute_sql(
     matches what the client was promised, even for an empty result whose
     cached blob decoded to ``null``-typed columns.
     """
-    from orionbelt.service import metrics
-
     surface = metrics.SURFACE.set("flight")
     try:
         return _execute_sql(server, sql, dialect, cache_meta, result_schema, source)
