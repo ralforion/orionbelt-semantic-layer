@@ -617,6 +617,19 @@ class BigQueryDialect(Dialect):
         unit_sql = unit.upper()
         return f"DATE_ADD({date_sql}, INTERVAL {count} {unit_sql})"
 
+    def timestamp_add_sql(self, timestamp_sql: str, unit: str, count: int) -> str:
+        """``+ INTERVAL``, which takes a ``DATETIME`` and a ``TIMESTAMP`` alike.
+
+        Except for a month and longer, which a ``TIMESTAMP`` refuses: the days
+        between the two dates are added instead. Measured on both types, as
+        ``DATE_ADD`` refuses a week of a ``TIMESTAMP`` too.
+        """
+        if unit not in ("month", "quarter", "year"):
+            return f"{timestamp_sql} + INTERVAL {count} {unit.upper()}"
+        day = f"DATE({timestamp_sql})"
+        shifted = self.date_add_sql(day, unit, count)
+        return f"{timestamp_sql} + MAKE_INTERVAL(day => DATE_DIFF({shifted}, {day}, DAY))"
+
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         return f"DATE_TRUNC({column_sql}, {grain.upper()})"
 

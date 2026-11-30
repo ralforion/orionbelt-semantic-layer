@@ -433,6 +433,10 @@ class DatabricksDialect(Dialect):
             return f"add_months({date_sql}, {count * 12})"
         raise ValueError(f"Unsupported unit '{unit}' for Databricks")
 
+    def timestamp_add_sql(self, timestamp_sql: str, unit: str, count: int) -> str:
+        """``dateadd``: ``date_add`` and ``add_months`` answer a ``DATE``."""
+        return f"dateadd({unit.upper()}, {count}, {timestamp_sql})"
+
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         return f"date_trunc('{grain}', {column_sql})"
 

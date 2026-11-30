@@ -1287,6 +1287,9 @@ class ClickHouseDialect(Dialect):
             raise ValueError(f"Unsupported unit '{unit}' for ClickHouse")
         return f"{func}({date_sql}, {count})"
 
+    def timestamp_add_sql(self, timestamp_sql: str, unit: str, count: int) -> str:
+        return f"add{unit.capitalize()}s({timestamp_sql}, {count})"
+
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         # RawSQL: the caller already has SQL text; the truncation is the grain's.
         return self.compile_expr(_truncate(RawSQL(sql=column_sql), grain))

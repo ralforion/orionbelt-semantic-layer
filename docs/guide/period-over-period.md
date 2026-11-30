@@ -37,7 +37,7 @@ metrics:
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `timeDimension` | string | -- | Name of time dimension used for period comparison (must be in SELECT) |
-| `grain` | timeGrain | -- | Time grain for the date spine (e.g. `month`, `quarter`, `year`) |
+| `grain` | timeGrain | -- | The length of a period: `second` to `year`, or a fiscal grain. See [Hours, minutes and seconds](#hours-minutes-and-seconds) |
 | `offset` | integer | `-1` | Number of periods to look back (negative = past) |
 | `offsetGrain` | timeGrain | -- | Unit for the offset (e.g. `year` for YoY, `month` for MoM) |
 | `comparison` | enum | `percentChange` | How to compare: `ratio`, `difference`, `previousValue`, `percentChange` |
@@ -123,6 +123,33 @@ metrics:
       offsetGrain: quarter
       comparison: ratio
 ```
+
+### Hours, minutes and seconds
+
+`grain` and `offsetGrain` can be `hour`, `minute` or `second` on every dialect. Compare each hour with the one before it:
+
+```yaml
+metrics:
+  Revenue vs Previous Hour:
+    type: period_over_period
+    expression: '{[Revenue]}'
+    periodOverPeriod:
+      timeDimension: Order Time
+      grain: hour
+      offset: -1
+      offsetGrain: hour
+      comparison: difference
+```
+
+The same hour a day, a week or a year earlier is `offsetGrain: day`, `week` or `year`.
+
+| Rule | Refused with | Example and what to do |
+|------|--------------|------------------------|
+| An offset in hours, minutes or seconds is a whole number of periods | `INVALID_METRIC` | `grain: hour` with `offset: -90`, `offsetGrain: minute`: no hour starts there. Use `-60` or `-120` |
+| The same, between days and weeks | `INVALID_METRIC` | `grain: day` with `offset: -36`, `offsetGrain: hour`. Use `-24` or `-48` |
+| A month, quarter or year takes no offset in hours, minutes or seconds | `INVALID_METRIC` | `grain: month` with `offset: -720`, `offsetGrain: hour`: months differ in length. Use `offset: -1`, `offsetGrain: month` |
+| The time dimension's column is not a `date` | `INVALID_METRIC` | A date has no time of day. Use a timestamp column, or `grain: day` |
+| The time dimension's `resultType` can hold a time of day | `RESULT_TYPE_LOSES_GRAIN` | `resultType: date` with `grain: hour`. Declare `resultType: timestamp` |
 
 ## How It Works (CTE Architecture)
 
@@ -317,7 +344,9 @@ The following shows the compiled Postgres SQL for a YoY growth query selecting `
 
 ## Dialect Support
 
-Each dialect uses a different technique to generate the date spine:
+By the hour, minute or second the spine is not generated: it holds the distinct periods of the query's rows, and there is no `date_range` CTE. A year has 31 million seconds, too many to generate. The result is the same, as a period without rows is no row of it.
+
+From a day up, each dialect uses a different technique to generate the date spine:
 
 | Dialect | Date Spine Technique |
 |---------|---------------------|
@@ -328,10 +357,10 @@ Each dialect uses a different technique to generate the date spine:
 | Databricks | `EXPLODE(SEQUENCE(min, max, INTERVAL))` |
 | MySQL | Recursive CTE: `WITH RECURSIVE dates AS (...)` |
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |
-| Dremio | Recursive CTE: `WITH RECURSIVE dates AS (...)` |
+| Dremio | Cross join of three ten-row value sets + `TIMESTAMPADD` |
 
-!!! note "Recursive CTE fallback"
-    MySQL and Dremio lack built-in series-generating functions, so the date spine is generated using a recursive CTE that starts at `min_date` and increments by the grain interval until `max_date` is reached.
+!!! note "Without a series function"
+    MySQL and Dremio have no built-in function that generates a series. MySQL uses a recursive CTE that starts at `min_date` and adds one period until `max_date` is reached; Dremio has no recursive CTEs and numbers the periods with a cross join.
 
 ## Constraints
 

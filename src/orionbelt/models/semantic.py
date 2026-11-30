@@ -174,6 +174,15 @@ class TimeGrain(StrEnum):
 #: Grains whose bucket carries a time of day, which a ``date`` cannot hold.
 SUB_DAY_GRAINS = frozenset({TimeGrain.HOUR, TimeGrain.MINUTE, TimeGrain.SECOND})
 
+#: The grains every period of which is as long, in seconds.
+GRAIN_SECONDS = {
+    TimeGrain.SECOND: 1,
+    TimeGrain.MINUTE: 60,
+    TimeGrain.HOUR: 3600,
+    TimeGrain.DAY: 86400,
+    TimeGrain.WEEK: 604800,
+}
+
 #: The fiscal grains, each a calendar grain of the same length shifted to the
 #: month the fiscal year starts in.
 FISCAL_GRAINS = frozenset({TimeGrain.FISCAL_QUARTER, TimeGrain.FISCAL_YEAR})
