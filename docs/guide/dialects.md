@@ -544,12 +544,12 @@ Period-over-period metrics require generating a date series (spine). Each dialec
 |---------|-----------|
 | Postgres | `generate_series(min, max, INTERVAL)` |
 | DuckDB | `generate_series(min, max, INTERVAL)` |
-| Snowflake | `TABLE(GENERATOR(ROWCOUNT => ...))` + `DATEADD` |
+| Snowflake | Numbers from two `TABLE(GENERATOR(ROWCOUNT => ...))` + `DATEADD` |
 | BigQuery | `UNNEST(GENERATE_DATE_ARRAY(min, max, INTERVAL))` |
 | Databricks | `EXPLODE(SEQUENCE(min, max, INTERVAL))` |
-| MySQL | Recursive CTE: `WITH RECURSIVE dates AS (...)` |
+| MySQL | Numbers from a recursive CTE, `WITH RECURSIVE numbers AS (...)`, + `DATE_ADD` |
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |
-| Dremio | Recursive CTE: `WITH RECURSIVE dates AS (...)` |
+| Dremio | Numbers from a cross join of ten-row value sets + `TIMESTAMPADD` |
 
 For details, see the [Period-over-Period Metrics](period-over-period.md) guide.
 

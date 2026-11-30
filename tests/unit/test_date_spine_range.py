@@ -1,0 +1,159 @@
+"""A date spine has every period from the first to the last, and no other.
+
+The spines of the engines that had a limit run here on DuckDB, as sqlglot reads
+them or with a macro per function. Each engine's own arithmetic is the live
+test's (``vendor_exec/test_long_date_range_exec.py``).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import date, timedelta
+
+import pytest
+import sqlglot
+
+from orionbelt.dialect.number_rows import (
+    digits_below,
+    numbers_by_recursion,
+    numbers_by_thousands,
+)
+from orionbelt.dialect.registry import DialectRegistry
+
+duckdb = pytest.importorskip("duckdb")
+
+MACROS = [
+    "CREATE MACRO timestampadd(unit, n, d) AS CASE unit WHEN 'DAY' THEN d + to_days(n)"
+    " WHEN 'WEEK' THEN d + to_weeks(n) WHEN 'MONTH' THEN d + to_months(n)"
+    " WHEN 'QUARTER' THEN d + to_months(3 * n) WHEN 'YEAR' THEN d + to_years(n) END",
+    "CREATE MACRO timestampdiff(unit, a, b) AS date_diff(unit, a, b)",
+    "CREATE MACRO addDays(d, n) AS d + to_days(n::INTEGER)",
+    "CREATE MACRO addWeeks(d, n) AS d + to_weeks(n::INTEGER)",
+    "CREATE MACRO addMonths(d, n) AS d + to_months(n::INTEGER)",
+    "CREATE MACRO addYears(d, n) AS d + to_years(n::INTEGER)",
+    "CREATE MACRO intDiv(a, b) AS a // b",
+    # As ClickHouse has them: a NULL count is an error, and the greatest of a
+    # NULL is NULL (before 24.12, and by a setting since).
+    "CREATE MACRO toUInt32(n) AS"
+    " CASE WHEN n IS NULL THEN error('Illegal (null) value') ELSE n::UINTEGER END",
+    "CREATE MACRO null_greatest(a, b) AS"
+    " CASE WHEN a IS NULL OR b IS NULL THEN NULL ELSE greatest(a, b) END",
+]
+
+
+def _through_sqlglot(dialect: str) -> Callable[[str], str]:
+    return lambda sql: sqlglot.transpile(sql, read=dialect, write="duckdb")[0]
+
+
+#: How each engine's spine is made to run on DuckDB.
+ON_DUCKDB: dict[str, Callable[[str], str]] = {
+    "mysql": _through_sqlglot("mysql"),
+    "snowflake": _through_sqlglot("snowflake"),
+    "dremio": lambda sql: re.sub(r"(TIMESTAMP(?:ADD|DIFF))\((\w+),", r"\1('\2',", sql),
+    "clickhouse": lambda sql: sql.replace("arrayJoin(", "unnest(").replace(
+        "greatest(", "null_greatest("
+    ),
+    "duckdb": lambda sql: sql,
+}
+
+#: A grain's first and last period, and how many lie between.
+RANGES = [
+    ("day", "2024-03-01", "2024-03-01"),
+    ("day", "2024-02-28", "2024-03-01"),
+    ("day", "2022-01-01", "2024-09-26"),
+    ("day", "2022-01-01", "2024-09-27"),
+    ("day", "2022-01-01", "2024-09-28"),
+    ("day", "1900-01-01", "2199-12-31"),
+    ("day", "1000-01-01", "9999-12-31"),
+    ("week", "1900-01-01", "2199-12-30"),
+    ("month", "1900-01-01", "2199-12-01"),
+    ("quarter", "1900-01-01", "2199-10-01"),
+    ("year", "1000-01-01", "9999-01-01"),
+]
+
+
+def _count(grain: str, first: date, last: date) -> int:
+    if grain in ("day", "week"):
+        return (last - first).days // (7 if grain == "week" else 1) + 1
+    months = (last.year - first.year) * 12 + last.month - first.month
+    return months // {"month": 1, "quarter": 3, "year": 12}[grain] + 1
+
+
+def _spine(dialect: str, grain: str, first: str, last: str) -> tuple[int, int, object, object]:
+    """The spine's rows, distinct dates, first and last date, between two dates."""
+    spine = DialectRegistry.get(dialect).render_date_spine_cte_sql(
+        "(SELECT min_date FROM r)", "(SELECT max_date FROM r)", grain, -1, grain
+    )
+    connection = duckdb.connect()
+    for macro in MACROS:
+        connection.execute(macro)
+    sql = ON_DUCKDB[dialect](
+        f"WITH r AS (SELECT CAST({first} AS DATE) AS min_date, CAST({last} AS DATE) AS max_date),"
+        f" s AS ({spine}) SELECT COUNT(*), COUNT(DISTINCT spine_date), MIN(spine_date),"
+        " MAX(spine_date) FROM s"
+    )
+    row = connection.execute(sql).fetchone()
+    assert row is not None
+    return row
+
+
+@pytest.mark.parametrize("dialect", ON_DUCKDB)
+@pytest.mark.parametrize(("grain", "first", "last"), RANGES)
+def test_every_period_is_on_the_spine_once(dialect: str, grain: str, first: str, last: str) -> None:
+    rows, distinct, low, high = _spine(dialect, grain, f"'{first}'", f"'{last}'")
+    count = _count(grain, date.fromisoformat(first), date.fromisoformat(last))
+    assert (rows, distinct) == (count, count)
+    assert (str(low)[:10], str(high)[:10]) == (first, last)
+
+
+@pytest.mark.parametrize("dialect", ON_DUCKDB)
+@pytest.mark.parametrize("grain", ["day", "week", "month", "quarter", "year"])
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [("NULL", "NULL"), ("'2024-01-01'", "'2023-01-02'")],
+    ids=["no_rows", "backwards"],
+)
+def test_a_range_of_nothing_has_no_period(dialect: str, grain: str, first: str, last: str) -> None:
+    assert _spine(dialect, grain, first, last)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [numbers_by_recursion, lambda last: numbers_by_thousands(last, digits_below)],
+    ids=["recursion", "thousands"],
+)
+@pytest.mark.parametrize("last", [0, 1, 2, 3, 999, 1000, 1001, 1999, 109572, 3652058])
+def test_the_numbers_are_each_one_once(numbers: Callable[[str], str], last: int) -> None:
+    rows = duckdb.sql(
+        f"SELECT COUNT(*), COUNT(DISTINCT n), MIN(n), MAX(n) FROM ({numbers(str(last))}) t"
+    ).fetchall()
+    assert rows == [(last + 1, last + 1, 0, last)]
+
+
+@pytest.mark.parametrize("power", [3, 4])
+def test_the_digits_make_every_number_below_a_power_of_ten(power: int) -> None:
+    rows = duckdb.sql(digits_below(power)).fetchall()
+    assert sorted(n for (n,) in rows) == list(range(10**power))
+
+
+def test_a_short_series_makes_only_the_thousands_it_reaches() -> None:
+    """Cut before the cross join, or every spine makes ten million numbers."""
+    thousands = numbers_by_thousands("2999", digits_below).split(") AS high")[0]
+    rows = duckdb.sql(thousands.split("FROM (", 1)[1]).fetchall()
+    assert sorted(n for (n,) in rows) == [0, 1, 2]
+
+
+def test_the_numbers_reach_every_day_of_the_calendar() -> None:
+    last = (date.max - date.min) // timedelta(days=1)
+    for numbers in (numbers_by_recursion, lambda n: numbers_by_thousands(n, digits_below)):
+        sql = f"SELECT COUNT(*), MAX(n) FROM ({numbers(str(last))}) t"
+        assert duckdb.sql(sql).fetchall() == [(last + 1, last)]
+
+
+def test_clickhouse_counts_weeks_in_days() -> None:
+    """``dateDiff('week')`` from before 1970 is one week short, so the spine was:
+    ``dateDiff('week', '1960-01-04', '2024-03-11')`` is 3348 of 3349, measured."""
+    spine = DialectRegistry.get("clickhouse").render_date_spine_cte_sql("a", "b", "week", -1, "day")
+    assert "dateDiff('week'" not in spine
+    assert "intDiv(dateDiff('day', a, b), 7)" in spine

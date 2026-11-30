@@ -188,8 +188,8 @@ def test_a_period_over_period_month_comes_back_as_a_date(mysql_setup, vendor_mod
     """The PoP time dimension is a date here too, not a formatted string.
 
     The spine's bucket goes through the string-level truncation rather than the
-    dimension grain, and MySQL's recursive CTE takes ``spine_date``'s type from
-    its anchor row: a ``DATE_FORMAT`` bucket made it ``varchar(10)``, so the
+    dimension grain, and MySQL's ``DATE_ADD`` answers ``spine_date`` in the type
+    it is given: a ``DATE_FORMAT`` bucket made it ``varchar(10)``, so the
     same ``Sales Month`` came back as a date without a PoP metric in the query
     and as text with one. Executed, because the string sorts and reads the same
     and only the type gives it away.

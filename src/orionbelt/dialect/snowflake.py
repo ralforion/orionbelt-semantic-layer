@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from textwrap import indent
+
 from orionbelt.ast.nodes import Cast, Expr, FunctionCall, Literal, RawSQL, UnionAll, Unnest
 from orionbelt.dialect.base import (
     Dialect,
@@ -9,6 +11,7 @@ from orionbelt.dialect.base import (
     _json_path_of,
     _snowflake_path,
 )
+from orionbelt.dialect.number_rows import numbers_by_thousands
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.semantic import TimeGrain
 from orionbelt.models.types import DecimalType, OBMLType
@@ -225,21 +228,23 @@ class SnowflakeDialect(Dialect):
     def render_date_spine_cte_sql(
         self, min_date: str, max_date: str, grain: str, offset: int, offset_grain: str
     ) -> str:
-        spine = f"DATEADD('{grain}', rn - 1, {min_date})::date"
+        spine = f"DATEADD('{grain}', n, {min_date})::date"
         prev = f"DATEADD('{offset_grain}', {offset}, {spine})::date"
-        # GENERATOR(ROWCOUNT => n) requires a *constant* n; the row count is only
-        # known at run time (it depends on the date_range scalar subqueries), so
-        # generate a fixed upper bound and filter to the range — 100000 rows
-        # covers ~270 years at daily grain, far beyond any practical spine.
+        # GENERATOR's row count is a constant, where the spine's depends on the
+        # rows. SEQ4 may have gaps, so its rows are numbered.
+        last = f"DATEDIFF('{grain}', {min_date}, {max_date})"
+        numbers = numbers_by_thousands(
+            last,
+            lambda power: (
+                "SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n\n"
+                f"FROM TABLE(GENERATOR(ROWCOUNT => {10**power}))"
+            ),
+        )
         return (
             f"SELECT {spine} AS spine_date,\n"
             f"       CASE WHEN {prev} >= {min_date}\n"
             f"            THEN {prev} END AS spine_date_prev\n"
-            f"FROM (\n"
-            f"  SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) AS rn\n"
-            f"  FROM TABLE(GENERATOR(ROWCOUNT => 100000))\n"
-            f") AS t\n"
-            f"WHERE {spine} <= {max_date}"
+            f"FROM (\n{indent(numbers, '  ')}\n) AS nums"
         )
 
     # Snowflake spells the prefix/suffix tests without the underscore;

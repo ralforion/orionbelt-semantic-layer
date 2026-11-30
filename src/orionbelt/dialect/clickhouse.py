@@ -1325,9 +1325,15 @@ class ClickHouseDialect(Dialect):
         off_fn = offset_fn.get(offset_grain, "addDays")
         off_mul = f", {offset} * 3)" if offset_grain == "quarter" else f", {offset})"
 
-        n_expr = f"dateDiff('{diff_grain}', {min_date}, {max_date})"
+        last = f"dateDiff('{diff_grain}', {min_date}, {max_date})"
         if grain == "quarter":
-            n_expr = f"intDiv(dateDiff('month', {min_date}, {max_date}), 3)"
+            last = f"intDiv(dateDiff('month', {min_date}, {max_date}), 3)"
+        elif grain == "week":
+            # Its own week difference is one short from before 1970 to after.
+            last = f"intDiv(dateDiff('day', {min_date}, {max_date}), 7)"
+        # No rows have no dates, and a backwards range no periods; a count is
+        # unsigned, so both are cut off before it becomes one.
+        count = f"toUInt32(greatest(ifNull({last}, -1), -1) + 1)"
 
         spine_date = f"{add_fn}({min_date}{add_mul}"
         prev_date = f"{off_fn}({spine_date}{off_mul}"
@@ -1336,7 +1342,7 @@ class ClickHouseDialect(Dialect):
             f"SELECT {spine_date} AS spine_date,\n"
             f"       CASE WHEN {prev_date} >= {min_date}\n"
             f"            THEN {prev_date} END AS spine_date_prev\n"
-            f"FROM (SELECT arrayJoin(range(0, toUInt32({n_expr}) + 1)) AS n)"
+            f"FROM (SELECT arrayJoin(range(0, {count})) AS n)"
         )
 
     def compile_regex_match(self, column: Expr, pattern: str, *, negated: bool) -> str:

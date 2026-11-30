@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import replace
 from decimal import Decimal
+from textwrap import indent
 
 from orionbelt.ast.nodes import (
     BinaryOp,
@@ -26,6 +27,7 @@ from orionbelt.dialect.base import (
     UnsupportedAggregationError,
     _json_path_of,
 )
+from orionbelt.dialect.number_rows import numbers_by_recursion
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.semantic import TimeGrain
 from orionbelt.models.types import DecimalType, OBMLType
@@ -947,18 +949,15 @@ class MySQLDialect(Dialect):
         self, min_date: str, max_date: str, grain: str, offset: int, offset_grain: str
     ) -> str:
         prev = self.date_add_sql("spine_date", offset_grain, offset)
+        unit = grain.upper()
+        numbers = numbers_by_recursion(f"TIMESTAMPDIFF({unit}, {min_date}, {max_date})")
         return (
             f"SELECT spine_date,\n"
             f"       CASE WHEN {prev} >= {min_date}\n"
             f"            THEN {prev} END AS spine_date_prev\n"
             f"FROM (\n"
-            f"  WITH RECURSIVE dates AS (\n"
-            f"    SELECT {min_date} AS spine_date\n"
-            f"    UNION ALL\n"
-            f"    SELECT DATE_ADD(spine_date, INTERVAL 1 {grain.upper()})\n"
-            f"    FROM dates WHERE spine_date < {max_date}\n"
-            f"  )\n"
-            f"  SELECT spine_date FROM dates\n"
+            f"  SELECT DATE_ADD({min_date}, INTERVAL n {unit}) AS spine_date\n"
+            f"  FROM (\n{indent(numbers, '    ')}\n  ) AS nums\n"
             f") AS spine"
         )
 

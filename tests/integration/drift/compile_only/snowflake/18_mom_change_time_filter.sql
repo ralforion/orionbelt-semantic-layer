@@ -8,14 +8,25 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
   ) AS "__ob_pop_src"
 ),
 "date_spine" AS (
-SELECT DATEADD('month', rn - 1, (SELECT min_date FROM "date_range"))::date AS spine_date,
-       CASE WHEN DATEADD('month', -1, DATEADD('month', rn - 1, (SELECT min_date FROM "date_range"))::date)::date >= (SELECT min_date FROM "date_range")
-            THEN DATEADD('month', -1, DATEADD('month', rn - 1, (SELECT min_date FROM "date_range"))::date)::date END AS spine_date_prev
+SELECT DATEADD('month', n, (SELECT min_date FROM "date_range"))::date AS spine_date,
+       CASE WHEN DATEADD('month', -1, DATEADD('month', n, (SELECT min_date FROM "date_range"))::date)::date >= (SELECT min_date FROM "date_range")
+            THEN DATEADD('month', -1, DATEADD('month', n, (SELECT min_date FROM "date_range"))::date)::date END AS spine_date_prev
 FROM (
-  SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) AS rn
-  FROM TABLE(GENERATOR(ROWCOUNT => 100000))
-) AS t
-WHERE DATEADD('month', rn - 1, (SELECT min_date FROM "date_range"))::date <= (SELECT max_date FROM "date_range")
+  SELECT high.n * 1000 + low.n AS n
+  FROM (
+    SELECT n
+    FROM (
+      SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n
+      FROM TABLE(GENERATOR(ROWCOUNT => 10000))
+    ) AS thousands
+    WHERE n * 1000 <= DATEDIFF('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))
+  ) AS high
+  CROSS JOIN (
+    SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n
+    FROM TABLE(GENERATOR(ROWCOUNT => 1000))
+  ) AS low
+  WHERE high.n * 1000 + low.n <= DATEDIFF('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))
+) AS nums
 ),
 "pop_base" AS (
 SELECT "date_spine".spine_date AS "Sales Month",
@@ -50,14 +61,25 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
   ) AS "__ob_pop_src"
 ),
 "date_spine_lookback" AS (
-SELECT DATEADD('month', rn - 1, (SELECT min_date FROM "date_range_lookback"))::date AS spine_date,
-       CASE WHEN DATEADD('month', -1, DATEADD('month', rn - 1, (SELECT min_date FROM "date_range_lookback"))::date)::date >= (SELECT min_date FROM "date_range_lookback")
-            THEN DATEADD('month', -1, DATEADD('month', rn - 1, (SELECT min_date FROM "date_range_lookback"))::date)::date END AS spine_date_prev
+SELECT DATEADD('month', n, (SELECT min_date FROM "date_range_lookback"))::date AS spine_date,
+       CASE WHEN DATEADD('month', -1, DATEADD('month', n, (SELECT min_date FROM "date_range_lookback"))::date)::date >= (SELECT min_date FROM "date_range_lookback")
+            THEN DATEADD('month', -1, DATEADD('month', n, (SELECT min_date FROM "date_range_lookback"))::date)::date END AS spine_date_prev
 FROM (
-  SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) AS rn
-  FROM TABLE(GENERATOR(ROWCOUNT => 100000))
-) AS t
-WHERE DATEADD('month', rn - 1, (SELECT min_date FROM "date_range_lookback"))::date <= (SELECT max_date FROM "date_range_lookback")
+  SELECT high.n * 1000 + low.n AS n
+  FROM (
+    SELECT n
+    FROM (
+      SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n
+      FROM TABLE(GENERATOR(ROWCOUNT => 10000))
+    ) AS thousands
+    WHERE n * 1000 <= DATEDIFF('month', (SELECT min_date FROM "date_range_lookback"), (SELECT max_date FROM "date_range_lookback"))
+  ) AS high
+  CROSS JOIN (
+    SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n
+    FROM TABLE(GENERATOR(ROWCOUNT => 1000))
+  ) AS low
+  WHERE high.n * 1000 + low.n <= DATEDIFF('month', (SELECT min_date FROM "date_range_lookback"), (SELECT max_date FROM "date_range_lookback"))
+) AS nums
 ),
 "pop_lookback" AS (
 SELECT "date_spine_lookback".spine_date AS "Sales Month",
