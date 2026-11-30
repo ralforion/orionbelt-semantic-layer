@@ -33,14 +33,7 @@ from orionbelt.compiler.resolution import (
 from orionbelt.compiler.scope_check import out_of_scope_tables
 from orionbelt.compiler.star import QueryPlan, StarSchemaPlanner
 from orionbelt.compiler.validator import validate_sql
-from orionbelt.dialect.base import (
-    AmbiguousTableReferenceError,
-    Dialect,
-    UnsupportedAggregationError,
-    UnsupportedFunctionError,
-    UnsupportedGroupingError,
-    UnsupportedNestedAccessError,
-)
+from orionbelt.dialect.base import Dialect
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import QueryFilter, QueryFilterGroup, QueryFilterItem, QueryObject
@@ -446,16 +439,10 @@ class CompilationPipeline:
             self._compile(columns, model, dialect_name)
         except (ResolutionError, FanoutError) as exc:
             return exc.errors
-        except (
-            AmbiguousTableReferenceError,
-            UnsupportedAggregationError,
-            UnsupportedFunctionError,
-            UnsupportedGroupingError,
-            UnsupportedNestedAccessError,
-        ):
-            # The database refuses a column or a table name its SQL needs, which
-            # the query's own refusal came before: the model answers the
-            # combination, and the query's own error is raised.
+        except Exception:  # noqa: BLE001 - a diagnostic never replaces the error it explains
+            # This compile runs on to the SQL, which the refused query did not
+            # reach, and fails there for reasons of its own: a table name or a
+            # unit the database does not take. The query's own error is raised.
             return []
         return []
 

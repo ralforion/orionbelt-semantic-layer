@@ -248,6 +248,113 @@ def test_every_column_of_a_table_without_schema_with_a_misspelled_filter_field(
     assert error.suggestions == ["Ticker"]
 
 
+SALES = """\
+version: 1.0
+dataObjects:
+  Sales:
+    code: SALES
+    database: WAREHOUSE
+    schema: PUBLIC
+    columns:
+      Region: {code: REGION, abstractType: string}
+      Amount: {code: AMOUNT, abstractType: float}
+      Sold At: {code: SOLD_AT, abstractType: timestamp}
+"""
+SALES_FIELDS = """\
+dimensions:
+  Region: {dataObject: Sales, column: Region, resultType: string}
+  Sold Hour: {dataObject: Sales, column: Sold At, resultType: timestamp, timeGrain: hour}
+measures:
+  Revenue: {columns: [{dataObject: Sales, column: Amount}], resultType: float, aggregation: sum}
+"""
+HOURLY = """\
+metrics:
+  Previous Hour:
+    type: period_over_period
+    expression: '{[Revenue]}'
+    periodOverPeriod:
+      timeDimension: Sold Hour
+      grain: hour
+      offset: -1
+      offsetGrain: hour
+      comparison: previousValue
+"""
+STORES = """\
+    joins:
+      - {joinType: many-to-one, joinTo: Stores, columnsFrom: [], columnsTo: []}
+  Stores:
+    code: STORES
+    database: WAREHOUSE
+    schema: PUBLIC
+    columns:
+      City: {code: CITY, abstractType: string}
+"""
+CITY = "dimensions:\n  City: {dataObject: Stores, column: City, resultType: string}\n"
+
+
+@pytest.mark.parametrize(
+    ("yaml", "dialect"),
+    [
+        pytest.param(SALES + SALES_FIELDS + HOURLY, "databricks", id="unit"),
+        pytest.param(
+            SALES + STORES + SALES_FIELDS.replace("dimensions:\n", CITY), "duckdb", id="join"
+        ),
+    ],
+)
+def test_the_columns_alone_failing_otherwise_leave_the_query_its_own_error(
+    yaml: str, dialect: str
+) -> None:
+    # Neither is a refusal: a unit the database does not take, a join without
+    # columns. The columns alone raise ``ValueError``; the query's error stands.
+    from orionbelt.compiler.pipeline import CompilationPipeline
+
+    raw, source_map = TrackedLoader().load_string(yaml)
+    sales, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    columns = model_table_columns(sales)
+    dimensions = [c for c in columns if c in sales.dimensions]
+    measures = [c for c in columns if c not in sales.dimensions]
+    with pytest.raises(ValueError, match="Unsupported unit|no join columns"):
+        CompilationPipeline().compile(_query(dimensions, measures), sales, dialect)
+    query = _query(
+        dimensions, measures, where=[{"field": "Regoin", "op": "equals", "value": "EMEA"}]
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        CompilationPipeline().compile(query, sales, dialect)
+
+    [error] = caught.value.errors
+    assert error.code == "UNKNOWN_FILTER_FIELD"
+    assert error.suggestions == ["Region"]
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, KeyError, RecursionError, AssertionError])
+def test_no_exception_of_the_columns_alone_replaces_the_query_s_error(
+    model: SemanticModel, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
+) -> None:
+    from orionbelt.compiler.pipeline import CompilationPipeline
+
+    compile_query = CompilationPipeline._compile
+
+    def fail_without_filters(self: Any, query: QueryObject, *args: Any) -> Any:
+        if not query.where:
+            raise failure("columns alone")
+        return compile_query(self, query, *args)
+
+    monkeypatch.setattr(CompilationPipeline, "_compile", fail_without_filters)
+    columns = model_table_columns(model)
+    query = _query(
+        [c for c in columns if c in model.dimensions],
+        [c for c in columns if c not in model.dimensions],
+        where=[{"field": "Customer Countyr", "op": "equals", "value": "DE"}],
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        CompilationPipeline().compile(query, model, "duckdb")
+
+    assert [e.code for e in caught.value.errors] == ["UNKNOWN_FILTER_FIELD"]
+
+
 @pytest.fixture(scope="module")
 def commerce() -> tuple[ModelStore, str, SemanticModel]:
     store = ModelStore()
