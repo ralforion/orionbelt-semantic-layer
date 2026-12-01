@@ -2,7 +2,7 @@ WITH "date_range" AS (
 SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
        MAX("__ob_pop_src"."__ob_bucket") AS max_date
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket"
+    SELECT DATE_TRUNC('month', CAST("Sales"."salesdate" AS DATE)) AS "__ob_bucket"
       FROM "orionbelt_1"."sales" AS "Sales"
       WHERE (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) < '2021-05-01') AND (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) >= '2021-03-01')
   ) AS "__ob_pop_src"
@@ -33,7 +33,7 @@ WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
 SELECT "date_spine".spine_date AS "Sales Month",
        CAST(SUM("__ob_pop_src"."Sales__salesamount") AS NUMBER(18, 2)) AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT DATE_TRUNC('month', CAST("Sales"."salesdate" AS DATE)) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
       WHERE (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) < '2021-05-01') AND (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) >= '2021-03-01')
@@ -45,7 +45,7 @@ UNION ALL
 SELECT (SELECT spine_date FROM "date_spine" WHERE 1 = 0) AS "Sales Month",
        CAST(SUM("__ob_pop_src"."Sales__salesamount") AS NUMBER(18, 2)) AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT DATE_TRUNC('month', CAST("Sales"."salesdate" AS DATE)) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
       WHERE (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) < '2021-05-01') AND (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) >= '2021-03-01')
@@ -57,7 +57,7 @@ SELECT (SELECT spine_date FROM "date_spine" WHERE 1 = 0) AS "Sales Month",
 SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
        MAX("__ob_pop_src"."__ob_bucket") AS max_date
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket"
+    SELECT DATE_TRUNC('month', CAST("Sales"."salesdate" AS DATE)) AS "__ob_bucket"
       FROM "orionbelt_1"."sales" AS "Sales"
   ) AS "__ob_pop_src"
 ),
@@ -87,7 +87,7 @@ WHERE (SELECT min_date FROM "date_range_lookback") <= (SELECT max_date FROM "dat
 SELECT "date_spine_lookback".spine_date AS "Sales Month",
        CAST(SUM("__ob_pop_src"."Sales__salesamount") AS NUMBER(18, 2)) AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT DATE_TRUNC('month', CAST("Sales"."salesdate" AS DATE)) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
   ) AS "__ob_pop_src"
@@ -98,7 +98,7 @@ UNION ALL
 SELECT (SELECT spine_date FROM "date_spine_lookback" WHERE 1 = 0) AS "Sales Month",
        CAST(SUM("__ob_pop_src"."Sales__salesamount") AS NUMBER(18, 2)) AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT DATE_TRUNC('month', CAST("Sales"."salesdate" AS DATE)) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
   ) AS "__ob_pop_src"

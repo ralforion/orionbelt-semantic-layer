@@ -1545,6 +1545,14 @@ class Dialect(ABC):
             return self._render_week_floor(column)
         return self.compile_expr(self._fiscal_floor(column, TimeGrain(grain)))
 
+    def render_spine_period_sql(self, column_sql: str, grain: str) -> str:
+        """The period *column_sql* is in, to compare with a date spine's dates.
+
+        *grain* is a day or longer. The truncation as it is, where the engine
+        reads a timestamp's midnight as equal to the date, whatever its type.
+        """
+        return self.render_date_trunc_sql(column_sql, grain)
+
     @abstractmethod
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         """Truncate to a grain other than a week, as a SQL string."""

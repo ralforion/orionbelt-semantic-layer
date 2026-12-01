@@ -122,12 +122,8 @@ def test_the_engine_s_other_timestamp_type(target: VendorTarget, grain: str) -> 
 @pytest.mark.parametrize("offset", DAY_OFFSETS, ids=lambda o: o.unit)
 @pytest.mark.parametrize("column_type", ["date", "timestamp"])
 def test_an_offset_in_hours_between_days(
-    target: VendorTarget, column_type: str, offset: Offset, request: pytest.FixtureRequest
+    target: VendorTarget, column_type: str, offset: Offset
 ) -> None:
-    if (target.dialect, column_type) == ("bigquery", "timestamp"):
-        # Not the hours: an offset of a day fails there too.
-        reason = "BigQuery's date spine takes no timestamp column, at any grain"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     timestamp = 3 if column_type == "date" else TIMESTAMP[target.dialect]
     if column_type == "date" and target.dialect == "clickhouse":
         timestamp = "Nullable(Date)"

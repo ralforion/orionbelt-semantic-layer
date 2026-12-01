@@ -229,15 +229,10 @@ def test_fill_with_a_running_total(target: VendorTarget, grain: str) -> None:
 
 
 @pytest.mark.parametrize("placeholder", PLACEHOLDERS.values(), ids=PLACEHOLDERS)
-def test_a_placeholder_date_costs_no_row(
-    target: VendorTarget, placeholder: str, request: pytest.FixtureRequest
-) -> None:
+def test_a_placeholder_date_costs_no_row(target: VendorTarget, placeholder: str) -> None:
     if target.dialect == "clickhouse":
         pytest.skip("ClickHouse has no such date")
     rows = [row for row in ROWS if (row[2] or "9")[:2] == "20"] + [("p", None, placeholder, 1)]
-    if target.dialect == "bigquery" and placeholder.startswith("9"):
-        reason = "GENERATE_DATE_ARRAY holds 1048575 dates: an error, not a lost row"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     _prepare(target, rows)
     select = {"dimensions": ["Period"], "measures": ["Revenue", "Prior"]}
     got = [

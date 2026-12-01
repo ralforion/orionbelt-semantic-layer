@@ -225,6 +225,12 @@ class SnowflakeDialect(Dialect):
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         return f"DATE_TRUNC('{grain}', {column_sql})"
 
+    def render_spine_period_sql(self, column_sql: str, grain: str) -> str:
+        """Of a date: a ``TIMESTAMP_TZ`` compares with one as an instant, midnight
+        in its own offset with midnight in the session's, which differ across a
+        clock change. The cast reads its own date, as ``DATE_TRUNC`` does."""
+        return self.render_date_trunc_sql(f"CAST({column_sql} AS DATE)", grain)
+
     def render_date_spine_cte_sql(
         self, min_date: str, max_date: str, grain: str, offset: int, offset_grain: str
     ) -> str:

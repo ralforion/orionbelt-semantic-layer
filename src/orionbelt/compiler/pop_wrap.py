@@ -699,8 +699,15 @@ def _flat_alias(table: str | None, name: str, taken: dict[str, tuple[str | None,
 def _bucket_sql(
     time_dim: ResolvedDimension, model: SemanticModel, dialect: Dialect, grain: str
 ) -> str:
-    """The time dimension, truncated to the spine's bucket size."""
-    return dialect.render_date_trunc_sql(_time_column_sql(time_dim, model, dialect), grain)
+    """The time dimension, truncated to the spine's bucket size.
+
+    A day or longer is compared with the spine's dates; an hour or finer is the
+    spine's own period (:func:`_build_period_spine_sql`).
+    """
+    column = _time_column_sql(time_dim, model, dialect)
+    if TimeGrain(grain) in SUB_DAY_GRAINS:
+        return dialect.render_date_trunc_sql(column, grain)
+    return dialect.render_spine_period_sql(column, grain)
 
 
 def _source_tree_sql(
