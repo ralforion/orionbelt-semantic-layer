@@ -152,6 +152,15 @@ measures:
       - column: {{dataObject: Events, column: At}}
         operator: {since[0]}
         values: [{since_values}]
+  Regions:
+    columns: [{{dataObject: Regions, column: Region}}]
+    aggregation: count_distinct
+    resultType: int
+  All Time:
+    columns: [{{dataObject: Events, column: Amount}}]
+    aggregation: sum
+    resultType: float
+    total: true
   Scoped:
     columns: [{{dataObject: Events, column: Amount}}]
     aggregation: sum
@@ -164,6 +173,7 @@ metrics:
     periodOverPeriod:
       {{timeDimension: Period, grain: {grain}, offset: -1, offsetGrain: {unit},
         comparison: previousValue}}
+  Share: {{expression: '{{[Revenue]}} / {{[All Time]}}'}}
   Running: {{type: cumulative, measure: Revenue, timeDimension: Period}}
   Rolling: {{type: cumulative, measure: Revenue, timeDimension: Period, window: 3}}
   To Date: {{type: cumulative, measure: Revenue, timeDimension: Period, grainToDate: {to_date}}}
@@ -284,6 +294,87 @@ def test_a_filter_on_a_period(target: VendorTarget, grain: str) -> None:
     assert {_day(r["period"]): _whole(r["revenue"]) for r in shown} == {
         period: revenue for period, revenue in sums.items() if period >= middle
     }
+
+
+def _having_refused(dialect: str, grain: str, result_type: str) -> str | None:
+    """Why the engine refuses a ``having`` on the period in the grouped query, if it does:
+    it is written out again, and the engine does not see the grouped expression in it."""
+    if dialect in ("mysql", "bigquery"):
+        return "HAVING takes a grouped column's name, not its expression"
+    if dialect == "clickhouse" and grain == "day" and result_type in ("timestamp", "date"):
+        return "a day declared a date or timestamp is written in two ways"
+    return None
+
+
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
+@pytest.mark.parametrize("grain", GRAINS)
+def test_having_on_a_period(
+    target: VendorTarget, grain: str, result_type: str, request: pytest.FixtureRequest
+) -> None:
+    """It compares what the rows are grouped by, and keeps the rows ``where`` would."""
+    if reason := _having_refused(target.dialect, grain, result_type):
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    model = _model(target, grain, result_type=result_type)
+    sums = {period: revenue for period, revenue in _periods(grain).items() if period}
+    middle = sorted(sums)[len(sums) // 2]
+    for op, value, admits in (
+        (">=", str(middle), lambda p: p >= middle),
+        ("<", str(middle), lambda p: p < middle),
+        ("in", [str(middle)], lambda p: p == middle),
+    ):
+        rows = _run(
+            target,
+            model,
+            select={"dimensions": ["Period"], "measures": ["Revenue"]},
+            having=[{"field": "Period", "op": op, "value": value}],
+        )
+        assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
+            period: revenue for period, revenue in sums.items() if admits(period)
+        }, op
+
+
+@pytest.mark.parametrize("extra", ["Running", "Share", "Scoped", "Regions"])
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
+@pytest.mark.parametrize("grain", ["day", "month", "quarter", "fiscal_quarter"])
+def test_having_beside_another_query(
+    target: VendorTarget,
+    grain: str,
+    result_type: str,
+    extra: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Moved past a window, it compares the period shown, which is in the zone already."""
+    reason = None
+    if extra in ("Running", "Scoped"):  # not moved
+        reason = _having_refused(target.dialect, grain, result_type)
+    elif extra == "Regions" and (target.dialect, grain) == ("mysql", "quarter"):
+        reason = "a deduplicated measure by the quarter, with or without a filter"
+    if reason:
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    rows = _run(
+        target,
+        _model(target, grain, result_type=result_type),
+        select={"dimensions": ["Period"], "measures": ["Revenue", extra]},
+        having=[{"field": "Period", "op": ">=", "value": "2024-01-01"}],
+    )
+    assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
+        p: v for p, v in _periods(grain).items() if p and str(p) >= "2024-01-01"
+    }
+
+
+@pytest.mark.parametrize("field", ["Hour", "At"])
+def test_having_on_the_time(
+    target: VendorTarget, field: str, request: pytest.FixtureRequest
+) -> None:
+    if reason := _having_refused(target.dialect, "hour", "timestamp_tz"):
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    rows = _run(
+        target,
+        _model(target, "month"),
+        select={"dimensions": [field], "measures": ["Revenue"]},
+        having=[{"field": field, "op": ">=", "value": SINCE}],
+    )
+    assert sum(_whole(r["revenue"]) for r in rows) == SINCE_SUM
 
 
 SINCE_SUM = sum(a for _, _, t, a in ROWS if t and str(_clock(t)) >= SINCE)
@@ -598,6 +689,24 @@ def test_the_offset_a_period_returns(
     )
 
 
+@pytest.mark.parametrize("extra", ["Running", "Share", "Scoped", "Regions"])
+@pytest.mark.parametrize("grain", ["day", "month", "quarter"])
+@pytest.mark.parametrize("session", SESSIONS, indirect=True)
+def test_having_in_every_session(
+    snowflake: VendorTarget, session: str, grain: str, extra: str
+) -> None:
+    """The period shown is a clock time: the session's zone must not move it."""
+    rows = _run(
+        snowflake,
+        _model(snowflake, grain, table=f"{TABLE}_own"),
+        select={"dimensions": ["Period"], "measures": ["Revenue", extra]},
+        having=[{"field": "Period", "op": ">=", "value": "2024-01-01"}],
+    )
+    assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
+        p: v for p, v in _periods(grain).items() if p and str(p) >= "2024-01-01"
+    }
+
+
 @pytest.mark.parametrize("session", SESSIONS, indirect=True)
 def test_a_value_that_names_an_offset(snowflake: VendorTarget, session: str) -> None:
     """The same moment, in whatever zone a client shows it, finds the period."""
@@ -713,6 +822,13 @@ def test_a_moment_in_the_hour_the_clocks_go_back_over(
     want = _kept(op, values, lambda moment: moment)
     for field in ("At", "Events.At"):
         assert _revenue(moments, model, (field, op, value)) == want, field
+    rows = _run(
+        moments,
+        model,
+        select={"dimensions": ["At"], "measures": ["Revenue"]},
+        having=[{"field": "At", "op": op, "value": value}],
+    )
+    assert sum(_whole(r["revenue"]) for r in rows) == want
     assert _whole(_run(moments, model, select={"measures": ["Since"]})[0]["since"]) == want
 
 
@@ -726,6 +842,13 @@ def test_an_hour_the_clocks_go_back_over(
     value = hours if len(hours) > 1 or op in ("in", "not_in") else hours[0]
     want = _kept(op, hours, lambda moment: moment.replace(minute=0))
     assert _revenue(moments, model, ("Hour", op, value)) == want
+    rows = _run(
+        moments,
+        model,
+        select={"dimensions": ["Hour"], "measures": ["Revenue"]},
+        having=[{"field": "Hour", "op": op, "value": value}],
+    )
+    assert sum(_whole(r["revenue"]) for r in rows) == want
 
 
 def test_a_naive_column_declared_with_a_zone(vendor_snowflake: VendorTarget) -> None:

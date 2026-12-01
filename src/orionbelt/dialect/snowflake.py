@@ -4,7 +4,18 @@ from __future__ import annotations
 
 from textwrap import indent
 
-from orionbelt.ast.nodes import Cast, Expr, FunctionCall, Literal, RawSQL, UnionAll, Unnest
+from orionbelt.ast.nodes import (
+    AliasedExpr,
+    Cast,
+    Expr,
+    FunctionCall,
+    Literal,
+    PeriodOffset,
+    RawSQL,
+    Select,
+    UnionAll,
+    Unnest,
+)
 from orionbelt.dialect.base import (
     Dialect,
     DialectCapabilities,
@@ -343,6 +354,21 @@ class SnowflakeDialect(Dialect):
             return f"CAST({rendered} AS TIMESTAMP_TZ)"
         day = ", ".join(f"{part}({rendered})" for part in ("YEAR", "MONTH", "DAY"))
         return f"TIMESTAMP_TZ_FROM_PARTS({day}, 0, 0, 0, 0, {self._quote_zone(zone)})"
+
+    def compile_select(self, node: Select) -> str:
+        """Grouped by the clock time of a period that is shown with its offset.
+
+        ``GROUP BY ALL`` takes a column as it is shown: it would group by the
+        offset's calendar functions, and refuse a ``HAVING`` on the clock time.
+        """
+        shown = [c.expr for c in node.columns if isinstance(c, AliasedExpr)]
+        if node.grouping is None and any(isinstance(expr, PeriodOffset) for expr in shown):
+            # A constant is one group, and a number would name a column.
+            groups = [g for g in node.group_by if not isinstance(g, Literal)]
+            if groups:
+                listed = ", ".join(self.compile_expr(g) for g in groups)
+                return self._select_sql(node, f"GROUP BY {listed}")
+        return super().compile_select(node)
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
         """Snowflake's ``DATE_TRUNC('week', …)`` follows the WEEK_START session

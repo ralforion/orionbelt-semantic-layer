@@ -13,7 +13,13 @@ import pytest
 
 from orionbelt.ast.nodes import ColumnRef, Literal, PeriodOffset, WallClock
 from orionbelt.ast.visitor import ASTVisitor
-from orionbelt.compiler import cumulative_wrap, period_offset, resolution, span_window
+from orionbelt.compiler import (
+    cumulative_wrap,
+    having_hoist,
+    period_offset,
+    resolution,
+    span_window,
+)
 from orionbelt.compiler.expr_rewrite import map_nodes
 from orionbelt.compiler.filters import _OFFSET, _moment
 from orionbelt.compiler.pipeline import CompilationPipeline
@@ -101,7 +107,17 @@ measures:
     aggregation: sum
     resultType: float
     filterContext: {{include: [{{field: Events.At, op: '>=', value: '2024-04-01'}}]}}
+  All Time:
+    columns: [{{dataObject: Events, column: Amount}}]
+    aggregation: sum
+    resultType: float
+    total: true
+  Regions:
+    columns: [{{dataObject: Stores, column: Region}}]
+    aggregation: count_distinct
+    resultType: int
 metrics:
+  Share: {{expression: '{{[Revenue]}} / {{[All Time]}}'}}
   Running: {{type: cumulative, measure: Revenue, timeDimension: Period}}
   Rolling: {{type: cumulative, measure: Revenue, timeDimension: Period, window: 3}}
   Hours To Date: {{type: cumulative, measure: Revenue, timeDimension: Hour, grainToDate: month}}
@@ -158,7 +174,129 @@ def _with_offset(period: str) -> str:
 def test_a_period_is_the_query_zones_clock_time(result_type: str) -> None:
     sql = _sql(_model(result_type=result_type), select=_select("Period", "Revenue"))
     assert f'SELECT {_with_offset(PERIOD)} AS "Period"' in sql
-    assert sql.endswith("GROUP BY ALL")
+    assert sql.endswith(f"\nGROUP BY {PERIOD}")
+
+
+def test_a_period_is_grouped_by_its_clock_time() -> None:
+    """Not by the offset it is shown with, nor by a constant, whose number names a column."""
+    yaml_text = _yaml().replace(
+        "      At: {code: at,",
+        "      Two: {expression: '2', abstractType: int}\n      At: {code: at,",
+    )
+    yaml_text = yaml_text.replace(
+        "dimensions:\n", "dimensions:\n  Two: {dataObject: Events, column: Two, resultType: int}\n"
+    )
+    raw, source_map = TrackedLoader().load_string(yaml_text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    select = {"dimensions": ["Two", "Region", "Period"], "measures": ["Revenue"]}
+    assert _sql(model, select=select).endswith(f"""\nGROUP BY "Stores"."region", {PERIOD}""")
+    select = {"dimensions": ["Two", "Region"], "measures": ["Revenue"]}
+    assert _sql(model, select=select).endswith("\nGROUP BY ALL")
+
+
+@pytest.mark.parametrize("zone", [ZONE, None])
+@pytest.mark.parametrize(("op", "value"), [(">=", "2024-04-01"), ("in", ["2024-04-01"])])
+def test_having_compares_the_grouped_period(op: str, value: Any, zone: str | None) -> None:
+    model = _model(zone=zone)
+    period = PERIOD if zone else OWN
+    sql = _sql(model, select=_select("Period", "Revenue"), having=_where("Period", value, op))
+    assert f"\nGROUP BY {period}\nHAVING {period} " in sql
+
+
+def test_having_compares_the_grouped_hour() -> None:
+    """Its clock time is read off the moment it is grouped as; ``where`` reads it off
+    the column, which lets Snowflake skip partitions."""
+    hour, by_clock = (f"DATE_TRUNC('hour', {read})" for read in (ZONED, CLOCK))
+    select = _select("Hour", "Revenue")
+    for value, compared in (("2024-04-01", f"CAST({hour} AS TIMESTAMP_NTZ)"), (MOMENT, hour)):
+        sql = _sql(_model(), select=select, having=_where("Hour", value))
+        assert sql.endswith(f"\nGROUP BY ALL\nHAVING {compared} >= '{value}'")
+    sql = _sql(_model(), select=select, where=_where("Hour"))
+    assert sql.endswith(f"\nWHERE {by_clock} >= '2024-04-01'\nGROUP BY ALL")
+    sql = _sql(_model(zone=None), select=select, having=_where("Hour"))
+    assert "TIMESTAMP_NTZ" not in sql
+
+
+@pytest.mark.parametrize("measure", ["Share", "All Time", "Regions"])
+@pytest.mark.parametrize(
+    ("dialect", "dimension", "compared"),
+    [
+        ("snowflake", "Period", "DATE_TRUNC('month', CAST({} AS TIMESTAMP_NTZ)) >= '2024-04-01'"),
+        ("snowflake", "Hour", "CAST(DATE_TRUNC('hour', {}) AS TIMESTAMP_NTZ) >= '2024-04-01'"),
+        ("snowflake", "At", "CAST({} AS TIMESTAMP_NTZ) >= '2024-04-01'"),
+        ("postgres", "Period", "DATE_TRUNC('month', {}) >= '2024-04-01'"),
+        ("postgres", "At", "{} >= '2024-04-01'"),
+        ("clickhouse", "Period", "dateTrunc('month', toDate32({})) >= '2024-04-01'"),
+        ("duckdb", "Hour", "DATE_TRUNC('hour', {}) >= '2024-04-01'"),
+        ("mysql", "Period", "CAST(DATE_FORMAT({}, '%Y-%m-01') AS DATE) >= '2024-04-01'"),
+    ],
+)
+def test_having_past_a_window_does_not_convert_again(
+    dialect: str, dimension: str, compared: str, measure: str
+) -> None:
+    """The column it compares is in the query zone, and a second conversion would
+    move midnight into the period before."""
+    sql = _sql(
+        _model(), dialect, select=_select(dimension, "Revenue", measure), having=_where(dimension)
+    )
+    moved = sql.rsplit("WHERE ", 1)[1].replace("`", '"').split("\nSETTINGS")[0]
+    column = r'("\w+"\.)?"' + dimension + '"'
+    assert re.fullmatch(re.escape(compared).replace(re.escape("{}"), column), moved.strip())
+
+
+@pytest.mark.parametrize("via", [", via: Events", ""])
+@pytest.mark.parametrize(
+    ("grain", "compared"),
+    [
+        ("", "\"Opened\" >= '2024-04-01'"),
+        (", timeGrain: month", "DATE_TRUNC('month', \"Opened\") >= '2024-04-01'"),
+    ],
+)
+def test_having_past_a_window_on_a_joined_objects_time(grain: str, compared: str, via: str) -> None:
+    yaml_text = _yaml().replace(
+        "      Region: {code: region,",
+        "      Opened: {code: opened, abstractType: timestamp_tz}\n      Region: {code: region,",
+    )
+    opened = f"Opened: {{dataObject: Stores, column: Opened, resultType: timestamp_tz{grain}{via}}}"
+    yaml_text = yaml_text.replace("dimensions:\n", f"dimensions:\n  {opened}\n")
+    raw, source_map = TrackedLoader().load_string(yaml_text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    select = {"dimensions": ["Opened"], "measures": ["Revenue", "Share"]}
+    sql = _sql(model, "postgres", select=select, having=_where("Opened"))
+    assert sql.rsplit("WHERE ", 1)[1] == compared
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "read"),
+    [(("Period", "Hour"), "Hour"), (("Period", "Hour", "At"), "At"), (("Period",), "Period")],
+)
+def test_having_past_a_window_reads_the_finest_grain(
+    dimensions: tuple[str, ...], read: str
+) -> None:
+    sql = _sql(_model(), select=_select(*dimensions, "Revenue", "Share"), having=_where("Period"))
+    moved = sql.rsplit("WHERE ", 1)[1]
+    assert moved == f"""DATE_TRUNC('month', CAST("{read}" AS TIMESTAMP_NTZ)) >= '2024-04-01'"""
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", *OTHERS])
+def test_without_a_query_zone_having_is_moved_as_it_was(
+    dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = {"select": _select("Period", "Share"), "having": _where("Period")}
+    model = _model(zone=None)
+    sql = _sql(model, dialect, **body)
+    monkeypatch.setattr(having_hoist, "InTimeZone", type(None))
+    assert sql == _sql(model, dialect, **body)
+
+
+@pytest.mark.parametrize(("value", "compared"), [("2024-04-01", "CLOCK"), ("MOMENT", "ZONED")])
+def test_having_compares_the_grouped_time(value: str, compared: str) -> None:
+    value = {"MOMENT": MOMENT}.get(value, value)
+    column = {"CLOCK": CLOCK, "ZONED": ZONED}[compared]
+    sql = _sql(_model(), select=_select("At", "Revenue"), having=_where("At", value))
+    assert sql.endswith(f"\nGROUP BY ALL\nHAVING {column} >= '{value}'")
 
 
 def test_without_a_query_zone_it_is_the_values_own() -> None:
@@ -450,7 +588,7 @@ def test_the_legs_of_two_facts_group_by_the_clock_time() -> None:
     legs, outer = sql.rsplit("SELECT ", 1)
     assert "TIMESTAMP_TZ_FROM_PARTS" not in legs
     assert outer.count("TIMESTAMP_TZ_FROM_PARTS") == 2
-    assert outer.count("GROUP BY") == 1
+    assert outer.endswith('\nGROUP BY "Region", "Period", "Back"')
 
 
 def test_a_rollup_groups_by_the_clock_time() -> None:
@@ -557,6 +695,10 @@ BODIES: dict[str, dict[str, Any]] = {
             *_where("Hour", [MOMENT, OTHER_MOMENT], "in"),
             *_where("Hour", MOMENT, "<"),
         ],
+    },
+    "having": {
+        "select": _select("Period", "Hour", "At", "Revenue"),
+        "having": [*_where("Period"), *_where("Hour", MOMENT), *_where("Hour"), *_where("At")],
     },
     "wrapped": {"select": _select("Period", "Revenue", "Running", "Rolling")},
     "hours": {"select": _select("Hour", "Revenue", "Hours To Date")},

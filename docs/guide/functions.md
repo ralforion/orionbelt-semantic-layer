@@ -428,7 +428,7 @@ SELECT TIMESTAMP_TZ_FROM_PARTS(YEAR(q), MONTH(q), DAY(q), 0, 0, 0, 0, 'Europe/Be
        SUM("Orders"."AMOUNT") AS "Revenue"
 FROM "ORDERS" AS "Orders"
 WHERE q >= '2024-04-01'
-GROUP BY ALL
+GROUP BY q
 -- q: DATE_TRUNC('quarter', CAST(CONVERT_TIMEZONE('Europe/Berlin', "Orders"."ORDERED_AT") AS TIMESTAMP_NTZ))
 ```
 
