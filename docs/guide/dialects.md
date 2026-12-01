@@ -545,7 +545,7 @@ Period-over-period metrics require generating a date series (spine). Each dialec
 | Postgres | `generate_series(min, max, INTERVAL)` |
 | DuckDB | `generate_series(min, max, INTERVAL)` |
 | Snowflake | Numbers from two `TABLE(GENERATOR(ROWCOUNT => ...))` + `DATEADD` |
-| BigQuery | `UNNEST(GENERATE_DATE_ARRAY(min, max, INTERVAL))` |
+| BigQuery | Numbers from `UNNEST(GENERATE_ARRAY(...))`, in arrays of a thousand, + `DATE_ADD` |
 | Databricks | `EXPLODE(SEQUENCE(min, max, INTERVAL))` |
 | MySQL | Numbers from a recursive CTE, `WITH RECURSIVE numbers AS (...)`, + `DATE_ADD` |
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |

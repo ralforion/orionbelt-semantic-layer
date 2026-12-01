@@ -111,7 +111,7 @@ def wrap_with_fill(
     )
     range_ref = dialect.quote_identifier(_RANGE)
     # RawSQL: the dialect's date-spine generator (generate_series, a recursive
-    # CTE, GENERATE_DATE_ARRAY ...), shared with period-over-period. Not
+    # CTE, GENERATE_ARRAY ...), shared with period-over-period. Not
     # expressible as a typed Select.
     spine_sql = dialect.render_date_spine_cte_sql(
         min_date=f"(SELECT {dialect.quote_identifier('min_date')} FROM {range_ref})",

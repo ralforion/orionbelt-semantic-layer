@@ -319,25 +319,29 @@ The following shows the compiled Postgres SQL for a YoY growth query selecting `
 
     ```sql
     WITH date_range AS (
-      SELECT DATE_TRUNC(MIN(`Orders`.`ORDER_DATE`), MONTH) AS min_date,
-             DATE_TRUNC(MAX(`Orders`.`ORDER_DATE`), MONTH) AS max_date
+      SELECT MIN(CAST(DATE_TRUNC(CAST(`Orders`.`ORDER_DATE` AS DATE), MONTH)
+                      AS DATE)) AS min_date,
+             MAX(CAST(DATE_TRUNC(CAST(`Orders`.`ORDER_DATE` AS DATE), MONTH)
+                      AS DATE)) AS max_date
       FROM `PROJECT.DATASET.ORDERS` AS `Orders`
     ),
     date_spine AS (
       SELECT d AS spine_date,
-             CASE WHEN DATE_SUB(d, INTERVAL 1 YEAR) >= date_range.min_date
-                  THEN DATE_SUB(d, INTERVAL 1 YEAR) END AS spine_date_prev
-      FROM date_range,
-           UNNEST(GENERATE_DATE_ARRAY(date_range.min_date,
-                                       date_range.max_date,
-                                       INTERVAL 1 MONTH)) AS d
+             CASE WHEN DATE_ADD(d, INTERVAL -1 YEAR) >=
+                       (SELECT min_date FROM date_range)
+                  THEN DATE_ADD(d, INTERVAL -1 YEAR) END AS spine_date_prev
+      FROM (
+        SELECT DATE_ADD((SELECT min_date FROM date_range), INTERVAL n MONTH) AS d
+        FROM (...)  -- n: the numbers from 0 to the last period
+      ) AS spine
     ),
     pop_base AS (
       SELECT date_spine.spine_date AS `Order Date`,
              SUM(`Orders`.`AMOUNT`) AS `Revenue`
       FROM date_spine
       JOIN `PROJECT.DATASET.ORDERS` AS `Orders`
-        ON DATE_TRUNC(`Orders`.`ORDER_DATE`, MONTH) = date_spine.spine_date
+        ON CAST(DATE_TRUNC(CAST(`Orders`.`ORDER_DATE` AS DATE), MONTH)
+                AS DATE) = date_spine.spine_date
       GROUP BY 1
     ),
     pop_compare AS (
@@ -366,17 +370,17 @@ From a day up, each dialect uses a different technique to generate the date spin
 | Postgres | `generate_series(min, max, INTERVAL)` |
 | DuckDB | `generate_series(min, max, INTERVAL)` |
 | Snowflake | Numbers from two `TABLE(GENERATOR(ROWCOUNT => ...))` + `DATEADD` |
-| BigQuery | `UNNEST(GENERATE_DATE_ARRAY(min, max, INTERVAL))` |
+| BigQuery | Numbers from `UNNEST(GENERATE_ARRAY(...))`, in arrays of a thousand, + `DATE_ADD` |
 | Databricks | `EXPLODE(SEQUENCE(min, max, INTERVAL))` |
 | MySQL | Numbers from a recursive CTE, `WITH RECURSIVE numbers AS (...)`, + `DATE_ADD` |
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |
 | Dremio | Numbers from a cross join of ten-row value sets + `TIMESTAMPADD` |
 
 !!! note "Without a series function"
-    MySQL and Dremio have no built-in function that generates a series, and Snowflake's takes a constant length. These three number the periods from 0 to the last one and add each number to `min_date`. MySQL makes the numbers with a recursive CTE, Snowflake and Dremio by multiplying out thousands and units.
+    MySQL and Dremio have no built-in function that generates a series, Snowflake's takes a constant length, and BigQuery's holds at most 1,048,575 dates. These four number the periods from 0 to the last one and add each number to `min_date`. MySQL makes the numbers with a recursive CTE, Snowflake and Dremio by multiplying out thousands and units, and BigQuery from arrays of a thousand.
 
 !!! note "How long the date range may be"
-    The spine runs from the first period to the last, however far apart they are. On BigQuery it holds at most 1,048,575 periods, about 2,870 years of days: a daily comparison over a longer range is an error. A placeholder date such as `9999-12-31` in the column makes the range that long. On the other databases the result is correct, but generating 2.9 million days takes time: as measured, 1 second on Snowflake, 3 on MySQL and about 25 on Databricks.
+    The spine runs from the first period to the last, however far apart they are. A placeholder date such as `9999-12-31` in the column makes a daily spine of 2.9 million periods. The result is correct, but generating them takes time: as measured, 1 second on Snowflake and BigQuery, 3 on MySQL and about 25 on Databricks.
 
 ## Constraints
 

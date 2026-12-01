@@ -6,7 +6,9 @@ import re
 
 import pytest
 
+from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.registry import DialectRegistry
+from tests.integration._pop_sub_day import OFFSETS, load, model_yaml, query
 
 ALL_DIALECTS = [
     "postgres",
@@ -29,7 +31,7 @@ DATE_GRAINS = ["year", "quarter", "month", "week", "day"]
         ("postgres", ["generate_series", "spine_date", "spine_date_prev"]),
         ("duckdb", ["generate_series", "spine_date", "spine_date_prev"]),
         ("snowflake", ["GENERATOR", "spine_date", "spine_date_prev", "DATEADD"]),
-        ("bigquery", ["GENERATE_DATE_ARRAY", "spine_date", "spine_date_prev"]),
+        ("bigquery", ["GENERATE_ARRAY", "spine_date", "spine_date_prev", "DATE_ADD"]),
         ("databricks", ["EXPLODE", "SEQUENCE", "spine_date", "spine_date_prev"]),
         ("mysql", ["RECURSIVE", "spine_date", "spine_date_prev", "DATE_ADD"]),
         ("clickhouse", ["arrayJoin", "spine_date", "spine_date_prev"]),
@@ -176,6 +178,50 @@ def test_quarter_week_spine_executes_on_duckdb(grain: str) -> None:
     )
     rows = duckdb.sql(f"WITH date_spine AS ({body}) SELECT * FROM date_spine").fetchall()
     assert rows, f"empty {grain} spine"
+
+
+@pytest.mark.parametrize("grain", [*DATE_GRAINS, "fiscal_quarter", "fiscal_year"])
+@pytest.mark.parametrize("dialect_name", ["bigquery", "snowflake"])
+def test_a_spine_period_is_of_a_date(dialect_name: str, grain: str) -> None:
+    """BigQuery compares no ``TIMESTAMP`` with a date, and Snowflake compares a
+    ``TIMESTAMP_TZ`` as an instant, so a period before a clock change was not the
+    spine's date: both truncate the column's date, whatever its type."""
+    sql = DialectRegistry.get(dialect_name).render_spine_period_sql("t.c", grain)
+    assert "CAST(t.c AS DATE)" in sql
+    assert "t.c" not in sql.replace("CAST(t.c AS DATE)", "")
+
+
+@pytest.mark.parametrize("dialect_name", ["bigquery", "snowflake"])
+@pytest.mark.parametrize("grain", ["day", "hour"])
+def test_every_bucket_of_a_comparison_is_its_spine_s(dialect_name: str, grain: str) -> None:
+    """By the day both buckets, the range's and the rows', are of a date; by the
+    hour a date would lose the hour."""
+    model = load(model_yaml("events", "s", grain))
+    asked = query(OFFSETS[grain][:1], by_region=False)
+    sql = CompilationPipeline().compile(asked, model, dialect_name).sql
+    quote = DialectRegistry.get(dialect_name).quote_identifier
+    column = f"{quote('Events')}.{quote('event_time')}"
+    of_a_date = sql.count(f"CAST({column} AS DATE)")
+    assert of_a_date == (sql.count(column) if grain == "day" else 0)
+    assert sql.count(column) >= 2
+
+
+@pytest.mark.parametrize("grain", ["fiscal_quarter", "fiscal_year"])
+def test_a_fiscal_spine_period_is_a_date_on_bigquery(grain: str) -> None:
+    """Adding the fiscal year's months to a ``DATE`` makes a ``DATETIME`` there."""
+    dialect = DialectRegistry.get("bigquery")
+    dialect.fiscal_year_start_month = 2
+    sql = dialect.render_spine_period_sql("t.c", grain)
+    assert "INTERVAL" in sql
+    assert sql.startswith("CAST((DATE_TRUNC(") and sql.endswith(" AS DATE)")
+
+
+@pytest.mark.parametrize("dialect_name", sorted({*ALL_DIALECTS} - {"bigquery", "snowflake"}))
+@pytest.mark.parametrize("grain", DATE_GRAINS)
+def test_the_other_spine_periods_are_the_truncation(dialect_name: str, grain: str) -> None:
+    dialect = DialectRegistry.get(dialect_name)
+    expected = dialect.render_date_trunc_sql("t.c", grain)
+    assert dialect.render_spine_period_sql("t.c", grain) == expected
 
 
 #: Every grain a ``periodOverPeriod`` may name: ``PeriodOverPeriod.grain`` is the
