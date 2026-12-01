@@ -22,6 +22,7 @@ from orionbelt.compiler.grain_dedup import detect_dedup_measures, split_grain_co
 from orionbelt.compiler.graph import JoinStep, reuse_join_graphs
 from orionbelt.compiler.model_table import MODEL_TABLE, asks_for_every_column
 from orionbelt.compiler.passes import CompileContext, apply_aggregate_passes
+from orionbelt.compiler.period_offset import with_period_offsets
 from orionbelt.compiler.perspectives import check_query, scoped_suggestions
 from orionbelt.compiler.raw import RawPlanner
 from orionbelt.compiler.resolution import (
@@ -29,6 +30,7 @@ from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedQuery,
     key_map_rows,
+    query_timezone,
 )
 from orionbelt.compiler.scope_check import out_of_scope_tables
 from orionbelt.compiler.star import QueryPlan, StarSchemaPlanner
@@ -452,6 +454,7 @@ class CompilationPipeline:
         model: SemanticModel,
         dialect_name: str,
         today_zone: str | None = None,
+        as_leg: bool = False,
     ) -> CompilationResult:
         # Each dimension role is joined under its own alias, which everything
         # downstream takes from a data object's name (see ``models.roles``).
@@ -471,9 +474,7 @@ class CompilationPipeline:
         # Today is counted in the zone the model reads its timestamps in. A
         # federated combine step's model leaves that zone out, its legs having
         # read the timestamps in it already, so the plan passes it in.
-        dialect.today_zone = today_zone or (
-            model.settings.query_timezone if model.settings else None
-        )
+        dialect.today_zone = today_zone or query_timezone(model)
 
         qualify_table = _table_qualifier(dialect)
 
@@ -540,6 +541,10 @@ class CompilationPipeline:
                 query=query,
             )
             wrapped_ast = apply_aggregate_passes(plan.ast, ctx)
+            # In the query zone a federated leg returns clock times, as every
+            # engine's does, and the combine step groups the legs' rows by them.
+            if not (as_leg and query_timezone(model)):
+                wrapped_ast = with_period_offsets(wrapped_ast, resolved, model, dialect)
 
         # Phase 3: Dialect-specific SQL rendering
         codegen = CodeGenerator(dialect)
@@ -652,7 +657,7 @@ class CompilationPipeline:
         from orionbelt.service.federated_executor import federation_limits
 
         default_timezone = model.settings.default_timezone if model.settings else None
-        query_timezone = model.settings.query_timezone if model.settings else None
+        today_zone = query_timezone(model)
 
         def plan_part(part: QueryObject, part_model: SemanticModel) -> FederatedPlan:
             qualify_table = _table_qualifier(DialectRegistry.get(dialect_name))
@@ -674,7 +679,9 @@ class CompilationPipeline:
             model,
             resolved,
             dialect_name=dialect_name,
-            compile_leg=lambda q, m, d: self._compile(q, m, d, today_zone=query_timezone).sql,
+            compile_leg=lambda q, m, d: (
+                self._compile(q, m, d, today_zone=today_zone, as_leg=True).sql
+            ),
             source_dialect=source_dialect,
             leg_row_limit=federation_limits().max_leg_rows,
             plan_part=plan_part,

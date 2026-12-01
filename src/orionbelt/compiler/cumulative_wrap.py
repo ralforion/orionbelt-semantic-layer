@@ -45,12 +45,18 @@ from orionbelt.ast.nodes import (
     OrderByItem,
     Select,
     Unnest,
+    WallClock,
     WindowFrame,
     WindowFunction,
 )
 from orionbelt.compiler.count_zero import counts, zero_if_missing
 from orionbelt.compiler.outer_order_by import outer_order_by
-from orionbelt.compiler.resolution import ResolutionError, ResolvedMeasure, ResolvedQuery
+from orionbelt.compiler.resolution import (
+    ResolutionError,
+    ResolvedMeasure,
+    ResolvedQuery,
+    has_a_zone,
+)
 from orionbelt.compiler.span_window import span_value_ctes
 from orionbelt.compiler.time_lookback import lookback_query, null_safe_eq, time_filters
 from orionbelt.compiler.type_resolver import (
@@ -109,6 +115,16 @@ def _ours(m: ResolvedMeasure) -> bool:
     return m.is_cumulative and not m.cumulative_over_reaggregate
 
 
+def _on_the_clock(time: Expr, time_dim_name: str, model: SemanticModel | None) -> Expr:
+    """*time*, the time dimension's column, as what its truncation reads: of a
+    timestamp with a zone the clock time, so that a month to date reaches across
+    the day the clocks change."""
+    dim = model.dimensions.get(time_dim_name) if model is not None else None
+    if model is None or dim is None or not has_a_zone(model, dim.view, dim.column):
+        return time
+    return WallClock(expr=time)
+
+
 def _build_cumulative_window(
     measure: ResolvedMeasure,
     time_dim_name: str,
@@ -155,7 +171,9 @@ def _build_cumulative_window(
         grain = _GRAIN_TRUNC_MAP[measure.cumulative_grain_to_date]
         partition_expr: Expr
         if dialect is not None:
-            partition_expr = dialect.render_time_grain(time_ref, TimeGrain(grain))
+            partition_expr = dialect.render_time_grain(
+                _on_the_clock(time_ref, time_dim_name, model), TimeGrain(grain)
+            )
         else:
             partition_expr = FunctionCall(name="DATE_TRUNC", args=[Literal.string(grain), time_ref])
         return WindowFunction(
@@ -709,7 +727,12 @@ def _as_of_ctes(
         ]
         for m in same_axis:
             value: Expr = ColumnRef(table=periods_name, name=m.cumulative_measure or m.name)
-            reaches = _as_of_reach(m, periods_back, period, as_of)
+            reaches = _as_of_reach(
+                m,
+                periods_back,
+                _on_the_clock(period, time_dim_name, model),
+                _on_the_clock(as_of, time_dim_name, model),
+            )
             if reaches is not None:
                 value = CaseExpr(when_clauses=[(reaches, value)])
             aggregate: Expr = FunctionCall(

@@ -23,6 +23,7 @@ from orionbelt.ast.nodes import (
     OrderByItem,
     Select,
     UnaryOp,
+    WallClock,
 )
 from orionbelt.compiler import (
     filter_resolution,
@@ -304,14 +305,18 @@ def make_dimension_expr(
     )
     if not dim.grain or dialect is None:
         return col
-    col = dialect.render_time_grain(col, dim.grain)
     declared = model.dimensions.get(dim.dimension)
+    if declared is not None and period_is_wall_clock(model, declared, dim.grain):
+        col = WallClock(expr=col, zone=query_timezone(model))
+    col = dialect.render_time_grain(col, dim.grain)
     if declared is None or declared.result_type not in CASTABLE_TEMPORAL_TYPES:
         return col
     return dialect.cast_to_obml_type(col, parse_data_type(declared.result_type.value))
 
 
-def make_period_expr(model: SemanticModel, dim: Dimension, grain: TimeGrain) -> Expr:
+def make_period_expr(
+    model: SemanticModel, dim: Dimension, grain: TimeGrain, *, grouped: bool = False
+) -> Expr:
     """The period *dim*'s column falls in at *grain*, typed as *dim* shows it.
 
     What a ``where`` filter on a grained dimension compares, so that ``Order
@@ -320,25 +325,85 @@ def make_period_expr(model: SemanticModel, dim: Dimension, grain: TimeGrain) -> 
     ``date_trunc`` rather than :func:`make_dimension_expr`, because it is
     resolved before a dialect is known, and stays typed nodes (a week too) for
     the passes that rewrite a filter's columns.
+
+    A ``having`` filter compares what the rows are *grouped* by: an hour is
+    grouped as the moment it is, and its clock time is read off that.
     """
     column = make_column_expr(model, dim.view, dim.column)
+    zone = query_timezone(model)
+    declared = dim.result_type in CASTABLE_TEMPORAL_TYPES
+    by_clock = period_is_wall_clock(model, dim, grain)
+    compared = not (declared or by_clock) and compares_wall_clock(model, dim.view, dim.column)
+    if by_clock or (compared and not grouped):
+        column = WallClock(expr=column, zone=zone)
     period: Expr = FunctionCall(name="date_trunc", args=[Literal.string(grain.value), column])
-    if dim.result_type not in CASTABLE_TEMPORAL_TYPES:
-        return period
-    return Cast(expr=period, type_name=dim.result_type.value, obml_type=True)
+    if declared:
+        return Cast(expr=period, type_name=dim.result_type.value, obml_type=True)
+    return WallClock(expr=period, zone=zone) if compared and grouped else period
 
 
-def make_filter_subject_expr(model: SemanticModel, dim: Dimension) -> Expr:
+def make_filter_subject_expr(
+    model: SemanticModel, dim: Dimension, *, grouped: bool = False
+) -> Expr:
     """What a filter on the dimension *dim* compares: its period when it has a
     grain, its column otherwise.
 
     Every filter path that names a dimension goes through here - ``where``,
     a ``filterContext.include`` item, the body of an ``exists`` filter - so
-    ``Order Month = 2025-01-01`` finds January wherever it is written.
+    ``Order Month = 2025-01-01`` finds January wherever it is written. Of a
+    ``having`` filter, *grouped*, what the rows are grouped by.
     """
     if dim.time_grain is None:
-        return make_column_expr(model, dim.view, dim.column)
-    return make_period_expr(model, dim, dim.time_grain)
+        return make_filter_column_expr(model, dim.view, dim.column)
+    return make_period_expr(model, dim, dim.time_grain, grouped=grouped)
+
+
+def make_filter_column_expr(model: SemanticModel, object_name: str, column_label: str) -> Expr:
+    """What a filter on a column compares: the column, and of a timestamp with a
+    zone its clock time in the model's query zone, as the filter's value is one."""
+    column = make_column_expr(model, object_name, column_label)
+    if not compares_wall_clock(model, object_name, column_label):
+        return column
+    return WallClock(expr=column, zone=query_timezone(model))
+
+
+def query_timezone(model: SemanticModel) -> str | None:
+    """The zone the model's timestamps are read in, if it states one."""
+    return model.settings.query_timezone if model.settings is not None else None
+
+
+def has_a_zone(model: SemanticModel, object_name: str, column_label: str) -> bool:
+    """Whether the column is declared a timestamp with a zone."""
+    obj = model.data_objects.get(object_name)
+    column = obj.columns.get(column_label) if obj is not None else None
+    return column is not None and column.abstract_type is DataType.TIMESTAMP_TZ
+
+
+def compares_wall_clock(model: SemanticModel, object_name: str, column_label: str) -> bool:
+    """Whether a filter on the column compares its clock time in the query zone.
+
+    Without a query zone a value is compared as the moment it is, and so is a
+    federated leg's key, which is read in the zone it is stored in.
+    """
+    return (
+        query_timezone(model) is not None
+        and (object_name, column_label) not in _own_zone.get()
+        and has_a_zone(model, object_name, column_label)
+    )
+
+
+def period_is_wall_clock(model: SemanticModel, dim: Dimension, grain: TimeGrain) -> bool:
+    """Whether *dim*'s period at *grain* is the clock time it starts at.
+
+    Of a column with a zone, by the day and longer, and where the dimension
+    declares no date or plain timestamp, which are a clock time already. An hour
+    stays the moment it is: the one the clocks go back over is two.
+    """
+    return (
+        grain not in SUB_DAY_GRAINS
+        and dim.result_type not in CASTABLE_TEMPORAL_TYPES
+        and has_a_zone(model, dim.view, dim.column)
+    )
 
 
 def effective_anchor(

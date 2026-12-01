@@ -388,7 +388,7 @@ def resolve_filter(
     """
     from orionbelt.compiler.resolution import (
         ResolvedFilter,
-        make_column_expr,
+        make_filter_column_expr,
         make_filter_subject_expr,
     )
 
@@ -411,7 +411,7 @@ def resolve_filter(
         # A grained dimension is filtered by its period, at its own grain
         # whatever grain the query shows it at: the filter means the same in
         # every query.
-        col_expr = make_filter_subject_expr(ctx.model, dim)
+        col_expr = make_filter_subject_expr(ctx.model, dim, grouped=is_having)
         subject_object, subject_column = obj_name, col_name
         date_bearing = dimension_is_date_bearing(dim)
 
@@ -449,7 +449,7 @@ def resolve_filter(
             return None
         if not _join_expression_objects(resolver, ctx, obj_name, col_name, filter_path, qf.field):
             return None
-        col_expr = make_column_expr(ctx.model, obj_name, col_name)
+        col_expr = make_filter_column_expr(ctx.model, obj_name, col_name)
         subject_object, subject_column = obj_name, col_name
         date_bearing = column_is_date_bearing(ctx.model, obj_name, col_name)
 

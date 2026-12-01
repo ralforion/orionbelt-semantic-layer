@@ -235,8 +235,6 @@ def test_the_prior_period_past_a_time_filter(
     target, types = column
     # The filter's faults, which a plain query shares, and not the comparison's.
     reason = None
-    if types[1] == "TIMESTAMP_TZ" and grain in ("quarter", "year"):
-        reason = "Snowflake filters a TIMESTAMP_TZ's period by the midnight of each offset"
     if (target.dialect, types[1]) == ("bigquery", "TIMESTAMP") and grain.startswith("fiscal_"):
         reason = "BigQuery adds no months to a TIMESTAMP, so it has no fiscal grain"
     if reason:

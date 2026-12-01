@@ -22,11 +22,13 @@ from orionbelt.ast.nodes import (
     Join,
     Literal,
     OrderByItem,
+    PeriodOffset,
     RawSQL,
     Select,
     Star,
     SubqueryExpr,
     UnaryOp,
+    WallClock,
     WindowFunction,
 )
 
@@ -103,6 +105,12 @@ class ASTVisitor:
 
     def visit_intimezone(self, node: InTimeZone) -> Any:
         return InTimeZone(expr=self.visit(node.expr), zone=node.zone, from_zone=node.from_zone)
+
+    def visit_wallclock(self, node: WallClock) -> Any:
+        return replace(node, expr=self.visit(node.expr))
+
+    def visit_periodoffset(self, node: PeriodOffset) -> Any:
+        return replace(node, expr=self.visit(node.expr))
 
     def visit_binaryop(self, node: BinaryOp) -> Any:
         return BinaryOp(left=self.visit(node.left), op=node.op, right=self.visit(node.right))

@@ -50,6 +50,7 @@ from orionbelt.ast.nodes import (
     JoinType,
     Literal,
     Select,
+    WallClock,
 )
 from orionbelt.compiler.grain_dedup import detect_dedup_measures
 from orionbelt.compiler.resolution import (
@@ -57,6 +58,7 @@ from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedMeasure,
     ResolvedQuery,
+    period_is_wall_clock,
 )
 from orionbelt.compiler.time_lookback import (
     lookback_query,
@@ -98,6 +100,9 @@ class SpanRows:
     outer query rebuilds it."""
     keyed: bool
     """Add an always-true equality for an engine refusing a range-only join."""
+    by_clock: bool = False
+    """The periods are clock times and the rows' hours moments, so a row's is
+    read as a clock time too."""
 
 
 def span_select(rows: SpanRows, keys: str, names: list[str], time_name: str, name: str) -> Select:
@@ -128,10 +133,13 @@ def span_select(rows: SpanRows, keys: str, names: list[str], time_name: str, nam
             end,
         ],
     )
+    time: Expr = row(rows.time)
+    if rows.by_clock:
+        time = WallClock(expr=time)
     on: Expr = BinaryOp(
-        left=BinaryOp(left=row(rows.time), op=">=", right=start),
+        left=BinaryOp(left=time, op=">=", right=start),
         op="AND",
-        right=BinaryOp(left=row(rows.time), op="<", right=end),
+        right=BinaryOp(left=time, op="<", right=end),
     )
     for group in rows.groups:
         on = BinaryOp(left=on, op="AND", right=null_safe_eq(key(group), row(group)))
@@ -351,6 +359,8 @@ def _span_value(
         span=span,
         aggregate=aggregate,
         keyed=not dialect.capabilities.supports_range_only_outer_join,
+        by_clock=row_grain in _FINER_THAN_A_DAY
+        and period_is_wall_clock(model, model.dimensions[time_dim.dimension], period),
     )
     resolved.span_rows[m.name] = span_rows
     name = f"span_value_{index}"

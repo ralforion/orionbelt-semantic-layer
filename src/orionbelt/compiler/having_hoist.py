@@ -51,6 +51,7 @@ from orionbelt.ast.nodes import (
     ColumnRef,
     Expr,
     From,
+    InTimeZone,
     Select,
 )
 from orionbelt.compiler.expr_rewrite import map_column_refs, map_nodes
@@ -234,22 +235,28 @@ def dimensions_to_aliases(
 
     # AST nodes hold lists, so they compare by value but do not hash.
     computed: list[tuple[Expr, str]] = []
+    # Finest first; a dimension with no grain is the column itself.
+    finest = sorted(resolved.dimensions, key=lambda d: _GRAIN_RANK[d.grain] if d.grain else -1)
     if model is not None:
-        for dim in resolved.dimensions:
-            if dim.grain is None and dim.via is None:
-                expr = make_column_expr(model, dim.object_name, dim.column_name)
-                # A computed column has no physical source column to map by,
-                # even when its expression is one column (``{City}``).
-                if not dim.source_column or not isinstance(expr, ColumnRef):
-                    computed.append((expr, dim.name))
+        for dim in finest:
+            expr = make_column_expr(model, dim.object_name, dim.column_name)
+            # A computed column has no physical source column to map by, even
+            # when its expression is one column (``{City}``). A timestamp read in
+            # the query zone, and a period of one, is in that zone already:
+            # converting it again moves midnight into the period before.
+            if isinstance(expr, InTimeZone) or (
+                dim.grain is None
+                and dim.via is None
+                and (not dim.source_column or not isinstance(expr, ColumnRef))
+            ):
+                computed.append((expr, dim.name))
 
     def computed_to_alias(node: Expr) -> Expr | None:
         alias = next((name for expr, name in computed if expr == node), None)
         return ColumnRef(name=alias, table=table) if alias is not None else None
 
     by_physical: dict[tuple[str, str], str] = {}
-    # Finest first; a dimension with no grain is the column itself.
-    for dim in sorted(resolved.dimensions, key=lambda d: _GRAIN_RANK[d.grain] if d.grain else -1):
+    for dim in finest:
         if dim.source_column:
             by_physical.setdefault((dim.source_column, dim.object_name), dim.name)
 

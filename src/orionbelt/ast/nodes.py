@@ -342,6 +342,36 @@ class InTimeZone:
 
 
 @dataclass(frozen=True)
+class WallClock:
+    """The date and time *expr*, a timestamp with a zone, shows on its clock.
+
+    What a filter compares and a period truncates, so that midnight is one
+    midnight whatever offset a value carries. Only Snowflake renders it: its
+    ``TIMESTAMP_TZ`` keeps each value's own offset and compares as a moment,
+    where the other engines' type has one zone for every value.
+
+    A filter's value is one only where it names an offset of its own: it is the
+    clock time of that moment in *zone*, in the session's where that is unset.
+    """
+
+    expr: Expr
+    zone: str | None = None
+
+
+@dataclass(frozen=True)
+class PeriodOffset:
+    """*expr*, the clock time a period starts at, with the offset it has in *zone*.
+
+    Put on the final columns only, once the rows are grouped: every period has
+    one offset then, and a query inside compares clock times. In the session's
+    zone where *zone* is unset.
+    """
+
+    expr: Expr
+    zone: str | None = None
+
+
+@dataclass(frozen=True)
 class RelativeDateRange:
     """Relative date range predicate on a column (half-open interval)."""
 
@@ -400,6 +430,8 @@ Expr = (
     | LikeMatch
     | RelativeDateRange
     | InTimeZone
+    | WallClock
+    | PeriodOffset
     | WindowFunction
     | NestedField
 )

@@ -413,6 +413,39 @@ The session's own zone is deliberately not used as the fallback: it is a fact
 about the connection, not about the data, and reading it into the SQL would make
 the same query mean different things on different connections.
 
+### Snowflake: every value has an offset of its own
+
+A Snowflake `TIMESTAMP_TZ` keeps an offset for each value, also after
+`CONVERT_TIMEZONE`, and compares values as moments. January 1 in Berlin's winter
+time and January 1 in its summer time are two values there, so a year of orders
+would be two rows, and a filter on it would read its date in the session's zone.
+
+A period of a `timestamp_tz` column is therefore read by the clock. With
+`queryTimezone: Europe/Berlin`, revenue by `Order Quarter` from April on is:
+
+```sql
+SELECT TIMESTAMP_TZ_FROM_PARTS(YEAR(q), MONTH(q), DAY(q), 0, 0, 0, 0, 'Europe/Berlin') AS "Order Quarter",
+       SUM("Orders"."AMOUNT") AS "Revenue"
+FROM "ORDERS" AS "Orders"
+WHERE q >= '2024-04-01'
+GROUP BY q
+-- q: DATE_TRUNC('quarter', CAST(CONVERT_TIMEZONE('Europe/Berlin', "Orders"."ORDERED_AT") AS TIMESTAMP_NTZ))
+```
+
+| | With a `queryTimezone` | Without one |
+|---|---|---|
+| A period of a day or longer | the clock time in that zone | the clock time each value shows |
+| The offset it is returned with | that zone's, at the period's start | the session's, at the period's start |
+| A filter on such a period | compares that clock time | compares that clock time |
+| An hour, minute or second | a moment: the hour the clocks go back over is two rows | a moment |
+| A filter on one, or on the column itself | compares the clock time in that zone | compares the moment; a date is read in the session's zone |
+| A filter value that names an offset (`2024-03-31T22:00:00Z`) | is the moment it names: it finds the quarter that starts at midnight in Berlin | is the moment it names, in the session's zone |
+| Such a value on an hour or on the column itself | finds that moment only: `2024-10-27T00:30:00Z` is one of the two 02:30 of the night the clocks go back, and `2024-10-27 02:30` finds both | finds that moment only |
+
+This holds for a column declared `timestamp_tz`. Declare a `TIMESTAMP_TZ` column so:
+declared `timestamp`, it is read as a clock time without a zone, and a dimension
+over it needs `resultType: timestamp` or `date` to be one row per period.
+
 Today's date is counted in `queryTimezone` too: `current_date()` and every
 [`relative` filter](query-language.md#range-operators) ("the last 7
 days", "this month"). A filter on today compares a column read in the query

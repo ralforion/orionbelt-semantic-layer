@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -25,8 +26,9 @@ from orionbelt.ast.nodes import (
     Select,
     UnaryOp,
     Unnest,
+    WallClock,
 )
-from orionbelt.compiler.expr_rewrite import map_column_refs
+from orionbelt.compiler.expr_rewrite import map_column_refs, map_nodes
 from orionbelt.compiler.period_literals import (
     build_period_filter_expr,
     column_is_date_bearing,
@@ -36,6 +38,7 @@ from orionbelt.compiler.period_literals import (
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, QueryFilter, UsePathName
 from orionbelt.models.semantic import (
+    SUB_DAY_GRAINS,
     DataObject,
     DataType,
     Dimension,
@@ -83,6 +86,93 @@ def _escape_like(val: str) -> str:
     return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+#: The offset an ISO 8601 timestamp ends with: ``Z``, ``+02``, ``+0200``, ``+02:00``.
+_OFFSET = re.compile(r"\d:\d\d(:\d\d([.,]\d+)?)?\s?(Z|[+-]\d\d(:?\d\d)?)$", re.IGNORECASE)
+
+
+def _names_offset(value: Expr) -> bool:
+    return (
+        isinstance(value, Literal)
+        and isinstance(value.value, str)
+        and _OFFSET.search(value.value) is not None
+    )
+
+
+def _offsets_read(predicate: Expr | None, col: Expr) -> Expr | None:
+    """*predicate* on *col*, with each value that names an offset read as its moment.
+
+    A period that is compared by its clock time (:class:`WallClock`) has the
+    value's compared with it, in the same zone: ``2024-03-31T22:00:00Z`` finds
+    midnight in Berlin. A time or an hour is compared as the moment it is: the
+    clock shows the hour it goes back over twice, and the value names one.
+    """
+    clocks: list[WallClock] = []
+
+    def collect(node: Expr) -> Expr | None:
+        if isinstance(node, WallClock):
+            clocks.append(node)
+        return None
+
+    map_nodes(col, collect)
+    if predicate is None or not clocks:
+        return predicate
+    zone = clocks[0].zone
+    moment = _moment(col)
+    if moment is not None:
+        return map_nodes(predicate, lambda node: _moments_compared(node, col, moment))
+
+    def read(node: Expr) -> Expr | None:
+        if node == col:
+            return node  # a literal of the column's own expression is no value of the filter
+        return WallClock(expr=node, zone=zone) if _names_offset(node) else None
+
+    return map_nodes(predicate, read)
+
+
+def _moment(col: Expr) -> Expr | None:
+    """*col*, compared by its clock time, as a moment: a time or an hour is one,
+    a period of a day or longer is not."""
+    match col:
+        case WallClock(expr=moment):
+            return moment
+        case FunctionCall(name="date_trunc", args=[Literal(value=grain), WallClock(expr=moment)]):
+            if grain in SUB_DAY_GRAINS:
+                return replace(col, args=[col.args[0], moment])
+    return None
+
+
+def _moments_compared(node: Expr, col: Expr, moment: Expr) -> Expr | None:
+    """A comparison of *col*, with *moment* in its place for the values that name
+    an offset. One that has both kinds is two, the others' by the clock time."""
+    match node:
+        case BinaryOp(left=left, right=value) if left == col and _names_offset(value):
+            return replace(node, left=moment)
+        case Between(expr=subject, low=low, high=high) if subject == col:
+            if _names_offset(low) and _names_offset(high):
+                return replace(node, expr=moment)
+            if not _names_offset(low) and not _names_offset(high):
+                return node
+            low_col, high_col = (moment if _names_offset(v) else col for v in (low, high))
+            inside = BinaryOp(
+                left=BinaryOp(left=low_col, op=">=", right=low),
+                op="AND",
+                right=BinaryOp(left=high_col, op="<=", right=high),
+            )
+            return UnaryOp(op="NOT", operand=inside) if node.negated else inside
+        case InList(expr=subject, values=values) if subject == col:
+            moments = [v for v in values if _names_offset(v)]
+            times = [v for v in values if not _names_offset(v)]
+            if not moments:
+                return node
+            compared = replace(node, expr=moment, values=moments)
+            if not times:
+                return compared
+            return BinaryOp(
+                left=replace(node, values=times), op="AND" if node.negated else "OR", right=compared
+            )
+    return None
+
+
 class RelativeFilterParsed(TypedDict):
     unit: str
     count: int
@@ -106,6 +196,20 @@ def build_filter_expr(
     read as its bounds (``period_literals``), a fiscal one from *fiscal_start*,
     the month the model's fiscal year starts in.
     """
+    predicate = _build_filter_expr(
+        col, qf, errors, date_bearing=date_bearing, fiscal_start=fiscal_start
+    )
+    return _offsets_read(predicate, col)
+
+
+def _build_filter_expr(
+    col: Expr,
+    qf: QueryFilter,
+    errors: list[SemanticError],
+    *,
+    date_bearing: bool,
+    fiscal_start: int,
+) -> Expr | None:
     op = qf.op
     val = qf.value
     if date_bearing and has_period_literal(val):
@@ -438,15 +542,14 @@ def _build_single_measure_filter(
         )
         return None
 
-    # Route through ``make_column_expr`` so a measure-level filter on a
+    # Route through ``make_filter_column_expr`` so a measure-level filter on a
     # computed (``expression:``) column inlines the template body.
     # Without this, a filter like ``WHERE "Has Financial Row" = false``
     # where ``Has Financial Row`` is computed compiled to ``(1 = FALSE)``
     # (operator-does-not-exist at the DB).
-    from orionbelt.compiler.resolution import make_column_expr
+    from orionbelt.compiler.resolution import make_filter_column_expr
 
-    col: Expr = make_column_expr(model, mf.column.view, mf.column.column)
-    op_str = mf.operator.lower()
+    col: Expr = make_filter_column_expr(model, mf.column.view, mf.column.column)
 
     if any(fv.is_inexact_decimal for fv in mf.values):
         errors.append(
@@ -461,7 +564,14 @@ def _build_single_measure_filter(
         )
         return None
 
-    # Extract values
+    return _offsets_read(_measure_filter_predicate(mf, col, errors), col)
+
+
+def _measure_filter_predicate(
+    mf: MeasureFilter, col: Expr, errors: list[SemanticError]
+) -> Expr | None:
+    """The comparison of *col* that a measure filter's operator and values ask for."""
+    op_str = mf.operator.lower()
     values = [_extract_filter_value(fv) for fv in mf.values]
 
     match op_str:
@@ -950,7 +1060,11 @@ def build_exists_filter_expr(
     """
     # Local import: resolution imports filters at module load.
     from orionbelt.compiler.graph import JoinGraph
-    from orionbelt.compiler.resolution import make_column_expr, make_filter_subject_expr
+    from orionbelt.compiler.resolution import (
+        make_column_expr,
+        make_filter_column_expr,
+        make_filter_subject_expr,
+    )
 
     sub = qf.subquery
     if sub is None:
@@ -1180,7 +1294,7 @@ def build_exists_filter_expr(
         else:
             dim = _subquery_filter_dimension(sub_qf.field, model, sub.data_object)
             col_expr = (
-                make_column_expr(model, ref_object, ref_column)
+                make_filter_column_expr(model, ref_object, ref_column)
                 if dim is None
                 else make_filter_subject_expr(model, dim)
             )
@@ -1234,13 +1348,13 @@ def static_filter_predicate(
 ) -> Expr | None:
     """A static model filter as a predicate over its column.
 
-    Through ``make_column_expr``, so a filter on a computed column inlines the
+    Through ``make_filter_column_expr``, so a filter on a computed column inlines the
     expression; without it a filter on a boolean ``expression:`` column emitted
     ``(1 = FALSE)`` because the empty ``code:`` was collapsed by the CAST.
     """
-    from orionbelt.compiler.resolution import make_column_expr
+    from orionbelt.compiler.resolution import make_filter_column_expr
 
-    col_expr = make_column_expr(model, mf.data_object, mf.column)
+    col_expr = make_filter_column_expr(model, mf.data_object, mf.column)
     # ``value`` when given, so 0, false and '' are compared rather than taken
     # for no value: ``amount > 0`` became ``amount > NULL``, true for no row.
     value = mf.value if mf.value is not None else (mf.values or None)
