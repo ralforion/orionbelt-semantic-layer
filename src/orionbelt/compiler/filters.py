@@ -120,10 +120,13 @@ def _offsets_read(predicate: Expr | None, col: Expr) -> Expr | None:
     moment = _moment(col)
     if moment is not None:
         return map_nodes(predicate, lambda node: _moments_compared(node, col, moment))
-    return map_nodes(
-        predicate,
-        lambda node: WallClock(expr=node, zone=zone) if _names_offset(node) else None,
-    )
+
+    def read(node: Expr) -> Expr | None:
+        if node == col:
+            return node  # a literal of the column's own expression is no value of the filter
+        return WallClock(expr=node, zone=zone) if _names_offset(node) else None
+
+    return map_nodes(predicate, read)
 
 
 def _moment(col: Expr) -> Expr | None:

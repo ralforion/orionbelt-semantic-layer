@@ -15,7 +15,7 @@ from orionbelt.ast.nodes import ColumnRef, Literal, PeriodOffset, WallClock
 from orionbelt.ast.visitor import ASTVisitor
 from orionbelt.compiler import cumulative_wrap, period_offset, resolution, span_window
 from orionbelt.compiler.expr_rewrite import map_nodes
-from orionbelt.compiler.filters import _OFFSET
+from orionbelt.compiler.filters import _OFFSET, _moment
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
@@ -332,6 +332,81 @@ def test_a_period_of_a_day_or_longer_has_the_moments_clock_time(
     moment = f"CAST('{MOMENT}' AS TIMESTAMP_TZ)"
     assert f"CAST(CONVERT_TIMEZONE('{ZONE}', {moment}) AS TIMESTAMP_NTZ)" in sql
     assert sql.count("AS TIMESTAMP_TZ)") == 1
+
+
+OWN_LITERAL = "'2024-03-31T22:00:00Z'"
+#: Every form a filter takes: compared, listed, ranged, in a period literal, by shape.
+SHAPES: list[tuple[str, Any]] = [
+    ("=", "2024-03-01"),
+    ("!=", MOMENT),
+    (">=", MOMENT),
+    ("<", "2024-Q2"),
+    ("in", [MOMENT, "2024-04-01"]),
+    ("not_in", [MOMENT, "2024-04-01"]),
+    ("in", [MOMENT, "2024-Q3"]),
+    ("between", [MOMENT, OTHER_MOMENT]),
+    ("between", [MOMENT, "2024-07-01"]),
+    ("notbetween", ["2024-04-01", "2024-07-01"]),
+    ("set", None),
+    ("blank", None),
+    ("like", "2024%"),
+    ("relative", {"unit": "month", "count": 3, "direction": "past"}),
+]
+
+
+def _with_literals(yaml_text: str, expression: str) -> SemanticModel:
+    """The model with literals that name an offset inside the column's own expression."""
+    yaml_text = yaml_text.replace("COALESCE({At}, {At})", expression.replace("'", "''"))
+    assert expression.replace("'", "''") in yaml_text
+    raw, source_map = TrackedLoader().load_string(yaml_text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    return model
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        f"COALESCE({{At}}, {OWN_LITERAL})",
+        f"CASE WHEN {{At}} = {OWN_LITERAL} THEN {{At}} ELSE {OWN_LITERAL} END",
+        f"CASE WHEN {{At}} IN ({OWN_LITERAL}, '2024-04-01') THEN {{At}} END",
+    ],
+)
+@pytest.mark.parametrize("zone", [ZONE, None])
+@pytest.mark.parametrize("grain", ["month", "hour"])
+@pytest.mark.parametrize(("op", "value"), SHAPES)
+def test_the_columns_own_literals_are_not_the_filters(
+    op: str, value: Any, grain: str, zone: str | None, expression: str
+) -> None:
+    """What is filtered is what is shown: the literal means the same in both."""
+    model = _with_literals(_yaml(grain=grain, zone=zone), expression)
+    dialect = DialectRegistry.get("snowflake")
+    for field in ("Later", "Events.Later"):
+        sql = _sql(model, select=_select("Revenue"), where=_where(field, value, op))
+        where = sql.split("WHERE ")[1]
+        subject = (
+            resolution.make_filter_subject_expr(model, model.dimensions["Later"])
+            if field == "Later"
+            else resolution.make_filter_column_expr(model, "Events", "Later")
+        )
+        moment = _moment(subject)
+        shown = [dialect.compile_expr(s) for s in (subject, moment) if s is not None]
+        assert any(s in where for s in shown)
+        for s in shown:
+            where = where.replace(s, "")
+        assert "COALESCE" not in where
+        assert "CASE" not in where
+
+
+def test_a_measures_filter_keeps_the_columns_own_literals() -> None:
+    expression = f"COALESCE({{At}}, {OWN_LITERAL})"
+    yaml_text = _yaml(since=("gte", [MOMENT]))
+    yaml_text = yaml_text.replace(
+        "- column: {dataObject: Events, column: At}",
+        "- column: {dataObject: Events, column: Later}",
+    )
+    sql = _sql(_with_literals(yaml_text, expression), select=_select("Since"))
+    assert f"CASE WHEN COALESCE({ZONED}, {OWN_LITERAL}) >= '{MOMENT}' THEN" in sql
 
 
 def test_without_a_query_zone_it_is_the_moment_in_the_sessions() -> None:

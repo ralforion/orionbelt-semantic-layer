@@ -182,8 +182,13 @@ metrics:
 """
 
 
-def _model(target: VendorTarget, grain: str, **asked: Any) -> SemanticModel:
-    raw, source_map = TrackedLoader().load_string(_yaml(target, grain, **asked))
+def _model(
+    target: VendorTarget, grain: str, *, later: str | None = None, **asked: Any
+) -> SemanticModel:
+    yaml_text = _yaml(target, grain, **asked)
+    if later is not None:
+        yaml_text = yaml_text.replace("COALESCE({At}, {At})", later)
+    raw, source_map = TrackedLoader().load_string(yaml_text)
     model, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
     return model
@@ -607,6 +612,26 @@ def test_a_value_that_names_an_offset(snowflake: VendorTarget, session: str) -> 
         value = moment.astimezone(zone).isoformat()
         assert _revenue(snowflake, model, ("At", ">=", value)) == SINCE_SUM
         assert _revenue(snowflake, model, ("Period", "between", [value, value])) == revenue
+
+
+@pytest.mark.parametrize("grain", ["month", "quarter", "year"])
+@pytest.mark.parametrize("session", SESSIONS, indirect=True)
+def test_a_literal_in_the_columns_own_expression(
+    snowflake: VendorTarget, session: str, grain: str
+) -> None:
+    """The fallback of a row without a time is shown and filtered as the same."""
+    fallback = "COALESCE({At}, ''2024-03-31T22:00:00Z'')"
+    model = _model(snowflake, grain, later=fallback, table=f"{TABLE}_own")
+    want = dict(_periods(grain))
+    want[_floor(date(2024, 3, 31), grain)] += want.pop(None)
+    select = {"dimensions": ["Later"], "measures": ["Revenue"]}
+    rows = _run(snowflake, model, select=select)
+    assert {_day(r["later"]): _whole(r["revenue"]) for r in rows} == want
+    for row in rows:
+        revenue = _whole(row["revenue"])
+        for value in (str(_day(row["later"])), row["later"].isoformat()):
+            for op, filtered in (("=", value), ("in", [value]), ("between", [value, value])):
+                assert _revenue(snowflake, model, ("Later", op, filtered)) == revenue, value
 
 
 #: Around the hour Berlin's clocks go back over, 02:30 twice, and its midnight of April 1.
