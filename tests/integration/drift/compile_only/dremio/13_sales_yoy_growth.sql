@@ -33,6 +33,7 @@ FROM (
     ) AS low
     WHERE high.n * 1000 + low.n <= TIMESTAMPDIFF(MONTH, (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))
   ) AS nums
+  WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
 ) AS spine
 ),
 "pop_base" AS (

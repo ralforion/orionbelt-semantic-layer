@@ -1331,9 +1331,8 @@ class ClickHouseDialect(Dialect):
         elif grain == "week":
             # Its own week difference is one short from before 1970 to after.
             last = f"intDiv(dateDiff('day', {min_date}, {max_date}), 7)"
-        # No rows have no dates, and a backwards range no periods; a count is
-        # unsigned, so both are cut off before it becomes one.
-        count = f"toUInt32(greatest(ifNull({last}, -1), -1) + 1)"
+        # 0 where the dates are NULL (no rows) or the range ends before it starts.
+        count = f"if({min_date} <= {max_date}, toUInt32({last}) + 1, 0)"
 
         spine_date = f"{add_fn}({min_date}{add_mul}"
         prev_date = f"{off_fn}({spine_date}{off_mul}"

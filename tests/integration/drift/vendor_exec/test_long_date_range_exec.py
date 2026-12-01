@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from orionbelt.compiler.pipeline import CompilationPipeline
+from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel
 from orionbelt.parser.loader import TrackedLoader
@@ -253,6 +254,10 @@ NO_ROWS: dict[str, list[dict[str, Any]]] = {
         {"field": "Period", "op": ">=", "value": "2025-01-01"},
         {"field": "Period", "op": "<", "value": "2024-01-01"},
     ],
+    "backwards_dates": [
+        {"field": "Orders.Order Date", "op": ">=", "value": "2025-06-01"},
+        {"field": "Orders.Order Date", "op": "<", "value": "2024-01-01"},
+    ],
 }
 
 
@@ -280,3 +285,46 @@ def test_period_over_period_over_no_rows(
     _prepare(target, ROWS)
     select = {"dimensions": ["Period"], "measures": ["Revenue", "Prior"]}
     assert _run(target, grain, select=select, where=where) == []
+
+
+#: Ranges that end before they start, by whole periods and by less than one,
+#: which a difference in whole units or in boundaries reads as 0.
+BACKWARDS = [
+    ("day", "2024-01-01", "2023-12-31"),
+    ("week", "2024-01-08", "2024-01-01"),
+    ("week", "2024-01-08", "2024-01-05"),
+    ("month", "2024-01-01", "2023-12-01"),
+    ("month", "2024-01-20", "2024-01-05"),
+    ("quarter", "2024-03-01", "2024-02-01"),
+    ("quarter", "2024-01-01", "2023-12-02"),
+    ("year", "2024-06-01", "2024-01-01"),
+    ("year", "2024-01-01", "2023-01-02"),
+]
+
+
+@pytest.mark.parametrize("grain", GRAINS)
+def test_the_spine_of_a_range_of_nothing_is_empty(target: VendorTarget, grain: str) -> None:
+    dialect = DialectRegistry.get(target.dialect)
+    date_type = "Nullable(Date32)" if target.dialect == "clickhouse" else "DATE"
+    range_ref = dialect.quote_identifier("date_range")
+    spine = dialect.render_date_spine_cte_sql(
+        f"(SELECT min_date FROM {range_ref})",
+        f"(SELECT max_date FROM {range_ref})",
+        grain,
+        -1,
+        grain,
+    )
+
+    def periods(first: str, last: str) -> int:
+        sql = (
+            f"WITH {range_ref} AS (SELECT CAST({first} AS {date_type}) AS min_date,"
+            f" CAST({last} AS {date_type}) AS max_date),"
+            f" {dialect.quote_identifier('date_spine')} AS ({spine})"
+            f" SELECT COUNT(*) AS n FROM {dialect.quote_identifier('date_spine')}"
+        )
+        return int(next(iter(target.execute(sql)[0].values())))
+
+    assert periods("'2024-01-01'", "'2024-01-01'") == 1
+    assert periods("NULL", "NULL") == 0
+    got = {(a, b): periods(f"'{a}'", f"'{b}'") for unit, a, b in BACKWARDS if unit == grain}
+    assert got == dict.fromkeys(got, 0)

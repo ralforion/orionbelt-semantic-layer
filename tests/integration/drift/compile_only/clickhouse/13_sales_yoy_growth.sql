@@ -10,7 +10,7 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
 SELECT addMonths((SELECT min_date FROM "date_range"), n) AS spine_date,
        CASE WHEN addYears(addMonths((SELECT min_date FROM "date_range"), n), -1) >= (SELECT min_date FROM "date_range")
             THEN addYears(addMonths((SELECT min_date FROM "date_range"), n), -1) END AS spine_date_prev
-FROM (SELECT arrayJoin(range(0, toUInt32(greatest(ifNull(dateDiff('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range")), -1), -1) + 1))) AS n)
+FROM (SELECT arrayJoin(range(0, if((SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range"), toUInt32(dateDiff('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))) + 1, 0))) AS n)
 ),
 "pop_base" AS (
 SELECT "date_spine".spine_date AS "Sales Month",

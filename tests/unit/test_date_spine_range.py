@@ -1,8 +1,8 @@
 """A date spine has every period from the first to the last, and no other.
 
-The spines of the engines that had a limit run here on DuckDB, as sqlglot reads
-them or with a macro per function. Each engine's own arithmetic is the live
-test's (``vendor_exec/test_long_date_range_exec.py``).
+Every engine's spine runs here on DuckDB, as sqlglot reads it or with a macro per
+function. Each engine's own arithmetic is the live test's
+(``vendor_exec/test_long_date_range_exec.py``).
 """
 
 from __future__ import annotations
@@ -33,12 +33,14 @@ MACROS = [
     "CREATE MACRO addMonths(d, n) AS d + to_months(n::INTEGER)",
     "CREATE MACRO addYears(d, n) AS d + to_years(n::INTEGER)",
     "CREATE MACRO intDiv(a, b) AS a // b",
-    # As ClickHouse has them: a NULL count is an error, and the greatest of a
-    # NULL is NULL (before 24.12, and by a setting since).
-    "CREATE MACRO toUInt32(n) AS"
-    " CASE WHEN n IS NULL THEN error('Illegal (null) value') ELSE n::UINTEGER END",
-    "CREATE MACRO null_greatest(a, b) AS"
-    " CASE WHEN a IS NULL OR b IS NULL THEN NULL ELSE greatest(a, b) END",
+    # As ClickHouse has them: a negative count wraps around, and a NULL or a huge
+    # one is an error.
+    "CREATE MACRO toUInt32(n) AS CASE WHEN n < 0 THEN n + 4294967296 ELSE n END",
+    "CREATE MACRO clickhouse_range(a, b) AS CASE WHEN b IS NULL OR b > 500000000"
+    " THEN error('range of ' || coalesce(b::VARCHAR, 'NULL')) ELSE range(a, b) END",
+    # As Databricks has it: a series that ends before it starts is an error.
+    "CREATE MACRO databricks_sequence(a, b, step) AS CASE WHEN a > b"
+    " THEN error('ILLEGAL_SEQUENCE_BOUNDARIES') ELSE generate_series(a, b, step) END",
 ]
 
 
@@ -46,15 +48,20 @@ def _through_sqlglot(dialect: str) -> Callable[[str], str]:
     return lambda sql: sqlglot.transpile(sql, read=dialect, write="duckdb")[0]
 
 
+def _databricks(sql: str) -> str:
+    return re.sub(r"GENERATE_SERIES\(", "databricks_sequence(", _through_sqlglot("databricks")(sql))
+
+
 #: How each engine's spine is made to run on DuckDB.
 ON_DUCKDB: dict[str, Callable[[str], str]] = {
-    "mysql": _through_sqlglot("mysql"),
-    "snowflake": _through_sqlglot("snowflake"),
-    "dremio": lambda sql: re.sub(r"(TIMESTAMP(?:ADD|DIFF))\((\w+),", r"\1('\2',", sql),
-    "clickhouse": lambda sql: sql.replace("arrayJoin(", "unnest(").replace(
-        "greatest(", "null_greatest("
-    ),
     "duckdb": lambda sql: sql,
+    "postgres": _through_sqlglot("postgres"),
+    "mysql": _through_sqlglot("mysql"),
+    "bigquery": _through_sqlglot("bigquery"),
+    "snowflake": _through_sqlglot("snowflake"),
+    "databricks": _databricks,
+    "dremio": lambda sql: re.sub(r"(TIMESTAMP(?:ADD|DIFF))\((\w+),", r"\1('\2',", sql),
+    "clickhouse": lambda sql: sql.replace("arrayJoin(range(", "unnest(clickhouse_range("),
 }
 
 #: A grain's first and last period, and how many lie between.
@@ -107,20 +114,23 @@ def test_every_period_is_on_the_spine_once(dialect: str, grain: str, first: str,
     assert (str(low)[:10], str(high)[:10]) == (first, last)
 
 
-#: A grain's period, and one or more periods before it. Both start a period, as
-#: a range's ends do: MySQL's ``TIMESTAMPDIFF`` counts whole units, so it is 0
-#: from a year's start to the second day of the year before.
+#: A grain, and a range that ends before it starts: by whole periods, and by
+#: less than one, which a difference in whole units or in boundaries reads as 0.
 BACKWARDS = [
     ("day", "2024-01-01", "2023-12-31"),
-    ("day", "2024-01-01", "2023-01-01"),
+    ("day", "2024-01-01", "2023-01-02"),
     ("week", "2024-01-08", "2024-01-01"),
-    ("week", "2024-01-08", "2023-01-02"),
+    ("week", "2024-01-08", "2024-01-05"),
+    ("week", "2024-01-01", "2023-01-02"),
     ("month", "2024-01-01", "2023-12-01"),
-    ("month", "2024-01-01", "2023-01-01"),
+    ("month", "2024-01-20", "2024-01-05"),
+    ("month", "2024-01-01", "2023-01-02"),
     ("quarter", "2024-01-01", "2023-10-01"),
-    ("quarter", "2024-01-01", "2023-01-01"),
+    ("quarter", "2024-03-01", "2024-02-01"),
+    ("quarter", "2024-01-01", "2023-12-02"),
     ("year", "2024-01-01", "2023-01-01"),
-    ("year", "2024-01-01", "2014-01-01"),
+    ("year", "2024-06-01", "2024-01-01"),
+    ("year", "2024-01-01", "2023-01-02"),
 ]
 
 
@@ -138,11 +148,20 @@ def test_a_range_of_no_rows_has_no_period(dialect: str, grain: str) -> None:
     assert _spine(dialect, grain, "NULL", "NULL")[0] == 0
 
 
-@pytest.mark.parametrize(
+NUMBERS = pytest.mark.parametrize(
     "numbers",
     [numbers_by_recursion, lambda last: numbers_by_thousands(last, digits_below)],
     ids=["recursion", "thousands"],
 )
+
+
+@NUMBERS
+@pytest.mark.parametrize("last", ["NULL::INTEGER", "-1", "-1000"])
+def test_there_are_no_numbers_to_null_or_below_0(numbers: Callable[[str], str], last: str) -> None:
+    assert duckdb.sql(numbers(last)).fetchall() == []
+
+
+@NUMBERS
 @pytest.mark.parametrize("last", [0, 1, 2, 3, 999, 1000, 1001, 1999, 109572, 3652058])
 def test_the_numbers_are_each_one_once(numbers: Callable[[str], str], last: int) -> None:
     rows = duckdb.sql(

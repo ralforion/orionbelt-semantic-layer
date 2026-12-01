@@ -11,7 +11,7 @@ SELECT MIN(`__ob_pop_src`.`__ob_bucket`) AS min_date,
 SELECT d AS spine_date,
        CASE WHEN add_months(d, -1) >= (SELECT min_date FROM `date_range`)
             THEN add_months(d, -1) END AS spine_date_prev
-FROM (SELECT EXPLODE(SEQUENCE((SELECT min_date FROM `date_range`), (SELECT max_date FROM `date_range`), INTERVAL 1 MONTH)) AS d)
+FROM (SELECT EXPLODE(CASE WHEN (SELECT min_date FROM `date_range`) <= (SELECT max_date FROM `date_range`) THEN SEQUENCE((SELECT min_date FROM `date_range`), (SELECT max_date FROM `date_range`), INTERVAL 1 MONTH) END) AS d)
 ),
 `pop_base` AS (
 SELECT `date_spine`.spine_date AS `Sales Month`,
@@ -49,7 +49,7 @@ SELECT MIN(`__ob_pop_src`.`__ob_bucket`) AS min_date,
 SELECT d AS spine_date,
        CASE WHEN add_months(d, -1) >= (SELECT min_date FROM `date_range_lookback`)
             THEN add_months(d, -1) END AS spine_date_prev
-FROM (SELECT EXPLODE(SEQUENCE((SELECT min_date FROM `date_range_lookback`), (SELECT max_date FROM `date_range_lookback`), INTERVAL 1 MONTH)) AS d)
+FROM (SELECT EXPLODE(CASE WHEN (SELECT min_date FROM `date_range_lookback`) <= (SELECT max_date FROM `date_range_lookback`) THEN SEQUENCE((SELECT min_date FROM `date_range_lookback`), (SELECT max_date FROM `date_range_lookback`), INTERVAL 1 MONTH) END) AS d)
 ),
 `pop_lookback` AS (
 SELECT `date_spine_lookback`.spine_date AS `Sales Month`,

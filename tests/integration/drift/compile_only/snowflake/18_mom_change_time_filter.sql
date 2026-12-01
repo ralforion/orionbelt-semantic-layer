@@ -27,6 +27,7 @@ FROM (
   ) AS low
   WHERE high.n * 1000 + low.n <= DATEDIFF('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))
 ) AS nums
+WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
 ),
 "pop_base" AS (
 SELECT "date_spine".spine_date AS "Sales Month",
@@ -80,6 +81,7 @@ FROM (
   ) AS low
   WHERE high.n * 1000 + low.n <= DATEDIFF('month', (SELECT min_date FROM "date_range_lookback"), (SELECT max_date FROM "date_range_lookback"))
 ) AS nums
+WHERE (SELECT min_date FROM "date_range_lookback") <= (SELECT max_date FROM "date_range_lookback")
 ),
 "pop_lookback" AS (
 SELECT "date_spine_lookback".spine_date AS "Sales Month",

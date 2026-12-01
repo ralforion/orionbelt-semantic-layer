@@ -450,8 +450,9 @@ class DatabricksDialect(Dialect):
             f"SELECT d AS spine_date,\n"
             f"       CASE WHEN {prev} >= {min_date}\n"
             f"            THEN {prev} END AS spine_date_prev\n"
-            f"FROM (SELECT EXPLODE(SEQUENCE("
-            f"{min_date}, {max_date}, {step})) AS d)"
+            # SEQUENCE of a range that ends before it starts is an error.
+            f"FROM (SELECT EXPLODE(CASE WHEN {min_date} <= {max_date} "
+            f"THEN SEQUENCE({min_date}, {max_date}, {step}) END) AS d)"
         )
 
     def compile_regex_match(self, column: Expr, pattern: str, *, negated: bool) -> str:

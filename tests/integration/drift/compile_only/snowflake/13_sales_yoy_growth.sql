@@ -26,6 +26,7 @@ FROM (
   ) AS low
   WHERE high.n * 1000 + low.n <= DATEDIFF('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))
 ) AS nums
+WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
 ),
 "pop_base" AS (
 SELECT "date_spine".spine_date AS "Sales Month",

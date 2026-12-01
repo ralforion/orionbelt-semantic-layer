@@ -23,6 +23,7 @@ FROM (
     )
     SELECT n FROM numbers WHERE n <= TIMESTAMPDIFF(MONTH, (SELECT min_date FROM `date_range`), (SELECT max_date FROM `date_range`))
   ) AS nums
+  WHERE (SELECT min_date FROM `date_range`) <= (SELECT max_date FROM `date_range`)
 ) AS spine
 ),
 `pop_base` AS (
@@ -73,6 +74,7 @@ FROM (
     )
     SELECT n FROM numbers WHERE n <= TIMESTAMPDIFF(MONTH, (SELECT min_date FROM `date_range_lookback`), (SELECT max_date FROM `date_range_lookback`))
   ) AS nums
+  WHERE (SELECT min_date FROM `date_range_lookback`) <= (SELECT max_date FROM `date_range_lookback`)
 ) AS spine
 ),
 `pop_lookback` AS (

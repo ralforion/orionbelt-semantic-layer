@@ -688,6 +688,8 @@ class DremioDialect(Dialect):
             f"FROM (\n"
             f"  SELECT CAST(TIMESTAMPADD({unit}, n, {min_date}) AS DATE) AS d\n"
             f"  FROM (\n{indent(numbers, '    ')}\n  ) AS nums\n"
+            # Whole units: 0 from a year's start to a day in the year before.
+            f"  WHERE {min_date} <= {max_date}\n"
             f") AS spine"
         )
 

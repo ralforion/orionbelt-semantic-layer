@@ -244,7 +244,9 @@ class SnowflakeDialect(Dialect):
             f"SELECT {spine} AS spine_date,\n"
             f"       CASE WHEN {prev} >= {min_date}\n"
             f"            THEN {prev} END AS spine_date_prev\n"
-            f"FROM (\n{indent(numbers, '  ')}\n) AS nums"
+            f"FROM (\n{indent(numbers, '  ')}\n) AS nums\n"
+            # Boundaries between: 0 from a day to an earlier one of its year.
+            f"WHERE {min_date} <= {max_date}"
         )
 
     # Snowflake spells the prefix/suffix tests without the underscore;

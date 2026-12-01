@@ -958,6 +958,8 @@ class MySQLDialect(Dialect):
             f"FROM (\n"
             f"  SELECT DATE_ADD({min_date}, INTERVAL n {unit}) AS spine_date\n"
             f"  FROM (\n{indent(numbers, '    ')}\n  ) AS nums\n"
+            # Whole units: 0 from a year's start to a day in the year before.
+            f"  WHERE {min_date} <= {max_date}\n"
             f") AS spine"
         )
 
