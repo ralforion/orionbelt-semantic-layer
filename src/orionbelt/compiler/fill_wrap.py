@@ -104,12 +104,8 @@ def wrap_with_fill(
     # period of a day or longer starts at midnight, so nothing is lost.
     date_range = Select(
         columns=[
-            AliasedExpr(
-                expr=Cast(expr=_outer(lower, data_min, "<"), type_name="date"), alias="min_date"
-            ),
-            AliasedExpr(
-                expr=Cast(expr=_outer(upper, data_max, ">"), type_name="date"), alias="max_date"
-            ),
+            AliasedExpr(expr=_as_date(_outer(lower, data_min, "<")), alias="min_date"),
+            AliasedExpr(expr=_as_date(_outer(upper, data_max, ">")), alias="max_date"),
         ],
         from_=From(source=_SOURCE, alias=_SOURCE),
     )
@@ -140,7 +136,7 @@ def wrap_with_fill(
 
     joins: list[Join] = []
     on: Expr = BinaryOp(
-        left=Cast(expr=period, type_name="date"),
+        left=_as_date(period),
         op="=",
         right=ColumnRef(name="spine_date", table=_SPINE),
     )
@@ -202,9 +198,7 @@ def wrap_with_fill(
             dialect,
             prefix="fill_cumulative",
             same_period=lambda source, row: BinaryOp(
-                left=Cast(expr=source, type_name="date"),
-                op="=",
-                right=Cast(expr=row, type_name="date"),
+                left=_as_date(source), op="=", right=_as_date(row)
             ),
         )
         ctes += cumulative_ctes
@@ -218,9 +212,7 @@ def wrap_with_fill(
                 on=_all_of(
                     [
                         BinaryOp(
-                            left=Cast(
-                                expr=ColumnRef(name=time.name, table=value_cte), type_name="date"
-                            ),
+                            left=_as_date(ColumnRef(name=time.name, table=value_cte)),
                             op="=",
                             right=spine_period,
                         ),
@@ -313,6 +305,15 @@ def wrap_with_fill(
         offset=ast.offset,
         ctes=ctes,
     )
+
+
+def _as_date(period: Expr) -> Expr:
+    """*period* as OBML's ``date``, which holds every date of the column.
+
+    Not the column type of the same name: ClickHouse's ``Date`` is 1970 to 2149,
+    and an earlier or later period wraps around in it.
+    """
+    return Cast(expr=period, type_name="date", obml_type=True)
 
 
 def _alias(column: Expr) -> str:

@@ -1563,6 +1563,10 @@ class Dialect(ABC):
         Must produce two columns: ``spine_date`` and ``spine_date_prev``.
         ``spine_date_prev`` is NULL when the offset date falls before min_date.
 
+        One row per period from *min_date* to *max_date*, however many: the rows
+        of a period that is missing are missing from the result. None where the
+        dates are NULL (no rows) or *max_date* is before *min_date*.
+
         Parameters
         ----------
         min_date : str

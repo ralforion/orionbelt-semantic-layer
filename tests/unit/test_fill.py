@@ -486,6 +486,19 @@ def test_independent_facts_are_filled_together(
 CUMULATIVE = ["Running Revenue", "Rolling Revenue", "Revenue QTD", "Running Average Orders"]
 
 
+def test_clickhouse_compares_periods_as_the_wider_date(model: SemanticModel) -> None:
+    """``Date`` is 1970 to 2149, and an earlier or later period wraps around in
+    it: 2260 was not on the spine, and one of 1960 failed. ``Date32`` holds the
+    column's range."""
+    query = {
+        "select": {"dimensions": ["Order Month"], "measures": ["Revenue", "Running Revenue"]},
+        "fill": True,
+    }
+    sql = CompilationPipeline().compile(QueryObject.model_validate(query), model, "clickhouse").sql
+    assert "Nullable(Date32)" in sql
+    assert "Nullable(Date)" not in sql
+
+
 def _dated(rows: list[tuple], axis: int = 0) -> list[tuple]:
     """The rows with a period, in order, numbers to two places: an undated
     row's running value is the cumulative pass's own, not something the fill

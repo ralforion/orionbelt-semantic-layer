@@ -187,8 +187,8 @@ ALL_GRAINS = [*DATE_GRAINS, "hour", "minute", "second"]
 def test_the_spine_bucket_is_never_text_on_mysql(grain: str) -> None:
     """The bucket the spine is built from is a date, not a formatted string.
 
-    MySQL's ``DATE_FORMAT`` answers text, and the spine's recursive CTE takes
-    ``spine_date``'s type from its anchor row -- the MIN of these buckets. Text
+    MySQL's ``DATE_FORMAT`` answers text, and ``spine_date`` is added to the MIN
+    of these buckets, which ``DATE_ADD`` answers in the type it is given. Text
     there made the PoP time dimension come back as a ``VARCHAR`` while the same
     dimension, in the same model, came back as a ``DATE`` when no PoP metric was
     in the query. Measured on MySQL 8 over the emitted spine: ``varchar(10)``

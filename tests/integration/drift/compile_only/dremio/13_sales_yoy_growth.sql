@@ -13,12 +13,27 @@ SELECT d AS spine_date,
 FROM (
   SELECT CAST(TIMESTAMPADD(MONTH, n, (SELECT min_date FROM "date_range")) AS DATE) AS d
   FROM (
-    SELECT a.n + b.n * 10 + c.n * 100 AS n
-    FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) a(n)
-    CROSS JOIN (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) b(n)
-    CROSS JOIN (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) c(n)
+    SELECT high.n * 1000 + low.n AS n
+    FROM (
+      SELECT n
+      FROM (
+        SELECT a.n * 1 + b.n * 10 + c.n * 100 + d.n * 1000 AS n
+        FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS a(n)
+        CROSS JOIN (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS b(n)
+        CROSS JOIN (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS c(n)
+        CROSS JOIN (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS d(n)
+      ) AS thousands
+      WHERE n * 1000 <= TIMESTAMPDIFF(MONTH, (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))
+    ) AS high
+    CROSS JOIN (
+      SELECT a.n * 1 + b.n * 10 + c.n * 100 AS n
+      FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS a(n)
+      CROSS JOIN (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS b(n)
+      CROSS JOIN (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)) AS c(n)
+    ) AS low
+    WHERE high.n * 1000 + low.n <= TIMESTAMPDIFF(MONTH, (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))
   ) AS nums
-  WHERE TIMESTAMPADD(MONTH, n, (SELECT min_date FROM "date_range")) <= (SELECT max_date FROM "date_range")
+  WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
 ) AS spine
 ),
 "pop_base" AS (

@@ -11,7 +11,7 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
 SELECT addMonths((SELECT min_date FROM "date_range"), n) AS spine_date,
        CASE WHEN addMonths(addMonths((SELECT min_date FROM "date_range"), n), -1) >= (SELECT min_date FROM "date_range")
             THEN addMonths(addMonths((SELECT min_date FROM "date_range"), n), -1) END AS spine_date_prev
-FROM (SELECT arrayJoin(range(0, toUInt32(dateDiff('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))) + 1)) AS n)
+FROM (SELECT arrayJoin(range(0, if((SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range"), toUInt32(dateDiff('month', (SELECT min_date FROM "date_range"), (SELECT max_date FROM "date_range"))) + 1, 0))) AS n)
 ),
 "pop_base" AS (
 SELECT "date_spine".spine_date AS "Sales Month",
@@ -49,7 +49,7 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
 SELECT addMonths((SELECT min_date FROM "date_range_lookback"), n) AS spine_date,
        CASE WHEN addMonths(addMonths((SELECT min_date FROM "date_range_lookback"), n), -1) >= (SELECT min_date FROM "date_range_lookback")
             THEN addMonths(addMonths((SELECT min_date FROM "date_range_lookback"), n), -1) END AS spine_date_prev
-FROM (SELECT arrayJoin(range(0, toUInt32(dateDiff('month', (SELECT min_date FROM "date_range_lookback"), (SELECT max_date FROM "date_range_lookback"))) + 1)) AS n)
+FROM (SELECT arrayJoin(range(0, if((SELECT min_date FROM "date_range_lookback") <= (SELECT max_date FROM "date_range_lookback"), toUInt32(dateDiff('month', (SELECT min_date FROM "date_range_lookback"), (SELECT max_date FROM "date_range_lookback"))) + 1, 0))) AS n)
 ),
 "pop_lookback" AS (
 SELECT "date_spine_lookback".spine_date AS "Sales Month",

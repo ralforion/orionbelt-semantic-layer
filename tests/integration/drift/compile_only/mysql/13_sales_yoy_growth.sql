@@ -11,13 +11,18 @@ SELECT spine_date,
        CASE WHEN DATE_SUB(spine_date, INTERVAL 1 YEAR) >= (SELECT min_date FROM `date_range`)
             THEN DATE_SUB(spine_date, INTERVAL 1 YEAR) END AS spine_date_prev
 FROM (
-  WITH RECURSIVE dates AS (
-    SELECT (SELECT min_date FROM `date_range`) AS spine_date
-    UNION ALL
-    SELECT DATE_ADD(spine_date, INTERVAL 1 MONTH)
-    FROM dates WHERE spine_date < (SELECT max_date FROM `date_range`)
-  )
-  SELECT spine_date FROM dates
+  SELECT DATE_ADD((SELECT min_date FROM `date_range`), INTERVAL n MONTH) AS spine_date
+  FROM (
+    WITH RECURSIVE numbers AS (
+      SELECT 0 AS n
+      UNION ALL
+      SELECT 2 * numbers.n + step.i
+      FROM numbers CROSS JOIN (SELECT 1 AS i UNION ALL SELECT 2) AS step
+      WHERE 2 * numbers.n + step.i <= TIMESTAMPDIFF(MONTH, (SELECT min_date FROM `date_range`), (SELECT max_date FROM `date_range`))
+    )
+    SELECT n FROM numbers WHERE n <= TIMESTAMPDIFF(MONTH, (SELECT min_date FROM `date_range`), (SELECT max_date FROM `date_range`))
+  ) AS nums
+  WHERE (SELECT min_date FROM `date_range`) <= (SELECT max_date FROM `date_range`)
 ) AS spine
 ),
 `pop_base` AS (

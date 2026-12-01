@@ -267,17 +267,30 @@ The following shows the compiled Postgres SQL for a YoY growth query selecting `
       FROM WAREHOUSE.PUBLIC.ORDERS AS "Orders"
     ),
     date_spine AS (
-      SELECT DATEADD('month', ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1,
-                     date_range.min_date)::DATE AS spine_date,
+      SELECT DATEADD('month', n, (SELECT min_date FROM date_range))::DATE
+               AS spine_date,
              CASE WHEN DATEADD('year', -1,
-                     DATEADD('month', ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1,
-                             date_range.min_date))::DATE >= date_range.min_date
+                     DATEADD('month', n, (SELECT min_date FROM date_range))::DATE
+                  )::DATE >= (SELECT min_date FROM date_range)
                   THEN DATEADD('year', -1,
-                     DATEADD('month', ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1,
-                             date_range.min_date))::DATE END AS spine_date_prev
-      FROM date_range,
-           TABLE(GENERATOR(ROWCOUNT => DATEDIFF('month', date_range.min_date,
-                                                 date_range.max_date) + 1))
+                     DATEADD('month', n, (SELECT min_date FROM date_range))::DATE
+                  )::DATE END AS spine_date_prev
+      FROM (
+        SELECT high.n * 1000 + low.n AS n
+        FROM (
+          SELECT n
+          FROM (SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n
+                FROM TABLE(GENERATOR(ROWCOUNT => 10000))) AS thousands
+          WHERE n * 1000 <= DATEDIFF('month', (SELECT min_date FROM date_range),
+                                              (SELECT max_date FROM date_range))
+        ) AS high
+        CROSS JOIN (
+          SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS n
+          FROM TABLE(GENERATOR(ROWCOUNT => 1000))
+        ) AS low
+        WHERE high.n * 1000 + low.n <= DATEDIFF('month',
+                (SELECT min_date FROM date_range), (SELECT max_date FROM date_range))
+      ) AS nums
     ),
     pop_base AS (
       SELECT date_spine.spine_date AS "Order Date",
@@ -352,15 +365,18 @@ From a day up, each dialect uses a different technique to generate the date spin
 |---------|---------------------|
 | Postgres | `generate_series(min, max, INTERVAL)` |
 | DuckDB | `generate_series(min, max, INTERVAL)` |
-| Snowflake | `TABLE(GENERATOR(ROWCOUNT => ...))` + `DATEADD` |
+| Snowflake | Numbers from two `TABLE(GENERATOR(ROWCOUNT => ...))` + `DATEADD` |
 | BigQuery | `UNNEST(GENERATE_DATE_ARRAY(min, max, INTERVAL))` |
 | Databricks | `EXPLODE(SEQUENCE(min, max, INTERVAL))` |
-| MySQL | Recursive CTE: `WITH RECURSIVE dates AS (...)` |
+| MySQL | Numbers from a recursive CTE, `WITH RECURSIVE numbers AS (...)`, + `DATE_ADD` |
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |
-| Dremio | Cross join of three ten-row value sets + `TIMESTAMPADD` |
+| Dremio | Numbers from a cross join of ten-row value sets + `TIMESTAMPADD` |
 
 !!! note "Without a series function"
-    MySQL and Dremio have no built-in function that generates a series. MySQL uses a recursive CTE that starts at `min_date` and adds one period until `max_date` is reached; Dremio has no recursive CTEs and numbers the periods with a cross join.
+    MySQL and Dremio have no built-in function that generates a series, and Snowflake's takes a constant length. These three number the periods from 0 to the last one and add each number to `min_date`. MySQL makes the numbers with a recursive CTE, Snowflake and Dremio by multiplying out thousands and units.
+
+!!! note "How long the date range may be"
+    The spine runs from the first period to the last, however far apart they are. On BigQuery it holds at most 1,048,575 periods, about 2,870 years of days: a daily comparison over a longer range is an error. A placeholder date such as `9999-12-31` in the column makes the range that long. On the other databases the result is correct, but generating 2.9 million days takes time: as measured, 1 second on Snowflake, 3 on MySQL and about 25 on Databricks.
 
 ## Constraints
 

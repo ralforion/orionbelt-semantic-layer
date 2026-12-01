@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import re
 from decimal import Context, Decimal, InvalidOperation, localcontext
+from textwrap import indent
 
 from orionbelt.ast.nodes import (
     AliasedExpr,
@@ -28,6 +29,7 @@ from orionbelt.dialect.base import (
     _dremio_row_type,
     _json_path_of,
 )
+from orionbelt.dialect.number_rows import digits_below, numbers_by_thousands
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.semantic import TimeGrain
 from orionbelt.models.types import DecimalType, OBMLType
@@ -675,23 +677,19 @@ class DremioDialect(Dialect):
         self, min_date: str, max_date: str, grain: str, offset: int, offset_grain: str
     ) -> str:
         prev = self.date_add_sql("d", offset_grain, offset)
-        grain_upper = grain.upper()
-        # Cross-join of three 10-row value sets produces 1000 rows (0-999),
-        # enough for any practical date range and grain combination.
-        # Uses TIMESTAMPADD instead of WITH RECURSIVE (unsupported by Dremio).
+        unit = grain.upper()
+        # Digits, as Dremio has neither a series function nor WITH RECURSIVE.
+        last = f"TIMESTAMPDIFF({unit}, {min_date}, {max_date})"
+        numbers = numbers_by_thousands(last, digits_below)
         return (
             f"SELECT d AS spine_date,\n"
             f"       CASE WHEN {prev} >= {min_date}\n"
             f"            THEN {prev} END AS spine_date_prev\n"
             f"FROM (\n"
-            f"  SELECT CAST(TIMESTAMPADD({grain_upper}, n, {min_date}) AS DATE) AS d\n"
-            f"  FROM (\n"
-            f"    SELECT a.n + b.n * 10 + c.n * 100 AS n\n"
-            f"    FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) a(n)\n"
-            f"    CROSS JOIN (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) b(n)\n"
-            f"    CROSS JOIN (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) c(n)\n"
-            f"  ) AS nums\n"
-            f"  WHERE TIMESTAMPADD({grain_upper}, n, {min_date}) <= {max_date}\n"
+            f"  SELECT CAST(TIMESTAMPADD({unit}, n, {min_date}) AS DATE) AS d\n"
+            f"  FROM (\n{indent(numbers, '    ')}\n  ) AS nums\n"
+            # Whole units: 0 from a year's start to a day in the year before.
+            f"  WHERE {min_date} <= {max_date}\n"
             f") AS spine"
         )
 
