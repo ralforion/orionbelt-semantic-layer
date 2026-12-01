@@ -36,7 +36,9 @@ def _yaml(
     result_type: str = "timestamp_tz",
     grain: str = "month",
     static: bool = False,
+    since: tuple[str, list[str]] = ("gte", ["2024-04-01"]),
 ) -> str:
+    since_values = ", ".join(f"{{dataType: string, valueString: '{v}'}}" for v in since[1])
     static_filter = "filters: [{dataObject: Events, column: At, operator: '>=', value: 2024-04-01}]"
     return f"""
 version: "1.0"
@@ -87,8 +89,8 @@ measures:
     resultType: float
     filters:
       - column: {{dataObject: Events, column: At}}
-        operator: gte
-        values: [{{dataType: string, valueString: '2024-04-01'}}]
+        operator: {since[0]}
+        values: [{since_values}]
   Scoped:
     columns: [{{dataObject: Events, column: Amount}}]
     aggregation: sum
@@ -227,6 +229,92 @@ def test_a_filter_inside_exists(field: str) -> None:
 MOMENT = "2024-03-31T22:00:00Z"
 
 
+OTHER_MOMENT = "2024-10-27 02:30:00+01:00"
+ZONED = f"""CONVERT_TIMEZONE('{ZONE}', "Events"."at")"""
+#: How a comparison of the column reads, where each value names an offset or not.
+COMPARED = [
+    ("=", MOMENT, f"{ZONED} = '{MOMENT}'"),
+    ("!=", MOMENT, f"{ZONED} <> '{MOMENT}'"),
+    (">=", MOMENT, f"{ZONED} >= '{MOMENT}'"),
+    ("<", MOMENT, f"{ZONED} < '{MOMENT}'"),
+    (">=", "2024-04-01", f"{CLOCK} >= '2024-04-01'"),
+    ("between", [MOMENT, OTHER_MOMENT], f"{ZONED} BETWEEN '{MOMENT}' AND '{OTHER_MOMENT}'"),
+    (
+        "between",
+        ["2024-04-01", "2024-07-01"],
+        f"{CLOCK} BETWEEN '2024-04-01' AND '2024-07-01'",
+    ),
+    ("between", [MOMENT, "2024-07-01"], f"{ZONED} >= '{MOMENT}' AND {CLOCK} <= '2024-07-01'"),
+    ("between", ["2024-04-01", MOMENT], f"{CLOCK} >= '2024-04-01' AND {ZONED} <= '{MOMENT}'"),
+    (
+        "notbetween",
+        [MOMENT, OTHER_MOMENT],
+        f"{ZONED} NOT BETWEEN '{MOMENT}' AND '{OTHER_MOMENT}'",
+    ),
+    (
+        "notbetween",
+        [MOMENT, "2024-07-01"],
+        f"NOT ({ZONED} >= '{MOMENT}' AND {CLOCK} <= '2024-07-01')",
+    ),
+    ("in", [MOMENT, OTHER_MOMENT], f"{ZONED} IN ('{MOMENT}', '{OTHER_MOMENT}')"),
+    ("in", ["2024-04-01", "2024-07-01"], f"{CLOCK} IN ('2024-04-01', '2024-07-01')"),
+    (
+        "in",
+        [MOMENT, "2024-04-01"],
+        f"{CLOCK} IN ('2024-04-01') OR {ZONED} IN ('{MOMENT}')",
+    ),
+    (
+        "not_in",
+        [MOMENT, "2024-04-01"],
+        f"{CLOCK} NOT IN ('2024-04-01') AND {ZONED} NOT IN ('{MOMENT}')",
+    ),
+]
+
+
+@pytest.mark.parametrize(("op", "value", "compared"), COMPARED)
+@pytest.mark.parametrize("field", ["At", "Events.At"])
+def test_a_time_is_compared_as_the_moment_a_value_names(
+    field: str, op: str, value: Any, compared: str
+) -> None:
+    """The hour the clocks go back over is one clock time and two moments."""
+    where = _sql(_model(), select=_select("Revenue"), where=_where(field, value, op))
+    assert where.split("WHERE ")[1] == compared
+
+
+MEASURE_OPERATORS = {
+    "=": "equals",
+    "!=": "notequals",
+    ">=": "gte",
+    "<": "lt",
+    "in": "inlist",
+    "not_in": "notinlist",
+    "between": "between",
+    "notbetween": "notbetween",
+}
+
+
+@pytest.mark.parametrize(("op", "value", "compared"), COMPARED)
+def test_a_measures_filter_compares_as_where_does(op: str, value: Any, compared: str) -> None:
+    since = (MEASURE_OPERATORS[op], value if isinstance(value, list) else [value])
+    sql = _sql(_model(since=since), select=_select("Since"))
+    assert f"CASE WHEN {compared} THEN" in sql
+
+
+@pytest.mark.parametrize("grain", ["hour", "minute", "second"])
+def test_a_period_shorter_than_a_day_is_compared_as_the_moment(grain: str) -> None:
+    model = _model(grain=grain)
+    for value, read in ((MOMENT, ZONED), ("2024-04-01", CLOCK)):
+        sql = _sql(model, select=_select("Revenue"), where=_where("Period", value))
+        assert sql.endswith(f"WHERE DATE_TRUNC('{grain}', {read}) >= '{value}'")
+
+
+def test_a_period_literal_beside_a_moment() -> None:
+    where = _where("At", [MOMENT, "2024-Q3"], "in")
+    sql = _sql(_model(), select=_select("Revenue"), where=where)
+    assert f"{ZONED} = '{MOMENT}' OR " in sql
+    assert f"{CLOCK} >= '2024-07-01'" in sql
+
+
 @pytest.mark.parametrize(
     ("op", "value"),
     [
@@ -236,9 +324,11 @@ MOMENT = "2024-03-31T22:00:00Z"
         ("between", [MOMENT, "2024-07-01"]),
     ],
 )
-@pytest.mark.parametrize("field", ["Period", "At"])
-def test_a_value_that_names_an_offset_is_the_moment(field: str, op: str, value: Any) -> None:
-    sql = _sql(_model(), select=_select("Revenue"), where=_where(field, value, op))
+@pytest.mark.parametrize("grain", ["day", "month", "fiscal_quarter", "year"])
+def test_a_period_of_a_day_or_longer_has_the_moments_clock_time(
+    grain: str, op: str, value: Any
+) -> None:
+    sql = _sql(_model(grain=grain), select=_select("Revenue"), where=_where("Period", value, op))
     moment = f"CAST('{MOMENT}' AS TIMESTAMP_TZ)"
     assert f"CAST(CONVERT_TIMEZONE('{ZONE}', {moment}) AS TIMESTAMP_NTZ)" in sql
     assert sql.count("AS TIMESTAMP_TZ)") == 1
@@ -385,6 +475,14 @@ BODIES: dict[str, dict[str, Any]] = {
         "select": _select("Region", "Since", "Scoped"),
         "where": [*_where("Period", MOMENT), *_where("At"), *_where("Events.At", MOMENT)],
     },
+    "moments": {
+        "select": _select("Since"),
+        "where": [
+            *_where("At", [MOMENT, OTHER_MOMENT], "between"),
+            *_where("Hour", [MOMENT, OTHER_MOMENT], "in"),
+            *_where("Hour", MOMENT, "<"),
+        ],
+    },
     "wrapped": {"select": _select("Period", "Revenue", "Running", "Rolling")},
     "hours": {"select": _select("Hour", "Revenue", "Hours To Date")},
     "span": {"select": _select("Period", "Revenue", "Hours Back")},
@@ -399,7 +497,7 @@ def test_the_other_engines_sql_is_as_it_was(
     dialect: str, body: dict[str, Any], zone: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Their type has one zone for every value, and the query zone's time none."""
-    model = _model(zone=zone)
+    model = _model(zone=zone, since=("gte", [MOMENT]))
     sql = _sql(model, dialect, **body)
     for name in ("period_is_wall_clock", "compares_wall_clock"):
         monkeypatch.setattr(resolution, name, lambda *args: False)

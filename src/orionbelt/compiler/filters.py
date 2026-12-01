@@ -38,6 +38,7 @@ from orionbelt.compiler.period_literals import (
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, QueryFilter, UsePathName
 from orionbelt.models.semantic import (
+    SUB_DAY_GRAINS,
     DataObject,
     DataType,
     Dimension,
@@ -89,11 +90,21 @@ def _escape_like(val: str) -> str:
 _OFFSET = re.compile(r"\d:\d\d(:\d\d([.,]\d+)?)?\s?(Z|[+-]\d\d(:?\d\d)?)$", re.IGNORECASE)
 
 
+def _names_offset(value: Expr) -> bool:
+    return (
+        isinstance(value, Literal)
+        and isinstance(value.value, str)
+        and _OFFSET.search(value.value) is not None
+    )
+
+
 def _offsets_read(predicate: Expr | None, col: Expr) -> Expr | None:
     """*predicate* on *col*, with each value that names an offset read as its moment.
 
-    Where the column's clock time is compared (:class:`WallClock`), so is the
-    value's, in the same zone: ``2024-03-31T22:00:00Z`` finds midnight in Berlin.
+    A period that is compared by its clock time (:class:`WallClock`) has the
+    value's compared with it, in the same zone: ``2024-03-31T22:00:00Z`` finds
+    midnight in Berlin. A time or an hour is compared as the moment it is: the
+    clock shows the hour it goes back over twice, and the value names one.
     """
     clocks: list[WallClock] = []
 
@@ -106,13 +117,57 @@ def _offsets_read(predicate: Expr | None, col: Expr) -> Expr | None:
     if predicate is None or not clocks:
         return predicate
     zone = clocks[0].zone
+    moment = _moment(col)
+    if moment is not None:
+        return map_nodes(predicate, lambda node: _moments_compared(node, col, moment))
+    return map_nodes(
+        predicate,
+        lambda node: WallClock(expr=node, zone=zone) if _names_offset(node) else None,
+    )
 
-    def read(node: Expr) -> Expr | None:
-        if isinstance(node, Literal) and isinstance(node.value, str) and _OFFSET.search(node.value):
-            return WallClock(expr=node, zone=zone)
-        return None
 
-    return map_nodes(predicate, read)
+def _moment(col: Expr) -> Expr | None:
+    """*col*, compared by its clock time, as a moment: a time or an hour is one,
+    a period of a day or longer is not."""
+    match col:
+        case WallClock(expr=moment):
+            return moment
+        case FunctionCall(name="date_trunc", args=[Literal(value=grain), WallClock(expr=moment)]):
+            if grain in SUB_DAY_GRAINS:
+                return replace(col, args=[col.args[0], moment])
+    return None
+
+
+def _moments_compared(node: Expr, col: Expr, moment: Expr) -> Expr | None:
+    """A comparison of *col*, with *moment* in its place for the values that name
+    an offset. One that has both kinds is two, the others' by the clock time."""
+    match node:
+        case BinaryOp(left=left, right=value) if left == col and _names_offset(value):
+            return replace(node, left=moment)
+        case Between(expr=subject, low=low, high=high) if subject == col:
+            if _names_offset(low) and _names_offset(high):
+                return replace(node, expr=moment)
+            if not _names_offset(low) and not _names_offset(high):
+                return node
+            low_col, high_col = (moment if _names_offset(v) else col for v in (low, high))
+            inside = BinaryOp(
+                left=BinaryOp(left=low_col, op=">=", right=low),
+                op="AND",
+                right=BinaryOp(left=high_col, op="<=", right=high),
+            )
+            return UnaryOp(op="NOT", operand=inside) if node.negated else inside
+        case InList(expr=subject, values=values) if subject == col:
+            moments = [v for v in values if _names_offset(v)]
+            times = [v for v in values if not _names_offset(v)]
+            if not moments:
+                return node
+            compared = replace(node, expr=moment, values=moments)
+            if not times:
+                return compared
+            return BinaryOp(
+                left=replace(node, values=times), op="AND" if node.negated else "OR", right=compared
+            )
+    return None
 
 
 class RelativeFilterParsed(TypedDict):
@@ -492,7 +547,6 @@ def _build_single_measure_filter(
     from orionbelt.compiler.resolution import make_filter_column_expr
 
     col: Expr = make_filter_column_expr(model, mf.column.view, mf.column.column)
-    op_str = mf.operator.lower()
 
     if any(fv.is_inexact_decimal for fv in mf.values):
         errors.append(
@@ -507,7 +561,14 @@ def _build_single_measure_filter(
         )
         return None
 
-    # Extract values
+    return _offsets_read(_measure_filter_predicate(mf, col, errors), col)
+
+
+def _measure_filter_predicate(
+    mf: MeasureFilter, col: Expr, errors: list[SemanticError]
+) -> Expr | None:
+    """The comparison of *col* that a measure filter's operator and values ask for."""
+    op_str = mf.operator.lower()
     values = [_extract_filter_value(fv) for fv in mf.values]
 
     match op_str:

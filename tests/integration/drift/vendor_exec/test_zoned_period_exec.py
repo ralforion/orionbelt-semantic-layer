@@ -79,7 +79,9 @@ def _yaml(
     static: bool = False,
     table: str = TABLE,
     federated: bool = False,
+    since: tuple[str, list[str]] = ("gte", [SINCE]),
 ) -> str:
+    since_values = ", ".join(f"{{dataType: string, valueString: '{v}'}}" for v in since[1])
     static_filter = (
         f"filters: [{{dataObject: Events, column: At, operator: '>=', value: '{SINCE}'}}]"
     )
@@ -148,8 +150,8 @@ measures:
     resultType: float
     filters:
       - column: {{dataObject: Events, column: At}}
-        operator: gte
-        values: [{{dataType: string, valueString: '{SINCE}'}}]
+        operator: {since[0]}
+        values: [{since_values}]
   Scoped:
     columns: [{{dataObject: Events, column: Amount}}]
     aggregation: sum
@@ -605,6 +607,100 @@ def test_a_value_that_names_an_offset(snowflake: VendorTarget, session: str) -> 
         value = moment.astimezone(zone).isoformat()
         assert _revenue(snowflake, model, ("At", ">=", value)) == SINCE_SUM
         assert _revenue(snowflake, model, ("Period", "between", [value, value])) == revenue
+
+
+#: Around the hour Berlin's clocks go back over, 02:30 twice, and its midnight of April 1.
+MOMENT_ROWS: list[tuple[str, str | None, str | None, int]] = [
+    ("m1", "north", "2024-10-27 00:30:00", 1),
+    ("m2", "north", "2024-10-27 01:30:00", 2),
+    ("m3", "south", "2024-10-27 02:30:00", 4),
+    ("m4", "south", "2024-03-31 21:30:00", 8),
+    ("m5", "north", "2024-03-31 22:30:00", 16),
+    ("m6", None, None, 32),
+]
+FIRST, SECOND = "2024-10-27T00:30:00Z", "2024-10-27T02:30:00+01:00"
+MOMENT_FILTERS: list[tuple[str, str, list[str]]] = [
+    ("=", "equals", [FIRST]),
+    ("=", "equals", [SECOND]),
+    ("=", "equals", ["2024-10-27 02:30:00"]),
+    ("!=", "notequals", [SECOND]),
+    (">", "gt", [FIRST]),
+    (">=", "gte", [SECOND]),
+    (">=", "gte", ["2024-03-31T22:00:00Z"]),
+    ("<", "lt", [SECOND]),
+    ("<=", "lte", [FIRST]),
+    ("in", "inlist", [FIRST, SECOND]),
+    ("in", "inlist", [SECOND, "2024-04-01 00:30:00"]),
+    ("not_in", "notinlist", [SECOND, "2024-04-01 00:30:00"]),
+    ("between", "between", [SECOND, "2024-10-27T02:30:00Z"]),
+    ("between", "between", [SECOND, "2024-10-27 03:30:00"]),
+    ("between", "between", ["2024-10-27 02:00:00", FIRST]),
+    ("notbetween", "notbetween", [SECOND, "2024-10-27 03:30:00"]),
+]
+
+
+def _kept(op: str, values: list[str], shown: Any) -> int:
+    """The rows' amounts a filter keeps, a value with an offset read as its moment
+    and one without as the clock's time, of what *shown* makes of a row's moment."""
+
+    def compare(moment: datetime, value: str, op: str) -> bool:
+        named = datetime.fromisoformat(value)
+        left = moment if named.tzinfo else moment.astimezone(BERLIN).replace(tzinfo=None)
+        wanted = shown(named.astimezone(UTC)) if named.tzinfo else shown(named)
+        return {"=": left == wanted, "<": left < wanted, ">": left > wanted}[op]
+
+    def keeps(moment: datetime) -> bool:
+        if op in ("in", "not_in"):
+            return any(compare(moment, v, "=") for v in values) is (op == "in")
+        if op in ("between", "notbetween"):
+            outside = compare(moment, values[0], "<") or compare(moment, values[1], ">")
+            return outside is (op == "notbetween")
+        found = [compare(moment, values[0], o) for o in op.replace("!", "")]
+        return any(found) is not op.startswith("!")
+
+    moments = [(datetime.fromisoformat(f"{t}+00:00"), a) for _, _, t, a in MOMENT_ROWS if t]
+    return sum(amount for moment, amount in moments if keeps(shown(moment)))
+
+
+@pytest.fixture(scope="module", params=["TIMESTAMP_TZ", "TIMESTAMP_LTZ"])
+def moments(request: pytest.FixtureRequest, vendor_snowflake: VendorTarget) -> VendorTarget:
+    """The moments, each stored with another offset."""
+    columns = [("id", 0), ("region", 0), ("event_time", request.param), ("amount", 1)]
+    zones = [UTC, BERLIN, ZoneInfo("Asia/Kolkata"), ZoneInfo("America/Los_Angeles")]
+
+    def stored(i: int, time: str) -> str:
+        moment = datetime.fromisoformat(f"{time}+00:00")
+        return moment.astimezone(zones[i % len(zones)]).isoformat(sep=" ")
+
+    rows = [(k, r, t and stored(i, t), a) for i, (k, r, t, a) in enumerate(MOMENT_ROWS)]
+    _create(vendor_snowflake, f"{TABLE}_moments", columns, rows)
+    return vendor_snowflake
+
+
+@pytest.mark.parametrize("session", SESSIONS, indirect=True)
+@pytest.mark.parametrize(("op", "operator", "values"), MOMENT_FILTERS)
+def test_a_moment_in_the_hour_the_clocks_go_back_over(
+    moments: VendorTarget, session: str, op: str, operator: str, values: list[str]
+) -> None:
+    table = f"{TABLE}_moments"
+    model = _model(moments, "month", table=table, since=(operator, values))
+    value = values if len(values) > 1 or op in ("in", "not_in") else values[0]
+    want = _kept(op, values, lambda moment: moment)
+    for field in ("At", "Events.At"):
+        assert _revenue(moments, model, (field, op, value)) == want, field
+    assert _whole(_run(moments, model, select={"measures": ["Since"]})[0]["since"]) == want
+
+
+@pytest.mark.parametrize("session", SESSIONS, indirect=True)
+@pytest.mark.parametrize(("op", "operator", "values"), MOMENT_FILTERS)
+def test_an_hour_the_clocks_go_back_over(
+    moments: VendorTarget, session: str, op: str, operator: str, values: list[str]
+) -> None:
+    model = _model(moments, "month", table=f"{TABLE}_moments")
+    hours = [v.replace(":30:00", ":00:00") for v in values]
+    value = hours if len(hours) > 1 or op in ("in", "not_in") else hours[0]
+    want = _kept(op, hours, lambda moment: moment.replace(minute=0))
+    assert _revenue(moments, model, ("Hour", op, value)) == want
 
 
 def test_a_naive_column_declared_with_a_zone(vendor_snowflake: VendorTarget) -> None:
