@@ -107,15 +107,35 @@ def test_every_period_is_on_the_spine_once(dialect: str, grain: str, first: str,
     assert (str(low)[:10], str(high)[:10]) == (first, last)
 
 
+#: A grain's period, and one or more periods before it. Both start a period, as
+#: a range's ends do: MySQL's ``TIMESTAMPDIFF`` counts whole units, so it is 0
+#: from a year's start to the second day of the year before.
+BACKWARDS = [
+    ("day", "2024-01-01", "2023-12-31"),
+    ("day", "2024-01-01", "2023-01-01"),
+    ("week", "2024-01-08", "2024-01-01"),
+    ("week", "2024-01-08", "2023-01-02"),
+    ("month", "2024-01-01", "2023-12-01"),
+    ("month", "2024-01-01", "2023-01-01"),
+    ("quarter", "2024-01-01", "2023-10-01"),
+    ("quarter", "2024-01-01", "2023-01-01"),
+    ("year", "2024-01-01", "2023-01-01"),
+    ("year", "2024-01-01", "2014-01-01"),
+]
+
+
+@pytest.mark.parametrize("dialect", ON_DUCKDB)
+@pytest.mark.parametrize(("grain", "first", "last"), BACKWARDS)
+def test_a_range_that_ends_before_it_starts_has_no_period(
+    dialect: str, grain: str, first: str, last: str
+) -> None:
+    assert _spine(dialect, grain, f"'{first}'", f"'{last}'")[0] == 0
+
+
 @pytest.mark.parametrize("dialect", ON_DUCKDB)
 @pytest.mark.parametrize("grain", ["day", "week", "month", "quarter", "year"])
-@pytest.mark.parametrize(
-    ("first", "last"),
-    [("NULL", "NULL"), ("'2024-01-01'", "'2023-01-02'")],
-    ids=["no_rows", "backwards"],
-)
-def test_a_range_of_nothing_has_no_period(dialect: str, grain: str, first: str, last: str) -> None:
-    assert _spine(dialect, grain, first, last)[0] == 0
+def test_a_range_of_no_rows_has_no_period(dialect: str, grain: str) -> None:
+    assert _spine(dialect, grain, "NULL", "NULL")[0] == 0
 
 
 @pytest.mark.parametrize(
