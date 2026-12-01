@@ -314,6 +314,36 @@ class SnowflakeDialect(Dialect):
             )
         return f"CONVERT_TIMEZONE({self._quote_zone(zone)}, {rendered})"
 
+    #: A ``TIMESTAMP_TZ``'s, and it compares as a moment.
+    offset_is_the_values_own = True
+
+    def render_wall_clock(self, value: Expr, zone: str | None) -> str:
+        """As a ``TIMESTAMP_NTZ``, which keeps the date and time the value shows.
+
+        A filter's value with an offset is a moment first, shown in *zone*: cast
+        as it stands, it would lose the offset and keep the time.
+        """
+        rendered = self.compile_expr(value)
+        if isinstance(value, Literal):
+            if zone is None:
+                rendered = f"CAST({rendered} AS TIMESTAMP_LTZ)"
+            else:
+                moment = f"CAST({rendered} AS TIMESTAMP_TZ)"
+                rendered = f"CONVERT_TIMEZONE({self._quote_zone(zone)}, {moment})"
+        return f"CAST({rendered} AS TIMESTAMP_NTZ)"
+
+    def render_period_offset(self, period: Expr, zone: str | None) -> str:
+        """Midnight of the day *period* starts on, as *zone*'s clock has it.
+
+        Its offset is that day's, so every row of a period has the same. Where
+        the clocks skip midnight, it is the moment they go forward.
+        """
+        rendered = self.compile_expr(period)
+        if zone is None:
+            return f"CAST({rendered} AS TIMESTAMP_TZ)"
+        day = ", ".join(f"{part}({rendered})" for part in ("YEAR", "MONTH", "DAY"))
+        return f"TIMESTAMP_TZ_FROM_PARTS({day}, 0, 0, 0, 0, {self._quote_zone(zone)})"
+
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
         """Snowflake's ``DATE_TRUNC('week', …)`` follows the WEEK_START session
         parameter, so a session set to Sunday would silently override a model

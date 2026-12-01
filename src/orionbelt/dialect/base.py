@@ -30,6 +30,7 @@ from orionbelt.ast.nodes import (
     Literal,
     NestedField,
     OrderByItem,
+    PeriodOffset,
     RandomFraction,
     RawSQL,
     RegexMatch,
@@ -40,6 +41,7 @@ from orionbelt.ast.nodes import (
     UnaryOp,
     UnionAll,
     Unnest,
+    WallClock,
     WindowFunction,
 )
 from orionbelt.models.functions import (
@@ -2234,6 +2236,18 @@ class Dialect(ABC):
             rendered = f"{rendered} AT TIME ZONE {self._quote_zone(from_zone)}"
         return self._render_infix(f"{rendered} AT TIME ZONE {self._quote_zone(zone)}")
 
+    offset_is_the_values_own: bool = False
+    """Whether a timestamp with a zone keeps an offset for each value, which
+    :meth:`render_wall_clock` then leaves out to compare its clock time."""
+
+    def render_wall_clock(self, value: Expr, zone: str | None) -> str:
+        """The clock time of *value* (:class:`WallClock`), in SQL."""
+        raise NotImplementedError
+
+    def render_period_offset(self, period: Expr, zone: str | None) -> str:
+        """The moment of the clock time *period* (:class:`PeriodOffset`), in SQL."""
+        raise NotImplementedError
+
     def _quote_zone(self, zone: str) -> str:
         """A time zone name as a SQL string literal."""
         return self.quote_string_literal(zone)
@@ -3153,6 +3167,12 @@ class Dialect(ABC):
                 return self._wrap_if_lower(sql, self._PREC_CMP, _parent_prec)
             case InTimeZone(expr=inner, zone=zone, from_zone=from_zone):
                 return self._render_in_timezone(inner, zone, from_zone)
+            case WallClock(expr=inner, zone=clock_zone):
+                if not self.offset_is_the_values_own:
+                    return self.compile_expr(inner, _parent_prec=_parent_prec)
+                return self.render_wall_clock(inner, clock_zone)
+            case PeriodOffset(expr=inner, zone=offset_zone):
+                return self.render_period_offset(inner, offset_zone)
             case RegexMatch(column=column, pattern=pattern, negated=negated):
                 return self.compile_regex_match(column, pattern, negated=negated)
             case LikeMatch(column=column, pattern=pattern, negated=negated, case_insensitive=ci):

@@ -122,13 +122,13 @@ def _resolve_include_filters(
     """Resolve filterContext.include items to physical filter expressions."""
     results: list[ResolvedFilter] = []
     errors: list[SemanticError] = []
-    # Route every column reference through ``make_column_expr`` so static
+    # Route every column reference through ``make_filter_column_expr`` so static
     # / filterContext include items work on computed (``expression:``)
     # columns — without this the empty ``code:`` slot leaks into the SQL
     # and the database errors on the zero-length identifier.
     # A dimension goes through ``make_filter_subject_expr``, so a grained one
     # compares its period here as in ``where``.
-    from orionbelt.compiler.resolution import make_column_expr, make_filter_subject_expr
+    from orionbelt.compiler.resolution import make_filter_column_expr, make_filter_subject_expr
 
     for incl in fc.include:
         dim = model.dimensions.get(incl.field)
@@ -160,7 +160,7 @@ def _resolve_include_filters(
             obj_name, col_name = parts[0].strip(), parts[1].strip()
             obj = model.data_objects.get(obj_name)
             if obj and col_name in obj.columns:
-                col_expr = make_column_expr(model, obj_name, col_name)
+                col_expr = make_filter_column_expr(model, obj_name, col_name)
                 try:
                     op = FilterOperator(incl.op)
                 except ValueError:

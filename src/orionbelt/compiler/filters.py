@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -25,8 +26,9 @@ from orionbelt.ast.nodes import (
     Select,
     UnaryOp,
     Unnest,
+    WallClock,
 )
-from orionbelt.compiler.expr_rewrite import map_column_refs
+from orionbelt.compiler.expr_rewrite import map_column_refs, map_nodes
 from orionbelt.compiler.period_literals import (
     build_period_filter_expr,
     column_is_date_bearing,
@@ -83,6 +85,36 @@ def _escape_like(val: str) -> str:
     return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+#: The offset an ISO 8601 timestamp ends with: ``Z``, ``+02``, ``+0200``, ``+02:00``.
+_OFFSET = re.compile(r"\d:\d\d(:\d\d([.,]\d+)?)?\s?(Z|[+-]\d\d(:?\d\d)?)$", re.IGNORECASE)
+
+
+def _offsets_read(predicate: Expr | None, col: Expr) -> Expr | None:
+    """*predicate* on *col*, with each value that names an offset read as its moment.
+
+    Where the column's clock time is compared (:class:`WallClock`), so is the
+    value's, in the same zone: ``2024-03-31T22:00:00Z`` finds midnight in Berlin.
+    """
+    clocks: list[WallClock] = []
+
+    def collect(node: Expr) -> Expr | None:
+        if isinstance(node, WallClock):
+            clocks.append(node)
+        return None
+
+    map_nodes(col, collect)
+    if predicate is None or not clocks:
+        return predicate
+    zone = clocks[0].zone
+
+    def read(node: Expr) -> Expr | None:
+        if isinstance(node, Literal) and isinstance(node.value, str) and _OFFSET.search(node.value):
+            return WallClock(expr=node, zone=zone)
+        return None
+
+    return map_nodes(predicate, read)
+
+
 class RelativeFilterParsed(TypedDict):
     unit: str
     count: int
@@ -106,6 +138,20 @@ def build_filter_expr(
     read as its bounds (``period_literals``), a fiscal one from *fiscal_start*,
     the month the model's fiscal year starts in.
     """
+    predicate = _build_filter_expr(
+        col, qf, errors, date_bearing=date_bearing, fiscal_start=fiscal_start
+    )
+    return _offsets_read(predicate, col)
+
+
+def _build_filter_expr(
+    col: Expr,
+    qf: QueryFilter,
+    errors: list[SemanticError],
+    *,
+    date_bearing: bool,
+    fiscal_start: int,
+) -> Expr | None:
     op = qf.op
     val = qf.value
     if date_bearing and has_period_literal(val):
@@ -438,14 +484,14 @@ def _build_single_measure_filter(
         )
         return None
 
-    # Route through ``make_column_expr`` so a measure-level filter on a
+    # Route through ``make_filter_column_expr`` so a measure-level filter on a
     # computed (``expression:``) column inlines the template body.
     # Without this, a filter like ``WHERE "Has Financial Row" = false``
     # where ``Has Financial Row`` is computed compiled to ``(1 = FALSE)``
     # (operator-does-not-exist at the DB).
-    from orionbelt.compiler.resolution import make_column_expr
+    from orionbelt.compiler.resolution import make_filter_column_expr
 
-    col: Expr = make_column_expr(model, mf.column.view, mf.column.column)
+    col: Expr = make_filter_column_expr(model, mf.column.view, mf.column.column)
     op_str = mf.operator.lower()
 
     if any(fv.is_inexact_decimal for fv in mf.values):
@@ -950,7 +996,11 @@ def build_exists_filter_expr(
     """
     # Local import: resolution imports filters at module load.
     from orionbelt.compiler.graph import JoinGraph
-    from orionbelt.compiler.resolution import make_column_expr, make_filter_subject_expr
+    from orionbelt.compiler.resolution import (
+        make_column_expr,
+        make_filter_column_expr,
+        make_filter_subject_expr,
+    )
 
     sub = qf.subquery
     if sub is None:
@@ -1180,7 +1230,7 @@ def build_exists_filter_expr(
         else:
             dim = _subquery_filter_dimension(sub_qf.field, model, sub.data_object)
             col_expr = (
-                make_column_expr(model, ref_object, ref_column)
+                make_filter_column_expr(model, ref_object, ref_column)
                 if dim is None
                 else make_filter_subject_expr(model, dim)
             )
@@ -1234,13 +1284,13 @@ def static_filter_predicate(
 ) -> Expr | None:
     """A static model filter as a predicate over its column.
 
-    Through ``make_column_expr``, so a filter on a computed column inlines the
+    Through ``make_filter_column_expr``, so a filter on a computed column inlines the
     expression; without it a filter on a boolean ``expression:`` column emitted
     ``(1 = FALSE)`` because the empty ``code:`` was collapsed by the CAST.
     """
-    from orionbelt.compiler.resolution import make_column_expr
+    from orionbelt.compiler.resolution import make_filter_column_expr
 
-    col_expr = make_column_expr(model, mf.data_object, mf.column)
+    col_expr = make_filter_column_expr(model, mf.data_object, mf.column)
     # ``value`` when given, so 0, false and '' are compared rather than taken
     # for no value: ``amount > 0`` became ``amount > NULL``, true for no row.
     value = mf.value if mf.value is not None else (mf.values or None)
