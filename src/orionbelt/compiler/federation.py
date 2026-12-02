@@ -102,6 +102,7 @@ from orionbelt.compiler.resolution import (
     dimension_reference,
     make_column_expr,
     make_period_expr,
+    measure_holds_times,
     measure_reads,
     static_filters_after_join,
     tables_as_key_maps,
@@ -4733,7 +4734,9 @@ class _Planner:
             and self._read_in_zone([(dimension.view, dimension.column)])
         }
         for name, measure in self.model.effective_measures.items():
-            if self._read_in_zone(measure_reads(measure)):
+            if measure_holds_times(self.model, measure) and self._read_in_zone(
+                measure_reads(measure)
+            ):
                 names.add(name)
         return ShownIn(zone=self.result_zone, types=frozenset(types), names=frozenset(names))
 

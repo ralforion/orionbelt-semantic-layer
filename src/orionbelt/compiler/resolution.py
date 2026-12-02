@@ -48,6 +48,7 @@ from orionbelt.compiler.type_resolver import (
     combined_variance,
     combined_variance_columns,
     partial_square,
+    passthrough_source_column,
     resolve_measure_data_type,
 )
 from orionbelt.models.errors import SemanticError
@@ -399,14 +400,25 @@ def measure_reads(measure: Measure) -> list[tuple[str, str]]:
     return read + find_qualified_refs(measure.expression or "")
 
 
+def measure_holds_times(model: SemanticModel, measure: Measure) -> bool:
+    """Whether a measure's values are times: declared so, or those of a time
+    column it returns as they are (``MAX`` of one, declared ``string``).
+
+    Not one that only reads a time, as a ``CASE`` on it that returns text.
+    """
+    if measure.result_type in DATE_BEARING_TYPES:
+        return True
+    column = passthrough_source_column(measure, model)
+    return column is not None and column.abstract_type in DATE_BEARING_TYPES
+
+
 def measure_zone(model: SemanticModel, name: str) -> str | None:
     """The zone the clock times of a measure are in: the latest order's, say.
 
-    Whatever type it declares: it is not the column, and ``MAX`` of a time read
-    in Berlin is a clock time there.
+    ``MAX`` of a time read in Berlin is a clock time there.
     """
     measure = model.effective_measures.get(name)
-    if measure is None:
+    if measure is None or not measure_holds_times(model, measure):
         return None
     zones = (zone_read_in(model, obj, column) for obj, column in measure_reads(measure))
     return next((zone for zone in zones if zone is not None), None)

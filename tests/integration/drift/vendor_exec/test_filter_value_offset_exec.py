@@ -55,6 +55,8 @@ ROWS: list[tuple[str, str | None, str | None, int]] = [
 SHOPS = [("north", "2024-03-31 21:00:00"), ("south", "2024-03-31 22:30:00")]
 #: The latest event of each shop, as a measure of each kind.
 LATEST = ["Latest", "Latest Read", "Latest Text"]
+#: A text that names an offset, which a measure that only reads a time returns.
+TEXT = "2024-03-31T22:00:00Z"
 
 #: Filters, and the same on a measure: every operator, each value a moment.
 APRIL, NEW_YEAR = "2024-04-01T00:00:00+02:00", "2023-12-31T23:00:00Z"
@@ -212,6 +214,10 @@ measures:
   Latest Read: {{expression: '{{[Events].[At]}}', aggregation: max, resultType: {column}}}
   Latest Text:
     {{columns: [{{dataObject: Events, column: At}}], aggregation: max, resultType: string}}
+  Kind:
+    expression: "CASE WHEN {{[Events].[At]}} IS NULL THEN '{TEXT}' ELSE 'other' END"
+    aggregation: max
+    resultType: string
   Since:
     columns: [{{dataObject: Events, column: Amount}}]
     aggregation: sum
@@ -434,6 +440,18 @@ def test_having_compares_a_measures_clock_time(target: VendorTarget, measure: st
         assert {row["shop"] for row in rows} == shops, (op, value)
 
 
+def test_having_on_a_measure_that_only_reads_a_time(target: VendorTarget) -> None:
+    """Its values are text, compared as written: the shop of the event without a time."""
+    for value, shops in ((TEXT, {None}), ("other", {"north", "south"})):
+        rows = _run(
+            target,
+            _model(target),
+            select={"dimensions": ["Shop"], "measures": ["Kind"]},
+            having=_filter("Kind", "=", [value]),
+        )
+        assert {row["shop"] for row in rows} == shops, value
+
+
 def test_a_column_declared_without_a_zone(target: VendorTarget) -> None:
     """Written in UTC, as the model says, and read in Berlin."""
     naive = {"databricks": "TIMESTAMP_NTZ", "bigquery": "DATETIME", "snowflake": "TIMESTAMP_NTZ"}
@@ -590,6 +608,9 @@ def test_across_data_sources(
     for measure in LATEST:
         having = _filter(measure, ">=", ["2024-10-27T02:00:00Z"])
         assert [row["Shop"] for row in rows(measure, having=having)] == ["south"], measure
+    for value, shops in ((TEXT, {None}), ("other", {"north", "south"})):
+        kinds = rows("Kind", having=_filter("Kind", "=", [value]))
+        assert {row["Shop"] for row in kinds} == shops, value
 
 
 def test_a_moment_before_and_after_the_years_a_clock_knows(target: VendorTarget) -> None:

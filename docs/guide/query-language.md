@@ -851,8 +851,8 @@ filter. With `queryTimezone: Europe/Berlin`:
 |---|---|---|
 | A timestamp column, or a dimension over it without a grain | the moment, compared with the column as it is stored | the orders of that moment |
 | A dimension with a grain (a day, a month, an hour) | Berlin's date and time at that moment | the day, month or hour that starts at midnight on April 1 in Berlin |
-| A computed column, a measure in `having`, or a time in `having` | Berlin's date and time at that moment | what shows midnight on April 1 |
-| A date or text column | left as you wrote it | what the database makes of it |
+| A computed column, a time in `having`, or a measure in `having` whose values are times (declared so, or a time column's own values, as its `max`) | Berlin's date and time at that moment | what shows midnight on April 1 |
+| A date or text column, or a measure whose values are text | left as you wrote it | what the database makes of it |
 
 So a value copied from a result finds its row, in whatever zone it is spelled:
 

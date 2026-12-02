@@ -146,6 +146,10 @@ measures:
   Latest Read: {{expression: '{{[Events].[At]}}', aggregation: max, resultType: {column}}}
   Latest Text:
     {{columns: [{{dataObject: Events, column: At}}], aggregation: max, resultType: string}}
+  Kind:
+    expression: "CASE WHEN {{[Events].[At]}} IS NULL THEN '{VALUE}' ELSE 'other' END"
+    aggregation: max
+    resultType: string
   First Day:
     {{columns: [{{dataObject: Events, column: Day}}], aggregation: min, resultType: date}}
   Since:
@@ -410,13 +414,22 @@ def test_having_compares_a_measures_clock_time(dialect: str, measure: str) -> No
     assert having.startswith("CAST(") is (dialect == "snowflake")
 
 
-def test_a_measure_over_no_timestamp_is_left_alone() -> None:
-    model = _model()
-    for measure, value in (("First Day", VALUE), ("Revenue", VALUE)):
-        sql = _sql(
-            model, "duckdb", dimensions=("Shop",), measures=(measure,), having=_filter(measure)
-        )
-        assert sql.endswith(f">= '{value}'")
+@pytest.mark.parametrize("measure", ["First Day", "Revenue", "Kind"])
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_a_measure_whose_values_are_no_times_read_in_a_zone_is_left_alone(
+    dialect: str, measure: str
+) -> None:
+    """Kind reads a time, and its values are text."""
+    sql = _sql(
+        _model(), dialect, dimensions=("Shop",), measures=(measure,), having=_filter(measure)
+    )
+    assert sql.split("HAVING ")[1].split("\nSETTINGS")[0].endswith(f">= '{VALUE}'")
+
+
+def test_nor_in_the_combine_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(datasource_selection, "source_timezone", lambda name, dialect: "UTC")
+    sql = _combine_sql(_body(("Shop",), ("Kind",), having=_filter("Kind", "=")))
+    assert sql.endswith(f"= '{VALUE}'")
 
 
 @pytest.mark.parametrize(
