@@ -18,7 +18,6 @@ from orionbelt.compiler import (
     having_hoist,
     period_offset,
     resolution,
-    span_window,
 )
 from orionbelt.compiler.expr_rewrite import map_nodes
 from orionbelt.compiler.filters import _moment_of
@@ -33,6 +32,8 @@ from orionbelt.service.model_store import ModelStore
 
 ZONE = "Europe/Berlin"
 OTHERS = ["bigquery", "clickhouse", "databricks", "dremio", "duckdb", "mysql", "postgres"]
+#: The engines whose time read in a zone is its clock time already.
+CLOCKS = [dialect for dialect in OTHERS if dialect != "clickhouse"]
 
 
 def _yaml(
@@ -162,12 +163,14 @@ def _where(field: str, value: Any = "2024-04-01", op: str = ">=") -> list[dict[s
 
 CLOCK = f"""CAST(CONVERT_TIMEZONE('{ZONE}', "Events"."at") AS TIMESTAMP_NTZ)"""
 PERIOD = f"DATE_TRUNC('month', {CLOCK})"
+HOUR = f"DATE_TRUNC('hour', {CLOCK})"
 OWN = """DATE_TRUNC('month', CAST("Events"."at" AS TIMESTAMP_NTZ))"""
 
 
-def _with_offset(period: str) -> str:
-    day = f"YEAR({period}), MONTH({period}), DAY({period})"
-    return f"TIMESTAMP_TZ_FROM_PARTS({day}, 0, 0, 0, 0, '{ZONE}')"
+def _with_offset(period: str, *, time_of_day: bool = False) -> str:
+    parts = ["YEAR", "MONTH", "DAY", *(["HOUR", "MINUTE", "SECOND"] if time_of_day else [])]
+    shown = ", ".join(f"{part}({period})" for part in parts)
+    return f"TIMESTAMP_TZ_FROM_PARTS({shown}{'' if time_of_day else ', 0, 0, 0'}, 0, '{ZONE}')"
 
 
 @pytest.mark.parametrize("result_type", ["timestamp_tz", "string"])
@@ -205,30 +208,39 @@ def test_having_compares_the_grouped_period(op: str, value: Any, zone: str | Non
 
 
 def test_having_compares_the_grouped_hour() -> None:
-    """Its clock time is read off the moment it is grouped as; ``where`` reads it off
-    the column, which lets Snowflake skip partitions."""
-    hour, by_clock = (f"DATE_TRUNC('hour', {read})" for read in (ZONED, CLOCK))
+    """The clock time it is grouped by, which ``where`` compares too."""
     select = _select("Hour", "Revenue")
     for value, compared in (("2024-04-01", "'2024-04-01'"), (MOMENT, MOMENTS_CLOCK)):
         sql = _sql(_model(), select=select, having=_where("Hour", value))
-        shown = f"CAST({hour} AS TIMESTAMP_NTZ)"
-        assert sql.endswith(f"\nGROUP BY ALL\nHAVING {shown} >= {compared}")
+        assert sql.endswith(f"\nGROUP BY {HOUR}\nHAVING {HOUR} >= {compared}")
     sql = _sql(_model(), select=select, where=_where("Hour"))
-    assert sql.endswith(f"\nWHERE {by_clock} >= '2024-04-01'\nGROUP BY ALL")
+    assert sql.endswith(f"\nWHERE {HOUR} >= '2024-04-01'\nGROUP BY {HOUR}")
+    own = """DATE_TRUNC('hour', CAST("Events"."at" AS TIMESTAMP_NTZ))"""
     sql = _sql(_model(zone=None), select=select, having=_where("Hour"))
-    assert "TIMESTAMP_NTZ" not in sql
+    assert sql.endswith(f"\nGROUP BY {own}\nHAVING {own} >= '2024-04-01'")
 
 
 @pytest.mark.parametrize("measure", ["Share", "All Time", "Regions"])
 @pytest.mark.parametrize(
     ("dialect", "dimension", "compared"),
     [
-        ("snowflake", "Period", "DATE_TRUNC('month', CAST({} AS TIMESTAMP_NTZ)) >= '2024-04-01'"),
-        ("snowflake", "Hour", "CAST(DATE_TRUNC('hour', {}) AS TIMESTAMP_NTZ) >= '2024-04-01'"),
+        ("snowflake", "Period", "DATE_TRUNC('month', {}) >= '2024-04-01'"),
+        ("snowflake", "Hour", "DATE_TRUNC('hour', {}) >= '2024-04-01'"),
         ("snowflake", "At", "CAST({} AS TIMESTAMP_NTZ) >= '2024-04-01'"),
         ("postgres", "Period", "DATE_TRUNC('month', {}) >= '2024-04-01'"),
         ("postgres", "At", "{} >= '2024-04-01'"),
         ("clickhouse", "Period", "dateTrunc('month', toDate32({})) >= '2024-04-01'"),
+        (
+            "clickhouse",
+            "Hour",
+            "dateTrunc('hour', toStartOfSecond({} + toIntervalMicrosecond(0))) >= '2024-04-01'",
+        ),
+        (
+            "clickhouse",
+            "At",
+            f"addSeconds(toTimeZone({{}}, 'UTC'), timeZoneOffset(toTimeZone({{}}, '{ZONE}')))"
+            " >= '2024-04-01'",
+        ),
         ("duckdb", "Hour", "DATE_TRUNC('hour', {}) >= '2024-04-01'"),
         ("mysql", "Period", "CAST(DATE_FORMAT({}, '%Y-%m-01') AS DATE) >= '2024-04-01'"),
     ],
@@ -237,7 +249,7 @@ def test_having_past_a_window_does_not_convert_again(
     dialect: str, dimension: str, compared: str, measure: str
 ) -> None:
     """The column it compares is in the query zone, and a second conversion would
-    move midnight into the period before."""
+    move midnight into the period before. A period is a clock time already."""
     sql = _sql(
         _model(), dialect, select=_select(dimension, "Revenue", measure), having=_where(dimension)
     )
@@ -250,8 +262,8 @@ def test_having_past_a_window_does_not_convert_again(
 @pytest.mark.parametrize(
     ("grain", "compared"),
     [
-        ("", "\"Opened\" >= '2024-04-01'"),
-        (", timeGrain: month", "DATE_TRUNC('month', \"Opened\") >= '2024-04-01'"),
+        ("", '"totals_having"."Opened" >= \'2024-04-01\''),
+        (", timeGrain: month", "DATE_TRUNC('month', \"totals_having\".\"Opened\") >= '2024-04-01'"),
     ],
 )
 def test_having_past_a_window_on_a_joined_objects_time(grain: str, compared: str, via: str) -> None:
@@ -278,7 +290,9 @@ def test_having_past_a_window_reads_the_finest_grain(
 ) -> None:
     sql = _sql(_model(), select=_select(*dimensions, "Revenue", "Share"), having=_where("Period"))
     moved = sql.rsplit("WHERE ", 1)[1]
-    assert moved == f"""DATE_TRUNC('month', CAST("{read}" AS TIMESTAMP_NTZ)) >= '2024-04-01'"""
+    column = f'"totals_having"."{read}"'
+    clock = column if read != "At" else f"CAST({column} AS TIMESTAMP_NTZ)"
+    assert moved == f"DATE_TRUNC('month', {clock}) >= '2024-04-01'"
 
 
 @pytest.mark.parametrize("dialect", ["snowflake", *OTHERS])
@@ -299,14 +313,16 @@ def test_having_compares_the_grouped_time() -> None:
         assert sql.endswith(f"\nGROUP BY ALL\nHAVING {CLOCK} >= {compared}")
 
 
-def test_without_a_query_zone_it_is_the_values_own() -> None:
+@pytest.mark.parametrize(("dimension", "grain"), [("Period", "month"), ("Hour", "hour")])
+def test_without_a_query_zone_it_is_the_values_own(dimension: str, grain: str) -> None:
     sql = _sql(
         _model(zone=None),
-        select=_select("Period", "Revenue"),
-        where=_where("Period"),
+        select=_select(dimension, "Revenue"),
+        where=_where(dimension),
     )
-    assert f'CAST({OWN} AS TIMESTAMP_TZ) AS "Period"' in sql
-    assert f"WHERE {OWN} >= '2024-04-01'" in sql
+    own = f"""DATE_TRUNC('{grain}', CAST("Events"."at" AS TIMESTAMP_NTZ))"""
+    assert f'CAST({own} AS TIMESTAMP_TZ) AS "{dimension}"' in sql
+    assert f"WHERE {own} >= '2024-04-01'" in sql
 
 
 @pytest.mark.parametrize("result_type", ["timestamp", "date"])
@@ -318,11 +334,35 @@ def test_a_declared_clock_time_is_cast_once(result_type: str) -> None:
     assert "CAST(CONVERT_TIMEZONE" not in sql
 
 
-@pytest.mark.parametrize("zone", [ZONE, None])
-def test_an_hour_stays_a_moment(zone: str | None) -> None:
-    sql = _sql(_model(zone=zone), select=_select("Hour", "Revenue"))
-    assert "TIMESTAMP_NTZ" not in sql
-    assert "TIMESTAMP_TZ" not in sql
+#: ClickHouse's clock time in Berlin, labelled UTC, which has no clock change.
+ZONED_AT = f"""toTimeZone("Events"."at", '{ZONE}')"""
+CH_CLOCK = f"addSeconds(toTimeZone({ZONED_AT}, 'UTC'), timeZoneOffset({ZONED_AT}))"
+CH_HOUR = f"dateTrunc('hour', toStartOfSecond({CH_CLOCK} + toIntervalMicrosecond(0)))"
+
+
+def test_clickhouse_groups_an_hour_by_its_clock_time() -> None:
+    """And shows it in Berlin: the one the clocks go back over with the first offset."""
+    sql = _sql(_model(), "clickhouse", select=_select("Hour", "Revenue"), having=_where("Hour"))
+    parts = ("toYear", "toMonth", "toDayOfMonth", "toHour", "toMinute", "toSecond")
+    shown = ", ".join(f"{part}({CH_HOUR})" for part in parts)
+    assert f"""SELECT makeDateTime64({shown}, 0, 6, '{ZONE}') AS "Hour",""" in sql
+    assert sql.endswith(f"\nGROUP BY {CH_HOUR}\nHAVING {CH_HOUR} >= '2024-04-01'")
+
+
+def test_clickhouse_compares_a_time_by_its_clock_time() -> None:
+    """A value without an offset is read in UTC beside it: 02:30 twice, or never."""
+    sql = _sql(_model(), "clickhouse", select=_select("Revenue"), where=_where("At"))
+    assert sql.endswith(f"\nWHERE {CH_CLOCK} >= '2024-04-01'")
+    sql = _sql(_model(), "clickhouse", select=_select("Period", "Revenue"))
+    assert f"""SELECT dateTrunc('month', toDate32({CH_CLOCK})) AS "Period",""" in sql
+    assert sql.endswith("\nGROUP BY ALL")
+
+
+def test_an_hour_is_the_query_zones_clock_time() -> None:
+    """The one the clocks go back over is one row, shown with the first offset."""
+    sql = _sql(_model(), select=_select("Hour", "Revenue"))
+    assert f'SELECT {_with_offset(HOUR, time_of_day=True)} AS "Hour"' in sql
+    assert sql.endswith(f"\nGROUP BY {HOUR}")
 
 
 @pytest.mark.parametrize("field", ["Period", "Hour", "At", "Events.At", "Later"])
@@ -332,7 +372,7 @@ def test_a_filter_compares_the_query_zones_clock_time(field: str) -> None:
     assert re.search(r"AS TIMESTAMP_NTZ\)+ >= '2024-04-01'", where)
 
 
-@pytest.mark.parametrize("field", ["Hour", "At", "Events.At"])
+@pytest.mark.parametrize("field", ["At", "Events.At"])
 def test_without_a_query_zone_a_time_is_compared_as_the_moment(field: str) -> None:
     sql = _sql(_model(zone=None), select=_select("Revenue"), where=_where(field))
     assert "TIMESTAMP_NTZ" not in sql
@@ -600,12 +640,14 @@ def test_a_rollup_groups_by_the_clock_time() -> None:
     assert f"GROUPING({PERIOD})" in sql
 
 
-@pytest.mark.parametrize(("metric", "read"), [("Hours Back", True), ("Days Back", False)])
-def test_a_span_reads_an_hour_by_the_clock(metric: str, read: bool) -> None:
-    """The periods are clock times, and a row's hour a moment."""
+@pytest.mark.parametrize(("metric", "unit"), [("Hours Back", "hour"), ("Days Back", "day")])
+def test_a_span_reads_an_hour_by_the_clock(metric: str, unit: str) -> None:
+    """A row's hour is a clock time, as the periods are."""
     sql = _sql(_model(), select=_select("Period", "Revenue", metric))
     on = sql.split('"span_keys_1"\nLEFT JOIN', 1)[1].split("GROUP BY")[0]
-    assert on.count('"Period" AS TIMESTAMP_NTZ) ') == (2 if read else 0)
+    end = """DATEADD('month', 1, "span_keys_1"."Period")"""
+    row = '"composite_01"."Period"'
+    assert f"{row} >= DATEADD('{unit}', -36, {end}) AND {row} < {end}" in on
 
 
 def test_hours_to_date_are_partitioned_by_the_clock() -> None:
@@ -702,18 +744,19 @@ BODIES: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize("zone", [ZONE, None])
+@pytest.mark.parametrize(
+    ("dialect", "zone"), [*((d, z) for d in CLOCKS for z in (ZONE, None)), ("clickhouse", None)]
+)
 @pytest.mark.parametrize("body", BODIES.values(), ids=BODIES)
-@pytest.mark.parametrize("dialect", OTHERS)
 def test_the_other_engines_sql_is_as_it_was(
     dialect: str, body: dict[str, Any], zone: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Their type has one zone for every value, and the query zone's time none."""
+    """Their type has one zone for every value, and the query zone's time none.
+    ClickHouse's time without a zone is the moment it is, as it was."""
     model = _model(zone=zone)
     sql = _sql(model, dialect, **body)
     for name in ("period_is_wall_clock", "compares_wall_clock"):
         monkeypatch.setattr(resolution, name, lambda *args: False)
-    monkeypatch.setattr(span_window, "period_is_wall_clock", lambda *args: False)
     monkeypatch.setattr(period_offset, "period_is_wall_clock", lambda *args: False)
     monkeypatch.setattr(cumulative_wrap, "has_a_zone", lambda *args: False)
     assert sql == _sql(model, dialect, **body)
@@ -727,8 +770,8 @@ def test_the_nodes_are_walked() -> None:
         assert ASTVisitor().visit(node) == node
 
 
-@pytest.mark.parametrize("dialect", OTHERS)
-def test_only_snowflake_restores_an_offset(dialect: str) -> None:
+@pytest.mark.parametrize("dialect", CLOCKS)
+def test_the_other_engines_read_a_clock_time_already(dialect: str) -> None:
     other = DialectRegistry.get(dialect)
     assert not other.offset_is_the_values_own
     column = ColumnRef(name="at", table="events")

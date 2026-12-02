@@ -5,7 +5,6 @@ from __future__ import annotations
 from textwrap import indent
 
 from orionbelt.ast.nodes import (
-    AliasedExpr,
     Cast,
     Expr,
     FunctionCall,
@@ -13,7 +12,6 @@ from orionbelt.ast.nodes import (
     Moment,
     PeriodOffset,
     RawSQL,
-    Select,
     UnionAll,
     Unnest,
 )
@@ -350,32 +348,23 @@ class SnowflakeDialect(Dialect):
         value = self._render_moment_value(moment)
         return f"CAST(CONVERT_TIMEZONE({self._quote_zone(zone)}, {value}) AS TIMESTAMP_NTZ)"
 
-    def render_period_offset(self, period: Expr, zone: str | None) -> str:
-        """Midnight of the day *period* starts on, as *zone*'s clock has it.
+    def render_period_offset(self, node: PeriodOffset) -> str:
+        """The clock time a period starts at, midnight or the hour's, as the zone's
+        clock has it.
 
-        Its offset is that day's, so every row of a period has the same. Where
-        the clocks skip midnight, it is the moment they go forward.
+        Its offset is that time's, so every row of a period has the same. Where
+        the clocks skip it, it is the moment they go forward; where they go back
+        over it, the first of the two.
         """
-        rendered = self.compile_expr(period)
-        if zone is None:
+        rendered = self.compile_expr(node.expr)
+        if node.zone is None:
             return f"CAST({rendered} AS TIMESTAMP_TZ)"
-        day = ", ".join(f"{part}({rendered})" for part in ("YEAR", "MONTH", "DAY"))
-        return f"TIMESTAMP_TZ_FROM_PARTS({day}, 0, 0, 0, 0, {self._quote_zone(zone)})"
-
-    def compile_select(self, node: Select) -> str:
-        """Grouped by the clock time of a period that is shown with its offset.
-
-        ``GROUP BY ALL`` takes a column as it is shown: it would group by the
-        offset's calendar functions, and refuse a ``HAVING`` on the clock time.
-        """
-        shown = [c.expr for c in node.columns if isinstance(c, AliasedExpr)]
-        if node.grouping is None and any(isinstance(expr, PeriodOffset) for expr in shown):
-            # A constant is one group, and a number would name a column.
-            groups = [g for g in node.group_by if not isinstance(g, Literal)]
-            if groups:
-                listed = ", ".join(self.compile_expr(g) for g in groups)
-                return self._select_sql(node, f"GROUP BY {listed}")
-        return super().compile_select(node)
+        day = [f"{part}({rendered})" for part in ("YEAR", "MONTH", "DAY")]
+        time = ["0", "0", "0"]
+        if node.time_of_day:
+            time = [f"{part}({rendered})" for part in ("HOUR", "MINUTE", "SECOND")]
+        parts = ", ".join([*day, *time, "0", self._quote_zone(node.zone)])
+        return f"TIMESTAMP_TZ_FROM_PARTS({parts})"
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
         """Snowflake's ``DATE_TRUNC('week', …)`` follows the WEEK_START session

@@ -202,18 +202,17 @@ def _offsets_read(
     subject = col.expr if isinstance(col, WallClock) else col
     read: Callable[[Expr], Expr | None]
     if shown_in is not None:
-        read, subject = partial(_clock_of, zone=shown_in, naive=False), WallClock(expr=col)
+        read = partial(_clock_of, zone=shown_in, naive=False)
+        subject = WallClock(expr=col, zone=shown_in)
     elif isinstance(subject, InTimeZone) and not grouped:
         read = partial(_moment_of, stored_in=subject.from_zone)
         subject = subject.expr
     elif zoned and (temporal or clocks):
-        read = partial(
-            _clock_of,
-            zone=zoned[0].zone,
-            naive=isinstance(col, Cast) and col.type_name == DataType.TIMESTAMP,
-        )
-        # Snowflake's value may keep an offset of its own, which a clock time has not.
-        subject = col if clocks or isinstance(col, Cast) else WallClock(expr=col)
+        zone = zoned[0].zone
+        naive = isinstance(col, Cast) and col.type_name == DataType.TIMESTAMP
+        read = partial(_clock_of, zone=zone, naive=naive)
+        # A time read in a zone may keep an offset of its own, which a clock time has not.
+        subject = col if clocks or isinstance(col, Cast) else WallClock(expr=col, zone=zone)
     elif clocks:
         read, subject = _sessions_clock_of, col
     else:

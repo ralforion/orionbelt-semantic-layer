@@ -53,6 +53,7 @@ from orionbelt.ast.nodes import (
     From,
     InTimeZone,
     Select,
+    WallClock,
 )
 from orionbelt.compiler.expr_rewrite import map_column_refs, map_nodes
 from orionbelt.compiler.metric_expansion import metric_leaf_components
@@ -233,8 +234,9 @@ def dimensions_to_aliases(
     """
     from orionbelt.compiler.resolution import make_column_expr
 
-    # AST nodes hold lists, so they compare by value but do not hash.
-    computed: list[tuple[Expr, str]] = []
+    # AST nodes hold lists, so they compare by value but do not hash. Each with
+    # whether the dimension is a period, whose values are clock times.
+    computed: list[tuple[Expr, str, bool]] = []
     # Finest first; a dimension with no grain is the column itself.
     finest = sorted(resolved.dimensions, key=lambda d: _GRAIN_RANK[d.grain] if d.grain else -1)
     if model is not None:
@@ -249,11 +251,16 @@ def dimensions_to_aliases(
                 and dim.via is None
                 and (not dim.source_column or not isinstance(expr, ColumnRef))
             ):
-                computed.append((expr, dim.name))
+                computed.append((expr, dim.name, dim.grain is not None))
 
     def computed_to_alias(node: Expr) -> Expr | None:
-        alias = next((name for expr, name in computed if expr == node), None)
-        return ColumnRef(name=alias, table=table) if alias is not None else None
+        read = node.expr if isinstance(node, WallClock) else node
+        for expr, name, period in computed:
+            if expr == read:
+                # A period is a clock time already. Read again, ClickHouse's
+                # would move by the offset.
+                return ColumnRef(name=name, table=table) if period or read is node else None
+        return None
 
     by_physical: dict[tuple[str, str], str] = {}
     for dim in finest:
@@ -281,7 +288,9 @@ def apply_having_hoist(
     limit applied before the predicate would count rows the caller asked to
     exclude. An ordering key qualified with a table of *outer* names a column
     the CTE now projects, so it is rebound to the CTE; the table itself is out
-    of scope there.
+    of scope there. The predicates read the CTE's columns, named with it: a
+    period may be shown with its offset under the same name, which ClickHouse
+    would read instead.
     """
     if not hoisted:
         return outer
@@ -290,6 +299,11 @@ def apply_having_hoist(
     unbound = sorted(_unbound_refs(_combine(hoisted), projected))
     if unbound:
         raise _unbindable(unbound)
+
+    def bound(ref: ColumnRef) -> ColumnRef:
+        if ref.table is None and ref.name in projected:
+            return ColumnRef(name=ref.name, table=cte_name)
+        return ref
 
     inner = Select(
         columns=outer.columns,
@@ -309,7 +323,7 @@ def apply_having_hoist(
             if (alias := _alias_of(column)) is not None
         ],
         from_=From(source=cte_name, alias=cte_name),
-        where=_combine(hoisted),
+        where=_combine([map_column_refs(predicate, bound) for predicate in hoisted]),
         order_by=[
             replace(
                 item,

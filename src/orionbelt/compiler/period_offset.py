@@ -3,10 +3,11 @@
 On Snowflake a ``TIMESTAMP_TZ`` keeps each value's own offset, and is compared
 and grouped as a moment: January 1 at ``+01:00`` and at ``+02:00`` are two
 values, so a year over Berlin's timestamps came back as two rows, and a filter
-on it read its date in the session's zone and dropped one of them. The query
-therefore computes, compares and groups the clock time a period starts at
-(:class:`~orionbelt.ast.nodes.WallClock`), and only its final columns turn that
-into the timestamp with a zone the model declares.
+on it read its date in the session's zone and dropped one of them. ClickHouse's
+time read in a zone is a moment too, so the hour the clocks go back over was two
+hours there. The query therefore computes, compares and groups the clock time a
+period starts at (:class:`~orionbelt.ast.nodes.WallClock`), and only its final
+columns turn that into the timestamp with a zone the model declares.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import AliasedExpr, Expr, PeriodOffset, Select
 from orionbelt.compiler.resolution import period_is_wall_clock, query_timezone
+from orionbelt.models.semantic import SUB_DAY_GRAINS, TimeGrain
 
 if TYPE_CHECKING:
     from orionbelt.compiler.resolution import ResolvedQuery
@@ -30,21 +32,22 @@ def with_period_offsets(
 
     The rows are grouped by the time without an offset, and sort as it does.
     """
-    if not dialect.offset_is_the_values_own:
-        return ast
-    periods = {
-        dim.coalesce_alias or dim.name
+    zone = query_timezone(model)
+    periods: dict[str, TimeGrain] = {
+        dim.coalesce_alias or dim.name: dim.grain
         for dim in resolved.dimensions
         if dim.grain is not None
-        and period_is_wall_clock(model, model.dimensions[dim.dimension], dim.grain)
+        and dialect.shows_period_offset(dim.grain, zone)
+        and period_is_wall_clock(model, model.dimensions[dim.dimension])
     }
     if not periods:
         return ast
-    zone = query_timezone(model)
 
     def restored(column: Expr) -> Expr:
         if isinstance(column, AliasedExpr) and column.alias in periods:
-            return replace(column, expr=PeriodOffset(expr=column.expr, zone=zone))
+            time_of_day = periods[column.alias] in SUB_DAY_GRAINS
+            offset = PeriodOffset(expr=column.expr, zone=zone, time_of_day=time_of_day)
+            return replace(column, expr=offset)
         return column
 
     return replace(ast, columns=[restored(column) for column in ast.columns])

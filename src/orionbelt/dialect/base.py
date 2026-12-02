@@ -2239,15 +2239,23 @@ class Dialect(ABC):
         return self._render_infix(f"{rendered} AT TIME ZONE {self._quote_zone(zone)}")
 
     offset_is_the_values_own: bool = False
-    """Whether a timestamp with a zone keeps an offset for each value, which
-    :meth:`render_wall_clock` then leaves out to compare its clock time."""
+    """Whether a timestamp read in a zone keeps the offset of each value and
+    compares as the moment it is, which :meth:`render_wall_clock` then leaves
+    out to compare its clock time."""
 
     def render_wall_clock(self, value: Expr, zone: str | None) -> str:
         """The clock time of *value* (:class:`WallClock`), in SQL."""
         raise NotImplementedError
 
-    def render_period_offset(self, period: Expr, zone: str | None) -> str:
-        """The moment of the clock time *period* (:class:`PeriodOffset`), in SQL."""
+    def shows_period_offset(self, grain: TimeGrain, zone: str | None) -> bool:
+        """Whether a period at *grain* is shown as the moment its clock time is in
+        *zone*, the query's (:class:`PeriodOffset`), where it is a clock time inside
+        the query."""
+        return self.offset_is_the_values_own
+
+    def render_period_offset(self, node: PeriodOffset) -> str:
+        """The moment of the clock time a period starts at (:class:`PeriodOffset`),
+        in SQL."""
         raise NotImplementedError
 
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
@@ -2798,6 +2806,17 @@ class Dialect(ABC):
         limit = self.max_grouping_sets
         if node.grouping == "cube" and limit is not None and 2 ** len(node.group_by) > limit:
             return self._compile_in_chunks(node, limit)
+        shown = [c.expr for c in node.columns if isinstance(c, AliasedExpr)]
+        if node.grouping is None and any(isinstance(expr, PeriodOffset) for expr in shown):
+            # Grouped by the clock time of a period that is shown with its
+            # offset. ``GROUP BY ALL`` takes a column as it is shown: it would
+            # group by the offset's calendar functions, and refuse a ``HAVING``
+            # on the clock time. A constant is one group, and a number would
+            # name a column.
+            groups = [g for g in node.group_by if not isinstance(g, Literal)]
+            if groups:
+                listed = ", ".join(self.compile_expr(g) for g in groups)
+                return self._select_sql(node, f"GROUP BY {listed}")
         group_by = self.compile_group_by(node.group_by, node.grouping) if node.group_by else ""
         return self._select_sql(node, group_by)
 
@@ -3216,8 +3235,8 @@ class Dialect(ABC):
                 return self.render_moment(expr)
             case MomentClock():
                 return self.render_moment_clock(expr)
-            case PeriodOffset(expr=inner, zone=offset_zone):
-                return self.render_period_offset(inner, offset_zone)
+            case PeriodOffset():
+                return self.render_period_offset(expr)
             case RegexMatch(column=column, pattern=pattern, negated=negated):
                 return self.compile_regex_match(column, pattern, negated=negated)
             case LikeMatch(column=column, pattern=pattern, negated=negated, case_insensitive=ci):

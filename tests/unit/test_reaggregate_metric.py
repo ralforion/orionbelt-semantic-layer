@@ -965,7 +965,7 @@ class TestCompile:
         ).sql
         # Held back from the planner's query and applied over the final rows.
         assert "HAVING" not in sql
-        assert 'WHERE "Avg Revenue per Customer" > 10' in sql
+        assert 'WHERE "having_window"."Avg Revenue per Customer" > 10' in sql
 
     @staticmethod
     def _having_model(*metrics: tuple[str, str, str]) -> SemanticModel:

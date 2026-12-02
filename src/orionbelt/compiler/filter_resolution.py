@@ -413,7 +413,7 @@ def resolve_filter(
         # A grained dimension is filtered by its period, at its own grain
         # whatever grain the query shows it at: the filter means the same in
         # every query.
-        col_expr = make_filter_subject_expr(ctx.model, dim, grouped=is_having)
+        col_expr = make_filter_subject_expr(ctx.model, dim)
         subject_object, subject_column = obj_name, col_name
         date_bearing = dimension_is_date_bearing(dim)
 

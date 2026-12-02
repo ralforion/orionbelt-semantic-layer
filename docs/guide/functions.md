@@ -434,16 +434,42 @@ GROUP BY q
 
 | | With a `queryTimezone` | Without one |
 |---|---|---|
-| A period of a day or longer | the clock time in that zone | the clock time each value shows |
+| A period, from a second to a year | the clock time in that zone | the clock time each value shows |
 | The offset it is returned with | that zone's, at the period's start | the session's, at the period's start |
 | A filter on such a period | compares that clock time | compares that clock time |
-| An hour, minute or second | a moment: the hour the clocks go back over is two rows | a moment |
-| A filter on one, or on the column itself | compares the clock time in that zone | compares the moment; a date is read in the session's zone |
+| A filter on the column itself | compares the clock time in that zone | compares the moment; a date is read in the session's zone |
 | A filter value that names an offset (`2024-03-31T22:00:00Z`) | [as on every engine](query-language.md#values-with-an-offset): a moment on the column, its clock time on a period | is the moment it names, on a period in the session's zone |
+
+An hour, a minute or a second is shown the same way, with its time of day. In the
+night the clocks go back, Berlin's 02:00 is one row, shown as `02:00 +02:00`, the
+first of its two offsets.
 
 This holds for a column declared `timestamp_tz`. Declare a `TIMESTAMP_TZ` column so:
 declared `timestamp`, it is read as a clock time without a zone, and a dimension
 over it needs `resultType: timestamp` or `date` to be one row per period.
+
+### ClickHouse: a time read in a zone is a moment
+
+`toTimeZone` keeps the moment and shows it in the zone, and ClickHouse compares
+and truncates it as that moment. In the night Berlin's clocks go back, its 02:00
+hour is two moments, so it was two rows, and a value without an offset, which
+ClickHouse reads in Berlin too, found one of the two 02:30s, and moved a time the
+clocks skip (02:30 on March 31).
+
+With a `queryTimezone`, a filter and a period compare the clock time in that
+zone, as on the other engines: the time in Berlin, labelled UTC, which has no
+clock change.
+
+```sql
+addSeconds(toTimeZone(t, 'UTC'), timeZoneOffset(t))
+-- t: toTimeZone("Orders"."ordered_at", 'Europe/Berlin')
+```
+
+A value without an offset is read in UTC beside it, so `2024-10-27 02:30:00`
+finds both 02:30s. An hour, a minute or a second is grouped by that clock time
+and shown as the moment it is in Berlin, with `makeDateTime64(..., 'Europe/Berlin')`:
+the hour the clocks go back over is one row, with the first of its two offsets. A
+day and longer is a date, as before.
 
 Today's date is counted in `queryTimezone` too: `current_date()` and every
 [`relative` filter](query-language.md#range-operators) ("the last 7

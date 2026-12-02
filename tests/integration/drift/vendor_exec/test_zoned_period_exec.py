@@ -856,6 +856,18 @@ def test_an_hour_the_clocks_go_back_over(
     assert sum(_whole(r["revenue"]) for r in rows) == want
 
 
+@pytest.mark.parametrize("session", SESSIONS, indirect=True)
+def test_the_hour_the_clocks_go_back_over_is_one_row(moments: VendorTarget, session: str) -> None:
+    """With Berlin's first offset, whatever the session's zone and the values' own."""
+    model = _model(moments, "month", table=f"{TABLE}_moments")
+    rows = _run(moments, model, select={"dimensions": ["Hour"], "measures": ["Revenue"]})
+    want: dict[str | None, int] = defaultdict(int)
+    for _, _, moment, amount in MOMENT_ROWS:
+        hour = moment and _clock(moment).replace(minute=0, fold=0, tzinfo=BERLIN)
+        want[hour and hour.isoformat()] += amount
+    assert {r["hour"] and r["hour"].isoformat(): _whole(r["revenue"]) for r in rows} == want
+
+
 def test_a_naive_column_declared_with_a_zone(vendor_snowflake: VendorTarget) -> None:
     """It has no offset to lose: the period is its own clock's, as before."""
     columns = [("id", 0), ("region", 0), ("event_time", "TIMESTAMP_NTZ"), ("amount", 1)]

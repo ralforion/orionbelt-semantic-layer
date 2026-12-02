@@ -877,8 +877,6 @@ both.
     - MySQL reads a `DATETIME` column in the session's zone. Use `TIMESTAMP` if
       sessions run in several. In a session in Berlin itself, a `TIMESTAMP` cannot
       tell the two hours of that night apart.
-    - On ClickHouse, the hour the clocks go back over is two hours, and the value
-      finds one of them.
 
 #### Existence Operators
 
