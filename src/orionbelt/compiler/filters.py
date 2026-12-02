@@ -174,6 +174,7 @@ def _offsets_read(
     temporal: bool,
     grouped: bool,
     shown_in: str | None = None,
+    dates: bool = False,
 ) -> Expr | None:
     """*predicate* on *col*, with each value that names an offset read as its moment.
 
@@ -184,6 +185,8 @@ def _offsets_read(
 
     Of a *temporal* subject: a value of any other column is the text it is. One
     that is *shown_in* a zone, a measure over such a column, is a clock time there.
+    Its values are compared as they are where they are *dates*, which have no
+    offset to drop.
     """
     zoned: list[InTimeZone] = []
     clocks: list[WallClock] = []
@@ -203,7 +206,7 @@ def _offsets_read(
     read: Callable[[Expr], Expr | None]
     if shown_in is not None:
         read = partial(_clock_of, zone=shown_in, naive=False)
-        subject = WallClock(expr=col, zone=shown_in)
+        subject = col if dates else WallClock(expr=col, zone=shown_in)
     elif isinstance(subject, InTimeZone) and not grouped:
         read = partial(_moment_of, stored_in=subject.from_zone)
         subject = subject.expr
@@ -299,19 +302,23 @@ def build_filter_expr(
     fiscal_start: int = 1,
     grouped: bool = False,
     shown_in: str | None = None,
+    dates: bool = False,
 ) -> Expr | None:
     """Build a filter expression from operator and value.
 
     On a *date_bearing* field a period literal (``'2025-Q1'``, ``'FY2027'``) is
     read as its bounds (``period_literals``), a fiscal one from *fiscal_start*,
     the month the model's fiscal year starts in. *grouped* where the filter
-    compares what the rows are grouped by, as ``having`` does, and *shown_in* the
-    zone the clock times of a measure are in (:func:`measure_zone`).
+    compares what the rows are grouped by, as ``having`` does, *shown_in* the
+    zone the clock times of a measure are in (:func:`measure_zone`), and *dates*
+    where its values are dates.
     """
     predicate = _build_filter_expr(
         col, qf, errors, date_bearing=date_bearing, fiscal_start=fiscal_start
     )
-    return _offsets_read(predicate, col, temporal=date_bearing, grouped=grouped, shown_in=shown_in)
+    return _offsets_read(
+        predicate, col, temporal=date_bearing, grouped=grouped, shown_in=shown_in, dates=dates
+    )
 
 
 def _build_filter_expr(

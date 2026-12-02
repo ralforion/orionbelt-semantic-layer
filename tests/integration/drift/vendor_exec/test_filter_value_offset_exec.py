@@ -191,6 +191,7 @@ dataObjects:
       Event Shop: {{code: shop, abstractType: string}}
       At: {{code: event_time, abstractType: {column}}}
       Later: {{expression: 'COALESCE({{At}}, {{At}})', abstractType: {column}}}
+      Day: {{expression: "date_trunc('day', {{At}})", abstractType: date}}
       Amount: {{code: amount, abstractType: float}}
     joins:
       - {{joinType: many-to-one, joinTo: Shops, columnsFrom: [Event Shop], columnsTo: [Shop]}}
@@ -214,6 +215,10 @@ measures:
   Latest Read: {{expression: '{{[Events].[At]}}', aggregation: max, resultType: {column}}}
   Latest Text:
     {{columns: [{{dataObject: Events, column: At}}], aggregation: max, resultType: string}}
+  Latest Day:
+    {{columns: [{{dataObject: Events, column: Day}}], aggregation: max, resultType: date}}
+  Latest Day Text:
+    {{columns: [{{dataObject: Events, column: Day}}], aggregation: max, resultType: string}}
   Kind:
     expression: "CASE WHEN {{[Events].[At]}} IS NULL THEN '{TEXT}' ELSE 'other' END"
     aggregation: max
@@ -523,6 +528,28 @@ def test_having_compares_a_measures_clock_time(target: VendorTarget, measure: st
         assert {row["shop"] for row in rows} == shops, (op, value)
 
 
+@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text"])
+def test_having_compares_a_measure_of_dates(target: VendorTarget, measure: str) -> None:
+    """Each shop's latest day in Berlin before April, a date: compared with the
+    value's clock time there, as a period is. North's is March 31, south's April 1.
+    """
+    for op, value, shops in (
+        (">=", APRIL, {"south"}),
+        ("<", APRIL, {"north"}),
+        ("=", "2024-03-31T22:00:00Z", {"south"}),
+        ("=", "2024-03-30T23:00:00Z", {"north"}),
+        (">", "2024-03-31T21:59:59Z", {"south"}),
+    ):
+        rows = _run(
+            target,
+            _model(target),
+            select={"dimensions": ["Shop"], "measures": [measure, "Revenue"]},
+            where=_filter("At", "<", ["2024-04-01T00:00:00Z"]),
+            having=_filter(measure, op, [value]),
+        )
+        assert {row["shop"] for row in rows} == shops, (op, value)
+
+
 def test_having_on_a_measure_that_only_reads_a_time(target: VendorTarget) -> None:
     """Its values are text, compared as written: the shop of the event without a time."""
     for value, shops in ((TEXT, {None}), ("other", {"north", "south"})):
@@ -564,6 +591,37 @@ def test_a_column_declared_without_a_zone(target: VendorTarget) -> None:
     )
     months = {date.fromisoformat(str(row["period"])[:10]).month for row in rows}
     assert months == {7, 8, 9, 10, 11}
+
+
+#: Moments in 1970's first hours in UTC: in New York, the first is in 1969.
+EPOCH = [("e1", "north", "1970-01-01 01:00:00", 1), ("e2", "north", "1970-01-01 06:00:00", 2)]
+
+
+@pytest.mark.parametrize(
+    ("grain", "shown"),
+    [
+        ("hour", {"1969-12-31 20:00:00": 1, "1970-01-01 01:00:00": 2}),
+        ("day", {"1969-12-31": 1, "1970-01-01": 2}),
+        ("month", {"1969-12-01": 1, "1970-01-01": 2}),
+    ],
+)
+def test_the_first_hours_of_1970_west_of_utc(
+    target: VendorTarget, grain: str, shown: dict[str, int], request: pytest.FixtureRequest
+) -> None:
+    """ClickHouse's ``DateTime`` starts in 1970: a clock time before it wrapped to 2106."""
+    if target.dialect == "dremio" and grain == "day":
+        reason = "Dremio truncates a column's time before 1970 to the next day"
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    kind = "Nullable(DateTime)" if target.dialect == "clickhouse" else MOMENT[target.dialect]
+    suffix = "" if target.dialect in UNZONED else "+00:00"
+    table = f"{TABLE}_1970"
+    columns = [("id", 0), ("shop", 0), ("event_time", kind), ("amount", 1)]
+    _create(target, table, columns, [(i, s, f"{t}{suffix}", a) for i, s, t, a in EPOCH])
+    model = _model(target, grain, table=table, settings="queryTimezone: America/New_York")
+    rows = _run(target, model, select={"dimensions": ["Period"], "measures": ["Revenue"]})
+    width = len(next(iter(shown)))
+    got = {str(row["period"]).replace("T", " ")[:width]: _whole(row["revenue"]) for row in rows}
+    assert got == shown
 
 
 SESSIONS = ["UTC", "America/Los_Angeles", "Asia/Kolkata", "Europe/Berlin"]

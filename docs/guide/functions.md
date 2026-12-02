@@ -461,9 +461,12 @@ zone, as on the other engines: the time in Berlin, labelled UTC, which has no
 clock change.
 
 ```sql
-addSeconds(toTimeZone(t, 'UTC'), timeZoneOffset(t))
+addSeconds(toTimeZone(t + toIntervalMicrosecond(0), 'UTC'), timeZoneOffset(t))
 -- t: toTimeZone("Orders"."ordered_at", 'Europe/Berlin')
 ```
+
+Adding zero microseconds makes a `DateTime` a `DateTime64`, which holds the
+clock times of 1969 that the first hours of 1970 are west of UTC.
 
 A value without an offset is read in UTC beside it, so `2024-10-27 02:30:00`
 finds both 02:30s. An hour, a minute or a second is grouped by that clock time

@@ -402,6 +402,18 @@ def measure_holds_times(model: SemanticModel, measure: Measure) -> bool:
     return column is not None and column.abstract_type in DATE_BEARING_TYPES
 
 
+def measure_holds_dates(model: SemanticModel, name: str) -> bool:
+    """Whether a measure's values are dates: its column's, where it returns them
+    as they are, else as it declares. A date has no time of day to read in a zone.
+    """
+    measure = model.effective_measures.get(name)
+    if measure is None:
+        return False
+    column = passthrough_source_column(measure, model)
+    values = column.abstract_type if column is not None else measure.result_type
+    return values == DataType.DATE
+
+
 def measure_zone(model: SemanticModel, name: str) -> str | None:
     """The zone the clock times of a measure are in: the latest order's, say.
 

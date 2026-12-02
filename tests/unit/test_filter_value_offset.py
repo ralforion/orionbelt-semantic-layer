@@ -121,6 +121,7 @@ dataObjects:
       Note: {{code: note, abstractType: string}}
       Later: {{expression: 'COALESCE({{At}}, {{At}})', abstractType: {later}}}
       Text: {{expression: 'CONCAT({{At}}, {{Note}})', abstractType: string}}
+      Day Read: {{expression: "date_trunc('day', {{At}})", abstractType: date}}
       Fallback:
         {{expression: "COALESCE({{At}}, '2024-01-01T00:00:00Z')", abstractType: {column}}}
       Amount: {{code: amount, abstractType: float}}
@@ -156,6 +157,10 @@ measures:
     resultType: string
   First Day:
     {{columns: [{{dataObject: Events, column: Day}}], aggregation: min, resultType: date}}
+  Latest Day:
+    {{columns: [{{dataObject: Events, column: Day Read}}], aggregation: max, resultType: date}}
+  Latest Day Text:
+    {{columns: [{{dataObject: Events, column: Day Read}}], aggregation: max, resultType: string}}
   Since:
     columns: [{{dataObject: Events, column: Amount}}]
     aggregation: sum
@@ -416,6 +421,19 @@ def test_having_compares_a_measures_clock_time(dialect: str, measure: str) -> No
     having = sql.split("HAVING ")[1].split("\nSETTINGS")[0]
     assert having.endswith(f" >= {CLOCKS[dialect]}")
     assert having.startswith(OWN_OFFSET.get(dialect, "(")) is (dialect in OWN_OFFSET)
+
+
+@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text"])
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_having_compares_a_measure_of_dates_as_it_is(dialect: str, measure: str) -> None:
+    """MAX of a day read in Berlin: a date, with no offset to drop, compared with the
+    value's clock time there. ClickHouse refused ``toTimeZone`` of a ``Date32``."""
+    sql = _sql(
+        _model(), dialect, dimensions=("Shop",), measures=(measure,), having=_filter(measure)
+    )
+    having = sql.split("HAVING ")[1].split("\nSETTINGS")[0]
+    assert having.endswith(f" >= {CLOCKS[dialect]}")
+    assert having.startswith("MAX(")
 
 
 @pytest.mark.parametrize("measure", ["First Day", "Revenue", "Kind"])

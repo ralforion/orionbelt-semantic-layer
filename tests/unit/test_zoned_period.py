@@ -238,8 +238,8 @@ def test_having_compares_the_grouped_hour() -> None:
         (
             "clickhouse",
             "At",
-            f"addSeconds(toTimeZone({{}}, 'UTC'), timeZoneOffset(toTimeZone({{}}, '{ZONE}')))"
-            " >= '2024-04-01'",
+            "addSeconds(toTimeZone({} + toIntervalMicrosecond(0), 'UTC'),"
+            f" timeZoneOffset(toTimeZone({{}}, '{ZONE}'))) >= '2024-04-01'",
         ),
         ("duckdb", "Hour", "DATE_TRUNC('hour', {}) >= '2024-04-01'"),
         ("mysql", "Period", "CAST(DATE_FORMAT({}, '%Y-%m-01') AS DATE) >= '2024-04-01'"),
@@ -334,9 +334,13 @@ def test_a_declared_clock_time_is_cast_once(result_type: str) -> None:
     assert "CAST(CONVERT_TIMEZONE" not in sql
 
 
-#: ClickHouse's clock time in Berlin, labelled UTC, which has no clock change.
+#: ClickHouse's clock time in Berlin, labelled UTC, which has no clock change: the
+#: moment widened to a ``DateTime64``, as a ``DateTime`` ends in 1970.
 ZONED_AT = f"""toTimeZone("Events"."at", '{ZONE}')"""
-CH_CLOCK = f"addSeconds(toTimeZone({ZONED_AT}, 'UTC'), timeZoneOffset({ZONED_AT}))"
+CH_CLOCK = (
+    f"addSeconds(toTimeZone({ZONED_AT} + toIntervalMicrosecond(0), 'UTC'),"
+    f" timeZoneOffset({ZONED_AT}))"
+)
 CH_HOUR = f"dateTrunc('hour', toStartOfSecond({CH_CLOCK} + toIntervalMicrosecond(0)))"
 
 

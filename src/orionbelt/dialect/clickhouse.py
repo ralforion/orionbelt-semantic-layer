@@ -1169,14 +1169,17 @@ class ClickHouseDialect(Dialect):
 
         Built from the time read in the zone, as the rows may be grouped by it.
         Without a zone, as it is: in the zone of its type, which may change its
-        clocks.
+        clocks. The moment is a ``DateTime64`` first (:func:`_floor_second`): a
+        ``DateTime`` starts in 1970, and west of UTC its first hours are clock
+        times of 1969, which wrapped to 2106.
         """
         rendered = self.compile_expr(value)
+        widened = f"{rendered} + toIntervalMicrosecond(0)"
         if isinstance(value, InTimeZone):
-            return self._clock_in_utc(rendered, rendered)
+            return self._clock_in_utc(widened, rendered)
         if zone is None:
             return rendered
-        return self._clock_in_utc(rendered, f"toTimeZone({rendered}, {self._quote_zone(zone)})")
+        return self._clock_in_utc(widened, f"toTimeZone({rendered}, {self._quote_zone(zone)})")
 
     def shows_period_offset(self, grain: TimeGrain, zone: str | None) -> bool:
         """An hour, a minute or a second in a zone: a longer period is a ``Date32``,
