@@ -31,6 +31,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 - **A model that `inherits` loads over REST.** The request's JSON Schema check held the child to the schema of a whole model, so a child without `dataObjects`, which an inheriting child must not declare, was refused with `SCHEMA_VALIDATION`. The merged model is held to the schema now, after the merge.
 - **The live deployment tests (`tests/cloudrun/test_cloudrun.sh`) pass against the demo.** The demo serves one model of its own (`MODEL_FILES`), so it refuses to upload or remove a model (HTTP 403), and 23 of the suite's 37 checks failed: the upload, and every check that used the uploaded model. On such a deployment the suite now checks both refusals and runs its queries on the model each new session starts with. The two checks for a missing and a deleted session asked `/sessions/...` without `/v1`, so any 404 passed them, and the second asked for `deleted` rather than the session it had just closed; both now ask `/v1/sessions/<id>`.
 
+### Docs
+
+- **The file cache is described as it stores results: as Arrow IPC, not Parquet.** The README, `.env.template`, the API reference and the comparison page still said the file cache (`CACHE_BACKEND=file`) writes Parquet files. It writes each result as a gzip'd Arrow IPC stream next to its DuckDB metadata. The API reference also said a cache hit keeps the original database run time on disk; the cache keeps only the rows, so `execution_time_ms` on a hit is the time to read the entry, as it said already.
+
 ## [3.2.0] - 2026-11-26
 
 ### Upgrading from 3.1
