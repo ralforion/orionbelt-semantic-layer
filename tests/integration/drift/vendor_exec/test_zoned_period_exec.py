@@ -393,6 +393,11 @@ def _regions(grain: str) -> dict[date | None, int]:
     return {period: len(regions) for period, regions in named.items()}
 
 
+def _kind(value: Any) -> tuple[str, bool]:
+    """A value's Python type, and whether it carries an offset."""
+    return type(value).__name__, getattr(value, "tzinfo", None) is not None
+
+
 @pytest.mark.parametrize("filtered", [False, True], ids=["all", "where"])
 @pytest.mark.parametrize("grain", GRAINS)
 def test_a_deduplicated_measure_by_the_period(
@@ -401,13 +406,16 @@ def test_a_deduplicated_measure_by_the_period(
     """Regions is counted once per period, and the regions without events are
     added with no period. MySQL writes a quarter, and every engine a week, as
     SQL text around the column: those rows read it from the events, which they
-    never join."""
+    never join. Their NULL period leaves the type of every period as it is
+    without them: on DuckDB and Postgres it made each one a moment."""
     since = "2024-01-01"
+    model = _model(target, grain)
+    where = [{"field": "Period", "op": ">=", "value": since}] if filtered else []
     rows = _run(
         target,
-        _model(target, grain),
+        model,
         select={"dimensions": ["Period"], "measures": ["Revenue", "Regions"]},
-        where=[{"field": "Period", "op": ">=", "value": since}] if filtered else [],
+        where=where,
     )
     regions = _regions(grain)
     assert {_day(r["period"]): (_whole(r["revenue"]), _whole(r["regions"])) for r in rows} == {
@@ -415,6 +423,10 @@ def test_a_deduplicated_measure_by_the_period(
         for p, v in _periods(grain).items()
         if not filtered or (p and str(p) >= since)
     }
+    alone = _run(
+        target, model, select={"dimensions": ["Period"], "measures": ["Revenue"]}, where=where
+    )
+    assert {_kind(r["period"]) for r in rows} == {_kind(r["period"]) for r in alone}
 
 
 @pytest.mark.parametrize("field", ["Hour", "At"])

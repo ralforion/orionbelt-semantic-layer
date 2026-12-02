@@ -1347,6 +1347,23 @@ class Dialect(ABC):
         """
         return self._ABSTRACT_TYPE_MAP.get(type_name, type_name)
 
+    #: The type a column declared with an abstract type is stored as, where that
+    #: is not the type a cast to the abstract type gives (``_ABSTRACT_TYPE_MAP``).
+    _STORED_TYPE_MAP: dict[str, str] = {}
+
+    def stored_type(self, abstract_type: str) -> str:
+        """The type a NULL standing in for a stored column of *abstract_type* takes.
+
+        Usually the abstract type itself, which a cast renders through
+        ``_ABSTRACT_TYPE_MAP``. Not a ``timestamp_tz`` on DuckDB and Postgres:
+        a cast to it is the naive ``TIMESTAMP``, as OBML has no zoned cast
+        target, but the column is a ``TIMESTAMPTZ``. Reading the query zone
+        from it (``AT TIME ZONE``) turns it naive, and the same conversion of
+        a naive NULL turns that zoned, so a union of the two is zoned
+        throughout and shows every clock time with the session's offset.
+        """
+        return self._STORED_TYPE_MAP.get(abstract_type, abstract_type)
+
     def format_table_ref(self, database: str, schema: str, code: str) -> str:
         """Format a fully-qualified table reference.
 

@@ -15,6 +15,8 @@ is compared with that LEFT JOIN, written by hand.
 
 from __future__ import annotations
 
+import datetime
+
 import duckdb
 import pytest
 from ruamel.yaml import YAML
@@ -342,6 +344,96 @@ def test_the_childless_leg_names_no_child_table(dialect: str, grain: str) -> Non
     childless = sql.split("UNION ALL", 1)[1].split("NOT EXISTS", 1)[0]
     assert "Orders" not in childless
     assert "NULL" in childless
+
+
+#: A week of each side, in Berlin: when a region opened (beside the
+#: customer) and when an order was placed (beyond it).
+WEEKS_YAML = (
+    MODEL_YAML.replace(
+        "version: 1.0\n", "version: 1.0\nsettings:\n  queryTimezone: Europe/Berlin\n"
+    )
+    .replace(
+        "      Region Name: {code: name, abstractType: string}\n",
+        "      Region Name: {code: name, abstractType: string}\n"
+        "      Opened: {code: opened, abstractType: date}\n",
+    )
+    .replace(
+        "      Amount: {code: amount, abstractType: float}\n",
+        "      Amount: {code: amount, abstractType: float}\n"
+        "      Ordered At: {code: ordered_at, abstractType: timestamp_tz}\n",
+    )
+    .replace(
+        "dimensions:\n",
+        "dimensions:\n"
+        "  Region Week: {dataObject: Regions, column: Opened, resultType: date, timeGrain: week}\n"
+        "  Order Week:"
+        " {dataObject: Orders, column: Ordered At, resultType: timestamp_tz, timeGrain: week}\n",
+    )
+)
+
+
+@pytest.fixture
+def weeks(con: duckdb.DuckDBPyConnection) -> duckdb.DuckDBPyConnection:
+    """North opened in the week of 2020-01-13, South in that of 2021-05-03.
+    Alice's order is Monday 00:30 in Berlin, still Sunday in UTC and New York,
+    the session's zone."""
+    con.execute("SET TimeZone = 'America/New_York'")
+    con.execute("ALTER TABLE regions ADD COLUMN opened DATE")
+    con.execute("UPDATE regions SET opened = DATE '2020-01-15' WHERE id = 1")
+    con.execute("UPDATE regions SET opened = DATE '2021-05-03' WHERE id = 2")
+    con.execute("ALTER TABLE orders ADD COLUMN ordered_at TIMESTAMPTZ")
+    con.execute("UPDATE orders SET ordered_at = TIMESTAMPTZ '2024-01-07 23:30:00+00' WHERE id = 1")
+    con.execute("UPDATE orders SET ordered_at = TIMESTAMPTZ '2024-05-05 12:00:00+00' WHERE id = 2")
+    return con
+
+
+def test_the_leg_joins_what_a_week_of_the_parent_s_side_reads(
+    weeks: duckdb.DuckDBPyConnection,
+) -> None:
+    """South is reached only through Frank, who has no orders: its week comes
+    from the leg, which joins the regions for it."""
+    sql = _sql(
+        {
+            "select": {"dimensions": ["Region Week"], "measures": ["Customer Count"]},
+            "where": GOLD_OR_OK,
+        },
+        WEEKS_YAML,
+    )
+    expected = (
+        "SELECT CAST(date_trunc('week', r.opened) AS DATE), COUNT(DISTINCT c.id)"
+        f" {LEFT_JOIN} WHERE c.tier = 'gold' OR o.status = 'ok' GROUP BY 1"
+    )
+    assert _rows(weeks, sql) == _rows(weeks, expected)
+    assert weeks.sql(sql).types == weeks.sql(expected).types
+    assert (datetime.date(2021, 5, 3), 1.0) in _rows(weeks, sql)
+
+
+def test_a_week_in_the_query_zone_keeps_its_type_beside_the_leg(
+    weeks: duckdb.DuckDBPyConnection,
+) -> None:
+    """Frank's order week is NULL. A naive NULL read in Berlin turned zoned, and
+    the union with it made every week a moment in the session's zone, where
+    without the leg it is Berlin's clock time."""
+    sql = _sql(
+        {
+            "select": {"dimensions": ["Order Week"], "measures": ["Customer Count"]},
+            "where": GOLD_OR_OK,
+        },
+        WEEKS_YAML,
+    )
+    without_leg = _sql(
+        {"select": {"dimensions": ["Order Week"], "measures": ["Revenue"]}, "where": GOLD_OR_OK},
+        WEEKS_YAML,
+    )
+    expected = (
+        "SELECT date_trunc('week', o.ordered_at AT TIME ZONE 'Europe/Berlin'),"
+        f" COUNT(DISTINCT c.id) {LEFT_JOIN}"
+        " WHERE c.tier = 'gold' OR o.status = 'ok' GROUP BY 1"
+    )
+    types = [str(weeks.sql(q).types[0]) for q in (sql, without_leg, expected)]
+    assert types == ["TIMESTAMP"] * 3
+    assert _rows(weeks, sql) == _rows(weeks, expected)
+    assert _rows(weeks, sql) == [(None, 1.0), (datetime.datetime(2024, 1, 8), 1.0)]
 
 
 def test_exists_form_counts_the_childless_parent(con: duckdb.DuckDBPyConnection) -> None:
