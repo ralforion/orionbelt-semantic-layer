@@ -60,6 +60,7 @@ OBSQL flows over **Apache Arrow Flight SQL** (v2.4+) and **PostgreSQL wire** (v2
 
 - **Model a task as it arrives** — An agent can author a small OBML model and submit it with multiple questions in one [one-shot batch](guide/agent-workflows.md), using the same compiler as shared models
 - **One model, many consumers** — Author dimensions / measures / metrics / business rules once in YAML; agentic AI, BI tools, DQ pipelines, regulatory KPIs, and reporting all read from the same governed surface
+- **Ontology links to schema.org, FIBO and your own glossary** — The model, data objects, dimensions, measures, metrics and rules link to the concepts your organisation already governs, each as a typed SKOS relation (`exact`, `close`, `broader`, `narrower`, `related`) with provenance (`justification`, `source`, `ontologyVersion`, `confidence`). Structured context rather than free-text notes: an undeclared prefix, a malformed IRI or two conflicting relations fail the model load with the YAML line. Agents look links up over REST, MCP and SPARQL; the compiled SQL never changes. See [External Concept Mappings](guide/concept-mappings.md)
 - **Analytics as Code — and beyond** — Version-controlled YAML compiles to dialect-specific SQL, executable DQ rules, KPI definitions, and semantic context. No BI tool in the middle: the full loop from declarative model to query results is programmable, reviewable, and reproducible
 - **One model, many dialects** — BigQuery, ClickHouse, Databricks, Dremio, DuckDB / MotherDuck, MySQL, PostgreSQL, and Snowflake — no runtime lock-in to any single warehouse
 - **The same answer on every engine** — `x / 0` is NULL everywhere, a float `2.5` rounds to 3 everywhere, `greatest()` with a NULL is NULL everywhere: results are pinned and executed against the live engines, not just compiled. `expressionMode: portable` turns an uncatalogued function into an error. See [what portable means here](comparison/index.md#what-portable-means-here)
@@ -73,7 +74,7 @@ OBSQL flows over **Apache Arrow Flight SQL** (v2.4+) and **PostgreSQL wire** (v2
 - **Automatic join resolution** — Declare relationships between data objects; OrionBelt finds optimal join paths using graph algorithms
 - **Multi-fact support** — Composite Fact Layer (CFL) planning handles queries spanning multiple fact tables with UNION ALL and CTE-based aggregation
 - **Artefacts Composability Resolution (ACR)** — Given the query so far, the `composables` endpoint returns which dimensions, measures, and metrics can still be added and compile (including CFL candidates), powering guided query building for people and AI agents
-- **Machine-readable semantics** — Every loaded model is exported as an OBSL-Core 0.2 RDF graph and queryable via a read-only SPARQL endpoint, so AI agents and knowledge-graph tools can reason over your model; [external concept mappings](guide/concept-mappings.md) link artefacts to your business ontology as SKOS matches
+- **Machine-readable semantics** — Every loaded model is exported as an OBSL-Core 0.2 RDF graph and queryable via a read-only SPARQL endpoint, so AI agents and knowledge-graph tools can reason over your model, ontology links included as `skos:*Match` triples
 - **Session management** — TTL-scoped sessions isolate model state per client, enabling iterative development workflows
 
 ## Key Features
@@ -82,6 +83,7 @@ OBSQL flows over **Apache Arrow Flight SQL** (v2.4+) and **PostgreSQL wire** (v2
 | ------------------- | --------------------------------------------------------------------------------------------------------------- |
 | 8 SQL Dialects      | BigQuery, ClickHouse, Databricks, Dremio, DuckDB/MotherDuck, MySQL, Postgres, Snowflake                         |
 | OrionBelt ML (OBML) | YAML-based data objects, dimensions, measures, metrics, joins                                                   |
+| Ontology Links      | Links to schema.org, FIBO or your own glossary on the model, data objects, dimensions, measures, metrics and rules: typed SKOS relations with provenance, checked at load, looked up over REST, MCP and SPARQL. See [External Concept Mappings](guide/concept-mappings.md) |
 | Cross-Schema Queries | Dimensions, measures, and metrics can span multiple databases and schemas in a single query                     |
 | Static Model Filters | Mandatory WHERE conditions on any column, auto-join, ISO 8601 dates, deduplicated with query-time filters       |
 | Star Schema & CFL   | Automatic fact selection and join path resolution                                                               |
