@@ -38,7 +38,7 @@ metrics:
 |----------|------|---------|-------------|
 | `timeDimension` | string | -- | Name of time dimension used for period comparison (must be in SELECT) |
 | `grain` | timeGrain | -- | The length of a period: `second` to `year`, or a fiscal grain. See [Hours, minutes and seconds](#hours-minutes-and-seconds) |
-| `offset` | integer | `-1` | Number of periods to look back (negative = past) |
+| `offset` | integer | `-1` | Number of periods to look back (negative = past). Must be a whole number of `grain` periods: see [The offset is a whole number of periods](#the-offset-is-a-whole-number-of-periods) |
 | `offsetGrain` | timeGrain | -- | Unit for the offset (e.g. `year` for YoY, `month` for MoM) |
 | `comparison` | enum | `percentChange` | How to compare: `ratio`, `difference`, `previousValue`, `percentChange` |
 
@@ -123,6 +123,25 @@ metrics:
       offsetGrain: quarter
       comparison: ratio
 ```
+
+### The offset is a whole number of periods
+
+The offset moves the start of each period. It has to land on the start of another period of the same `grain`. Otherwise there is no prior period to read, and the prior value would be empty. Such a metric is refused with `INVALID_METRIC`. The hint names the offsets that work.
+
+| `grain` | Whole offsets | Refused, for example | Use instead |
+|---------|---------------|----------------------|-------------|
+| `day` | Any number of days, weeks, months, quarters or years | `offset: -36`, `offsetGrain: hour` | `offset: -1`, `offsetGrain: day` |
+| `week` | Any number of weeks, or days in multiples of 7 | `offset: -3`, `offsetGrain: day`. Also `offset: -1`, `offsetGrain: month` or `year` | `offset: -1`, `offsetGrain: week`. For about a year back, `offset: -52`, `offsetGrain: week` |
+| `month` | Any number of months, quarters or years | `offset: -30`, `offsetGrain: day` | `offset: -1`, `offsetGrain: month` |
+| `quarter`, `fiscal_quarter` | Any number of quarters or years, or months in multiples of 3 | `offset: -1`, `offsetGrain: month` | `offset: -3`, `offsetGrain: month`, or `offset: -1`, `offsetGrain: quarter` |
+| `year`, `fiscal_year` | Any number of years, quarters in multiples of 4, or months in multiples of 12 | `offset: -6`, `offsetGrain: month` | `offset: -12`, `offsetGrain: month`, or `offset: -1`, `offsetGrain: year` |
+
+Two rules are behind the table:
+
+- Months differ in length. So an offset in days or weeks is never a whole number of months, quarters or years. 30 days before 1 March 2025 is 30 January.
+- A week always starts on the same weekday. A month or a year earlier is usually another weekday. So a `week` grain takes no offset in months, quarters or years.
+
+A fiscal quarter or year is as long as a calendar one. `offsetGrain: quarter` and `offsetGrain: fiscal_quarter` are the same offset. For `hour`, `minute` and `second`, see the next section.
 
 ### Hours, minutes and seconds
 
