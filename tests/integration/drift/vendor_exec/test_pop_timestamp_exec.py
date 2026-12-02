@@ -71,8 +71,16 @@ UTC_SPELLED = {"duckdb", "postgres", "snowflake", "bigquery", "databricks"}
 SINCE = "2024-01-01"
 
 
+def _year_ago(grain: str) -> tuple[str, int]:
+    """The unit and count of the ``Change`` metric's comparison with a year
+    before: a year is no whole number of weeks, so a week compares with the one
+    52 weeks (364 days) before."""
+    return ("week", 52) if grain == "week" else ("year", 1)
+
+
 def _model(target: VendorTarget, grain: str, column_type: str, table: str = TABLE) -> SemanticModel:
     unit = grain.removeprefix("fiscal_")
+    year_unit, years = _year_ago(grain)
     raw, source_map = TrackedLoader().load_string(f"""
 version: "1.0"
 name: pop_timestamp
@@ -106,7 +114,7 @@ metrics:
     type: period_over_period
     expression: '{{[Events Count]}}'
     periodOverPeriod:
-      {{timeDimension: Period, grain: {grain}, offset: -1, offsetGrain: year,
+      {{timeDimension: Period, grain: {grain}, offset: -{years}, offsetGrain: {year_unit},
         comparison: difference}}
   Running: {{type: cumulative, measure: Revenue, timeDimension: Period}}
 """)
@@ -126,11 +134,12 @@ def _floor(day: date, grain: str) -> date:
     return date(months // 12, months % 12 + 1, 1)
 
 
-def _back(period: date, unit: str) -> date:
-    """The date one *unit* before: the last day of the month where it has no such day."""
+def _back(period: date, unit: str, count: int = 1) -> date:
+    """The date *count* *unit*s before: the last day of the month where it has no such day."""
     if unit in ("day", "week"):
-        return period - timedelta(days=7 if unit == "week" else 1)
-    months = period.year * 12 + period.month - 1 - {"month": 1, "quarter": 3, "year": 12}[unit]
+        return period - timedelta(days=count * (7 if unit == "week" else 1))
+    months = period.year * 12 + period.month - 1
+    months -= count * {"month": 1, "quarter": 3, "year": 12}[unit]
     for days in range(4):
         try:
             return date(months // 12, months % 12 + 1, period.day - days)
@@ -148,8 +157,8 @@ def _expected(
     since: date | None = None,
     rows: list[tuple[str, str | None, str | None, int]] = ROWS,
 ) -> list[Row]:
-    """(period, region, revenue, prior revenue, change of the count in a year),
-    of *rows* whose times are UTC's clock times."""
+    """(period, region, revenue, prior revenue, change of the count from a year
+    before, or 52 weeks for a week), of *rows* whose times are UTC's clock times."""
     revenue: dict[tuple[date | None, str | None], int] = defaultdict(int)
     count: dict[tuple[date | None, str | None], int] = defaultdict(int)
     for _, region, time, amount in rows:
@@ -167,7 +176,7 @@ def _expected(
             compared.append((None, region, value, None, None))
             continue
         prior = _back(period, grain.removeprefix("fiscal_"))
-        year_ago = _back(period, "year")
+        year_ago = _back(period, *_year_ago(grain))
         # A period without rows counts 0; one out of the range is unknown.
         known = first <= year_ago <= last
         change = count[period, region] - count.get((year_ago, region), 0) if known else None
