@@ -238,3 +238,30 @@ def test_minimal_model_validates_under_both(obml_schema) -> None:
     raw, sm = TrackedLoader().load_string(json.dumps(minimal))
     _model, vr = ReferenceResolver().resolve(raw, sm)
     assert vr.valid, vr.errors
+
+
+# --- 6. Join columns: a non-empty list of column names --------------------
+
+
+@pytest.mark.parametrize("key", ["columnsFrom", "columnsTo"])
+def test_empty_join_columns_are_one_schema_error(key) -> None:
+    """``minItems: 1`` alone reports the empty list, once."""
+    from orionbelt.parser.schema_validation import validate_obml_yaml
+    from tests.unit.test_parser import _join_columns_model
+
+    columns = {"columnsFrom": "[cust]", "columnsTo": "[id]", key: "[]"}
+    errors = validate_obml_yaml(_join_columns_model(columns["columnsFrom"], columns["columnsTo"]))
+    assert [(e.code, e.path) for e in errors] == [
+        ("SCHEMA_VALIDATION", f"dataObjects.Sales.joins.0.{key}")
+    ]
+
+
+def test_join_column_that_is_not_a_name_fails_schema_validation() -> None:
+    """Pydantic refuses a number among the join columns, so the schema does too."""
+    from orionbelt.parser.schema_validation import validate_obml_yaml
+    from tests.unit.test_parser import _join_columns_model
+
+    errors = validate_obml_yaml(_join_columns_model("[cust, 5]", "[id, id]"))
+    assert [(e.code, e.path) for e in errors] == [
+        ("SCHEMA_VALIDATION", "dataObjects.Sales.joins.0.columnsFrom.1")
+    ]

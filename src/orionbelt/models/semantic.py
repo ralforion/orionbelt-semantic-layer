@@ -185,6 +185,9 @@ GRAIN_SECONDS = {
     TimeGrain.WEEK: 604800,
 }
 
+#: The calendar grains every period of which is as many months long.
+GRAIN_MONTHS = {TimeGrain.MONTH: 1, TimeGrain.QUARTER: 3, TimeGrain.YEAR: 12}
+
 #: The fiscal grains, each a calendar grain of the same length shifted to the
 #: month the fiscal year starts in.
 FISCAL_GRAINS = frozenset({TimeGrain.FISCAL_QUARTER, TimeGrain.FISCAL_YEAR})
@@ -290,9 +293,7 @@ def _months(grain: TimeGrain, start_month: int) -> tuple[int, int] | None:
     """A month-based grain's period length in months and the month (0 = January)
     its periods start on, modulo that length; ``None`` for a grain finer than a
     month or a week."""
-    length = {TimeGrain.MONTH: 1, TimeGrain.QUARTER: 3, TimeGrain.YEAR: 12}.get(
-        calendar_grain(grain)
-    )
+    length = GRAIN_MONTHS.get(calendar_grain(grain))
     if length is None:
         return None
     shift = fiscal_shift(grain, start_month) if grain in FISCAL_GRAINS else 0

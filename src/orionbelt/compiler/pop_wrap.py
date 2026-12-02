@@ -72,12 +72,15 @@ from orionbelt.compiler.type_resolver import (
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, QueryFilter, Subquery
 from orionbelt.models.semantic import (
+    FISCAL_GRAINS,
+    GRAIN_MONTHS,
     GRAIN_SECONDS,
     SUB_DAY_GRAINS,
     DataType,
     PeriodOverPeriodComparison,
     SemanticModel,
     TimeGrain,
+    calendar_grain,
     calendar_unit,
     result_type_holds_grain,
 )
@@ -455,18 +458,63 @@ def wrap_with_pop(
     )
 
 
-def _reject_partial_periods(measure: ResolvedMeasure) -> None:
-    """Refuse an offset by hours, minutes or seconds that is not whole periods.
+#: The units an offset is counted in, coarsest first. A fiscal unit is as long
+#: as its calendar one.
+_UNITS = tuple(grain for grain in TimeGrain if grain not in FISCAL_GRAINS)
 
-    No period starts 90 minutes before an hour, and none starts an hour before
-    a day: the comparison would read every prior period as empty. A month and
-    longer are no fixed number of hours, so no offset in hours is whole months.
+
+def _whole_periods(grain: TimeGrain, unit: TimeGrain, offset: int) -> bool:
+    """Whether *offset* *unit*s from the start of a *grain* is the start of one.
+
+    Two grains of a fixed length (a week and shorter) are compared in seconds,
+    two of a month and longer in months: the offset is whole when it is a
+    multiple of the period. A fiscal quarter starts every three months wherever
+    its year starts, so it is counted as a quarter.
+
+    Months are no fixed number of days, so an offset in days, weeks or less is
+    never whole months. An offset in months keeps the time of day, so it is
+    whole for a day and shorter, but not the weekday, so it is not for a week.
+    """
+    period, step = calendar_grain(grain), calendar_grain(unit)
+    for lengths in (GRAIN_SECONDS, GRAIN_MONTHS):
+        if period in lengths and step in lengths:
+            return offset * lengths[step] % lengths[period] == 0
+    return step in GRAIN_MONTHS and period is not TimeGrain.WEEK
+
+
+def _whole_offsets(grain: TimeGrain) -> str:
+    """The hint naming the offsets that are a whole number of *grain*s.
+
+    The units any offset in which is whole, then the multiple of each shorter
+    unit of the grain's own kind that is: 7 days for a week, 3 months for a
+    quarter. Hours and less are named only for a grain shorter than a day.
+    """
+    period = calendar_grain(grain)
+    lengths = GRAIN_SECONDS if period in GRAIN_SECONDS else GRAIN_MONTHS
+    every = [f"{unit.value}s" for unit in reversed(_UNITS) if _whole_periods(grain, unit, 1)]
+    multiples = [
+        f"{lengths[period] // lengths[unit]} {unit.value}s"
+        for unit in _UNITS
+        if unit in lengths
+        and lengths[unit] < lengths[period]
+        and (unit not in SUB_DAY_GRAINS or period in SUB_DAY_GRAINS)
+    ]
+    *rest, last = every
+    hint = f"Use any offset in {', '.join(rest)} or {last}" if rest else f"Use any offset in {last}"
+    return hint + (f", or a multiple of {' or of '.join(multiples)}." if multiples else ".")
+
+
+def _reject_partial_periods(measure: ResolvedMeasure) -> None:
+    """Refuse an offset that is not a whole number of periods.
+
+    The offset moves the start of each period to the start of the one it is
+    compared with. Where it lands between two, no period starts there, and the
+    comparison reads the prior value as empty without an error: 90 minutes
+    before an hour, 10 days before a month, a month before a week. What whole
+    means between days and months is :func:`_whole_periods`.
     """
     grain, unit = measure.pop_grain, measure.pop_offset_grain
-    if grain is None or unit is None or not {grain, unit} & SUB_DAY_GRAINS:
-        return
-    step, length = GRAIN_SECONDS.get(unit), GRAIN_SECONDS.get(grain)
-    if step is None or (length is not None and measure.pop_offset * step % length == 0):
+    if grain is None or unit is None or _whole_periods(grain, unit, measure.pop_offset):
         return
     raise ResolutionError(
         [
@@ -475,11 +523,11 @@ def _reject_partial_periods(measure: ResolvedMeasure) -> None:
                 message=(
                     f"Period-over-period metric '{measure.name}' compares each "
                     f"{grain.value} with the one {abs(measure.pop_offset)} {unit.value}(s) "
-                    f"away, which is not a whole number of {grain.value}s: no period "
-                    "starts there."
+                    f"away, which is not a whole number of {grain.value}s: the prior value "
+                    f"would be empty wherever no {grain.value} starts there."
                 ),
                 path="metrics",
-                hint=f"Use an offset that is a whole number of {grain.value}s.",
+                hint=_whole_offsets(grain),
                 context={
                     "metric": measure.name,
                     "grain": grain.value,

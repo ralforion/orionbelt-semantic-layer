@@ -538,8 +538,8 @@ Joins define relationships between data objects. The data object that declares t
 |----------|------|----------|-------------|
 | `joinType` | enum | Yes | `many-to-one`, `one-to-one`, `many-to-many` |
 | `joinTo` | string | Yes | Target data object name |
-| `columnsFrom` | list | Yes | Column names in this data object (join keys) |
-| `columnsTo` | list | Yes | Column names in the target data object (join keys) |
+| `columnsFrom` | list | Yes | Column names in this data object (join keys). At least one |
+| `columnsTo` | list | Yes | Column names in the target data object that `columnsFrom` matches, in the same order. As many as `columnsFrom` |
 | `secondary` | bool | No | Mark as a secondary (alternative) join path (default: `false`) |
 | `pathName` | string | No | Unique name for this join path (required when `secondary: true`) |
 | `required` | bool | No | Whether a row without a match survives the join (default: `false` → `LEFT JOIN`; `true` → `INNER JOIN`) |
@@ -2521,6 +2521,7 @@ OrionBelt validates models against these rules:
    A dimension's `pathName` must name a join from its `via` to its `dataObject` (`INVALID_DIMENSION_PATH`)
 5. **Measures resolve** — All column references in measures must point to existing data object columns
 6. **Join targets exist** — All `joinTo` targets must be defined data objects
+   A join lists at least one column on each side (`EMPTY_JOIN_COLUMNS`), the same number on both (`JOIN_COLUMN_COUNT_MISMATCH`), and every column exists in its data object (`UNKNOWN_JOIN_COLUMN`). The columns pair up in order: the first of `columnsFrom` matches the first of `columnsTo`
 7. **References resolve** — All dimension references (dataObject/column) must resolve
 8. **Static filters resolve** — Filter `dataObject` and `column` must reference existing data objects and columns
 9. **External concept mappings resolve** — Every `concept` expands to an absolute IRI with a declared or built-in prefix, `relation` is required, and one IRI carries one relation per artefact; see [External Concept Mappings](concept-mappings.md#rules-the-resolver-enforces) for the error codes

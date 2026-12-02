@@ -90,7 +90,7 @@ _SCHEMA_DDL = [
 
 
 class FileCache(Cache):
-    """DuckDB metadata + Parquet payload cache backend."""
+    """DuckDB metadata + Arrow IPC payload cache backend."""
 
     backend_name = "file"
 
