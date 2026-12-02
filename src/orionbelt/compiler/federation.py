@@ -3749,14 +3749,26 @@ class _Planner:
         that grain, and the dimension where it reads a timestamp in the query's
         zone, the model's ``queryTimezone`` or one its leg converts it to
         (:meth:`leg_zone`), itself or one its expression reads (the hour of
-        one): its SQL is not the stored column's, which a join key reads. In a
-        zone whose clocks never change, UTC's say, each moment shows a clock
-        time of its own, so the value is the stored column's still."""
+        one): its SQL is not the stored column's, which a join key reads.
+
+        One exception: a stored timestamp with a time zone, shown as it is (no
+        grain) in a zone whose clocks never change, UTC's say. Each moment then
+        shows a clock time of its own, so the value is the stored column's still.
+        A grain or an expression over it is not: Berlin's 14:00 in summer and
+        13:00 in winter are both 12:00 UTC."""
         dimension = self.model.dimensions[name]
         view, column = dimension.view, dimension.column
         with timestamps_in_zone(self.leg_zone({view})):
             shown = make_column_expr(self.model, view, column)
-        one_to_one = self.result_zone is not None and is_fixed_offset(self.result_zone)
+        stored = self.model.data_objects[view].columns.get(column)
+        one_to_one = (
+            grain is None
+            and stored is not None
+            and stored.expression is None
+            and stored.abstract_type is DataType.TIMESTAMP_TZ
+            and self.result_zone is not None
+            and is_fixed_offset(self.result_zone)
+        )
         return (view, column, grain, name if _converts(shown) and not one_to_one else None)
 
     def _declared_join(

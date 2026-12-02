@@ -13,6 +13,7 @@ import contextvars
 import struct
 from collections.abc import Callable
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -231,9 +232,11 @@ def test_pgwire_compiles_in_the_connection_s_zone(
     mgr.get_or_create_named("zoned").load_model(MODEL)
     router = SemanticRouter(session_manager=mgr, default_dialect="duckdb")
     sent: list[str] = []
+    labeled: list[dict[str, Any]] = []
 
-    def fake_execute(sql: str, **_: Any) -> ExecutionResult:
+    def fake_execute(sql: str, **asked: Any) -> ExecutionResult:
         sent.append(sql)
+        labeled.append(asked)
         return ExecutionResult(
             columns=[ColumnMeta(name="Day", type_hint="string"), ColumnMeta("Events", "number")],
             raw_rows=[],
@@ -250,3 +253,6 @@ def test_pgwire_compiles_in_the_connection_s_zone(
     _in_a_connection(run)
     mgr.stop()
     assert len(sent) == 1 and _read_in(zone) in sent[0]
+    # Labeled with that zone, as REST labels it, not the database session's.
+    assert labeled[0]["tz"] == ZoneInfo(zone)
+    assert labeled[0]["override_db_tz"] is True

@@ -1041,7 +1041,9 @@ labeled with the query's zone (the response's `timezone`): its values are the
 instants each source holds, as wall-clock times there. A join key between
 sources is compared as stored, as one database holding both tables compares
 it, and a converted value read through an [unnest](#lists-in-another-database) is refused
-where one read in `queryTimezone` is.
+where one read in the query's zone is. In UTC, or another zone whose clocks never
+change, a timestamp with a time zone shown as it is keeps a value of its own and is
+not refused; its hour or its day is, since the join key is read as stored.
 
 A model that says which zone its timestamps were written in, its
 `defaultTimezone`, has every leg read them so, whatever zone a session runs

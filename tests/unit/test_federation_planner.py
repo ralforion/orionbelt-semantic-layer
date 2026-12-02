@@ -7861,33 +7861,37 @@ class TestDimensionSourceJoins:
         assert "A model filter unnests 'Customer Tags'" in error.message
 
     @pytest.mark.parametrize(
-        ("dimensions", "join"),
+        ("dimensions", "join", "in_utc"),
         [
-            (["Tagged At", "Tier"], "'Customer Tags' -> 'Moments'"),
-            (["Tagged Hour", "Hour Tier"], "'Customer Tags' -> 'Hours'"),
+            (["Tagged At", "Tier"], "'Customer Tags' -> 'Moments'", True),
+            (["Tagged Hour", "Hour Tier"], "'Customer Tags' -> 'Hours'", False),
         ],
         ids=["on_the_timestamp", "on_its_hour"],
     )
     def test_a_timestamp_joined_on_from_an_unnested_object(
-        self, moment_files: dict[str, str], dimensions: list[str], join: str
+        self, moment_files: dict[str, str], dimensions: list[str], join: str, in_utc: bool
     ) -> None:
         """By moment and tier, customer 10's orders once per moment: as stored,
         00:30 and 01:30 UTC are two values, as the join to their tiers keeps
         them, and so are their hours, 0 and 1. In Berlin both show 02:30, and
         both hours 2, a group the join's two keys would count customer 10's
-        orders twice in, 241.50 for 120.75: refused."""
+        orders twice in, 241.50 for 120.75: refused. In UTC, the zone a model
+        setting none is read in, each moment shows a time of its own, as one
+        database answers; its hour is a value of its own still, the join key's
+        is read as stored: Berlin's 14:00 in summer and 13:00 in winter are both
+        12 in UTC."""
         query = {"select": {"dimensions": dimensions, "measures": ["Revenue"]}}
         utc = {"source_zone": "UTC", "combine_zone": "UTC"}
-
-        single = _run_on(moment_files, moments_model(False, zone=False), query, **utc)
-
-        assert _run_on(moment_files, moments_model(True, zone=False), query, **utc) == single
-        assert single
-        with pytest.raises(ResolutionError) as caught:
-            _compile(moments_model(True, zone=True), query)
-        (error,) = caught.value.errors
-        assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
-        assert f"The join {join} unnests 'Customer Tags'" in error.message
+        if in_utc:
+            single = _run_on(moment_files, moments_model(False, zone=False), query, **utc)
+            assert _run_on(moment_files, moments_model(True, zone=False), query, **utc) == single
+            assert single
+        for zone in (True,) if in_utc else (True, False):
+            with pytest.raises(ResolutionError) as caught:
+                _compile(moments_model(True, zone=zone), query)
+            (error,) = caught.value.errors
+            assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
+            assert f"The join {join} unnests 'Customer Tags'" in error.message
 
     @pytest.mark.parametrize(
         ("dimensions", "join"),

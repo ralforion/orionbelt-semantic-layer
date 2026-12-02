@@ -77,6 +77,7 @@ from orionbelt.service.db_executor import (
     ExecutionResult,
     ExecutionUnavailableError,
     execute_sql,
+    model_timezone,
     parse_decimal_type,
 )
 from orionbelt.service.model_store import ModelStore
@@ -351,10 +352,12 @@ class SemanticRouter:
             if model_settings is not None and model_settings.default_dialect
             else self._default_dialect
         )
+        # The zone ``SET TIME ZONE`` named on this connection, over the model's.
+        zone = connection_settings().timezone
 
         try:
             compile_result = target.store.compile_query(
-                target.model_id, query, dialect, timezone=connection_settings().timezone
+                target.model_id, query, dialect, timezone=zone
             )
         except UnsupportedDialectError as exc:
             return protocol.build_error_response(
@@ -399,6 +402,9 @@ class SemanticRouter:
         dialect = compile_result.dialect
         logger.info("pgwire compiled SQL (dialect=%s):\n%s", dialect, compile_result.sql)
 
+        # Its timestamps are labeled with the zone the SQL is in, as on REST,
+        # not the zone the database's sessions run in.
+        tz = model_timezone(target.model.settings, zone)
         try:
             cached: CachedExecution | None = None
             if compile_result.federation is not None:
@@ -411,6 +417,8 @@ class SemanticRouter:
                     model_id=target.model_id,
                     cache=self._cache if self._cache is not None else NoopCache(),
                     cache_config=self._cache_config,
+                    tz=tz,
+                    override_db_tz=True,
                     cacheable=getattr(self._cache, "backend_name", "noop") != "noop",
                     declared_types=declared_arrow_types(target.model, query),
                     query=query,
@@ -430,6 +438,8 @@ class SemanticRouter:
                     source=source,
                     cache=self._cache,
                     cache_config=self._cache_config,
+                    tz=tz,
+                    override_db_tz=True,
                     cacheable=getattr(self._cache, "backend_name", "noop") != "noop",
                     # pgwire reconciles too. A column's type is a property of
                     # the model, not of the engine behind it *or the transport
@@ -446,7 +456,9 @@ class SemanticRouter:
                 # has to happen here too or a declared boolean comes back as
                 # OID 701 with values 1/0 on exactly this path.
                 source = resolve_query_source(target.model, compile_result)
-                result = execute_sql(compile_result.sql, dialect=dialect, source=source)
+                result = execute_sql(
+                    compile_result.sql, dialect=dialect, source=source, tz=tz, override_db_tz=True
+                )
                 result.reconcile_to_declared(declared_arrow_types(target.model, query))
             if cached is not None and cached.cached:
                 # Reconcile the cached table for the same reason REST does:
