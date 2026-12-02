@@ -515,6 +515,7 @@ def resolve_filter(
             ctx.errors,
             date_bearing=date_bearing,
             fiscal_start=ctx.model.fiscal_start_month,
+            week_start=ctx.model.week_start,
             grouped=is_having,
             shown_in=shown_in,
             dates=dates,

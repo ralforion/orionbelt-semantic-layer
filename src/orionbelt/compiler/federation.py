@@ -2381,6 +2381,7 @@ def _fill_bounds(
                 [],
                 date_bearing=dimension_is_date_bearing(on),
                 fiscal_start=model.fiscal_start_month,
+                week_start=model.week_start,
             )
             if predicate is not None:
                 bounds.append(predicate)

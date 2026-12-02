@@ -38,6 +38,7 @@ from orionbelt.ast.nodes import (
     WallClock,
 )
 from orionbelt.compiler.expr_rewrite import map_column_refs, map_nodes
+from orionbelt.compiler.filter_moments import as_moments
 from orionbelt.compiler.period_literals import (
     build_period_filter_expr,
     column_is_date_bearing,
@@ -58,6 +59,7 @@ from orionbelt.models.semantic import (
     MeasureFilterItem,
     ModelFilter,
     SemanticModel,
+    WeekStart,
 )
 
 if TYPE_CHECKING:
@@ -300,6 +302,7 @@ def build_filter_expr(
     *,
     date_bearing: bool = False,
     fiscal_start: int = 1,
+    week_start: WeekStart = WeekStart.MONDAY,
     grouped: bool = False,
     shown_in: str | None = None,
     dates: bool = False,
@@ -312,12 +315,52 @@ def build_filter_expr(
     compares what the rows are grouped by, as ``having`` does, *shown_in* the
     zone the clock times of a measure are in (:func:`measure_zone`), and *dates*
     where its values are dates.
+
+    A filter on a timestamp column read in the query's zone, or on a period of
+    one, compares the column as stored with the moments its values are there
+    (:mod:`~orionbelt.compiler.filter_moments`), from *week_start* and
+    *fiscal_start* for a period: so the engine can skip partitions. Not what
+    the rows are grouped by, which no partition holds.
     """
     predicate = _build_filter_expr(
         col, qf, errors, date_bearing=date_bearing, fiscal_start=fiscal_start
     )
+    return _values_read(
+        predicate,
+        col,
+        temporal=date_bearing,
+        grouped=grouped,
+        shown_in=shown_in,
+        dates=dates,
+        week_start=week_start,
+        fiscal_start=fiscal_start,
+    )
+
+
+def _values_read(
+    predicate: Expr | None,
+    col: Expr,
+    *,
+    temporal: bool,
+    grouped: bool,
+    week_start: WeekStart,
+    fiscal_start: int,
+    shown_in: str | None = None,
+    dates: bool = False,
+) -> Expr | None:
+    """*predicate* on *col*, compared as moments where the column is read in a
+    zone and not grouped (:func:`as_moments`), the values that name an offset
+    read as theirs elsewhere (:func:`_offsets_read`)."""
+    if not grouped and shown_in is None:
+        predicate = as_moments(
+            predicate,
+            col,
+            offset_moment=_moment_of,
+            week_start=week_start,
+            fiscal_start=fiscal_start,
+        )
     return _offsets_read(
-        predicate, col, temporal=date_bearing, grouped=grouped, shown_in=shown_in, dates=dates
+        predicate, col, temporal=temporal, grouped=grouped, shown_in=shown_in, dates=dates
     )
 
 
@@ -683,11 +726,13 @@ def _build_single_measure_filter(
         )
         return None
 
-    return _offsets_read(
+    return _values_read(
         _measure_filter_predicate(mf, col, errors),
         col,
         temporal=column_is_date_bearing(model, mf.column.view, mf.column.column),
         grouped=False,
+        week_start=model.week_start,
+        fiscal_start=model.fiscal_start_month,
     )
 
 
@@ -1433,6 +1478,7 @@ def build_exists_filter_expr(
                 errors,
                 date_bearing=date_bearing,
                 fiscal_start=model.fiscal_start_month,
+                week_start=model.week_start,
             )
         if sub_expr is not None:
             where_parts.append(sub_expr)
@@ -1485,7 +1531,12 @@ def static_filter_predicate(
     qf = QueryFilter(field=mf.column, op=mf.operator, value=value)
     date_bearing = column_is_date_bearing(model, mf.data_object, mf.column)
     return build_filter_expr(
-        col_expr, qf, errors, date_bearing=date_bearing, fiscal_start=model.fiscal_start_month
+        col_expr,
+        qf,
+        errors,
+        date_bearing=date_bearing,
+        fiscal_start=model.fiscal_start_month,
+        week_start=model.week_start,
     )
 
 

@@ -207,13 +207,14 @@ def test_having_compares_the_grouped_period(op: str, value: Any) -> None:
 
 
 def test_having_compares_the_grouped_hour() -> None:
-    """The clock time it is grouped by, which ``where`` compares too."""
+    """The clock time it is grouped by. ``where`` compares the column as stored,
+    from the moment the hour starts at."""
     select = _select("Hour", "Revenue")
     for value, compared in (("2024-04-01", "'2024-04-01'"), (MOMENT, MOMENTS_CLOCK)):
         sql = _sql(_model(), select=select, having=_where("Hour", value))
         assert sql.endswith(f"\nGROUP BY {HOUR}\nHAVING {HOUR} >= {compared}")
     sql = _sql(_model(), select=select, where=_where("Hour"))
-    assert sql.endswith(f"\nWHERE {HOUR} >= '2024-04-01'\nGROUP BY {HOUR}")
+    assert sql.endswith(f"\nWHERE {STORED} >= {FIRST}\nGROUP BY {HOUR}")
 
 
 @pytest.mark.parametrize("measure", ["Share", "All Time", "Regions"])
@@ -300,11 +301,14 @@ def test_having_compares_the_grouped_time() -> None:
 
 @pytest.mark.parametrize("result_type", ["timestamp", "date"])
 def test_a_declared_clock_time_is_cast_once(result_type: str) -> None:
-    """It is grouped and filtered by the cast, which drops the offset already."""
+    """It is grouped by the cast, which drops the offset already; the filter
+    compares the column as stored."""
     model = _model(result_type=result_type)
     sql = _sql(model, select=_select("Period", "Revenue"), where=_where("Period"))
-    assert "TIMESTAMP_TZ" not in sql
+    grouped, where = sql.split("\nWHERE ")
+    assert "TIMESTAMP_TZ" not in grouped + where.split("\nGROUP BY")[1]
     assert "CAST(CONVERT_TIMEZONE" not in sql
+    assert where.startswith(f"{STORED} >= {FIRST}")
 
 
 #: ClickHouse's clock time in Berlin, labelled UTC, which has no clock change: the
@@ -326,10 +330,11 @@ def test_clickhouse_groups_an_hour_by_its_clock_time() -> None:
     assert sql.endswith(f"\nGROUP BY {CH_HOUR}\nHAVING {CH_HOUR} >= '2024-04-01'")
 
 
-def test_clickhouse_compares_a_time_by_its_clock_time() -> None:
-    """A value without an offset is read in UTC beside it: 02:30 twice, or never."""
+def test_clickhouse_groups_a_time_by_its_clock_time() -> None:
+    """A filter compares the column as stored, from the moment midnight is in Berlin."""
     sql = _sql(_model(), "clickhouse", select=_select("Revenue"), where=_where("At"))
-    assert sql.endswith(f"\nWHERE {CH_CLOCK} >= '2024-04-01'")
+    moment = "parseDateTime64BestEffort('2024-03-31 22:00:00+00:00', 6, 'UTC')"
+    assert sql.endswith(f'\nWHERE "Events"."at" >= {moment}')
     sql = _sql(_model(), "clickhouse", select=_select("Period", "Revenue"))
     assert f"""SELECT dateTrunc('month', toDate32({CH_CLOCK})) AS "Period",""" in sql
     assert sql.endswith("\nGROUP BY ALL")
@@ -342,29 +347,36 @@ def test_an_hour_is_the_query_zones_clock_time() -> None:
     assert sql.endswith(f"\nGROUP BY {HOUR}")
 
 
-@pytest.mark.parametrize("field", ["Period", "Hour", "At", "Events.At", "Later"])
-def test_a_filter_compares_the_query_zones_clock_time(field: str) -> None:
+@pytest.mark.parametrize("field", ["Period", "Hour", "At", "Events.At"])
+def test_a_filter_compares_the_column_as_stored(field: str) -> None:
+    """From the moment midnight on April 1 is in Berlin, so the engine can skip
+    the partitions before it."""
     sql = _sql(_model(), select=_select("Revenue"), where=_where(field))
-    where = sql.split("WHERE ")[1]
+    assert sql.endswith(f"WHERE {STORED} >= {FIRST}")
+
+
+def test_a_computed_columns_filter_compares_its_clock_time() -> None:
+    """Which no moment of a stored column stands for."""
+    where = _sql(_model(), select=_select("Revenue"), where=_where("Later")).split("WHERE ")[1]
     assert re.search(r"AS TIMESTAMP_NTZ\)+ >= '2024-04-01'", where)
 
 
 @pytest.mark.parametrize("name", ["Since", "Scoped", "Scoped Column"])
 def test_a_measures_filter(name: str) -> None:
-    assert f"{CLOCK} >= '2024-04-01'" in _sql(_model(), select=_select(name))
+    assert f"{STORED} >= {FIRST}" in _sql(_model(), select=_select(name))
 
 
 def test_a_static_filter() -> None:
     sql = _sql(_model(static=True), select=_select("Revenue"))
-    assert f"{CLOCK} >= '2024-04-01'" in sql
+    assert f"{STORED} >= {FIRST}" in sql
 
 
 def test_raw_rows() -> None:
-    """The filter compares the clock time; the value shown keeps its offset."""
+    """The filter compares the column as stored; the value shown keeps its offset."""
     sql = _sql(_model(), select={"fields": ["Events.At"]}, where=_where("Events.At"))
     select, where = sql.split("WHERE ")
     assert "TIMESTAMP_NTZ" not in select
-    assert f"{CLOCK} >= '2024-04-01'" in where
+    assert f"{STORED} >= {FIRST}" in where
 
 
 @pytest.mark.parametrize("field", ["Back", "Returns.Back"])
@@ -372,7 +384,7 @@ def test_a_filter_inside_exists(field: str) -> None:
     subquery = {"dataObject": "Returns", "filter": _where(field)}
     where = [{"field": "Region", "op": "exists", "subquery": subquery}]
     sql = _sql(_model(), select=_select("Region", "Revenue"), where=where)
-    assert re.search(r"AS TIMESTAMP_NTZ\)+ >= '2024-04-01'", sql)
+    assert re.search(r'"at" >= ' + re.escape(FIRST), sql)
 
 
 MOMENT = "2024-03-31T22:00:00Z"
@@ -382,43 +394,26 @@ OTHER_MOMENT = "2024-10-27 02:30:00+01:00"
 ZONED = f"""CONVERT_TIMEZONE('{ZONE}', "Events"."at")"""
 STORED = '"Events"."at"'
 FIRST, LAST = (f"CAST('{m}' AS TIMESTAMP_TZ)" for m in ("2024-03-31 22:00:00+00:00", OTHER_MOMENT))
-#: How a comparison of the column reads, where each value names an offset or not.
+#: The moment of midnight on July 1 in Berlin.
+JULY = "CAST('2024-06-30 22:00:00+00:00' AS TIMESTAMP_TZ)"
+#: How a comparison of the column reads: the column as stored, and each value a
+#: moment, as written where it names its offset, else its clock time in Berlin
+#: (midnight on April 1 is FIRST either way).
 COMPARED = [
     ("=", MOMENT, f"{STORED} = {FIRST}"),
     ("!=", MOMENT, f"{STORED} <> {FIRST}"),
     (">=", MOMENT, f"{STORED} >= {FIRST}"),
     ("<", MOMENT, f"{STORED} < {FIRST}"),
-    (">=", "2024-04-01", f"{CLOCK} >= '2024-04-01'"),
+    (">=", "2024-04-01", f"{STORED} >= {FIRST}"),
     ("between", [MOMENT, OTHER_MOMENT], f"{STORED} BETWEEN {FIRST} AND {LAST}"),
-    (
-        "between",
-        ["2024-04-01", "2024-07-01"],
-        f"{CLOCK} BETWEEN '2024-04-01' AND '2024-07-01'",
-    ),
-    ("between", [MOMENT, "2024-07-01"], f"{STORED} >= {FIRST} AND {CLOCK} <= '2024-07-01'"),
-    ("between", ["2024-04-01", MOMENT], f"{CLOCK} >= '2024-04-01' AND {STORED} <= {FIRST}"),
-    (
-        "notbetween",
-        [MOMENT, OTHER_MOMENT],
-        f"{STORED} NOT BETWEEN {FIRST} AND {LAST}",
-    ),
-    (
-        "notbetween",
-        [MOMENT, "2024-07-01"],
-        f"NOT ({STORED} >= {FIRST} AND {CLOCK} <= '2024-07-01')",
-    ),
+    ("between", ["2024-04-01", "2024-07-01"], f"{STORED} BETWEEN {FIRST} AND {JULY}"),
+    ("between", [MOMENT, "2024-07-01"], f"{STORED} BETWEEN {FIRST} AND {JULY}"),
+    ("notbetween", [MOMENT, OTHER_MOMENT], f"{STORED} NOT BETWEEN {FIRST} AND {LAST}"),
+    ("notbetween", [MOMENT, "2024-07-01"], f"{STORED} NOT BETWEEN {FIRST} AND {JULY}"),
     ("in", [MOMENT, OTHER_MOMENT], f"{STORED} IN ({FIRST}, {LAST})"),
-    ("in", ["2024-04-01", "2024-07-01"], f"{CLOCK} IN ('2024-04-01', '2024-07-01')"),
-    (
-        "in",
-        [MOMENT, "2024-04-01"],
-        f"{CLOCK} IN ('2024-04-01') OR {STORED} IN ({FIRST})",
-    ),
-    (
-        "not_in",
-        [MOMENT, "2024-04-01"],
-        f"{CLOCK} NOT IN ('2024-04-01') AND {STORED} NOT IN ({FIRST})",
-    ),
+    ("in", ["2024-04-01", "2024-07-01"], f"{STORED} IN ({FIRST}, {JULY})"),
+    ("in", [MOMENT, "2024-04-01"], f"{STORED} IN ({FIRST})"),
+    ("not_in", [MOMENT, "2024-04-01"], f"{STORED} NOT IN ({FIRST})"),
 ]
 
 
@@ -455,18 +450,19 @@ MOMENTS_CLOCK = f"CAST(CONVERT_TIMEZONE('{ZONE}', {FIRST}) AS TIMESTAMP_NTZ)"
 
 
 @pytest.mark.parametrize("grain", ["hour", "minute", "second"])
-def test_a_period_shorter_than_a_day_has_the_moments_clock_time(grain: str) -> None:
+def test_a_period_shorter_than_a_day_is_the_moments_it_spans(grain: str) -> None:
+    """From the moment the first period from midnight on April 1 starts at."""
     model = _model(grain=grain)
-    for value, compared in ((MOMENT, MOMENTS_CLOCK), ("2024-04-01", "'2024-04-01'")):
+    for value in (MOMENT, "2024-04-01"):
         sql = _sql(model, select=_select("Revenue"), where=_where("Period", value))
-        assert sql.endswith(f"WHERE DATE_TRUNC('{grain}', {CLOCK}) >= {compared}")
+        assert sql.endswith(f"WHERE {STORED} >= {FIRST}")
 
 
 def test_a_period_literal_beside_a_moment() -> None:
     where = _where("At", [MOMENT, "2024-Q3"], "in")
     sql = _sql(_model(), select=_select("Revenue"), where=where)
     assert f"{STORED} = {FIRST} OR " in sql
-    assert f"{CLOCK} >= '2024-07-01'" in sql
+    assert f"{STORED} >= {JULY}" in sql
 
 
 @pytest.mark.parametrize(
@@ -478,13 +474,21 @@ def test_a_period_literal_beside_a_moment() -> None:
         ("between", [MOMENT, "2024-07-01"]),
     ],
 )
-@pytest.mark.parametrize("grain", ["day", "month", "fiscal_quarter", "year"])
-def test_a_period_of_a_day_or_longer_has_the_moments_clock_time(
+@pytest.mark.parametrize("grain", ["day", "month", "fiscal_quarter"])
+def test_a_period_of_a_day_or_longer_is_the_moments_it_spans(
     grain: str, op: str, value: Any
 ) -> None:
+    """April 1 starts each such period, at the moment FIRST in Berlin."""
     sql = _sql(_model(grain=grain), select=_select("Revenue"), where=_where("Period", value, op))
+    where = sql.split("WHERE ")[1]
+    assert f"{STORED} >= {FIRST}" in where
+    assert "CONVERT_TIMEZONE" not in where
+
+
+def test_a_period_no_value_starts_keeps_its_clock_time() -> None:
+    """No year starts on April 1: that filter keeps no row, as written."""
+    sql = _sql(_model(grain="year"), select=_select("Revenue"), where=_where("Period", MOMENT, "="))
     assert MOMENTS_CLOCK in sql
-    assert sql.count("AS TIMESTAMP_TZ)") == 1
 
 
 OWN_LITERAL = "'2024-03-31T22:00:00Z'"

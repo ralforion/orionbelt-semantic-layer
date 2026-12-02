@@ -245,28 +245,30 @@ def test_a_column_declared_without_a_zone_is_compared_where_it_was_written(diale
 
 @pytest.mark.parametrize("grain", ["hour", "day", "week", "month", "fiscal_quarter", "year"])
 @pytest.mark.parametrize("dialect", DIALECTS)
-def test_a_period_is_compared_with_the_moments_clock_time(dialect: str, grain: str) -> None:
+def test_a_period_is_the_moments_it_spans(dialect: str, grain: str) -> None:
+    """The moment's clock time in Berlin is what the period holds: midnight on
+    April 1, as ``2024-04-01`` is. The column as stored is compared with the
+    moments the periods start at (``filter_moments``)."""
     model = _model(grain=grain)
-    for op in ("=", ">=", "<"):
-        assert _where(model, dialect, "Period", op).endswith(f" {op} {CLOCKS[dialect]}")
-    plain = _where(model, dialect, "Period", ">=", "2024-04-01")
-    assert _where(model, dialect, "Period") == plain.replace("'2024-04-01'", CLOCKS[dialect])
+    for op in (">=", ">", "<", "<="):
+        where = _where(model, dialect, "Period", op)
+        assert where == _where(model, dialect, "Period", op, "2024-04-01")
+        assert where.startswith(f"{AT} {'>=' if op[0] == '>' else '<'} ")
 
 
 @pytest.mark.parametrize("result_type", ["date", "timestamp", "string"])
 @pytest.mark.parametrize("dialect", DIALECTS)
 def test_a_declared_period_is_too(dialect: str, result_type: str) -> None:
-    clock = CLOCKS[dialect]
-    if dialect == "clickhouse" and result_type == "timestamp":
-        clock = f"formatDateTime({clock}, '%Y-%m-%d %H:%i:%S')"
     where = _where(_model(result_type=result_type), dialect, "Period")
-    assert where.endswith(f" >= {clock}")
+    assert where.startswith(f"{AT} >= ")
 
 
 def test_a_fraction_stays_in_clickhouses_text() -> None:
+    """In ``having``, which compares the period shown, by its clock time."""
     model = _model(result_type="timestamp")
-    where = _where(model, "clickhouse", "Period", ">=", "2024-03-31T22:00:00.5Z")
-    assert where.endswith("'Europe/Berlin'))), '%Y-%m-%d %H:%i:%S.%f')")
+    having = _filter("Period", ">=", "2024-03-31T22:00:00.5Z")
+    sql = _sql(model, "clickhouse", dimensions=("Period",), measures=("Revenue",), having=having)
+    assert "'Europe/Berlin'))), '%Y-%m-%d %H:%i:%S.%f')" in sql
 
 
 @pytest.mark.parametrize("later", ["timestamp_tz", "timestamp", "date"])
@@ -332,24 +334,26 @@ def test_without_a_query_zone_a_value_is_read_in_the_default_zone(dialect: str, 
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)
-def test_a_list_of_both_kinds_is_two(dialect: str) -> None:
-    """An engine may give a list's values one type, text."""
+def test_a_list_of_both_kinds_is_moments(dialect: str) -> None:
+    """A value that names its offset and one that does not are both moments: of
+    the column, one list of them; of a period, the range of each."""
     model, both = _model(), [VALUE, "2024-07-01"]
-    for field in ("At", "Period"):
-        where = _where(model, dialect, field, "in", both)
-        plain = _where(model, dialect, field, "in", ["2024-07-01"])
-        assert where.startswith(f"{plain} OR ")
-        refused = _where(model, dialect, field, "not_in", both)
-        assert refused.startswith(f"{plain.replace(' IN ', ' NOT IN ')} AND ")
-        low = _where(model, dialect, field, ">=")
-        high = _where(model, dialect, field, "<=", "2024-07-01")
-        assert _where(model, dialect, field, "between", both) == f"{low} AND {high}"
-        assert _where(model, dialect, field, "notbetween", both) == f"NOT ({low} AND {high})"
-        low = _where(model, dialect, field, ">=", "2024-01-01")
-        high = _where(model, dialect, field, "<=")
-        assert (
-            _where(model, dialect, field, "between", ["2024-01-01", VALUE]) == f"{low} AND {high}"
-        )
+    july = MOMENTS[dialect].replace("2024-03-31 22:00:00", "2024-06-30 22:00:00")
+    assert _where(model, dialect, "At", "in", both) == f"{AT} IN ({MOMENTS[dialect]}, {july})"
+    assert (
+        _where(model, dialect, "At", "not_in", both) == f"{AT} NOT IN ({MOMENTS[dialect]}, {july})"
+    )
+    first, second = (_where(model, dialect, "Period", "=", value) for value in both)
+    assert _where(model, dialect, "Period", "in", both) == f"{first} OR {second}"
+    first, second = (_where(model, dialect, "Period", "!=", value) for value in both)
+    assert _where(model, dialect, "Period", "not_in", both) == f"{first} AND {second}"
+    assert _where(model, dialect, "At", "between", both) == (
+        f"{AT} BETWEEN {MOMENTS[dialect]} AND {july}"
+    )
+    low = _where(model, dialect, "Period", ">=")
+    high = _where(model, dialect, "Period", "<=", "2024-07-01")
+    assert _where(model, dialect, "Period", "between", both) == f"{low} AND {high}"
+    assert _where(model, dialect, "Period", "notbetween", both) == f"NOT ({low} AND {high})"
 
 
 def test_clickhouse_compares_a_lists_clock_times_one_by_one() -> None:
