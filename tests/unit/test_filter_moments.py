@@ -313,3 +313,46 @@ dataObjects:
         ") v(id, stamp)"
     )
     assert _ids(connection, sql) == [2]
+
+
+@pytest.mark.parametrize("unit", ["hour", "minute", "second"])
+def test_a_shorter_period_cast_to_a_date_is_its_day(
+    connection: Any, unit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``CAST(date_trunc('hour', at) AS DATE)`` is the day the hour is in: its
+    filter spans the day, not the hour from midnight."""
+    raw, source_map = TrackedLoader().load_string(f"""
+version: 1.0
+settings: {{queryTimezone: Europe/Berlin}}
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event: {{code: id, abstractType: int, primaryKey: true}}
+      At: {{code: stamp, abstractType: timestamp_tz}}
+      Day: {{expression: "date_trunc('{unit}', {{[Events].[At]}})", abstractType: date}}
+dimensions:
+  Day: {{dataObject: Events, column: Day, resultType: date}}
+""")
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    connection.execute(
+        "CREATE OR REPLACE TABLE events AS SELECT * FROM (VALUES "
+        "(1, TIMESTAMPTZ '2024-03-31 21:59:00+00'), (2, TIMESTAMPTZ '2024-03-31 22:00:00+00'), "
+        "(3, TIMESTAMPTZ '2024-04-01 09:30:00+00'), (4, TIMESTAMPTZ '2024-04-01 21:59:59+00'), "
+        "(5, TIMESTAMPTZ '2024-04-01 22:00:00+00')) v(id, stamp)"
+    )
+    for field in ("Day", "Events.Day"):
+        for op, value in [
+            ("=", "2024-04-01"),
+            ("!=", "2024-04-01"),
+            ("<=", "2024-04-01"),
+            (">", "2024-04-01"),
+            (">=", "2024-04-01"),
+            ("<", "2024-04-01"),
+            ("in", ["2024-04-01", "2024-04-02"]),
+        ]:
+            where = [{"field": field, "op": op, "value": value}]
+            moments, clocks = _both_forms(model, where, monkeypatch)
+            assert moments != clocks, (field, op)
+            assert _ids(connection, moments) == _ids(connection, clocks), (field, op)

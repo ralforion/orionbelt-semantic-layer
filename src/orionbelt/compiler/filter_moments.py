@@ -63,6 +63,9 @@ from orionbelt.models.semantic import (
     is_fixed_offset,
 )
 
+#: The periods a date cast turns into the day they are in.
+_SHORTER_THAN_A_DAY = frozenset({TimeGrain.HOUR, TimeGrain.MINUTE, TimeGrain.SECOND})
+
 #: ``=`` and its negations, as a filter spells them.
 _EQUALITY = frozenset({"=", "!=", "<>"})
 
@@ -137,7 +140,11 @@ def _period_of(col: Expr) -> tuple[TimeGrain, tuple[ColumnRef, InTimeZone], bool
         return None
     stored = _stored_column(truncated)
     grain = next((g for g in TimeGrain if g.value == unit.value.lower()), None)
-    return None if stored is None or grain is None else (grain, stored, dates)
+    if stored is None or grain is None:
+        return None
+    if dates and grain in _SHORTER_THAN_A_DAY:
+        grain = TimeGrain.DAY  # its date is the day it is in
+    return grain, stored, dates
 
 
 class _Subject:
