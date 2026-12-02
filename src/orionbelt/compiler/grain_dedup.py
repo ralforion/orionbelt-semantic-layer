@@ -1520,14 +1520,20 @@ def _rows_without_children(
         # whole child side, and a computed one over them evaluated as such
         # (``COALESCE(product, 'missing')`` is 'missing'). A ``via`` role the
         # parent cannot take is NULL outright.
-        value = map_nodes(
-            make_dimension_expr(model, dim, dialect),
-            lambda node: _as_childless(node, reachable, model),
+        #
+        # The column is rewritten before its time grain wraps it, not after: a
+        # grain an engine writes as SQL text (a week, MySQL's quarter) hides
+        # the column inside from the rewrite, and the leg then named a child
+        # table it never joins.
+        column = map_nodes(
+            make_column_expr(model, dim.object_name, dim.column_name),
+            lambda node: _as_childless(node, reachable, model, dialect),
         )
         tables: set[str] = set()
-        collect_referenced_tables(value, tables)
+        collect_referenced_tables(column, tables)
         if tables <= reachable and (dim.via is None or dim.via in reachable):
             needed |= tables
+            value = make_dimension_expr(model, dim, dialect, column=column)
         else:
             value = _dimension_null(model, dim)
         columns.append(AliasedExpr(expr=value, alias=dim.name))
@@ -1541,7 +1547,7 @@ def _rows_without_children(
             needed.add(ref.table)
 
     accepts = (
-        map_nodes(ast.where, lambda node: _as_childless(node, reachable, model))
+        map_nodes(ast.where, lambda node: _as_childless(node, reachable, model, dialect))
         if ast.where is not None
         else None
     )
@@ -1598,12 +1604,14 @@ def _rows_without_children(
     )
 
 
-def _as_childless(node: Expr, reachable: set[str], model: SemanticModel) -> Expr | None:
+def _as_childless(
+    node: Expr, reachable: set[str], model: SemanticModel, dialect: Dialect
+) -> Expr | None:
     """*node* as it reads for a parent row with no child rows: a column of an
     object the parent cannot reach NULL, an ``EXISTS`` correlated to one
     finding nothing."""
     if isinstance(node, ColumnRef) and node.table is not None and node.table not in reachable:
-        return _typed_null(model, node)
+        return _typed_null(model, node, dialect)
     if isinstance(node, Exists) and correlated_tables(node.subquery) - reachable:
         # 1 = 0 / 1 = 1: a boolean literal every dialect accepts.
         return BinaryOp(Literal.number(1), "=", Literal.number(1 if node.negated else 0))
@@ -1626,8 +1634,14 @@ def _dimension_null(model: SemanticModel, dim: ResolvedDimension) -> Expr:
     return Cast(expr=Literal.null(), type_name=column.abstract_type.value)
 
 
-def _typed_null(model: SemanticModel, ref: ColumnRef) -> Expr:
-    """NULL with the type of the column *ref* reads, when the model declares one."""
+def _typed_null(model: SemanticModel, ref: ColumnRef, dialect: Dialect) -> Expr:
+    """NULL with the type of the column *ref* reads, when the model declares one.
+
+    The type the column is stored as (:meth:`Dialect.stored_type`), since the
+    NULL stands where the column does: inside a conversion to the query zone,
+    which on DuckDB and Postgres turns a stored ``timestamptz`` naive and
+    would turn a naive NULL zoned.
+    """
     obj = model.data_objects.get(ref.table or "")
     column = (
         next((c for c in obj.columns.values() if c.code == ref.name), None)
@@ -1636,7 +1650,7 @@ def _typed_null(model: SemanticModel, ref: ColumnRef) -> Expr:
     )
     if column is None or column.abstract_type is None:
         return Literal.null()
-    return Cast(expr=Literal.null(), type_name=column.abstract_type.value)
+    return Cast(expr=Literal.null(), type_name=dialect.stored_type(column.abstract_type.value))
 
 
 def _unsplittable(leg: ChildlessLeg, reason: str) -> ResolutionError:

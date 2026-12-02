@@ -371,8 +371,6 @@ def test_having_beside_another_query(
     reason = None
     if extra in ("Running", "Scoped"):  # not moved
         reason = _having_refused(target.dialect, grain, result_type)
-    elif extra == "Regions" and (target.dialect, grain) == ("mysql", "quarter"):
-        reason = "a deduplicated measure by the quarter, with or without a filter"
     if reason:
         request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     rows = _run(
@@ -384,6 +382,51 @@ def test_having_beside_another_query(
     assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
         p: v for p, v in _periods(grain).items() if p and str(p) >= "2024-01-01"
     }
+
+
+def _regions(grain: str) -> dict[date | None, int]:
+    """The regions each period's events name, counted once."""
+    named: dict[date | None, set[str]] = defaultdict(set)
+    for _, region, moment, _ in ROWS:
+        period = _floor(_clock(moment).date(), grain) if moment else None
+        named[period].update([region] if region else [])
+    return {period: len(regions) for period, regions in named.items()}
+
+
+def _kind(value: Any) -> tuple[str, bool]:
+    """A value's Python type, and whether it carries an offset."""
+    return type(value).__name__, getattr(value, "tzinfo", None) is not None
+
+
+@pytest.mark.parametrize("filtered", [False, True], ids=["all", "where"])
+@pytest.mark.parametrize("grain", GRAINS)
+def test_a_deduplicated_measure_by_the_period(
+    target: VendorTarget, grain: str, filtered: bool
+) -> None:
+    """Regions is counted once per period, and the regions without events are
+    added with no period. MySQL writes a quarter, and every engine a week, as
+    SQL text around the column: those rows read it from the events, which they
+    never join. Their NULL period leaves the type of every period as it is
+    without them: on DuckDB and Postgres it made each one a moment."""
+    since = "2024-01-01"
+    model = _model(target, grain)
+    where = [{"field": "Period", "op": ">=", "value": since}] if filtered else []
+    rows = _run(
+        target,
+        model,
+        select={"dimensions": ["Period"], "measures": ["Revenue", "Regions"]},
+        where=where,
+    )
+    regions = _regions(grain)
+    assert {_day(r["period"]): (_whole(r["revenue"]), _whole(r["regions"])) for r in rows} == {
+        p: (v, regions[p])
+        for p, v in _periods(grain).items()
+        if not filtered or (p and str(p) >= since)
+    }
+    alone = _run(
+        target, model, select={"dimensions": ["Period"], "measures": ["Revenue"]}, where=where
+    )
+    assert {_kind(r["period"]) for r in rows} == {_kind(r["period"]) for r in alone}
 
 
 @pytest.mark.parametrize("field", ["Hour", "At"])

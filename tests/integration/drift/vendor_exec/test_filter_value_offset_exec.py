@@ -609,12 +609,10 @@ EPOCH = [("e1", "north", "1970-01-01 01:00:00", 1), ("e2", "north", "1970-01-01 
     ],
 )
 def test_the_first_hours_of_1970_west_of_utc(
-    target: VendorTarget, grain: str, shown: dict[str, int], request: pytest.FixtureRequest
+    target: VendorTarget, grain: str, shown: dict[str, int]
 ) -> None:
-    """ClickHouse's ``DateTime`` starts in 1970: a clock time before it wrapped to 2106."""
-    if target.dialect == "dremio" and grain == "day":
-        reason = "Dremio truncates a column's time before 1970 to the next day"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    """ClickHouse's ``DateTime`` starts in 1970: a clock time before it wrapped to 2106,
+    and Dremio's ``DATE_TRUNC('day', ...)`` put New York's 1969-12-31 on 1970-01-01."""
     kind = "Nullable(DateTime)" if target.dialect == "clickhouse" else MOMENT[target.dialect]
     suffix = "" if target.dialect in UNZONED else "+00:00"
     table = f"{TABLE}_1970"

@@ -33,6 +33,8 @@ class DuckDBDialect(Dialect):
     #: shrinks to a row per group.
     pushes_key_maps = True
     nulls_last_descending = True
+    #: A ``timestamp_tz`` column is a ``TIMESTAMPTZ`` (``Dialect.stored_type``).
+    _STORED_TYPE_MAP = {"timestamp_tz": "TIMESTAMPTZ"}
 
     @property
     def name(self) -> str:

@@ -664,6 +664,55 @@ class TestDremioDialect:
 
         assert dialect.compile_expr(expr) == cast
 
+    MIDNIGHT = 'CAST(CAST("dt" AS DATE) AS TIMESTAMP)'
+
+    @pytest.mark.parametrize(
+        ("grain", "floor"),
+        [
+            (TimeGrain.DAY, MIDNIGHT),
+            (
+                TimeGrain.HOUR,
+                f'TIMESTAMPADD(HOUR, TIMESTAMPDIFF(HOUR, {MIDNIGHT}, "dt"), {MIDNIGHT})',
+            ),
+            (
+                TimeGrain.MINUTE,
+                f'TIMESTAMPADD(MINUTE, TIMESTAMPDIFF(MINUTE, {MIDNIGHT}, "dt"), {MIDNIGHT})',
+            ),
+            (
+                TimeGrain.SECOND,
+                f'TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, {MIDNIGHT}, "dt"), {MIDNIGHT})',
+            ),
+            (TimeGrain.MONTH, "DATE_TRUNC('month', \"dt\")"),
+            (TimeGrain.QUARTER, "DATE_TRUNC('quarter', \"dt\")"),
+            (TimeGrain.YEAR, "DATE_TRUNC('year', \"dt\")"),
+        ],
+    )
+    def test_a_time_before_1970_floors_to_its_own_period(
+        self, dialect: DremioDialect, grain: TimeGrain, floor: str
+    ) -> None:
+        """Dremio's ``DATE_TRUNC`` of a day, an hour, a minute or a second of a
+        column rounds a time before 1970 up: New York's 1969-12-31 20:00 fell
+        on 1970-01-01 (``test_the_first_hours_of_1970_west_of_utc`` runs it).
+        The grain, the catalog's ``date_trunc`` and the spine's truncation all
+        floor the same way; a month, a quarter and a year were right."""
+        grained = dialect.compile_expr(dialect.render_time_grain(col("dt"), grain))
+        call = FunctionCall(name="date_trunc", args=[Literal.string(grain.value), col("dt")])
+
+        assert grained == floor
+        assert dialect.compile_expr(call) == floor
+        assert dialect.render_date_trunc_sql('"dt"', grain.value) == floor
+
+    def test_a_week_starts_on_the_day_of_its_date(self, dialect: DremioDialect) -> None:
+        """A Monday week is ``DATE_TRUNC('week', ...)``, which was right before
+        1970; a Sunday week steps back from the date's midnight, where the
+        day's ``DATE_TRUNC`` had put a time before 1970 in the week after."""
+        monday = dialect.compile_expr(dialect.render_time_grain(col("dt"), TimeGrain.WEEK))
+        dialect.week_start = WeekStart.SUNDAY
+        sunday = dialect.compile_expr(dialect.render_time_grain(col("dt"), TimeGrain.WEEK))
+
+        assert monday == "DATE_TRUNC('week', \"dt\")"
+        assert sunday == f'TIMESTAMPADD(DAY, -(DAYOFWEEK("dt") - 1), {self.MIDNIGHT})'
+
 
 class TestBigQueryDialect:
     @pytest.fixture
