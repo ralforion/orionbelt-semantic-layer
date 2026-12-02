@@ -1520,14 +1520,20 @@ def _rows_without_children(
         # whole child side, and a computed one over them evaluated as such
         # (``COALESCE(product, 'missing')`` is 'missing'). A ``via`` role the
         # parent cannot take is NULL outright.
-        value = map_nodes(
-            make_dimension_expr(model, dim, dialect),
+        #
+        # The column is rewritten before its time grain wraps it, not after: a
+        # grain an engine writes as SQL text (a week, MySQL's quarter) hides
+        # the column inside from the rewrite, and the leg then named a child
+        # table it never joins.
+        column = map_nodes(
+            make_column_expr(model, dim.object_name, dim.column_name),
             lambda node: _as_childless(node, reachable, model),
         )
         tables: set[str] = set()
-        collect_referenced_tables(value, tables)
+        collect_referenced_tables(column, tables)
         if tables <= reachable and (dim.via is None or dim.via in reachable):
             needed |= tables
+            value = make_dimension_expr(model, dim, dialect, column=column)
         else:
             value = _dimension_null(model, dim)
         columns.append(AliasedExpr(expr=value, alias=dim.name))

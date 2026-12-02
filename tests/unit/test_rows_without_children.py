@@ -299,6 +299,51 @@ def test_the_split_compiles_on_every_dialect(dialect: str) -> None:
     assert "NOT EXISTS" in sql
 
 
+#: The model with an order date, grouped by the grain put in for ``GRAIN``.
+PERIOD_YAML = MODEL_YAML.replace(
+    "      Amount: {code: amount, abstractType: float}\n",
+    "      Amount: {code: amount, abstractType: float}\n"
+    "      Ordered: {code: ordered, abstractType: date}\n",
+).replace(
+    "dimensions:\n",
+    "dimensions:\n"
+    "  Order Period: {dataObject: Orders, column: Ordered, resultType: date, timeGrain: GRAIN}\n",
+)
+BY_PERIOD = {
+    "select": {"dimensions": ["Order Period"], "measures": ["Customer Count"]},
+    "where": GOLD_OR_OK,
+}
+
+
+@pytest.mark.parametrize("grain", ["day", "week", "month", "quarter", "year", "fiscal_quarter"])
+def test_a_period_of_the_child_is_null_for_the_childless_parent(
+    con: duckdb.DuckDBPyConnection, grain: str
+) -> None:
+    """Frank has no orders, so no order date: his group is the NULL period."""
+    con.execute("ALTER TABLE orders ADD COLUMN ordered DATE")
+    con.execute("UPDATE orders SET ordered = DATE '2026-08-13' + id * 100")
+    sql = _sql(BY_PERIOD, PERIOD_YAML.replace("GRAIN", grain))
+    unit = grain.removeprefix("fiscal_")
+    expected = (
+        f"SELECT CAST(date_trunc('{unit}', o.ordered) AS DATE), COUNT(DISTINCT c.id)"
+        f" {LEFT_JOIN} WHERE c.tier = 'gold' OR o.status = 'ok' GROUP BY 1"
+    )
+    assert _rows(con, sql) == _rows(con, expected)
+    assert (None, 1.0) in _rows(con, sql)
+
+
+@pytest.mark.parametrize("grain", ["week", "quarter", "fiscal_quarter"])
+@pytest.mark.parametrize("dialect", sorted(DialectRegistry.available()))
+def test_the_childless_leg_names_no_child_table(dialect: str, grain: str) -> None:
+    """Every engine writes a week, and MySQL a quarter, as SQL text around the
+    column. The leg of the customers without orders read the order date inside
+    it from a table it never joins; it is the NULL a LEFT JOIN leaves."""
+    sql = _sql(BY_PERIOD, PERIOD_YAML.replace("GRAIN", grain), dialect)
+    childless = sql.split("UNION ALL", 1)[1].split("NOT EXISTS", 1)[0]
+    assert "Orders" not in childless
+    assert "NULL" in childless
+
+
 def test_exists_form_counts_the_childless_parent(con: duckdb.DuckDBPyConnection) -> None:
     has_ok = {
         "field": "Customers.Customer ID",
