@@ -3,24 +3,33 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, TypedDict
 
 from orionbelt.ast.nodes import (
     Between,
     BinaryOp,
+    Cast,
+    ColumnRef,
     Exists,
     Expr,
     From,
     FunctionCall,
     InList,
+    InTimeZone,
     IsNull,
     Join,
     JoinType,
     LikeMatch,
     Literal,
+    Moment,
+    MomentClock,
     RegexMatch,
     RelativeDateRange,
     Select,
@@ -38,7 +47,6 @@ from orionbelt.compiler.period_literals import (
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, QueryFilter, UsePathName
 from orionbelt.models.semantic import (
-    SUB_DAY_GRAINS,
     DataObject,
     DataType,
     Dimension,
@@ -86,85 +94,186 @@ def _escape_like(val: str) -> str:
     return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-#: The offset an ISO 8601 timestamp ends with: ``Z``, ``+02``, ``+0200``, ``+02:00``.
-_OFFSET = re.compile(r"\d:\d\d(:\d\d([.,]\d+)?)?\s?(Z|[+-]\d\d(:?\d\d)?)$", re.IGNORECASE)
+#: An ISO 8601 timestamp that names an offset: ``Z``, ``+02``, ``+0200``, ``+02:00``.
+_NAMED_OFFSET = re.compile(
+    r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)(:\d\d)?(?:[.,](\d+))?\s?(?:(Z)|([+-]\d\d)(?::?(\d\d))?)",
+    re.IGNORECASE,
+)
 
 
-def _names_offset(value: Expr) -> bool:
-    return (
-        isinstance(value, Literal)
-        and isinstance(value.value, str)
-        and _OFFSET.search(value.value) is not None
+def _moment_of(value: Expr, stored_in: str | None = None) -> Moment | None:
+    """The moment a filter's *value* names, if it names its offset."""
+    if not isinstance(value, Literal) or not isinstance(value.value, str):
+        return None
+    match = _NAMED_OFFSET.fullmatch(value.value.strip())
+    if match is None:
+        return None
+    day, minute, second, fraction, utc, hours, minutes = match.groups()
+    clock = f"{day} {minute}{second or ':00'}"
+    offset = "+00:00" if utc else f"{hours}:{minutes or '00'}"
+    try:
+        datetime.fromisoformat(f"{clock}{offset}")
+    except ValueError:
+        return None  # no such day, time or offset: the engine's to refuse
+    return Moment(
+        clock=f"{clock}.{fraction}" if fraction else clock, offset=offset, stored_in=stored_in
     )
 
 
-def _offsets_read(predicate: Expr | None, col: Expr) -> Expr | None:
+@dataclass(frozen=True)
+class ShownIn:
+    """What a query reads that is a clock time in *zone* already: its columns of one
+    of these *types*, and those so *named*."""
+
+    zone: str
+    types: frozenset[str]
+    names: frozenset[str]
+
+
+_shown_in: ContextVar[Callable[[], ShownIn | None] | None] = ContextVar("shown_in", default=None)
+
+
+@contextmanager
+def clock_times_shown(shown: Callable[[], ShownIn | None]) -> Iterator[None]:
+    """Compare a value that names an offset with what is *shown* in a zone, by its
+    clock time there, while the block runs.
+
+    A federation's legs return timestamps read in its zone, and nothing in the
+    combine step's columns says so. Asked for only where a value names an offset:
+    it may look up the zone of a data source.
+    """
+    token = _shown_in.set(shown)
+    try:
+        yield
+    finally:
+        _shown_in.reset(token)
+
+
+def _zone_shown(col: Expr) -> str | None:
+    """The zone the clock times of *col* are in, where the query reads them so."""
+    asked = _shown_in.get()
+    shown = asked() if asked is not None else None
+    if shown is None:
+        return None
+    found: list[ColumnRef] = []
+
+    def collect(node: Expr) -> Expr | None:
+        if isinstance(node, ColumnRef):
+            found.append(node)
+        return None
+
+    map_nodes(col, collect)
+    read = any(ref.abstract_type in shown.types or ref.name in shown.names for ref in found)
+    return shown.zone if read else None
+
+
+def _offsets_read(
+    predicate: Expr | None,
+    col: Expr,
+    *,
+    temporal: bool,
+    grouped: bool,
+    shown_in: str | None = None,
+) -> Expr | None:
     """*predicate* on *col*, with each value that names an offset read as its moment.
 
-    A period that is compared by its clock time (:class:`WallClock`) has the
-    value's compared with it, in the same zone: ``2024-03-31T22:00:00Z`` finds
-    midnight in Berlin. A time or an hour is compared as the moment it is: the
-    clock shows the hour it goes back over twice, and the value names one.
+    The column itself is compared with the moment, as it is stored. A period, a
+    computed column, or what a ``having`` filter compares, *grouped*, is a clock
+    time in the zone it is read in, and compared with the moment's there:
+    ``2024-03-31T22:00:00Z`` finds midnight in Berlin.
+
+    Of a *temporal* subject: a value of any other column is the text it is. One
+    that is *shown_in* a zone, a measure over such a column, is a clock time there.
     """
+    zoned: list[InTimeZone] = []
     clocks: list[WallClock] = []
 
     def collect(node: Expr) -> Expr | None:
-        if isinstance(node, WallClock):
+        if isinstance(node, InTimeZone):
+            zoned.append(node)
+        elif isinstance(node, WallClock):
             clocks.append(node)
         return None
 
     map_nodes(col, collect)
-    if predicate is None or not clocks:
+    if predicate is None or not _names_an_offset(predicate, col):
         return predicate
-    zone = clocks[0].zone
-    moment = _moment(col)
-    if moment is not None:
-        return map_nodes(predicate, lambda node: _moments_compared(node, col, moment))
+    shown_in = shown_in or _zone_shown(col)
+    subject = col.expr if isinstance(col, WallClock) else col
+    read: Callable[[Expr], Expr | None]
+    if shown_in is not None:
+        read, subject = partial(_clock_of, zone=shown_in, naive=False), WallClock(expr=col)
+    elif isinstance(subject, InTimeZone) and not grouped:
+        read = partial(_moment_of, stored_in=subject.from_zone)
+        subject = subject.expr
+    elif zoned and (temporal or clocks):
+        read = partial(
+            _clock_of,
+            zone=zoned[0].zone,
+            naive=isinstance(col, Cast) and col.type_name == DataType.TIMESTAMP,
+        )
+        # Snowflake's value may keep an offset of its own, which a clock time has not.
+        subject = col if clocks or isinstance(col, Cast) else WallClock(expr=col)
+    elif clocks:
+        read, subject = _sessions_clock_of, col
+    else:
+        return predicate
+    return map_nodes(predicate, lambda node: _compared_apart(node, col, subject, read))
 
-    def read(node: Expr) -> Expr | None:
+
+def _names_an_offset(predicate: Expr, col: Expr) -> bool:
+    """Whether a value of *predicate* names an offset, its subject *col* apart."""
+    found: list[Expr] = []
+
+    def collect(node: Expr) -> Expr | None:
         if node == col:
-            return node  # a literal of the column's own expression is no value of the filter
-        return WallClock(expr=node, zone=zone) if _names_offset(node) else None
+            return node
+        if _moment_of(node) is not None:
+            found.append(node)
+        return None
 
-    return map_nodes(predicate, read)
-
-
-def _moment(col: Expr) -> Expr | None:
-    """*col*, compared by its clock time, as a moment: a time or an hour is one,
-    a period of a day or longer is not."""
-    match col:
-        case WallClock(expr=moment):
-            return moment
-        case FunctionCall(name="date_trunc", args=[Literal(value=grain), WallClock(expr=moment)]):
-            if grain in SUB_DAY_GRAINS:
-                return replace(col, args=[col.args[0], moment])
-    return None
+    map_nodes(predicate, collect)
+    return bool(found)
 
 
-def _moments_compared(node: Expr, col: Expr, moment: Expr) -> Expr | None:
-    """A comparison of *col*, with *moment* in its place for the values that name
-    an offset. One that has both kinds is two, the others' by the clock time."""
+def _clock_of(value: Expr, *, zone: str, naive: bool) -> Expr | None:
+    moment = _moment_of(value)
+    return None if moment is None else MomentClock(moment=moment, zone=zone, naive=naive)
+
+
+def _sessions_clock_of(value: Expr) -> Expr | None:
+    return None if _moment_of(value) is None else WallClock(expr=value)
+
+
+def _compared_apart(
+    node: Expr, col: Expr, subject: Expr, read: Callable[[Expr], Expr | None]
+) -> Expr | None:
+    """A comparison of *col*, with *subject* and the value as *read* in its place
+    where it names an offset. One that holds values of both kinds is two: an
+    engine may give a list's values one type.
+    """
     match node:
-        case BinaryOp(left=left, right=value) if left == col and _names_offset(value):
-            return replace(node, left=moment)
-        case Between(expr=subject, low=low, high=high) if subject == col:
-            if _names_offset(low) and _names_offset(high):
-                return replace(node, expr=moment)
-            if not _names_offset(low) and not _names_offset(high):
+        case BinaryOp(left=left, right=value) if left == col:
+            moment = read(value)
+            return node if moment is None else replace(node, left=subject, right=moment)
+        case Between(expr=expr, low=low, high=high) if expr == col:
+            first, last = read(low), read(high)
+            if first is None and last is None:
                 return node
-            low_col, high_col = (moment if _names_offset(v) else col for v in (low, high))
+            if first is not None and last is not None:
+                return replace(node, expr=subject, low=first, high=last)
             inside = BinaryOp(
-                left=BinaryOp(left=low_col, op=">=", right=low),
+                left=BinaryOp(left=subject if first else col, op=">=", right=first or low),
                 op="AND",
-                right=BinaryOp(left=high_col, op="<=", right=high),
+                right=BinaryOp(left=subject if last else col, op="<=", right=last or high),
             )
             return UnaryOp(op="NOT", operand=inside) if node.negated else inside
-        case InList(expr=subject, values=values) if subject == col:
-            moments = [v for v in values if _names_offset(v)]
-            times = [v for v in values if not _names_offset(v)]
+        case InList(expr=expr, values=values) if expr == col:
+            moments = [moment for value in values if (moment := read(value)) is not None]
+            times = [value for value in values if read(value) is None]
             if not moments:
                 return node
-            compared = replace(node, expr=moment, values=moments)
+            compared = replace(node, expr=subject, values=moments)
             if not times:
                 return compared
             return BinaryOp(
@@ -189,17 +298,21 @@ def build_filter_expr(
     *,
     date_bearing: bool = False,
     fiscal_start: int = 1,
+    grouped: bool = False,
+    shown_in: str | None = None,
 ) -> Expr | None:
     """Build a filter expression from operator and value.
 
     On a *date_bearing* field a period literal (``'2025-Q1'``, ``'FY2027'``) is
     read as its bounds (``period_literals``), a fiscal one from *fiscal_start*,
-    the month the model's fiscal year starts in.
+    the month the model's fiscal year starts in. *grouped* where the filter
+    compares what the rows are grouped by, as ``having`` does, and *shown_in* the
+    zone the clock times of a measure are in (:func:`measure_zone`).
     """
     predicate = _build_filter_expr(
         col, qf, errors, date_bearing=date_bearing, fiscal_start=fiscal_start
     )
-    return _offsets_read(predicate, col)
+    return _offsets_read(predicate, col, temporal=date_bearing, grouped=grouped, shown_in=shown_in)
 
 
 def _build_filter_expr(
@@ -564,7 +677,12 @@ def _build_single_measure_filter(
         )
         return None
 
-    return _offsets_read(_measure_filter_predicate(mf, col, errors), col)
+    return _offsets_read(
+        _measure_filter_predicate(mf, col, errors),
+        col,
+        temporal=column_is_date_bearing(model, mf.column.view, mf.column.column),
+        grouped=False,
+    )
 
 
 def _measure_filter_predicate(

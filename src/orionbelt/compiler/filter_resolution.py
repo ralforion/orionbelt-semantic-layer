@@ -390,6 +390,7 @@ def resolve_filter(
         ResolvedFilter,
         make_filter_column_expr,
         make_filter_subject_expr,
+        measure_zone,
     )
 
     filter_path = "having" if is_having else "where"
@@ -400,6 +401,7 @@ def resolve_filter(
     subject_column = ""
     # A date-bearing field reads a period literal ('2025-Q1') as its bounds.
     date_bearing = False
+    shown_in: str | None = None
     dim = ctx.model.dimensions.get(qf.field)
     if dim:
         obj_name = dim.view
@@ -418,6 +420,7 @@ def resolve_filter(
     # 2. HAVING: try measure or metric name
     elif is_having and (qf.field in ctx.model.effective_measures or qf.field in ctx.model.metrics):
         col_expr = ColumnRef(name=qf.field)
+        shown_in = measure_zone(ctx.model, qf.field)
 
     # 3. Try qualified column: "DataObject.Column"
     elif "." in qf.field:
@@ -509,6 +512,8 @@ def resolve_filter(
             ctx.errors,
             date_bearing=date_bearing,
             fiscal_start=ctx.model.fiscal_start_month,
+            grouped=is_having,
+            shown_in=shown_in,
         )
 
     if filter_expr is None:

@@ -21,7 +21,7 @@ from orionbelt.compiler import (
     span_window,
 )
 from orionbelt.compiler.expr_rewrite import map_nodes
-from orionbelt.compiler.filters import _OFFSET, _moment
+from orionbelt.compiler.filters import _moment_of
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
@@ -209,9 +209,10 @@ def test_having_compares_the_grouped_hour() -> None:
     the column, which lets Snowflake skip partitions."""
     hour, by_clock = (f"DATE_TRUNC('hour', {read})" for read in (ZONED, CLOCK))
     select = _select("Hour", "Revenue")
-    for value, compared in (("2024-04-01", f"CAST({hour} AS TIMESTAMP_NTZ)"), (MOMENT, hour)):
+    for value, compared in (("2024-04-01", "'2024-04-01'"), (MOMENT, MOMENTS_CLOCK)):
         sql = _sql(_model(), select=select, having=_where("Hour", value))
-        assert sql.endswith(f"\nGROUP BY ALL\nHAVING {compared} >= '{value}'")
+        shown = f"CAST({hour} AS TIMESTAMP_NTZ)"
+        assert sql.endswith(f"\nGROUP BY ALL\nHAVING {shown} >= {compared}")
     sql = _sql(_model(), select=select, where=_where("Hour"))
     assert sql.endswith(f"\nWHERE {by_clock} >= '2024-04-01'\nGROUP BY ALL")
     sql = _sql(_model(zone=None), select=select, having=_where("Hour"))
@@ -291,12 +292,11 @@ def test_without_a_query_zone_having_is_moved_as_it_was(
     assert sql == _sql(model, dialect, **body)
 
 
-@pytest.mark.parametrize(("value", "compared"), [("2024-04-01", "CLOCK"), ("MOMENT", "ZONED")])
-def test_having_compares_the_grouped_time(value: str, compared: str) -> None:
-    value = {"MOMENT": MOMENT}.get(value, value)
-    column = {"CLOCK": CLOCK, "ZONED": ZONED}[compared]
-    sql = _sql(_model(), select=_select("At", "Revenue"), having=_where("At", value))
-    assert sql.endswith(f"\nGROUP BY ALL\nHAVING {column} >= '{value}'")
+def test_having_compares_the_grouped_time() -> None:
+    """Its clock time, which the other engines group it by."""
+    for value, compared in (("2024-04-01", "'2024-04-01'"), (MOMENT, MOMENTS_CLOCK)):
+        sql = _sql(_model(), select=_select("At", "Revenue"), having=_where("At", value))
+        assert sql.endswith(f"\nGROUP BY ALL\nHAVING {CLOCK} >= {compared}")
 
 
 def test_without_a_query_zone_it_is_the_values_own() -> None:
@@ -369,42 +369,44 @@ MOMENT = "2024-03-31T22:00:00Z"
 
 OTHER_MOMENT = "2024-10-27 02:30:00+01:00"
 ZONED = f"""CONVERT_TIMEZONE('{ZONE}', "Events"."at")"""
+STORED = '"Events"."at"'
+FIRST, LAST = (f"CAST('{m}' AS TIMESTAMP_TZ)" for m in ("2024-03-31 22:00:00+00:00", OTHER_MOMENT))
 #: How a comparison of the column reads, where each value names an offset or not.
 COMPARED = [
-    ("=", MOMENT, f"{ZONED} = '{MOMENT}'"),
-    ("!=", MOMENT, f"{ZONED} <> '{MOMENT}'"),
-    (">=", MOMENT, f"{ZONED} >= '{MOMENT}'"),
-    ("<", MOMENT, f"{ZONED} < '{MOMENT}'"),
+    ("=", MOMENT, f"{STORED} = {FIRST}"),
+    ("!=", MOMENT, f"{STORED} <> {FIRST}"),
+    (">=", MOMENT, f"{STORED} >= {FIRST}"),
+    ("<", MOMENT, f"{STORED} < {FIRST}"),
     (">=", "2024-04-01", f"{CLOCK} >= '2024-04-01'"),
-    ("between", [MOMENT, OTHER_MOMENT], f"{ZONED} BETWEEN '{MOMENT}' AND '{OTHER_MOMENT}'"),
+    ("between", [MOMENT, OTHER_MOMENT], f"{STORED} BETWEEN {FIRST} AND {LAST}"),
     (
         "between",
         ["2024-04-01", "2024-07-01"],
         f"{CLOCK} BETWEEN '2024-04-01' AND '2024-07-01'",
     ),
-    ("between", [MOMENT, "2024-07-01"], f"{ZONED} >= '{MOMENT}' AND {CLOCK} <= '2024-07-01'"),
-    ("between", ["2024-04-01", MOMENT], f"{CLOCK} >= '2024-04-01' AND {ZONED} <= '{MOMENT}'"),
+    ("between", [MOMENT, "2024-07-01"], f"{STORED} >= {FIRST} AND {CLOCK} <= '2024-07-01'"),
+    ("between", ["2024-04-01", MOMENT], f"{CLOCK} >= '2024-04-01' AND {STORED} <= {FIRST}"),
     (
         "notbetween",
         [MOMENT, OTHER_MOMENT],
-        f"{ZONED} NOT BETWEEN '{MOMENT}' AND '{OTHER_MOMENT}'",
+        f"{STORED} NOT BETWEEN {FIRST} AND {LAST}",
     ),
     (
         "notbetween",
         [MOMENT, "2024-07-01"],
-        f"NOT ({ZONED} >= '{MOMENT}' AND {CLOCK} <= '2024-07-01')",
+        f"NOT ({STORED} >= {FIRST} AND {CLOCK} <= '2024-07-01')",
     ),
-    ("in", [MOMENT, OTHER_MOMENT], f"{ZONED} IN ('{MOMENT}', '{OTHER_MOMENT}')"),
+    ("in", [MOMENT, OTHER_MOMENT], f"{STORED} IN ({FIRST}, {LAST})"),
     ("in", ["2024-04-01", "2024-07-01"], f"{CLOCK} IN ('2024-04-01', '2024-07-01')"),
     (
         "in",
         [MOMENT, "2024-04-01"],
-        f"{CLOCK} IN ('2024-04-01') OR {ZONED} IN ('{MOMENT}')",
+        f"{CLOCK} IN ('2024-04-01') OR {STORED} IN ({FIRST})",
     ),
     (
         "not_in",
         [MOMENT, "2024-04-01"],
-        f"{CLOCK} NOT IN ('2024-04-01') AND {ZONED} NOT IN ('{MOMENT}')",
+        f"{CLOCK} NOT IN ('2024-04-01') AND {STORED} NOT IN ({FIRST})",
     ),
 ]
 
@@ -438,18 +440,21 @@ def test_a_measures_filter_compares_as_where_does(op: str, value: Any, compared:
     assert f"CASE WHEN {compared} THEN" in sql
 
 
+MOMENTS_CLOCK = f"CAST(CONVERT_TIMEZONE('{ZONE}', {FIRST}) AS TIMESTAMP_NTZ)"
+
+
 @pytest.mark.parametrize("grain", ["hour", "minute", "second"])
-def test_a_period_shorter_than_a_day_is_compared_as_the_moment(grain: str) -> None:
+def test_a_period_shorter_than_a_day_has_the_moments_clock_time(grain: str) -> None:
     model = _model(grain=grain)
-    for value, read in ((MOMENT, ZONED), ("2024-04-01", CLOCK)):
+    for value, compared in ((MOMENT, MOMENTS_CLOCK), ("2024-04-01", "'2024-04-01'")):
         sql = _sql(model, select=_select("Revenue"), where=_where("Period", value))
-        assert sql.endswith(f"WHERE DATE_TRUNC('{grain}', {read}) >= '{value}'")
+        assert sql.endswith(f"WHERE DATE_TRUNC('{grain}', {CLOCK}) >= {compared}")
 
 
 def test_a_period_literal_beside_a_moment() -> None:
     where = _where("At", [MOMENT, "2024-Q3"], "in")
     sql = _sql(_model(), select=_select("Revenue"), where=where)
-    assert f"{ZONED} = '{MOMENT}' OR " in sql
+    assert f"{STORED} = {FIRST} OR " in sql
     assert f"{CLOCK} >= '2024-07-01'" in sql
 
 
@@ -467,8 +472,7 @@ def test_a_period_of_a_day_or_longer_has_the_moments_clock_time(
     grain: str, op: str, value: Any
 ) -> None:
     sql = _sql(_model(grain=grain), select=_select("Revenue"), where=_where("Period", value, op))
-    moment = f"CAST('{MOMENT}' AS TIMESTAMP_TZ)"
-    assert f"CAST(CONVERT_TIMEZONE('{ZONE}', {moment}) AS TIMESTAMP_NTZ)" in sql
+    assert MOMENTS_CLOCK in sql
     assert sql.count("AS TIMESTAMP_TZ)") == 1
 
 
@@ -527,11 +531,9 @@ def test_the_columns_own_literals_are_not_the_filters(
             if field == "Later"
             else resolution.make_filter_column_expr(model, "Events", "Later")
         )
-        moment = _moment(subject)
-        shown = [dialect.compile_expr(s) for s in (subject, moment) if s is not None]
-        assert any(s in where for s in shown)
-        for s in shown:
-            where = where.replace(s, "")
+        shown = dialect.compile_expr(subject)
+        assert shown in where
+        where = where.replace(shown, "")
         assert "COALESCE" not in where
         assert "CASE" not in where
 
@@ -544,7 +546,8 @@ def test_a_measures_filter_keeps_the_columns_own_literals() -> None:
         "- column: {dataObject: Events, column: Later}",
     )
     sql = _sql(_with_literals(yaml_text, expression), select=_select("Since"))
-    assert f"CASE WHEN COALESCE({ZONED}, {OWN_LITERAL}) >= '{MOMENT}' THEN" in sql
+    later = f"CAST(COALESCE({ZONED}, {OWN_LITERAL}) AS TIMESTAMP_NTZ)"
+    assert f"CASE WHEN {later} >= {MOMENTS_CLOCK} THEN" in sql
 
 
 def test_without_a_query_zone_it_is_the_moment_in_the_sessions() -> None:
@@ -566,7 +569,7 @@ def test_without_a_query_zone_it_is_the_moment_in_the_sessions() -> None:
     ],
 )
 def test_an_offset_is_recognised(value: str) -> None:
-    assert _OFFSET.search(value)
+    assert _moment_of(Literal.string(value)) is not None
 
 
 @pytest.mark.parametrize(
@@ -574,7 +577,7 @@ def test_an_offset_is_recognised(value: str) -> None:
     ["2024-04-01", "2024-04-01T00:00:00", "2024-Q2", "FY2027", "2024-04", "month", "12:30", "Z"],
 )
 def test_a_value_without_an_offset_is_left_alone(value: str) -> None:
-    assert not _OFFSET.search(value)
+    assert _moment_of(Literal.string(value)) is None
 
 
 def test_a_wrapped_query_restores_the_offset_once() -> None:
@@ -686,19 +689,11 @@ BODIES: dict[str, dict[str, Any]] = {
     "period": {"select": _select("Period", "Revenue")},
     "filters": {
         "select": _select("Region", "Since", "Scoped"),
-        "where": [*_where("Period", MOMENT), *_where("At"), *_where("Events.At", MOMENT)],
-    },
-    "moments": {
-        "select": _select("Since"),
-        "where": [
-            *_where("At", [MOMENT, OTHER_MOMENT], "between"),
-            *_where("Hour", [MOMENT, OTHER_MOMENT], "in"),
-            *_where("Hour", MOMENT, "<"),
-        ],
+        "where": [*_where("Period"), *_where("At"), *_where("Events.At")],
     },
     "having": {
         "select": _select("Period", "Hour", "At", "Revenue"),
-        "having": [*_where("Period"), *_where("Hour", MOMENT), *_where("Hour"), *_where("At")],
+        "having": [*_where("Period"), *_where("Hour"), *_where("At")],
     },
     "wrapped": {"select": _select("Period", "Revenue", "Running", "Rolling")},
     "hours": {"select": _select("Hour", "Revenue", "Hours To Date")},
@@ -714,7 +709,7 @@ def test_the_other_engines_sql_is_as_it_was(
     dialect: str, body: dict[str, Any], zone: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Their type has one zone for every value, and the query zone's time none."""
-    model = _model(zone=zone, since=("gte", [MOMENT]))
+    model = _model(zone=zone)
     sql = _sql(model, dialect, **body)
     for name in ("period_is_wall_clock", "compares_wall_clock"):
         monkeypatch.setattr(resolution, name, lambda *args: False)

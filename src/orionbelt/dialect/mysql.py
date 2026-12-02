@@ -15,6 +15,7 @@ from orionbelt.ast.nodes import (
     Expr,
     FunctionCall,
     Literal,
+    Moment,
     OrderByItem,
     Select,
     Unnest,
@@ -654,6 +655,18 @@ class MySQLDialect(Dialect):
         rendered = self.compile_expr(value)
         source = self._quote_zone(from_zone) if from_zone is not None else "@@session.time_zone"
         return f"CONVERT_TZ({rendered}, {source}, {self._quote_zone(zone)})"
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        """In the session's zone, as a column that declares none is read."""
+        return self._converted_moment(moment, "@@session.time_zone")
+
+    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+        return self._converted_moment(moment, self._quote_zone(zone))
+
+    def _converted_moment(self, moment: Moment, target: str) -> str:
+        """From its own offset: a string with one compares without it."""
+        clock = self.quote_string_literal(self._moment_time(moment))
+        return f"CONVERT_TZ({clock}, {self._quote_zone(moment.offset)}, {target})"
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
         """MySQL has no DATE_TRUNC at all.

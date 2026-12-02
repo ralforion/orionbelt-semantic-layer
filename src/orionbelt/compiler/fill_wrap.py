@@ -46,10 +46,13 @@ from orionbelt.ast.nodes import (
     Expr,
     From,
     FunctionCall,
+    InTimeZone,
     IsNull,
     Join,
     JoinType,
     Literal,
+    Moment,
+    MomentClock,
     RawSQL,
     Select,
     SubqueryExpr,
@@ -406,7 +409,11 @@ def _bounds(
             subject = predicate.left
         is_period = shown_period is not None and subject == shown_period
         if not is_period and subject != column:
-            continue
+            # A value that names an offset is compared with the column as it is
+            # stored, and bounds the periods at its clock time in the zone.
+            if not isinstance(column, InTimeZone) or subject != column.expr:
+                continue
+            predicate = _in_zone(predicate, column.zone)
         kind = "period" if is_period else "date"
         if isinstance(predicate, Between) and not predicate.negated:
             lowers.append((predicate.low, f"{kind}>="))
@@ -456,6 +463,15 @@ def _bounds(
         return at(typed)
 
     return period(lowers), period(uppers), on_periods
+
+
+def _in_zone(predicate: Expr, zone: str) -> Expr:
+    """*predicate* with its moments as the clock times they have in *zone*."""
+
+    def clock(node: Expr) -> Expr | None:
+        return MomentClock(moment=node, zone=zone, naive=True) if isinstance(node, Moment) else None
+
+    return map_nodes(predicate, clock)
 
 
 def _on_spine(predicate: Expr, shown: Expr) -> Expr:

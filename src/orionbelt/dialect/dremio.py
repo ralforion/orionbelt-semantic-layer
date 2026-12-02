@@ -16,6 +16,7 @@ from orionbelt.ast.nodes import (
     Expr,
     FunctionCall,
     Literal,
+    Moment,
     OrderByItem,
     Select,
     Unnest,
@@ -480,6 +481,19 @@ class DremioDialect(Dialect):
                 f"{self._quote_zone(zone)}, {rendered})"
             )
         return f"CONVERT_TIMEZONE({self._quote_zone(zone)}, {rendered})"
+
+    #: Probed: a fraction of more digits is "Invalid millis for timestamp value".
+    _MOMENT_DIGITS = 3
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        """In UTC, the zone of every Dremio timestamp, which keeps none of its own."""
+        return self._render_moment_in(moment, "UTC")
+
+    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+        """From its own offset: a string with one is no timestamp."""
+        clock = f"CAST({self.quote_string_literal(self._moment_time(moment))} AS TIMESTAMP)"
+        source = self._quote_zone(moment.offset)
+        return f"CONVERT_TIMEZONE({source}, {self._quote_zone(zone)}, {clock})"
 
     def _render_week_start_sunday(self, value: Expr) -> str:
         """Dremio's ``DAYOFWEEK`` numbers Sunday as 1, so the offset is one

@@ -13,8 +13,11 @@ from orionbelt.ast.nodes import (
     ColumnRef,
     Expr,
     FunctionCall,
+    InList,
     IsNull,
     Literal,
+    Moment,
+    MomentClock,
     OrderByItem,
     RawSQL,
     Select,
@@ -1145,6 +1148,43 @@ class ClickHouseDialect(Dialect):
         ``DateTime``, which Arrow carries as ``uint32`` seconds.
         """
         return f"toTimeZone({self.compile_expr(value)}, {self._quote_zone(zone)})"
+
+    def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
+        """Each value compared on its own where one is a moment's clock time: a
+        period is a ``Date32`` by the week and longer, which ``=`` compares with a
+        ``DateTime64`` and ``IN`` refuses ("Cannot convert ...").
+        """
+        if not any(isinstance(v, MomentClock) for v in node.values):
+            return super()._compile_in_list(node, _parent_prec)
+        op, joined = ("<>", "AND") if node.negated else ("=", "OR")
+        compared: Expr = BinaryOp(left=node.expr, op=op, right=node.values[0])
+        for value in node.values[1:]:
+            compared = BinaryOp(
+                left=compared, op=joined, right=BinaryOp(left=node.expr, op=op, right=value)
+            )
+        return self.compile_expr(compared, _parent_prec=_parent_prec)
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        """Parsed with its offset: a string compares as a list's value only without one."""
+        return f"parseDateTime64BestEffort({self._moment_text(moment)}, 6, 'UTC')"
+
+    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+        return f"toTimeZone({self._render_moment_value(moment)}, {self._quote_zone(zone)})"
+
+    def render_moment(self, moment: Moment) -> str:
+        """The instant, whatever zone the column was written in: it holds one too
+        (:meth:`_render_in_timezone`)."""
+        return self._render_moment_value(moment)
+
+    def render_moment_clock(self, node: MomentClock) -> str:
+        """With a timestamp declared without a zone, the text of the clock time:
+        it is read in the zone that timestamp is in, as a value written out is.
+        """
+        clock = self._render_moment_in(node.moment, node.zone)
+        if not node.naive:
+            return clock
+        fraction = ".%f" if "." in self._moment_time(node.moment) else ""
+        return f"formatDateTime({clock}, '%Y-%m-%d %H:%i:%S{fraction}')"
 
     def _render_week_start_sunday(self, value: Expr) -> str:
         """The day minus its weekday, where mode 2 numbers Sunday 0.
