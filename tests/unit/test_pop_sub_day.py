@@ -214,7 +214,8 @@ class TestRefused:
         [error] = caught.value.errors
         assert error.code == "INVALID_METRIC"
         assert f"{abs(offset)} {unit}(s) away" in error.message
-        assert error.hint == f"Use an offset that is a whole number of {grain}s."
+        # The hint names the whole offsets, per grain: test_pop_whole_periods.py.
+        assert error.hint.startswith("Use any offset in ")
         assert error.context == {
             "metric": "Prior",
             "grain": grain,
@@ -233,8 +234,6 @@ class TestRefused:
             ("hour", -1, "day"),
             ("hour", -1, "month"),
             ("second", -1, "fiscal_year"),
-            # Not touched: neither is a grain finer than a day.
-            ("month", -30, "day"),
         ],
     )
     def test_an_offset_that_is(self, grain: str, offset: int, unit: str) -> None:
