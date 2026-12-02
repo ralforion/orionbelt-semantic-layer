@@ -882,18 +882,24 @@ def test_a_naive_column_declared_with_a_zone(vendor_snowflake: VendorTarget) -> 
 OFFSETS = ["+05:30", "-08:00", "+00:00", "+09:00", "-03:00", "+13:00", "-11:00"]
 
 
-@pytest.mark.parametrize("grain", GRAINS)
-@pytest.mark.parametrize("session", SESSIONS, indirect=True)
-def test_without_a_query_zone(vendor_snowflake: VendorTarget, session: str, grain: str) -> None:
-    """A value is in the period its own clock shows, as a comparison's is, and a
-    filter finds it there. The period has the session's offset."""
+def _with_offsets_of_their_own(target: VendorTarget) -> str:
+    """The rows' times as clock times, each with another offset."""
     table = f"{TABLE}_clock"
     columns = [("id", 0), ("region", 0), ("event_time", "TIMESTAMP_TZ"), ("amount", 1)]
     rows = [
         (key, region, time and f"{time} {OFFSETS[i % len(OFFSETS)]}", amount)
         for i, (key, region, time, amount) in enumerate(ROWS)
     ]
-    _create(vendor_snowflake, table, columns, rows)
+    _create(target, table, columns, rows)
+    return table
+
+
+@pytest.mark.parametrize("grain", GRAINS)
+@pytest.mark.parametrize("session", SESSIONS, indirect=True)
+def test_without_a_query_zone(vendor_snowflake: VendorTarget, session: str, grain: str) -> None:
+    """A value is in the period its own clock shows, as a comparison's is, and a
+    filter finds it there. The period has the session's offset."""
+    table = _with_offsets_of_their_own(vendor_snowflake)
     model = _model(vendor_snowflake, grain, zone=None, table=table)
     want = _periods(grain, ZoneInfo("UTC"))
     select = {"dimensions": ["Period"], "measures": ["Revenue"]}
@@ -912,3 +918,18 @@ def test_without_a_query_zone(vendor_snowflake: VendorTarget, session: str, grai
         break
     since = sum(v for p, v in want.items() if p and str(p) >= SINCE)
     assert _revenue(vendor_snowflake, model, ("Period", ">=", SINCE)) == since
+
+
+@pytest.mark.parametrize("session", SESSIONS, indirect=True)
+def test_without_a_query_zone_an_hour_is_its_own_clocks(
+    vendor_snowflake: VendorTarget, session: str
+) -> None:
+    """As a day is: the hour each value's own clock shows, with the session's offset."""
+    table = _with_offsets_of_their_own(vendor_snowflake)
+    model = _model(vendor_snowflake, "day", zone=None, table=table)
+    want: dict[str | None, int] = defaultdict(int)
+    for _, _, time, amount in ROWS:
+        hour = time and datetime.fromisoformat(time).replace(minute=0, second=0)
+        want[hour and hour.replace(tzinfo=ZoneInfo(session)).isoformat()] += amount
+    rows = _run(vendor_snowflake, model, select={"dimensions": ["Hour"], "measures": ["Revenue"]})
+    assert {r["hour"] and r["hour"].isoformat(): _whole(r["revenue"]) for r in rows} == want
