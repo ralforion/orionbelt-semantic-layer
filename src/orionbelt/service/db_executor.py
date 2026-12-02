@@ -22,6 +22,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from orionbelt.models.semantic import query_zone, requested_zone
 from orionbelt.service.user_login import DataSourceSignInError
 
 if TYPE_CHECKING:
@@ -510,52 +511,16 @@ def zone_named(name: str) -> ZoneInfo | None:
         return None
 
 
-def resolve_timezone(
-    *,
-    default_timezone: str | None = None,
-) -> ZoneInfo:
-    """Resolve the model-level fallback timezone for naive timestamp coercion.
+def model_timezone(settings: Any, request_zone: str | None = None) -> ZoneInfo:
+    """The zone a query's results are labeled with, over the session's.
 
-    This is used as a fallback when the database session timezone cannot be
-    detected at execution time.
-
-    Resolution order (fallback chain):
-    1. Model setting (default_timezone)
-    2. Host process timezone (if not UTC)
-    3. UTC (automatic final fallback)
-
-    At execution time, the actual database session timezone takes priority
-    over this fallback unless ``overrideDatabaseTimezone`` is set
-    (see ``_detect_db_timezone``).
+    The zone its SQL returns timestamps in as clock times
+    (:func:`~orionbelt.models.semantic.query_zone`): the request's, the
+    model's ``queryTimezone``, its ``defaultTimezone``, else UTC, whatever
+    zone the warehouse session runs in. *request_zone* is checked as the
+    compile checked it (:func:`~orionbelt.models.semantic.requested_zone`).
     """
-    if default_timezone:
-        try:
-            return ZoneInfo(default_timezone)
-        except (ZoneInfoNotFoundError, KeyError):
-            pass
-
-    host_tz = _get_host_timezone()
-    if host_tz is not None:
-        return host_tz
-
-    return ZoneInfo("UTC")
-
-
-def model_timezone(settings: Any, request_zone: str | None = None) -> tuple[ZoneInfo, bool]:
-    """The zone a query's results are labeled with, and whether it wins over the session's.
-
-    A model's ``queryTimezone`` wins: its SQL returns timestamps as
-    wall-clock times there, whatever zone the session runs in or the request
-    names. Else the request's zone, the model's ``defaultTimezone`` or the
-    server's (:func:`resolve_timezone`) stand in for a session zone not
-    detected, and win where ``overrideDatabaseTimezone`` says so.
-    """
-    query_zone = getattr(settings, "query_timezone", None) if settings is not None else None
-    if query_zone:
-        return ZoneInfo(query_zone), True
-    default = request_zone or (settings.default_timezone if settings is not None else None)
-    override = bool(settings is not None and settings.override_database_timezone)
-    return resolve_timezone(default_timezone=default), override
+    return ZoneInfo(query_zone(settings, requested_zone(request_zone)))
 
 
 # ---------------------------------------------------------------------------

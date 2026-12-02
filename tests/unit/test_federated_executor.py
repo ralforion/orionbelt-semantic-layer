@@ -311,34 +311,46 @@ class TestRestExecution:
         assert first.json()["timezone"] == again.json()["timezone"] == "Asia/Tokyo"
 
     async def test_a_hit_on_one_source_is_labeled_as_its_run(self, client: AsyncClient) -> None:
-        # With the zone of the source's sessions, not the model's fallback.
+        # With the zone its SQL is in, the model's defaultTimezone without a queryTimezone.
         yaml = single_model(settings="  defaultTimezone: Asia/Tokyo\n")
         first = await execute(client, yaml, REVENUE_BY_REGION)
         again = await execute(client, yaml, REVENUE_BY_REGION)
 
         assert again.json()["cached"] is True
-        assert again.json()["timezone"] == first.json()["timezone"]
+        assert again.json()["timezone"] == first.json()["timezone"] == "Asia/Tokyo"
 
-    async def test_a_declared_zone_labels_its_source(
-        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("declared", ["America/Chicago", "Mars/Olympus"])
+    async def test_a_source_s_declared_zone_does_not_label_the_result(
+        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch, declared: str
     ) -> None:
-        monkeypatch.setenv("DB_ALL_TIMEZONE", "America/Chicago")
+        """The zone the SQL is in does, UTC where the model sets none."""
+        monkeypatch.setenv("DB_ALL_TIMEZONE", declared)
         first = await execute(client, single_model(), REVENUE_BY_REGION)
         again = await execute(client, single_model(), REVENUE_BY_REGION)
 
         assert again.json()["cached"] is True
-        assert first.json()["timezone"] == again.json()["timezone"] == "America/Chicago"
+        assert first.json()["timezone"] == again.json()["timezone"] == "UTC"
 
-    @pytest.mark.parametrize("request_zone", [None, "America/Chicago"], ids=["own", "requested"])
+    @pytest.mark.parametrize(
+        ("request_zone", "zone", "shown"),
+        [
+            (None, "Asia/Tokyo", "2024-01-05T19:00:00+09:00"),
+            ("america/chicago", "America/Chicago", "2024-01-05T04:00:00-06:00"),
+        ],
+        ids=["own", "requested"],
+    )
     async def test_one_source_read_in_a_query_zone_is_labeled_with_it(
         self,
         client: AsyncClient,
         sources: dict[str, str],
         monkeypatch: pytest.MonkeyPatch,
         request_zone: str | None,
+        zone: str,
+        shown: str,
     ) -> None:
-        # Its SQL returns wall-clock times in Tokyo, whatever zone the session
-        # runs in (declared here) or the request names: 10:00 UTC is 19:00 there.
+        # Its SQL returns wall-clock times in the model's zone, Tokyo, or in the
+        # one the request names, whatever zone the session runs in (declared
+        # here): 10:00 UTC is 19:00 in Tokyo and 04:00 in Chicago.
         monkeypatch.setenv("DB_ALL_TIMEZONE", "Europe/Berlin")
         con = duckdb.connect(sources["all"])
         con.execute("CREATE TABLE events AS SELECT 1 AS id, TIMESTAMP '2024-01-05 10:00:00' AS at")
@@ -372,17 +384,8 @@ measures:
 
         assert again["cached"] is True
         for result in (first, again):
-            assert result["timezone"] == "Asia/Tokyo"
-            assert result["rows"] == [["2024-01-05T19:00:00+09:00", 1]]
-
-    async def test_a_declared_zone_that_names_none_is_refused(
-        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("DB_ALL_TIMEZONE", "Mars/Olympus")
-        response = await execute(client, single_model(), REVENUE_BY_REGION)
-
-        assert response.status_code == 503
-        assert "DB_ALL_TIMEZONE is 'Mars/Olympus'" in response.text
+            assert result["timezone"] == zone
+            assert result["rows"] == [[shown, 1]]
 
     async def test_a_filter_on_another_source_reruns_only_its_leg(
         self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch

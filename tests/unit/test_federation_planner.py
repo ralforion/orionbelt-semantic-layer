@@ -725,6 +725,9 @@ def zones(placed: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, 
 
 
 BERLIN = "  defaultTimezone: Europe/Berlin\n"
+#: Read in Berlin, from the zone each source's sessions run in: the model does not
+#: say the zone its timestamps without one were written in.
+READ_IN_BERLIN = "  queryTimezone: Europe/Berlin\n"
 UTC_READ_IN_BERLIN = "  defaultTimezone: UTC\n  queryTimezone: Europe/Berlin\n"
 
 
@@ -733,20 +736,23 @@ class TestTimestampsInOneZone:
 
     @pytest.mark.parametrize("query", ZONED_QUERIES.values(), ids=ZONED_QUERIES.keys())
     @pytest.mark.parametrize(
-        "settings", [BERLIN, "  queryTimezone: Europe/Berlin\n"], ids=["default", "query"]
+        ("settings", "one_source"),
+        [(READ_IN_BERLIN, UTC_READ_IN_BERLIN), ("", "  defaultTimezone: UTC\n")],
+        ids=["query", "none"],
     )
     def test_federated_returns_what_one_source_in_the_query_zone_returns(
-        self, zones: dict[str, str], query: dict[str, Any], settings: str
+        self, zones: dict[str, str], query: dict[str, Any], settings: str, one_source: str
     ) -> None:
-        # One database holding both tables in UTC, read in Berlin's time.
-        single = run_single(zones, query, settings=UTC_READ_IN_BERLIN, **ZONED)
+        # One database holding both tables in UTC, read in Berlin's time, or in
+        # UTC, the zone a model setting none is read in.
+        single = run_single(zones, query, settings=one_source, **ZONED)
         federated = run_federated(zones, query, settings=settings, **ZONED)
         assert sorted(federated, key=repr) == sorted(single, key=repr)
         assert single
 
     def test_each_leg_converts_from_its_source_zone(self, zones: dict[str, str]) -> None:
         compiled = _compile(
-            model_yaml(federated=True, settings=BERLIN, **ZONED),
+            model_yaml(federated=True, settings=READ_IN_BERLIN, **ZONED),
             ZONED_QUERIES["as_stored"],
         )
         plan = compiled.federation
@@ -758,7 +764,7 @@ class TestTimestampsInOneZone:
 
     def test_a_leg_reading_keys_given_converts_too(self, zones: dict[str, str]) -> None:
         plan = _compile(
-            model_yaml(federated=True, settings=BERLIN, **ZONED),
+            model_yaml(federated=True, settings=READ_IN_BERLIN, **ZONED),
             {"select": {"dimensions": ["Placed At"], "measures": ["Revenue"]}, "where": [EU]},
         ).federation
         assert plan.injections
@@ -768,10 +774,10 @@ class TestTimestampsInOneZone:
     def test_a_source_in_the_query_zone_converts_nothing(
         self, zones: dict[str, str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Another name of UTC is UTC.
+        # Another name of UTC is UTC, the zone a model setting none is read in.
         monkeypatch.setenv("DB_SHOP_TIMEZONE", "Etc/UTC")
         plan = _compile(
-            model_yaml(federated=True, settings="  defaultTimezone: UTC\n", **ZONED),
+            model_yaml(federated=True, settings="", **ZONED),
             ZONED_QUERIES["as_stored"],
         ).federation
         shop, crm = (leg.sql for leg in plan.legs)
@@ -787,9 +793,10 @@ class TestTimestampsInOneZone:
                 "AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Berlin'",
                 "Europe/Berlin",
             ),
-            ("  defaultTimezone: UTC\n  overrideDatabaseTimezone: true\n", None, None),
+            ("  defaultTimezone: UTC\n", None, "UTC"),
+            ("  defaultTimezone: UTC\n  overrideDatabaseTimezone: true\n", None, "UTC"),
         ],
-        ids=["query_zone", "override"],
+        ids=["query_zone", "default_zone", "override"],
     )
     def test_a_model_stating_the_zone_of_its_timestamps_leads(
         self, zones: dict[str, str], settings: str, converted: str | None, label: str | None
@@ -817,7 +824,7 @@ class TestTimestampsInOneZone:
     def test_a_source_whose_zone_is_not_known_is_named(self) -> None:
         # Neither source is configured here.
         compiled = _compile(
-            model_yaml(federated=True, settings=BERLIN, **ZONED), ZONED_QUERIES["as_stored"]
+            model_yaml(federated=True, settings=READ_IN_BERLIN, **ZONED), ZONED_QUERIES["as_stored"]
         )
         assert all("AT TIME ZONE" not in leg.sql for leg in compiled.federation.legs)
         unknown = [w for w in compiled.warnings if w.code == "UNDECLARED_TIMESTAMP_ZONE"]
@@ -838,7 +845,7 @@ class TestTimestampsInOneZone:
 
         monkeypatch.setattr(datasource_selection, "source_timezone", counting)
         _compile(
-            model_yaml(federated=True, settings=BERLIN, **ZONED),
+            model_yaml(federated=True, settings=READ_IN_BERLIN, **ZONED),
             {"select": {"dimensions": ["Placed At", "Region"], "measures": ["Revenue"]}},
         )
         assert asked == ["shop"]
@@ -1789,8 +1796,9 @@ class TestFiltersAfterTheJoin:
 
         plan = _compile(model_yaml(federated=True), query).federation
 
-        assert "CURRENT_DATE" not in plan.legs[0].sql
-        assert "CURRENT_DATE" in plan.combine_sql
+        # Today in UTC, the zone a model setting none is read in.
+        assert "CURRENT_" not in plan.legs[0].sql
+        assert "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'" in plan.combine_sql
 
     def test_the_combine_step_counts_today_in_the_query_zone(self) -> None:
         """Its model leaves the zone out, the legs having read the timestamps
@@ -7853,33 +7861,37 @@ class TestDimensionSourceJoins:
         assert "A model filter unnests 'Customer Tags'" in error.message
 
     @pytest.mark.parametrize(
-        ("dimensions", "join"),
+        ("dimensions", "join", "in_utc"),
         [
-            (["Tagged At", "Tier"], "'Customer Tags' -> 'Moments'"),
-            (["Tagged Hour", "Hour Tier"], "'Customer Tags' -> 'Hours'"),
+            (["Tagged At", "Tier"], "'Customer Tags' -> 'Moments'", True),
+            (["Tagged Hour", "Hour Tier"], "'Customer Tags' -> 'Hours'", False),
         ],
         ids=["on_the_timestamp", "on_its_hour"],
     )
     def test_a_timestamp_joined_on_from_an_unnested_object(
-        self, moment_files: dict[str, str], dimensions: list[str], join: str
+        self, moment_files: dict[str, str], dimensions: list[str], join: str, in_utc: bool
     ) -> None:
         """By moment and tier, customer 10's orders once per moment: as stored,
         00:30 and 01:30 UTC are two values, as the join to their tiers keeps
         them, and so are their hours, 0 and 1. In Berlin both show 02:30, and
         both hours 2, a group the join's two keys would count customer 10's
-        orders twice in, 241.50 for 120.75: refused."""
+        orders twice in, 241.50 for 120.75: refused. In UTC, the zone a model
+        setting none is read in, each moment shows a time of its own, as one
+        database answers; its hour is a value of its own still, the join key's
+        is read as stored: Berlin's 14:00 in summer and 13:00 in winter are both
+        12 in UTC."""
         query = {"select": {"dimensions": dimensions, "measures": ["Revenue"]}}
         utc = {"source_zone": "UTC", "combine_zone": "UTC"}
-
-        single = _run_on(moment_files, moments_model(False, zone=False), query, **utc)
-
-        assert _run_on(moment_files, moments_model(True, zone=False), query, **utc) == single
-        assert single
-        with pytest.raises(ResolutionError) as caught:
-            _compile(moments_model(True, zone=True), query)
-        (error,) = caught.value.errors
-        assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
-        assert f"The join {join} unnests 'Customer Tags'" in error.message
+        if in_utc:
+            single = _run_on(moment_files, moments_model(False, zone=False), query, **utc)
+            assert _run_on(moment_files, moments_model(True, zone=False), query, **utc) == single
+            assert single
+        for zone in (True,) if in_utc else (True, False):
+            with pytest.raises(ResolutionError) as caught:
+                _compile(moments_model(True, zone=zone), query)
+            (error,) = caught.value.errors
+            assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
+            assert f"The join {join} unnests 'Customer Tags'" in error.message
 
     @pytest.mark.parametrize(
         ("dimensions", "join"),
@@ -7893,7 +7905,7 @@ class TestDimensionSourceJoins:
         self, monkeypatch: pytest.MonkeyPatch, dimensions: list[str], join: str
     ) -> None:
         """As above, the tags stored without a zone in UTC, a source's, and read
-        in Berlin's, the model's ``defaultTimezone``: the leg converts them, and
+        in Berlin's, the model's ``queryTimezone``: the leg converts them, and
         both show 02:30, both hours 2."""
         from orionbelt.service import datasource_selection
 
@@ -7901,7 +7913,7 @@ class TestDimensionSourceJoins:
         naive = (
             moments_model(True, zone=False)
             .replace("timestamp_tz", "timestamp")
-            .replace("  defaultDialect: duckdb\n", "  defaultDialect: duckdb\n" + BERLIN)
+            .replace("  defaultDialect: duckdb\n", "  defaultDialect: duckdb\n" + READ_IN_BERLIN)
         )
         query = {"select": {"dimensions": dimensions, "measures": ["Revenue"]}}
 
@@ -9508,13 +9520,15 @@ class TestZonedDatesAfterTheJoin:
         "where": [_either({"field": "Order Month", "op": "=", "value": "2023-12-01"}, US)],
     }
 
-    def test_without_a_query_time_zone_it_is_refused(self) -> None:
-        with pytest.raises(ResolutionError) as caught:
-            _compile(zoned_yaml(True, query_zone=False), self.QUERY)
+    def test_without_a_query_time_zone_it_is_read_in_utc(self, zoned_files: dict[str, str]) -> None:
+        """As on one database: order 1, placed on New Year's Eve in Los Angeles,
+        is January's in UTC."""
+        zones = {"source_zone": "America/Los_Angeles", "combine_zone": "UTC"}
+        single = _run_on(zoned_files, zoned_yaml(False, query_zone=False), self.QUERY, **zones)
 
-        (error,) = caught.value.errors
-        assert error.code == "FEDERATION_UNSUPPORTED_FILTER"
-        assert "Order Month" in error.message
+        federated = _run_on(zoned_files, zoned_yaml(True, query_zone=False), self.QUERY, **zones)
+
+        assert federated == single == [(2, "US"), (3, None)]
 
     def test_in_the_query_time_zone_the_leg_returns_its_wall_clock(
         self, zoned_files: dict[str, str]

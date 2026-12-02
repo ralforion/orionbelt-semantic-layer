@@ -177,6 +177,25 @@ new token with the old id fails with "BI token is not valid". Your identity
 provider's own access token works as the password too, over TLS only, but it
 expires within the hour: a BI tool needs a BI token.
 
+### Time zone
+
+A query reads and reports the model's timestamps in one zone, written into its
+SQL: the model's `queryTimezone`, else its `defaultTimezone`, else UTC. To ask
+for another zone on one connection, set it there, as in Postgres:
+
+```sql
+SET TIME ZONE 'America/New_York';      -- also: SET timezone TO 'America/New_York'
+SHOW timezone;                         -- America/New_York
+SELECT "Order Date", "Total Sales" FROM commerce;
+RESET timezone;                        -- the model's zone again; SET TIME ZONE DEFAULT does the same
+```
+
+| Case | What happens | What to do |
+|---|---|---|
+| The `TimeZone` a driver sends when it connects | Ignored. JDBC drivers such as DBeaver's send the computer's zone, so results would depend on whose computer ran the report | Send `SET TIME ZONE` once the connection is open, for example in the tool's connection init SQL |
+| `SET TIME ZONE '+02:00'`, `SET TIME ZONE -7` | Refused: an offset says nothing about the clock changes | Name the zone: `'Europe/Berlin'` |
+| `SET LOCAL TIME ZONE ...` | No effect: it lasts for a transaction, which OBSL does not keep | Use `SET TIME ZONE` |
+
 ### Several models in one connection
 
 Load several models with `MODEL_FILES=commerce.yaml,support.yaml`. You can

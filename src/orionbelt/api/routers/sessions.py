@@ -644,9 +644,14 @@ async def validate_model(
 async def compile_query(
     session_id: str,
     body: SessionQueryRequest,
+    timezone: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> QueryCompileResponse:
-    """Compile a query against a model loaded in a session."""
+    """Compile a query against a model loaded in a session.
+
+    ``?timezone=`` (an IANA zone) is the zone the SQL reads and reports the
+    model's timestamps in, over the model's own.
+    """
     store = _get_store(session_id, mgr)
     try:
         model_for_dialect = store.get_model(body.model_id)
@@ -655,7 +660,7 @@ async def compile_query(
     logger.info("QueryObject request:\n%s", body.query.model_dump_json(by_alias=True, indent=2))
     dialect = _resolve_dialect(request_dialect=body.dialect, model=model_for_dialect)
     result = compile_query_or_raise(
-        store=store, model_id=body.model_id, query=body.query, dialect=dialect
+        store=store, model_id=body.model_id, query=body.query, dialect=dialect, timezone=timezone
     )
     logger.info("Compiled SQL:\n%s", result.sql)
     return build_compile_response(result)
@@ -669,6 +674,7 @@ async def compile_query(
 async def plan_query(
     session_id: str,
     body: QueryPlanRequest,
+    timezone: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> QueryPlanResponse:
     """Return the planner's understanding of a query without executing it.
@@ -688,7 +694,7 @@ async def plan_query(
     dialect = _resolve_dialect(request_dialect=body.dialect, model=model, fallback=get_db_vendor())
 
     result, error_response = compile_query_for_plan(
-        store=store, model_id=body.model_id, query=body.query, dialect=dialect
+        store=store, model_id=body.model_id, query=body.query, dialect=dialect, timezone=timezone
     )
     if error_response is not None:
         return error_response
@@ -827,8 +833,8 @@ async def execute_query(
       client-side. Default false.
     * ``locale`` — BCP-47 locale tag (e.g. ``de``, ``en-US``). Falls back
       to ``DEFAULT_LOCALE`` env when omitted.
-    * ``timezone`` — IANA TZ name (e.g. ``Europe/Berlin``). Overrides the
-      model's ``default_timezone`` for naive timestamp coercion.
+    * ``timezone`` — IANA zone (e.g. ``Europe/Berlin``) the SQL reads and
+      reports the model's timestamps in, over the model's own.
     """
     if not is_query_execute_enabled():
         raise HTTPException(
@@ -853,7 +859,7 @@ async def execute_query(
 
     dialect = _resolve_dialect(request_dialect=body.dialect, model=model, fallback=get_db_vendor())
     result = compile_query_or_raise(
-        store=store, model_id=body.model_id, query=query, dialect=dialect
+        store=store, model_id=body.model_id, query=query, dialect=dialect, timezone=timezone
     )
 
     logger.info("Compiled SQL:\n%s", result.sql)
@@ -888,6 +894,7 @@ async def execute_query(
 async def compile_semantic_ql(
     session_id: str,
     body: SemanticQLRequest,
+    timezone: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> SemanticQLCompileResponse:
     """Translate OrionBelt Semantic QL (OBSQL) to a QueryObject and compile.
@@ -914,7 +921,7 @@ async def compile_semantic_ql(
 
     dialect = _resolve_dialect(request_dialect=body.dialect, model=model, fallback=get_db_vendor())
     result = compile_query_or_raise(
-        store=store, model_id=body.model_id, query=query, dialect=dialect
+        store=store, model_id=body.model_id, query=query, dialect=dialect, timezone=timezone
     )
 
     logger.info("Compiled SQL:\n%s", result.sql)
@@ -977,7 +984,7 @@ async def execute_semantic_ql(
 
     dialect = _resolve_dialect(request_dialect=body.dialect, model=model, fallback=get_db_vendor())
     result = compile_query_or_raise(
-        store=store, model_id=body.model_id, query=query, dialect=dialect
+        store=store, model_id=body.model_id, query=query, dialect=dialect, timezone=timezone
     )
 
     logger.info("Compiled SQL:\n%s", result.sql)

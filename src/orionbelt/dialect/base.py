@@ -3225,6 +3225,10 @@ class Dialect(ABC):
                 high_sql = self.compile_expr(high, _parent_prec=self._PREC_CMP + 1)
                 sql = f"{inner_sql} {op} {low_sql} AND {high_sql}"
                 return self._wrap_if_lower(sql, self._PREC_CMP, _parent_prec)
+            case InTimeZone(expr=inner, zone=zone, from_zone=from_zone) if from_zone == zone:
+                # A clock time written in the zone it is read in is that clock
+                # time already; converting it would move one the clocks skip.
+                return self.compile_expr(inner, _parent_prec=_parent_prec)
             case InTimeZone(expr=inner, zone=zone, from_zone=from_zone):
                 return self._render_in_timezone(inner, zone, from_zone)
             case WallClock(expr=inner, zone=clock_zone):

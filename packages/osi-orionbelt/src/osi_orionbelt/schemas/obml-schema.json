@@ -1907,11 +1907,11 @@
         },
         "defaultTimezone": {
           "type": "string",
-          "description": "IANA timezone name (e.g. Europe/Zagreb, America/New_York). Used as fallback for naive timestamps when DB session timezone cannot be detected, or as override when overrideDatabaseTimezone is true."
+          "description": "IANA timezone name (e.g. Europe/Zagreb, America/New_York): the zone the model's naive timestamps were written in. Without a queryTimezone, it is also the zone the model's queries read and report timestamps in, written into the SQL; without either, that zone is UTC."
         },
         "overrideDatabaseTimezone": {
           "type": "boolean",
-          "description": "If true, use defaultTimezone instead of the auto-detected database session timezone. Use when naive timestamps are stored in a known timezone that differs from the DB session. Default: false.",
+          "description": "Deprecated and without effect: results are labeled with the zone written into the query's SQL (queryTimezone, else defaultTimezone, else UTC), never the database session's. Default: false.",
           "default": false
         },
         "defaultDialect": {
@@ -1944,7 +1944,7 @@
         },
         "queryTimezone": {
           "type": "string",
-          "description": "IANA zone the model's timestamps are bucketed and reported in (e.g. Europe/Zagreb). When set, a timestamp column is converted to it in the generated SQL, so which day or week a row falls in is the model's decision rather than the warehouse session's. A naive timestamp column is first read as defaultTimezone, which is what that setting states it means; a timestamp_tz column already carries a zone and needs no such hint. Date and time columns are never converted."
+          "description": "IANA zone the model's timestamps are bucketed and reported in (e.g. Europe/Zagreb). A timestamp column is converted to it in the generated SQL, so which day or week a row falls in is the model's decision rather than the warehouse session's. Unset, it is defaultTimezone, else UTC; a request's own zone (?timezone=, --timezone, SET TIME ZONE, x-obsl-timezone) wins over it. A naive timestamp column is first read as defaultTimezone, which is what that setting states it means; a timestamp_tz column already carries a zone and needs no such hint. Date and time columns are never converted."
         },
         "weekStart": {
           "type": "string",

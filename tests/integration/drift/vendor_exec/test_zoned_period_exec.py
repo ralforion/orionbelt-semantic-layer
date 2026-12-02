@@ -75,6 +75,7 @@ def _yaml(
     grain: str,
     *,
     zone: str | None = "Europe/Berlin",
+    default_zone: str | None = None,
     result_type: str = "timestamp_tz",
     static: bool = False,
     table: str = TABLE,
@@ -97,6 +98,7 @@ name: zoned_period
 settings:
   fiscalYearStartMonth: {FISCAL_START}
   {f"queryTimezone: {zone}" if zone else ""}
+  {f"defaultTimezone: {default_zone}" if default_zone else ""}
 dataObjects:
   Regions:
     code: {table}_regions
@@ -294,6 +296,28 @@ def test_a_filter_on_a_period(target: VendorTarget, grain: str) -> None:
     assert {_day(r["period"]): _whole(r["revenue"]) for r in shown} == {
         period: revenue for period, revenue in sums.items() if period >= middle
     }
+
+
+#: The zone a model setting no queryTimezone is read in: its defaultTimezone, else UTC.
+MODEL_ZONES = {"utc": (None, ZoneInfo("UTC")), "default": ("Europe/Berlin", BERLIN)}
+
+
+@pytest.mark.parametrize("grain", GRAINS)
+@pytest.mark.parametrize("settings", MODEL_ZONES)
+def test_without_a_query_zone_a_period_is_the_model_zones(
+    target: VendorTarget, grain: str, settings: str
+) -> None:
+    """Written into the SQL, so every engine answers the same, whatever zone
+    its session runs in; a filter compares the period there too."""
+    default_zone, zone = MODEL_ZONES[settings]
+    model = _model(target, grain, zone=None, default_zone=default_zone)
+    want = _periods(grain, zone)
+    rows = _run(target, model, select={"dimensions": ["Period"], "measures": ["Revenue"]})
+    assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == want
+    middle = sorted(p for p in want if p)[len(want) // 2]
+    assert _revenue(target, model, ("Period", "=", str(middle))) == want[middle]
+    since = sum(v for p, v in want.items() if p and p >= middle)
+    assert _revenue(target, model, ("Period", ">=", str(middle))) == since
 
 
 def _having_refused(dialect: str, grain: str, result_type: str) -> str | None:
@@ -868,8 +892,10 @@ def test_the_hour_the_clocks_go_back_over_is_one_row(moments: VendorTarget, sess
     assert {r["hour"] and r["hour"].isoformat(): _whole(r["revenue"]) for r in rows} == want
 
 
-def test_a_naive_column_declared_with_a_zone(vendor_snowflake: VendorTarget) -> None:
-    """It has no offset to lose: the period is its own clock's, as before."""
+@pytest.mark.parametrize("session", ["UTC"], indirect=True)
+def test_a_naive_column_declared_with_a_zone(vendor_snowflake: VendorTarget, session: str) -> None:
+    """Snowflake reads a time without a zone in its session's, here UTC, the zone
+    a model setting none is read in: the period is its clock's."""
     columns = [("id", 0), ("region", 0), ("event_time", "TIMESTAMP_NTZ"), ("amount", 1)]
     _create(vendor_snowflake, f"{TABLE}_naive", columns, ROWS)
     model = _model(vendor_snowflake, "quarter", zone=None, table=f"{TABLE}_naive")
@@ -894,42 +920,46 @@ def _with_offsets_of_their_own(target: VendorTarget) -> str:
     return table
 
 
+def _moments_of_their_own() -> list[tuple[datetime | None, int]]:
+    """The moments :func:`_with_offsets_of_their_own` stores, in UTC."""
+    return [
+        (time and datetime.fromisoformat(time + OFFSETS[i % len(OFFSETS)]).astimezone(UTC), amount)
+        for i, (_, _, time, amount) in enumerate(ROWS)
+    ]
+
+
 @pytest.mark.parametrize("grain", GRAINS)
 @pytest.mark.parametrize("session", SESSIONS, indirect=True)
-def test_without_a_query_zone(vendor_snowflake: VendorTarget, session: str, grain: str) -> None:
-    """A value is in the period its own clock shows, as a comparison's is, and a
-    filter finds it there. The period has the session's offset."""
+def test_without_a_query_zone_a_period_is_utc_s(
+    vendor_snowflake: VendorTarget, session: str, grain: str
+) -> None:
+    """Whatever offset each value has and whatever zone the session runs in: the
+    period is UTC's, with UTC's offset, and a filter finds it there."""
     table = _with_offsets_of_their_own(vendor_snowflake)
     model = _model(vendor_snowflake, grain, zone=None, table=table)
-    want = _periods(grain, ZoneInfo("UTC"))
+    want: dict[str | None, int] = defaultdict(int)
+    for moment, amount in _moments_of_their_own():
+        period = moment and _floor(moment.date(), grain)
+        want[
+            period and datetime(period.year, period.month, period.day, tzinfo=UTC).isoformat()
+        ] += amount
     select = {"dimensions": ["Period"], "measures": ["Revenue"]}
     got = _run(vendor_snowflake, model, select=select)
-    assert {r["period"] and r["period"].isoformat(): _whole(r["revenue"]) for r in got} == {
-        p and datetime(p.year, p.month, p.day, tzinfo=ZoneInfo(session)).isoformat(): v
-        for p, v in want.items()
-    }
-    for period, revenue in want.items():
-        if period is None:
-            continue
-        assert _revenue(vendor_snowflake, model, ("Period", "=", str(period))) == revenue
-        moment = datetime(period.year, period.month, period.day, tzinfo=ZoneInfo(session))
-        value = moment.astimezone(UTC).isoformat()
-        assert _revenue(vendor_snowflake, model, ("Period", "=", value)) == revenue
-        break
-    since = sum(v for p, v in want.items() if p and str(p) >= SINCE)
-    assert _revenue(vendor_snowflake, model, ("Period", ">=", SINCE)) == since
+    assert {r["period"] and r["period"].isoformat(): _whole(r["revenue"]) for r in got} == want
+    first = min(p for p in want if p)
+    assert _revenue(vendor_snowflake, model, ("Period", "=", first[:10])) == want[first]
+    assert _revenue(vendor_snowflake, model, ("Period", "=", first)) == want[first]
 
 
 @pytest.mark.parametrize("session", SESSIONS, indirect=True)
-def test_without_a_query_zone_an_hour_is_its_own_clocks(
+def test_without_a_query_zone_an_hour_is_utc_s(
     vendor_snowflake: VendorTarget, session: str
 ) -> None:
-    """As a day is: the hour each value's own clock shows, with the session's offset."""
+    """As a day is: the hour each moment is in UTC, with UTC's offset."""
     table = _with_offsets_of_their_own(vendor_snowflake)
     model = _model(vendor_snowflake, "day", zone=None, table=table)
     want: dict[str | None, int] = defaultdict(int)
-    for _, _, time, amount in ROWS:
-        hour = time and datetime.fromisoformat(time).replace(minute=0, second=0)
-        want[hour and hour.replace(tzinfo=ZoneInfo(session)).isoformat()] += amount
+    for moment, amount in _moments_of_their_own():
+        want[moment and moment.replace(minute=0, second=0).isoformat()] += amount
     rows = _run(vendor_snowflake, model, select={"dimensions": ["Hour"], "measures": ["Revenue"]})
     assert {r["hour"] and r["hour"].isoformat(): _whole(r["revenue"]) for r in rows} == want

@@ -807,7 +807,7 @@ Without `calendar`, the window rolls: `{unit: month, count: 3}` is the three mon
 
 A week starts on the model's `weekStart` (Monday by default), a fiscal quarter or year in its [`fiscalYearStartMonth`](model-format.md#fiscal-year). `toDate` needs `calendar: true`, `include_current: true` and `direction: past`; anything else is `INVALID_RELATIVE_FILTER`.
 
-Today is the date in the model's [`queryTimezone`](functions.md#which-time-zone-a-timestamp-is-read-in) where it sets one, the zone its timestamps are read in; else the database session's.
+Today is the date in the zone the query's timestamps are read in: the request's, else the model's `queryTimezone`, else its `defaultTimezone`, else UTC (see [Which time zone a timestamp is read in](functions.md#which-time-zone-a-timestamp-is-read-in)). Never the database session's.
 
 #### Period Literals
 
@@ -869,9 +869,9 @@ night the clocks go back, when Berlin has 02:30 twice: `Ordered At =
 both.
 
 !!! note "Limits"
-    - This holds for a column that is read in a zone: `timestamp_tz` with a
-      `queryTimezone`, and `timestamp` with a `defaultTimezone` too. Any other
-      column gets the value as you wrote it.
+    - This holds for a column that is read in a zone: every `timestamp_tz`, and a
+      `timestamp` where the model has a `defaultTimezone`. Any other column gets
+      the value as you wrote it.
     - A fraction of a second is cut to the digits the engine keeps: 3 on Dremio, 9
       on Snowflake, 6 on the others.
     - MySQL reads a `DATETIME` column in the session's zone. Use `TIMESTAMP` if

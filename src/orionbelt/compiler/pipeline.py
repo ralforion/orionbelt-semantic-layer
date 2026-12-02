@@ -29,6 +29,7 @@ from orionbelt.compiler.resolution import (
     QueryResolver,
     ResolutionError,
     ResolvedQuery,
+    in_query_zone,
     key_map_rows,
     query_timezone,
 )
@@ -398,6 +399,7 @@ class CompilationPipeline:
         query: QueryObject,
         model: SemanticModel,
         dialect_name: str,
+        timezone: str | None = None,
     ) -> CompilationResult:
         """Compile a query to SQL for the specified dialect.
 
@@ -405,7 +407,11 @@ class CompilationPipeline:
         changes which names a query may write, never its SQL, which nothing
         below reads it for. A federated query's parts, on models without the
         perspective, compile through ``_compile`` and are not checked again.
+
+        Its timestamps are read and reported in *timezone*, the zone its request
+        names, else in the model's (:func:`in_query_zone`), in the SQL.
         """
+        model = in_query_zone(model, timezone)
         perspective = query.perspective
         if perspective is not None:
             check_query(query, model)
@@ -649,14 +655,13 @@ class CompilationPipeline:
         """The federated plan of *query*, and of each part a query split by fact has.
 
         Its legs read their timestamps without a zone in the model's
-        ``defaultTimezone``, else the server's, each converting from the zone
-        its data source's sessions run in.
+        ``queryTimezone``, each converting from the zone its data source's
+        sessions run in where the model does not say the zone they were
+        written in.
         """
         from orionbelt.service.datasource_selection import source_dialect, source_timezone
-        from orionbelt.service.db_executor import resolve_timezone, zone_key
         from orionbelt.service.federated_executor import federation_limits
 
-        default_timezone = model.settings.default_timezone if model.settings else None
         today_zone = query_timezone(model)
 
         def plan_part(part: QueryObject, part_model: SemanticModel) -> FederatedPlan:
@@ -685,7 +690,6 @@ class CompilationPipeline:
             source_dialect=source_dialect,
             leg_row_limit=federation_limits().max_leg_rows,
             plan_part=plan_part,
-            timezone=zone_key(resolve_timezone(default_timezone=default_timezone)),
             source_timezone=source_timezone,
         )
 

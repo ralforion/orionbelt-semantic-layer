@@ -10,7 +10,7 @@ changes, and the expected values are computed from them, never from SQL.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -66,6 +66,8 @@ ROWS: list[tuple[str, str | None, str | None, int]] = [
 ]
 
 TABLE = "pop_timestamp"
+#: The engines that take a time with its offset as a value of a zoned column.
+UTC_SPELLED = {"duckdb", "postgres", "snowflake", "bigquery", "databricks"}
 SINCE = "2024-01-01"
 
 
@@ -140,31 +142,37 @@ def _back(period: date, unit: str) -> date:
 Row = tuple[date | None, str | None, int, int | None, int | None]
 
 
-def _expected(grain: str, by_region: bool, since: date | None = None) -> list[Row]:
-    """(period, region, revenue, prior revenue, change of the count in a year)."""
+def _expected(
+    grain: str,
+    by_region: bool,
+    since: date | None = None,
+    rows: list[tuple[str, str | None, str | None, int]] = ROWS,
+) -> list[Row]:
+    """(period, region, revenue, prior revenue, change of the count in a year),
+    of *rows* whose times are UTC's clock times."""
     revenue: dict[tuple[date | None, str | None], int] = defaultdict(int)
     count: dict[tuple[date | None, str | None], int] = defaultdict(int)
-    for _, region, time, amount in ROWS:
+    for _, region, time, amount in rows:
         period = _floor(datetime.fromisoformat(time).date(), grain) if time else None
         key = (period, region if by_region else None)
         revenue[key] += amount
         count[key] += 1
     periods = [period for period, _ in revenue if period is not None]
     first, last = min(periods), max(periods)
-    rows: list[Row] = []
+    compared: list[Row] = []
     for (period, region), value in revenue.items():
         if since and (period is None or period < since):
             continue
         if period is None:
-            rows.append((None, region, value, None, None))
+            compared.append((None, region, value, None, None))
             continue
         prior = _back(period, grain.removeprefix("fiscal_"))
         year_ago = _back(period, "year")
         # A period without rows counts 0; one out of the range is unknown.
         known = first <= year_ago <= last
         change = count[period, region] - count.get((year_ago, region), 0) if known else None
-        rows.append((period, region, value, revenue.get((prior, region)), change))
-    return rows
+        compared.append((period, region, value, revenue.get((prior, region)), change))
+    return compared
 
 
 def _whole(value: Any) -> int | None:
@@ -203,8 +211,14 @@ def column(request: pytest.FixtureRequest) -> tuple[VendorTarget, tuple[str, str
     vendor, declared, column_type = request.param
     target: VendorTarget = request.getfixturevalue(f"vendor_{vendor}")
     columns = [("id", 0), ("region", 0), ("event_time", column_type), ("amount", 1)]
-    dates = [(i, r, t and t[:10], a) for i, r, t, a in ROWS] if declared == "date" else ROWS
-    _create(target, TABLE, columns, dates)
+    rows = ROWS
+    if declared == "date":
+        rows = [(i, r, t and t[:10], a) for i, r, t, a in ROWS]
+    elif declared == "timestamp_tz" and vendor in UTC_SPELLED:
+        # The moments themselves, not clock times the session's zone would read:
+        # a model setting no zone reads them in UTC, whatever zone that is.
+        rows = [(i, r, t and f"{t}+00:00", a) for i, r, t, a in ROWS]
+    _create(target, TABLE, columns, rows)
     return target, (declared, column_type)
 
 
@@ -230,15 +244,11 @@ def test_every_period_is_compared(
 
 @pytest.mark.parametrize("grain", GRAINS)
 def test_the_prior_period_past_a_time_filter(
-    column: tuple[VendorTarget, tuple[str, str]], grain: str, request: pytest.FixtureRequest
+    column: tuple[VendorTarget, tuple[str, str]], grain: str
 ) -> None:
+    """BigQuery's fiscal grain over a ``TIMESTAMP`` included: read in UTC, it is a
+    ``DATETIME``, to which months are added."""
     target, types = column
-    # The filter's faults, which a plain query shares, and not the comparison's.
-    reason = None
-    if (target.dialect, types[1]) == ("bigquery", "TIMESTAMP") and grain.startswith("fiscal_"):
-        reason = "BigQuery adds no months to a TIMESTAMP, so it has no fiscal grain"
-    if reason:
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     rows = _run(
         target,
         types,
@@ -267,11 +277,16 @@ def test_a_running_total_beside_the_comparison(
 
 @pytest.mark.parametrize("grain", GRAINS)
 def test_a_time_zone_of_each_value_s_own(vendor_snowflake: VendorTarget, grain: str) -> None:
-    """A ``TIMESTAMP_TZ`` is in the period its own clock shows."""
+    """A ``TIMESTAMP_TZ`` is in the period its moment is in UTC, the zone a model
+    setting none is read in, whatever offset each value keeps."""
     offsets = ["+05:30", "-08:00", "+00:00", "+09:00", "-03:00", "+13:00", "-11:00"]
     rows = [
         (key, region, time and f"{time} {offsets[i % len(offsets)]}", amount)
         for i, (key, region, time, amount) in enumerate(ROWS)
+    ]
+    in_utc = [
+        (key, region, time and str(datetime.fromisoformat(time).astimezone(UTC))[:19], amount)
+        for key, region, time, amount in rows
     ]
     columns = [("id", 0), ("region", 0), ("event_time", "TIMESTAMP_TZ"), ("amount", 1)]
     _create(vendor_snowflake, f"{TABLE}_own", columns, rows)
@@ -280,4 +295,4 @@ def test_a_time_zone_of_each_value_s_own(vendor_snowflake: VendorTarget, grain: 
     query = QueryObject.model_validate({"select": select})
     sql = CompilationPipeline().compile(query, model, "snowflake").sql
     got = [{k.lower(): v for k, v in row.items()} for row in vendor_snowflake.execute(sql)]
-    assert _sorted(_compared(got)) == _sorted(_expected(grain, False))
+    assert _sorted(_compared(got)) == _sorted(_expected(grain, False, rows=in_utc))

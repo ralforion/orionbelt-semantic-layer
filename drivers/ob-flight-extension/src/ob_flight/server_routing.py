@@ -27,8 +27,10 @@ class _SessionRoutingMiddleware(flight.ServerMiddleware):  # type: ignore[misc]
     See ``design/PLAN_flight_natural_sql.md`` multi-model addressing.
     """
 
-    def __init__(self, selected_model: str | None) -> None:
+    def __init__(self, selected_model: str | None, timezone: str | None = None) -> None:
         self.selected_model: str | None = selected_model
+        # The zone the call's ``x-obsl-timezone`` header names, as sent.
+        self.timezone: str | None = timezone
 
     def call_completed(self, exception: BaseException | None) -> None:
         pass
@@ -47,6 +49,8 @@ class _SessionRoutingFactory(flight.ServerMiddlewareFactory):  # type: ignore[mi
     """
 
     _SELECTOR_KEYS = ("database", "x-obsl-model", "catalog")
+    # The zone the call's queries are compiled in, over the model's own.
+    _TIMEZONE_KEY = "x-obsl-timezone"
 
     def start_call(
         self, info: flight.CallInfo, headers: dict[str, list[str]]
@@ -60,7 +64,8 @@ class _SessionRoutingFactory(flight.ServerMiddlewareFactory):  # type: ignore[mi
                 if raw:
                     selected = raw.strip().lower() or None
                     break
-        return _SessionRoutingMiddleware(selected)
+        zones = headers.get(self._TIMEZONE_KEY)
+        return _SessionRoutingMiddleware(selected, (zones[0].strip() or None) if zones else None)
 
 
 # Key used to register / look up the routing middleware.
@@ -86,6 +91,21 @@ def selector_from_context(
     if mw is None:
         return None
     return getattr(mw, "selected_model", None)
+
+
+def timezone_from_context(context: flight.ServerCallContext | None) -> str | None:
+    """The zone the call's ``x-obsl-timezone`` header names, as sent, or ``None``.
+
+    Its queries are compiled in it, over the model's own zone. ``None`` too
+    where the middleware isn't installed, as for :func:`selector_from_context`.
+    """
+    if context is None:
+        return None
+    try:
+        mw = context.get_middleware(_ROUTING_MIDDLEWARE_KEY)
+    except Exception:
+        return None
+    return getattr(mw, "timezone", None) if mw is not None else None
 
 
 def list_available_model_names(server: OBFlightServer) -> list[str]:

@@ -26,7 +26,7 @@ from orionbelt.dialect.base import (
 )
 from orionbelt.dialect.registry import DialectRegistry, UnsupportedDialectError
 from orionbelt.models.query import QueryObject
-from orionbelt.models.semantic import SemanticModel
+from orionbelt.models.semantic import SemanticModel, requested_zone
 from orionbelt.service.datasource_selection import describe_datasources, resolve_query_source
 from orionbelt.service.db_executor import (
     ExecutionResult,
@@ -82,11 +82,19 @@ def resolve_dialect(model: SemanticModel, explicit: str | None) -> str:
 
 
 def _compile(
-    store: ModelStore, model_id: str, query: QueryObject, dialect: str
+    store: ModelStore,
+    model_id: str,
+    query: QueryObject,
+    dialect: str,
+    timezone: str | None = None,
 ) -> CompilationResult:
-    """Compile, mapping planner/dialect failures to a clean ``CliError``."""
+    """Compile in *timezone*, mapping planner/dialect failures to a clean ``CliError``."""
     try:
-        return store.compile_query(model_id, query, dialect)
+        zone = requested_zone(timezone)
+    except ValueError as exc:
+        raise CliError(str(exc)) from None
+    try:
+        return store.compile_query(model_id, query, dialect, timezone=zone)
     except UnsupportedDialectError:
         raise CliError(f"Unsupported dialect: '{dialect}'") from None
     except ResolutionError as exc:
@@ -182,9 +190,10 @@ def _compile_loaded(
     dialect: str | None,
     *,
     pretty: bool,
+    timezone: str | None = None,
 ) -> CompilationResult:
     resolved_dialect = resolve_dialect(model, dialect)
-    result = _compile(store, model_id, query, resolved_dialect)
+    result = _compile(store, model_id, query, resolved_dialect, timezone)
     if pretty:
         result.sql = format_sql(result.sql, result.dialect)
     return result
@@ -198,21 +207,25 @@ def _execute_loaded(
     dialect: str | None,
     *,
     limit: int | None,
+    timezone: str | None = None,
 ) -> tuple[CompilationResult, ExecutionResult]:
     if query.limit is None and limit is not None:
         query = query.model_copy(update={"limit": limit})
     resolved_dialect = resolve_dialect(model, dialect)
-    compiled = _compile(store, model_id, query, resolved_dialect)
-    return compiled, _run_compiled(model, compiled)
+    compiled = _compile(store, model_id, query, resolved_dialect, timezone)
+    return compiled, _run_compiled(model, compiled, timezone)
 
 
-def _run_compiled(model: SemanticModel, compiled: CompilationResult) -> ExecutionResult:
-    """Execute compiled SQL with the model's timezone settings.
+def _run_compiled(
+    model: SemanticModel, compiled: CompilationResult, timezone: str | None = None
+) -> ExecutionResult:
+    """Execute compiled SQL, its timestamps labeled with the zone they are in.
 
-    In the dialect it was compiled for: a query reading one source of a model
-    read from several is written in that source's, not the model's default.
+    *timezone* is the zone the query was compiled in, if the request named
+    one. In the dialect it was compiled for: a query reading one source of a
+    model read from several is written in that source's, not the model's default.
     """
-    tz, override = model_timezone(getattr(model, "settings", None))
+    tz = model_timezone(getattr(model, "settings", None), timezone)
     # See ``db_executor.ensure_arrow``: without it the executor cannot take a
     # driver's Arrow path, and the result's columns get typed by inference over
     # the values rather than from the driver's schema.
@@ -222,15 +235,13 @@ def _run_compiled(model: SemanticModel, compiled: CompilationResult) -> Executio
         # server runs it. Imported here: only a federated query needs it.
         from orionbelt.api.query_cache import execute_federated
 
-        return execute_federated(
-            model=model, compile_result=compiled, tz=tz, override_db_tz=override
-        )
+        return execute_federated(model=model, compile_result=compiled, tz=tz, override_db_tz=True)
     return execute_sql(
         compiled.sql,
         dialect=compiled.dialect,
         source=resolve_query_source(model, compiled),
         tz=tz,
-        override_db_tz=override,
+        override_db_tz=True,
     )
 
 
@@ -255,19 +266,31 @@ def federation_payload(result: CompilationResult, *, pretty: bool) -> dict[str, 
 
 
 def compile_query(
-    model_yaml: str, query: QueryObject, dialect: str | None, *, pretty: bool = True
+    model_yaml: str,
+    query: QueryObject,
+    dialect: str | None,
+    *,
+    pretty: bool = True,
+    timezone: str | None = None,
 ) -> CompilationResult:
-    """Compile a query against a model and return the compilation result."""
+    """Compile a query against a model, in *timezone* if given."""
     store, model_id, model = _load(model_yaml)
-    return _compile_loaded(store, model_id, model, query, dialect, pretty=pretty)
+    return _compile_loaded(store, model_id, model, query, dialect, pretty=pretty, timezone=timezone)
 
 
 def compile_obsql(
-    model_yaml: str, sql: str, dialect: str | None, *, pretty: bool = True
+    model_yaml: str,
+    sql: str,
+    dialect: str | None,
+    *,
+    pretty: bool = True,
+    timezone: str | None = None,
 ) -> CompilationResult:
     """Compile an OBSQL string against a model (translated locally first)."""
     store, model_id, model = _load(model_yaml)
-    return _compile_loaded(store, model_id, model, _translate(model, sql), dialect, pretty=pretty)
+    return _compile_loaded(
+        store, model_id, model, _translate(model, sql), dialect, pretty=pretty, timezone=timezone
+    )
 
 
 def execute_query(
@@ -277,16 +300,18 @@ def execute_query(
     *,
     limit: int | None = None,
     datasource: str | None = None,
+    timezone: str | None = None,
 ) -> tuple[CompilationResult, ExecutionResult]:
     """Compile and execute a query against the configured warehouse.
 
     When the query carries no ``limit`` and ``limit`` is supplied, it is
     applied before compilation so a local ``execute`` doesn't pull an
     unbounded result set by accident. ``datasource`` replaces the model's
-    ``settings.defaultDataSource``.
+    ``settings.defaultDataSource``; ``timezone`` is the zone the SQL reads
+    and reports timestamps in.
     """
     store, model_id, model = _load(model_yaml, datasource)
-    return _execute_loaded(store, model_id, model, query, dialect, limit=limit)
+    return _execute_loaded(store, model_id, model, query, dialect, limit=limit, timezone=timezone)
 
 
 def execute_obsql(
@@ -296,10 +321,13 @@ def execute_obsql(
     *,
     limit: int | None = None,
     datasource: str | None = None,
+    timezone: str | None = None,
 ) -> tuple[CompilationResult, ExecutionResult]:
     """Translate an OBSQL string and execute it against the warehouse."""
     store, model_id, model = _load(model_yaml, datasource)
-    return _execute_loaded(store, model_id, model, _translate(model, sql), dialect, limit=limit)
+    return _execute_loaded(
+        store, model_id, model, _translate(model, sql), dialect, limit=limit, timezone=timezone
+    )
 
 
 def search_values(

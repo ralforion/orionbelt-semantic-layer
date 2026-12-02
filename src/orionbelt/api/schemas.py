@@ -574,12 +574,17 @@ class ModelSettingsInfo(BaseModel):
     default_timezone: str | None = Field(
         default=None,
         alias="defaultTimezone",
-        description="IANA timezone applied to naive timestamps in results",
+        description=(
+            "IANA zone the model's timestamps without one were written in, and the "
+            "zone its queries are in when it sets no queryTimezone"
+        ),
     )
     override_database_timezone: bool = Field(
         default=False,
         alias="overrideDatabaseTimezone",
-        description="When true, model timezone wins over the DB session timezone",
+        description=(
+            "Deprecated, no effect: results are labeled with the zone written into the SQL"
+        ),
     )
     default_dialect: str | None = Field(
         default=None,
@@ -599,7 +604,10 @@ class ModelSettingsInfo(BaseModel):
     query_timezone: str | None = Field(
         default=None,
         alias="queryTimezone",
-        description="IANA zone timestamp columns are converted to before bucketing",
+        description=(
+            "IANA zone the model's queries read and report timestamps in, written into "
+            "the SQL; a request's ?timezone= wins over it"
+        ),
     )
     week_start: str | None = Field(
         default=WeekStart.MONDAY.value,
@@ -625,14 +633,14 @@ class ModelSettingsInfo(BaseModel):
 
 
 class TimezoneResolutionInfo(BaseModel):
-    """Timezone resolution chain for naive timestamp coercion at execute time.
+    """The zone the model's queries read and report their timestamps in.
 
-    Effective timezone (in priority order):
-    - ``override_database_timezone`` true: ``model`` → ``host`` → UTC
-    - else: ``database`` (if detected) → ``model`` → ``host`` → UTC
-
-    ``database`` is populated lazily on first query execution per dialect; it
-    is ``null`` until then. Reading this endpoint never probes the database.
+    ``effective`` is the model's ``queryTimezone``, else its ``defaultTimezone``,
+    else UTC, written into each query's SQL; a request's ``?timezone=`` wins
+    over it. ``host`` and ``database`` are shown for diagnostics only: neither
+    decides a result. ``database`` is populated lazily on first query execution
+    per dialect; it is ``null`` until then. Reading this endpoint never probes
+    the database.
     """
 
     model: str | None = Field(default=None, description="settings.defaultTimezone")
@@ -642,11 +650,11 @@ class TimezoneResolutionInfo(BaseModel):
         description="Detected database session timezone (null if not probed yet)",
     )
     effective: str = Field(
-        description="The timezone that resolve_timezone() returns at this moment"
+        description="The zone the model's queries are in without a request's own"
     )
     override_database_timezone: bool = Field(
         default=False,
-        description="Whether the model overrides the DB session timezone",
+        description="The model's overrideDatabaseTimezone, deprecated and without effect",
     )
     now: str = Field(description="Current wall-clock time in the effective TZ (ISO 8601)")
     utc: str = Field(description="Current UTC time (ISO 8601, Z suffix) for reference")

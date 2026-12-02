@@ -79,7 +79,7 @@ async def run_value_search(
     dialect = _resolve_dialect(request_dialect=body.dialect, model=model, fallback=get_db_vendor())
     cache, cache_config = get_cache(), get_cache_config()
     settings = model.settings
-    tz, override_db_tz = model_timezone(settings)
+    tz = model_timezone(settings)
 
     async def run(query: QueryObject) -> QueryRun:
         compiled = compile_query_or_raise(
@@ -94,7 +94,7 @@ async def run_value_search(
             "cache": cache,
             "cache_config": cache_config,
             "tz": tz,
-            "override_db_tz": override_db_tz,
+            "override_db_tz": True,
             "cacheable": getattr(cache, "backend_name", "noop") != "noop",
             "declared_types": declared,
             "query": query,

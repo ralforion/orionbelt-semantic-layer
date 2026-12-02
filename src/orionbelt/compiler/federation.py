@@ -52,6 +52,7 @@ from orionbelt.ast.nodes import (
     CaseExpr,
     ColumnRef,
     Expr,
+    InTimeZone,
     JoinType,
     Literal,
     OrderByItem,
@@ -66,7 +67,7 @@ from orionbelt.compiler.cfl_projection import (
 )
 from orionbelt.compiler.composability import metric_leaf_measures, metric_measure_names
 from orionbelt.compiler.count_zero import read_as_counts
-from orionbelt.compiler.expr_rewrite import rewrite_column_refs
+from orionbelt.compiler.expr_rewrite import map_nodes, rewrite_column_refs
 from orionbelt.compiler.fill_wrap import fill_bounds
 from orionbelt.compiler.filter_resolution import (
     report_unapplied_query_filter,
@@ -166,6 +167,7 @@ from orionbelt.models.semantic import (
     SemanticModel,
     TimeGrain,
     WithinGroup,
+    is_fixed_offset,
 )
 from orionbelt.models.synthesis import synthesize_count_measure
 from orionbelt.models.types import DecimalType, SimpleType
@@ -835,7 +837,6 @@ def plan_federated(
     source_dialect: Callable[[str | None], str | None],
     leg_row_limit: int | None = None,
     plan_part: Callable[[QueryObject, SemanticModel], FederatedPlan] | None = None,
-    timezone: str | None = None,
     source_timezone: Callable[[str | None, str], str | None] | None = None,
 ) -> FederatedPlan:
     """Split a query reading several data sources into legs and a combine step.
@@ -856,23 +857,18 @@ def plan_federated(
             unions (:meth:`_Planner.parts`), as a query of its own: resolved
             against the model given, *model* or a copy with a measure more,
             and planned as this function plans one.
-        timezone: The zone every leg reads its timestamps without a zone in
-            where the model sets no ``queryTimezone``: its ``defaultTimezone``,
-            else the server's.
         source_timezone: The zone a data source (the dialect's own for
             ``None``) runs its sessions in, or ``None``; asked for a leg that
-            reads a timestamp without a zone. Without it, or with a model
-            stating the zone they were written in (``overrideDatabaseTimezone``,
-            or ``queryTimezone`` with ``defaultTimezone``), the legs read them
-            as the model alone says.
+            reads a timestamp without a zone, which it converts from there into
+            the model's ``queryTimezone``. Without it, or with a model stating
+            the zone they were written in (``defaultTimezone``), the legs read
+            them as the model alone says.
 
     Raises:
         ResolutionError: A ``FEDERATION_*`` error for a query that does not
             split exactly.
     """
-    planner = _Planner(
-        query, model, resolved, dialect_name, source_dialect, timezone, source_timezone
-    )
+    planner = _Planner(query, model, resolved, dialect_name, source_dialect, source_timezone)
     leg_limit = leg_row_limit + 1 if leg_row_limit is not None else None
     planner.check_query_shape()
     planner.check_period_dates()
@@ -1961,7 +1957,6 @@ def _plan_raw(
         for field in _filter_fields(item):
             dimension = model.dimensions.get(field)
             if dimension is not None:
-                planner.check_zone_after_join(field)
                 ref = read(dimension.view, dimension.column)
                 leg, column = ref.split(".", 1)
                 combine_dimensions[field] = dimension.model_copy(
@@ -2762,23 +2757,20 @@ class _Planner:
         resolved: ResolvedQuery,
         dialect_name: str,
         source_dialect: Callable[[str | None], str | None],
-        timezone: str | None = None,
         source_timezone: Callable[[str | None, str], str | None] | None = None,
     ) -> None:
         self.query = query
         self.dialect_name = dialect_name
         self.source_dialect = source_dialect
         # A model that says which zone its timestamps were written in has every
-        # leg read them so: as its defaultTimezone where it overrides the
-        # database's, or from it into its queryTimezone. Else each leg converts
-        # them from its source's zone, into the queryTimezone if there is one.
+        # leg read them so, from its defaultTimezone into its queryTimezone.
+        # Else each leg converts them from its source's zone into the
+        # queryTimezone, which a compiled query's model always has.
         settings = model.settings
         query_zone = settings.query_timezone if settings is not None else None
-        stated = settings is not None and bool(
-            settings.override_database_timezone or (query_zone and settings.default_timezone)
-        )
-        self.zone = (query_zone or timezone) if source_timezone is not None and not stated else None
-        self.result_zone = query_zone or self.zone
+        stated = settings is not None and bool(query_zone and settings.default_timezone)
+        self.zone = query_zone if source_timezone is not None and not stated else None
+        self.result_zone = query_zone
         self.source_timezone = source_timezone
         self.leg_zones: dict[tuple[str | None, str], LegZone] = {}
         # Each key column a leg may return, by name: the joins it is a key of.
@@ -3757,13 +3749,27 @@ class _Planner:
         that grain, and the dimension where it reads a timestamp in the query's
         zone, the model's ``queryTimezone`` or one its leg converts it to
         (:meth:`leg_zone`), itself or one its expression reads (the hour of
-        one): its SQL is not the stored column's, which a join key reads."""
+        one): its SQL is not the stored column's, which a join key reads.
+
+        One exception: a stored timestamp with a time zone, shown as it is (no
+        grain) in a zone whose clocks never change, UTC's say. Each moment then
+        shows a clock time of its own, so the value is the stored column's still.
+        A grain or an expression over it is not: Berlin's 14:00 in summer and
+        13:00 in winter are both 12:00 UTC."""
         dimension = self.model.dimensions[name]
         view, column = dimension.view, dimension.column
         with timestamps_in_zone(self.leg_zone({view})):
             shown = make_column_expr(self.model, view, column)
-        zoned = shown != make_column_expr(self.model, view, column, in_query_timezone=False)
-        return (view, column, grain, name if zoned else None)
+        stored = self.model.data_objects[view].columns.get(column)
+        one_to_one = (
+            grain is None
+            and stored is not None
+            and stored.expression is None
+            and stored.abstract_type is DataType.TIMESTAMP_TZ
+            and self.result_zone is not None
+            and is_fixed_offset(self.result_zone)
+        )
+        return (view, column, grain, name if _converts(shown) and not one_to_one else None)
 
     def _declared_join(
         self, a: str, b: str, from_columns: list[str], to_columns: list[str]
@@ -4748,32 +4754,6 @@ class _Planner:
                     return True
         return False
 
-    def check_zone_after_join(self, name: str) -> None:
-        """Refuse a filter after the join on a date dimension its leg returns with a zone.
-
-        In the model's ``queryTimezone``, a leg returns a timestamp with a
-        time zone as that zone's wall-clock time, which the combine step
-        truncates as the source does. Without one it comes back zoned, and the
-        combine step's truncation, or cast to a date, reads it in DuckDB's
-        zone, not the source's: an order placed at 00:30 UTC on New Year's Day
-        is December's in Los Angeles and January's in UTC.
-        """
-        if self.model.settings is not None and self.model.settings.query_timezone:
-            return
-        dimension = self.model.dimensions[name]
-        column = self.model.data_objects[dimension.view].columns.get(dimension.column)
-        zoned = DataType.TIMESTAMP_TZ in {dimension.result_type, column and column.abstract_type}
-        if zoned and (
-            dimension.time_grain is not None or dimension.result_type != DataType.TIMESTAMP_TZ
-        ):
-            raise self.refuse(
-                "UNSUPPORTED_FILTER",
-                f"Dimension '{name}' truncates or casts a timestamp with a time zone, which "
-                "a filter after the join would do in the combine step's time zone, not its "
-                "data source's",
-                hint="Set the model's queryTimezone, or query it on one data source.",
-            )
-
     # -- legs ---------------------------------------------------------------
 
     def island_model(
@@ -5232,6 +5212,20 @@ def _zone_pairs(
     (:meth:`_Planner.island_model`).
     """
     return frozenset((columns[name][0], name) for name in names)
+
+
+def _converts(expr: Expr) -> bool:
+    """Whether *expr* reads a timestamp in a zone other than the one it was
+    written in: one written in it is its clock time already."""
+    found: list[InTimeZone] = []
+
+    def collect(node: Expr) -> Expr | None:
+        if isinstance(node, InTimeZone) and node.from_zone != node.zone:
+            found.append(node)
+        return None
+
+    map_nodes(expr, collect)
+    return bool(found)
 
 
 def _combine_settings(model: SemanticModel) -> ModelSettings:

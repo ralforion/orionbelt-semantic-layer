@@ -1,8 +1,9 @@
 """A federated query reads timestamps without a time zone in the query's zone.
 
 Each leg converts them at the column, from the zone its source's sessions run
-in to the model's ``defaultTimezone``, before a grain, a filter or an
-aggregate reads them. Both sources are the engine itself here, declared to
+in to the model's ``queryTimezone``, before a grain, a filter or an aggregate
+reads them: the model does not say the zone they were written in (it has no
+``defaultTimezone``). Both sources are the engine itself here, declared to
 run in UTC, and the query's zone is Berlin's; the reference is the engine's
 own answer over one source reading the same UTC timestamps in Berlin's time
 (``queryTimezone``). An order placed at 23:30 UTC on 31 January is
@@ -135,7 +136,7 @@ def _assert_in_the_query_zone(target: VendorTarget, monkeypatch: pytest.MonkeyPa
         settings="  defaultTimezone: UTC\n  queryTimezone: Europe/Berlin\n", facts="", groups=""
     )
     federated_model = MODEL.format(
-        settings="  defaultTimezone: Europe/Berlin\n",
+        settings="  queryTimezone: Europe/Berlin\n",
         facts="    dataSource: facts\n",
         groups="    dataSource: groups\n",
     )

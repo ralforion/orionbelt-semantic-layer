@@ -114,9 +114,14 @@ class CompilationCacheStats:
     evictions: int
 
 
-def _size(key: tuple[int, str, int, bytes], result: CompilationResult) -> int:
+#: An entry's key: the model's token, the dialect, the zone the request named
+#: (empty for none), the time zone epoch and the query's key.
+_Key = tuple[int, str, str, int, bytes]
+
+
+def _size(key: _Key, result: CompilationResult) -> int:
     """Rough bytes held by one entry: the key plus the result's repr."""
-    return len(key[1]) + len(key[3]) + len(repr(result))
+    return len(key[1]) + len(key[2]) + len(key[4]) + len(repr(result))
 
 
 class CompilationCache:
@@ -135,9 +140,7 @@ class CompilationCache:
         self._max_bytes = max_bytes
         self._max_entry_bytes = max_entry_bytes
         self._lock = threading.Lock()
-        self._entries: OrderedDict[tuple[int, str, int, bytes], tuple[CompilationResult, int]] = (
-            OrderedDict()
-        )
+        self._entries: OrderedDict[_Key, tuple[CompilationResult, int]] = OrderedDict()
         self._bytes = 0
         # id(model) -> (weak reference, token). The token, not the id, keys the
         # entries: an id can be reused once its model is gone.
@@ -162,19 +165,21 @@ class CompilationCache:
         query: QueryObject,
         model: SemanticModel,
         dialect: str,
+        timezone: str | None = None,
     ) -> CompilationResult:
-        """Compile *query*, or return a copy of the cached result for it."""
+        """Compile *query* in *timezone*, the zone its request names, or return a
+        copy of the cached result for it."""
         if not self.enabled:
-            return pipeline.compile(query, model, dialect)
+            return pipeline.compile(query, model, dialect, timezone)
         qkey = query_key(query)
         if qkey is None:
             with self._lock:
                 self._bypasses += 1
-            return pipeline.compile(query, model, dialect)
+            return pipeline.compile(query, model, dialect, timezone)
 
         with self._lock:
             self._drain_retired()
-            key = (self._token(model), dialect, timezone_epoch(), qkey)
+            key = (self._token(model), dialect, timezone or "", timezone_epoch(), qkey)
             entry = self._entries.get(key)
             if entry is not None:
                 self._entries.move_to_end(key)
@@ -182,8 +187,8 @@ class CompilationCache:
                 return copy.deepcopy(entry[0])
             self._misses += 1
 
-        result = pipeline.compile(query, model, dialect)
-        if timezone_epoch() != key[2]:
+        result = pipeline.compile(query, model, dialect, timezone)
+        if timezone_epoch() != key[3]:
             return result  # a zone became known while compiling, which it may have read
         stored = copy.deepcopy(result)
         size = _size(key, stored)

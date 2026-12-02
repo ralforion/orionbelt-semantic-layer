@@ -9,7 +9,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from functools import cache
 from typing import Any
+from zoneinfo import available_timezones
 
 from pydantic import (
     BaseModel,
@@ -1944,13 +1946,14 @@ class ModelSettings(BaseModel):
         None,
         alias="queryTimezone",
         description=(
-            "IANA zone the model's timestamps are bucketed and reported in. When "
-            "set, a timestamp column is converted to it in the SQL, so which week "
-            "or day a row falls in is the model's decision rather than the "
-            "warehouse session's. A naive column is first read as "
-            "``defaultTimezone``, which is what that setting states it means; a "
-            "column that already carries a zone needs no such hint. Date and time "
-            "columns are never converted: a date has no instant to convert."
+            "IANA zone the model's timestamps are bucketed and reported in. A "
+            "timestamp column is converted to it in the SQL, so which week or day "
+            "a row falls in is the model's decision rather than the warehouse "
+            "session's. Unset, it is ``defaultTimezone``, else UTC; a request's "
+            "own zone wins over it (:func:`query_zone`). A naive column is first "
+            "read as ``defaultTimezone``, which is what that setting states it "
+            "means; a column that already carries a zone needs no such hint. Date "
+            "and time columns are never converted: a date has no instant to convert."
         ),
     )
     week_start: WeekStart = Field(
@@ -2054,6 +2057,55 @@ class ModelSettings(BaseModel):
                 f"defaultLocale must be a BCP-47 tag (e.g. 'en-US', 'de-DE'), got '{v}'"
             )
         return v
+
+
+def query_zone(settings: ModelSettings | None, requested: str | None = None) -> str:
+    """The zone a query reads and reports its timestamps in, written into its SQL.
+
+    The zone its request names, else the model's ``queryTimezone``, else its
+    ``defaultTimezone``, else UTC. Never the warehouse session's or the
+    server's, so a query answers the same rows wherever it runs.
+    """
+    if requested:
+        return requested
+    if settings is None:
+        return "UTC"
+    return settings.query_timezone or settings.default_timezone or "UTC"
+
+
+#: The zones outside ``Etc/`` whose clocks never change: UTC's names.
+_UTC_NAMES = frozenset(
+    {"UTC", "UCT", "GMT", "GMT0", "GMT+0", "GMT-0", "Greenwich", "Universal", "Zulu"}
+)
+
+
+def is_fixed_offset(zone: str) -> bool:
+    """Whether *zone*'s clocks never change: UTC, or an ``Etc/`` offset such as
+    ``Etc/GMT-2``. Read in it, no two moments show the same clock time."""
+    return zone in _UTC_NAMES or zone.startswith("Etc/")
+
+
+@cache
+def _known_zones() -> dict[str, str]:
+    """Every IANA zone's name, by its name in lower case."""
+    return {zone.lower(): zone for zone in available_timezones()}
+
+
+def requested_zone(name: str | None) -> str | None:
+    """*name*, the zone a request asks its query to be in, as IANA spells it.
+
+    ``None`` for none. It is written into the query's SQL, so it must name an
+    IANA zone (``Europe/Berlin``, ``UTC``); any case is read, as Postgres
+    reads ``SET TIME ZONE``. Raises ``ValueError`` otherwise.
+    """
+    if not name:
+        return None
+    zone = _known_zones().get(name.strip().lower())
+    if zone is None:
+        raise ValueError(
+            f"timezone must be an IANA time zone such as 'Europe/Berlin' or 'UTC', got '{name}'"
+        )
+    return zone
 
 
 class FilterEnforcement(StrEnum):
