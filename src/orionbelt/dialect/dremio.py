@@ -48,6 +48,34 @@ _WIDE_CONTEXT = 200
 #: literal past a 64-bit integer ("Numeric literal ... out of range").
 _LITERAL_BOUND = 2**63 - 1
 
+#: The units ``DATE_TRUNC`` rounds up before 1970 (:func:`_floor_sql`).
+_FIXED_UNITS = frozenset({"second", "minute", "hour", "day"})
+
+
+def _floor_sql(unit: str, value_sql: str) -> str:
+    """*value_sql* floored to the start of its *unit*, before 1970 as after.
+
+    Dremio's ``DATE_TRUNC`` of a second, a minute, an hour or a day rounds a
+    time before 1970 up to the next one, as if it cut the milliseconds since
+    1970 toward zero. Measured on 26.0 over a column: New York's 1969-12-31
+    20:00 fell on 1970-01-01, 1969-04-27 01:30 in the hour of 02:00, and
+    1969-12-31 18:59:59.999 in the second of 19:00. The day of the same time
+    written as a literal was right, and so were a week, a month, a quarter and
+    a year.
+
+    So a day is the value's date, cast back to a timestamp, which was as fast
+    as ``DATE_TRUNC`` over ten million rows. A shorter unit adds the whole
+    units since that midnight to it: both are on the same day, so the count is
+    never negative and nothing rounds up.
+    """
+    if unit not in _FIXED_UNITS:
+        return f"DATE_TRUNC('{unit}', {value_sql})"
+    midnight = f"CAST(CAST({value_sql} AS DATE) AS TIMESTAMP)"
+    if unit == "day":
+        return midnight
+    keyword = unit.upper()
+    return f"TIMESTAMPADD({keyword}, TIMESTAMPDIFF({keyword}, {midnight}, {value_sql}), {midnight})"
+
 
 def _is_latin1(value: str) -> bool:
     """Whether Dremio can type *value* as a plain literal: ISO-8859-1 only."""
@@ -311,7 +339,8 @@ class DremioDialect(Dialect):
         return literal if _is_latin1(value) else f"SUBSTR(_UTF8{literal}, 1)"
 
     def _render_time_grain(self, column: Expr, grain: TimeGrain) -> Expr:
-        return FunctionCall(name="DATE_TRUNC", args=[Literal.string(grain.value), column])
+        """The catalog's ``date_trunc``, which :meth:`_render_date_trunc` floors."""
+        return FunctionCall(name="date_trunc", args=[Literal.string(grain.value), column])
 
     def render_cast(self, expr: Expr, target_type: str) -> Expr:
         return Cast(expr=expr, type_name=target_type)
@@ -502,10 +531,12 @@ class DremioDialect(Dialect):
 
         Stepping back from the start of the day rather than from the value:
         subtracting days from a timestamp keeps its time, and the start of a
-        week is midnight.
+        week is midnight. The day is :func:`_floor_sql`'s: with
+        ``DATE_TRUNC('day', ...)``, a time before 1970 was in a week that
+        began on a Monday.
         """
         rendered = self.compile_expr(value)
-        return f"TIMESTAMPADD(DAY, -(DAYOFWEEK({rendered}) - 1), DATE_TRUNC('day', {rendered}))"
+        return f"TIMESTAMPADD(DAY, -(DAYOFWEEK({rendered}) - 1), {_floor_sql('day', rendered)})"
 
     def _render_date_add(self, unit: str, count: Expr, value: Expr) -> str:
         """Dremio: ``TIMESTAMPADD(UNIT, n, x)``, which is already how the
@@ -674,8 +705,11 @@ class DremioDialect(Dialect):
     def timestamp_add_sql(self, timestamp_sql: str, unit: str, count: int) -> str:
         return f"TIMESTAMPADD({unit.upper()}, {count}, {timestamp_sql})"
 
+    def _render_date_trunc(self, unit: str, value: Expr) -> str:
+        return _floor_sql(unit, self.compile_expr(value))
+
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
-        return f"DATE_TRUNC('{grain}', {column_sql})"
+        return _floor_sql(grain, column_sql)
 
     def render_pop_previous_value_sql(self, prev_sql: str, current_sql: str) -> str:
         # Dremio miscompiles a ``previousValue`` projection that reads *only* the

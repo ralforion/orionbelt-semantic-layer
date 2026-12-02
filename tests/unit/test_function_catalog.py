@@ -467,7 +467,8 @@ class TestWeekStart:
             token in sql for token in ("DATEADD", "TIMESTAMPADD", "DATE_SUB", "- ")
         )
         if subtracts_days:
-            assert any(day in sql for day in ("DATE_TRUNC('day'", "DATE(", "toDate32(")), (
+            days = ("DATE_TRUNC('day'", "DATE(", "toDate32(", "AS DATE) AS TIMESTAMP)")
+            assert any(day in sql for day in days), (
                 f"{dialect} steps back from the value rather than from its day: {sql}"
             )
 

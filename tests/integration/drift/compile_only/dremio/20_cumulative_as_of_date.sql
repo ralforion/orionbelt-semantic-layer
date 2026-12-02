@@ -21,17 +21,17 @@ WHERE TIMESTAMPDIFF(MONTH, DATE_TRUNC('month', "cumulative_as_of_periods"."Sales
 GROUP BY "cumulative_as_of_periods"."Sales Region Name"
 ),
 "cumulative_as_of_periods_2" AS (
-SELECT "Regions"."regionname" AS "Sales Region Name", CAST(DATE_TRUNC('day', "Sales"."salesdate") AS DATE) AS "Sales Date", CASE WHEN CAST(CASE WHEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("Sales"."salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("Sales"."salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
+SELECT "Regions"."regionname" AS "Sales Region Name", CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE) AS "Sales Date", CASE WHEN CAST(CASE WHEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("Sales"."salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("Sales"."salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
 FROM "orionbelt_1"."sales" AS "Sales"
 LEFT JOIN "orionbelt_1"."clients" AS "Clients" ON "Sales"."salesclient" = "Clients"."clientid"
 LEFT JOIN "orionbelt_1"."countries" AS "Countries" ON "Clients"."clientcountryid" = "Countries"."countryid"
 LEFT JOIN "orionbelt_1"."regions" AS "Regions" ON "Countries"."region" = "Regions"."regionid"
-GROUP BY "Regions"."regionname", CAST(DATE_TRUNC('day', "Sales"."salesdate") AS DATE)
+GROUP BY "Regions"."regionname", CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE)
 ),
 "cumulative_as_of_2" AS (
-SELECT "cumulative_as_of_periods_2"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN TIMESTAMPDIFF(MONTH, DATE_TRUNC('month', "cumulative_as_of_periods_2"."Sales Date"), DATE_TRUNC('month', CAST('2022-03-18' AS DATE))) = 0 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "MTD Sales", AVG(CASE WHEN TIMESTAMPDIFF(DAY, DATE_TRUNC('day', "cumulative_as_of_periods_2"."Sales Date"), DATE_TRUNC('day', CAST('2022-03-18' AS DATE))) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Rolling 30 Day Sales", MAX(CASE WHEN TIMESTAMPDIFF(DAY, DATE_TRUNC('day', "cumulative_as_of_periods_2"."Sales Date"), DATE_TRUNC('day', CAST('2022-03-18' AS DATE))) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Peak Daily Sales 30D"
+SELECT "cumulative_as_of_periods_2"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN TIMESTAMPDIFF(MONTH, DATE_TRUNC('month', "cumulative_as_of_periods_2"."Sales Date"), DATE_TRUNC('month', CAST('2022-03-18' AS DATE))) = 0 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "MTD Sales", AVG(CASE WHEN TIMESTAMPDIFF(DAY, CAST(CAST("cumulative_as_of_periods_2"."Sales Date" AS DATE) AS TIMESTAMP), CAST(CAST(CAST('2022-03-18' AS DATE) AS DATE) AS TIMESTAMP)) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Rolling 30 Day Sales", MAX(CASE WHEN TIMESTAMPDIFF(DAY, CAST(CAST("cumulative_as_of_periods_2"."Sales Date" AS DATE) AS TIMESTAMP), CAST(CAST(CAST('2022-03-18' AS DATE) AS DATE) AS TIMESTAMP)) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Peak Daily Sales 30D"
 FROM "cumulative_as_of_periods_2" AS "cumulative_as_of_periods_2"
-WHERE TIMESTAMPDIFF(DAY, DATE_TRUNC('day', "cumulative_as_of_periods_2"."Sales Date"), DATE_TRUNC('day', CAST('2022-03-18' AS DATE))) >= 0
+WHERE TIMESTAMPDIFF(DAY, CAST(CAST("cumulative_as_of_periods_2"."Sales Date" AS DATE) AS TIMESTAMP), CAST(CAST(CAST('2022-03-18' AS DATE) AS DATE) AS TIMESTAMP)) >= 0
 GROUP BY "cumulative_as_of_periods_2"."Sales Region Name"
 ),
 "cumulative_joined" AS (
