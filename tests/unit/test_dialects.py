@@ -664,37 +664,34 @@ class TestDremioDialect:
 
         assert dialect.compile_expr(expr) == cast
 
-    MIDNIGHT = 'CAST(CAST("dt" AS DATE) AS TIMESTAMP)'
+    @staticmethod
+    def _floor(unit: str, value: str = '"dt"') -> str:
+        return (
+            f"TIMESTAMPADD(DAY, -719162, DATE_TRUNC('{unit}', TIMESTAMPADD(DAY, 719162, {value})))"
+        )
 
     @pytest.mark.parametrize(
-        ("grain", "floor"),
+        ("grain", "floored"),
         [
-            (TimeGrain.DAY, MIDNIGHT),
-            (
-                TimeGrain.HOUR,
-                f'TIMESTAMPADD(HOUR, TIMESTAMPDIFF(HOUR, {MIDNIGHT}, "dt"), {MIDNIGHT})',
-            ),
-            (
-                TimeGrain.MINUTE,
-                f'TIMESTAMPADD(MINUTE, TIMESTAMPDIFF(MINUTE, {MIDNIGHT}, "dt"), {MIDNIGHT})',
-            ),
-            (
-                TimeGrain.SECOND,
-                f'TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, {MIDNIGHT}, "dt"), {MIDNIGHT})',
-            ),
-            (TimeGrain.MONTH, "DATE_TRUNC('month', \"dt\")"),
-            (TimeGrain.QUARTER, "DATE_TRUNC('quarter', \"dt\")"),
-            (TimeGrain.YEAR, "DATE_TRUNC('year', \"dt\")"),
+            (TimeGrain.SECOND, True),
+            (TimeGrain.MINUTE, True),
+            (TimeGrain.HOUR, True),
+            (TimeGrain.DAY, True),
+            (TimeGrain.MONTH, False),
+            (TimeGrain.QUARTER, False),
+            (TimeGrain.YEAR, False),
         ],
     )
     def test_a_time_before_1970_floors_to_its_own_period(
-        self, dialect: DremioDialect, grain: TimeGrain, floor: str
+        self, dialect: DremioDialect, grain: TimeGrain, floored: bool
     ) -> None:
         """Dremio's ``DATE_TRUNC`` of a day, an hour, a minute or a second of a
         column rounds a time before 1970 up: New York's 1969-12-31 20:00 fell
         on 1970-01-01 (``test_the_first_hours_of_1970_west_of_utc`` runs it).
-        The grain, the catalog's ``date_trunc`` and the spine's truncation all
-        floor the same way; a month, a quarter and a year were right."""
+        Moved past 1970 by whole days it floors; the grain, the catalog's
+        ``date_trunc`` and the spine's truncation all do. A month, a quarter
+        and a year were right."""
+        floor = self._floor(grain.value) if floored else f"DATE_TRUNC('{grain.value}', \"dt\")"
         grained = dialect.compile_expr(dialect.render_time_grain(col("dt"), grain))
         call = FunctionCall(name="date_trunc", args=[Literal.string(grain.value), col("dt")])
 
@@ -702,16 +699,48 @@ class TestDremioDialect:
         assert dialect.compile_expr(call) == floor
         assert dialect.render_date_trunc_sql('"dt"', grain.value) == floor
 
+    def test_the_floor_is_a_range_of_the_column_dremio_can_prune(
+        self, dialect: DremioDialect
+    ) -> None:
+        """Dremio reads ``DATE_TRUNC`` and ``TIMESTAMPADD`` of a column as a
+        range of it and skips the files and partitions outside a filter: over
+        36 daily files, a filter on two days read 60 of 1080 rows. A cast of a
+        date to a timestamp it does not see through, and read all 1080."""
+        for unit in ("second", "minute", "hour", "day"):
+            sql = dialect.render_date_trunc_sql('"dt"', unit)
+            assert "AS TIMESTAMP)" not in sql
+            assert "CASE" not in sql
+
     def test_a_week_starts_on_the_day_of_its_date(self, dialect: DremioDialect) -> None:
         """A Monday week is ``DATE_TRUNC('week', ...)``, which was right before
-        1970; a Sunday week steps back from the date's midnight, where the
-        day's ``DATE_TRUNC`` had put a time before 1970 in the week after."""
+        1970; a Sunday week steps back from the day's floor, where the day's
+        ``DATE_TRUNC`` had put a time before 1970 in the week after."""
         monday = dialect.compile_expr(dialect.render_time_grain(col("dt"), TimeGrain.WEEK))
         dialect.week_start = WeekStart.SUNDAY
         sunday = dialect.compile_expr(dialect.render_time_grain(col("dt"), TimeGrain.WEEK))
 
         assert monday == "DATE_TRUNC('week', \"dt\")"
-        assert sunday == f'TIMESTAMPADD(DAY, -(DAYOFWEEK("dt") - 1), {self.MIDNIGHT})'
+        assert sunday == f'TIMESTAMPADD(DAY, -(DAYOFWEEK("dt") - 1), {self._floor("day")})'
+
+    @pytest.mark.parametrize("week_start", [WeekStart.MONDAY, WeekStart.SUNDAY])
+    def test_a_relative_day_or_week_compares_a_date_with_a_date(
+        self, dialect: DremioDialect, week_start: WeekStart
+    ) -> None:
+        """Today is a date, and so is its floor: a ``DATE`` column is compared
+        with it as it is, so Dremio skips the files outside the range. Cast to
+        a timestamp, the column was cast for the comparison and every file was
+        read ("today" read 930 rows of 1080 where it had read 30)."""
+        dialect.week_start = week_start
+        for unit in ("day", "week"):
+            sql = dialect.compile_relative_date_range(
+                column=col("d"),
+                unit=unit,
+                count=1,
+                direction="past",
+                include_current=True,
+                calendar=True,
+            )
+            assert "AS TIMESTAMP)" not in sql, sql
 
 
 class TestBigQueryDialect:

@@ -51,6 +51,10 @@ _LITERAL_BOUND = 2**63 - 1
 #: The units ``DATE_TRUNC`` rounds up before 1970 (:func:`_floor_sql`).
 _FIXED_UNITS = frozenset({"second", "minute", "hour", "day"})
 
+#: The days from 0001-01-01 to 1970-01-01: a value moved forward by them is
+#: in 1970 or later from the year 1 on (:func:`_floor_sql`).
+_DAYS_TO_1970 = 719162
+
 
 def _floor_sql(unit: str, value_sql: str) -> str:
     """*value_sql* floored to the start of its *unit*, before 1970 as after.
@@ -63,18 +67,20 @@ def _floor_sql(unit: str, value_sql: str) -> str:
     written as a literal was right, and so were a week, a month, a quarter and
     a year.
 
-    So a day is the value's date, cast back to a timestamp, which was as fast
-    as ``DATE_TRUNC`` over ten million rows. A shorter unit adds the whole
-    units since that midnight to it: both are on the same day, so the count is
-    never negative and nothing rounds up.
+    So the value is moved past 1970 by whole days, truncated there, and moved
+    back by the same days: a day is a whole number of each unit, so the start
+    of the unit moves with it. Measured right from 0001-01-01 to 9999-12-31.
+    Two other things ``DATE_TRUNC`` did are kept. Dremio still reads the
+    truncation of a column as a range of it, so a filter on a day or an hour
+    skips the files and partitions it did before: a cast to a date and back
+    was right but read all of them. And the value keeps its type: a date stays
+    a date, which a ``DATE`` column is compared with without a cast, and a
+    time stays a time.
     """
     if unit not in _FIXED_UNITS:
         return f"DATE_TRUNC('{unit}', {value_sql})"
-    midnight = f"CAST(CAST({value_sql} AS DATE) AS TIMESTAMP)"
-    if unit == "day":
-        return midnight
-    keyword = unit.upper()
-    return f"TIMESTAMPADD({keyword}, TIMESTAMPDIFF({keyword}, {midnight}, {value_sql}), {midnight})"
+    shifted = f"TIMESTAMPADD(DAY, {_DAYS_TO_1970}, {value_sql})"
+    return f"TIMESTAMPADD(DAY, -{_DAYS_TO_1970}, DATE_TRUNC('{unit}', {shifted}))"
 
 
 def _is_latin1(value: str) -> bool:
