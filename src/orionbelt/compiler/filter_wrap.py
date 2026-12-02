@@ -147,6 +147,7 @@ def _resolve_include_filters(
                     errors,
                     date_bearing=dimension_is_date_bearing(dim),
                     fiscal_start=model.fiscal_start_month,
+                    week_start=model.week_start,
                 )
                 if filter_expr:
                     results.append(
@@ -172,6 +173,7 @@ def _resolve_include_filters(
                     errors,
                     date_bearing=column_is_date_bearing(model, obj_name, col_name),
                     fiscal_start=model.fiscal_start_month,
+                    week_start=model.week_start,
                 )
                 if filter_expr:
                     results.append(

@@ -2515,6 +2515,11 @@ class SemanticModel(BaseModel):
         return self.settings.fiscal_year_start_month if self.settings else 1
 
     @property
+    def week_start(self) -> WeekStart:
+        """The day a week begins on: ``settings.weekStart``."""
+        return self.settings.week_start if self.settings else WeekStart.MONDAY
+
+    @property
     def effective_measures(self) -> dict[str, Measure]:
         """Declared measures plus synthesized row-count measures (declared win).
 

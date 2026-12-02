@@ -421,6 +421,37 @@ the server's: each is a fact about a connection or a machine, not about the
 data, and would make the same query answer differently in a BI tool and in the
 CLI. UTC is, written into the SQL like any other zone.
 
+### Filters compare the column as stored
+
+A filter on a `timestamp_tz` column, or on a period of one (a day, a week, a
+month, ...), means the clock time in the query's zone. It is not written on the
+converted column, which the warehouse would convert row by row before it could
+compare, reading every partition. OrionBelt computes, when it compiles the
+query, the moments those clock times are, and compares the column as stored:
+
+```sql
+-- Order Day = 2024-04-01, queryTimezone: Europe/Berlin
+WHERE "Orders"."ordered_at" >= CAST('2024-03-31 22:00:00+00:00' AS TIMESTAMPTZ)
+  AND "Orders"."ordered_at" <  CAST('2024-04-01 22:00:00+00:00' AS TIMESTAMPTZ)
+```
+
+The rows are the ones the clock time finds; the warehouse can skip the
+partitions and use the index the column has. Measured on BigQuery, a table
+partitioned by day read 46 KB this way and 1.6 MB written on the converted
+column. A period's bounds follow the model's `weekStart` and
+`fiscalYearStartMonth`.
+
+| Filter | Compared as |
+|---|---|
+| `Ordered At >= 2024-04-01`, `<`, `=`, `in`, `between` | the moments of those clock times |
+| `Order Month >= 2024-04-15` | from the moment the first month from then starts: May 1 |
+| A value that names its offset (`2024-03-31T22:00:00Z`) | that moment, on the column; on a period, its clock time in the query's zone, compared as above |
+| A time the clocks skip (02:30 on the night they go forward) | from the moment they jump |
+| A time the clocks show twice (02:30 on the night they go back), with `=`, `in` | both moments |
+| The same time with `>`, `>=`, `<`, `<=` | the clock time, as before: no one range of moments is the times after 02:30, which come back to 02:00 once |
+| A computed column, or `having` | the clock time, as before |
+| A relative filter (`last 7 days`) | the clock time, as before: today is known when the query runs |
+
 ### Snowflake: every value has an offset of its own
 
 A Snowflake `TIMESTAMP_TZ` keeps an offset for each value, also after
@@ -445,8 +476,8 @@ GROUP BY q
 |---|---|
 | A period, from a second to a year | the clock time in that zone |
 | The offset it is returned with | that zone's, at the period's start |
-| A filter on such a period | compares that clock time |
-| A filter on the column itself | compares the clock time in that zone |
+| A filter on such a period | [the column as stored](#filters-compare-the-column-as-stored), from the moments the periods start at |
+| A filter on the column itself | the column as stored, with the moments the values are |
 | A filter value that names an offset (`2024-03-31T22:00:00Z`) | [as on every engine](query-language.md#values-with-an-offset): a moment on the column, its clock time on a period |
 
 An hour, a minute or a second is shown the same way, with its time of day. In the
@@ -465,8 +496,10 @@ hour is two moments, so it was two rows, and a value without an offset, which
 ClickHouse reads in Berlin too, found one of the two 02:30s, and moved a time the
 clocks skip (02:30 on March 31).
 
-A filter and a period compare the clock time in the query's zone, as on the
-other engines: the time in Berlin, labelled UTC, which has no clock change.
+A period is grouped by the clock time in the query's zone, as on the other
+engines: the time in Berlin, labelled UTC, which has no clock change. A filter
+compares [the column as stored](#filters-compare-the-column-as-stored) with
+moments, where it can; where it cannot, it compares that clock time.
 
 ```sql
 addSeconds(toTimeZone(t + toIntervalMicrosecond(0), 'UTC'), timeZoneOffset(t))
@@ -476,8 +509,8 @@ addSeconds(toTimeZone(t + toIntervalMicrosecond(0), 'UTC'), timeZoneOffset(t))
 Adding zero microseconds makes a `DateTime` a `DateTime64`, which holds the
 clock times of 1969 that the first hours of 1970 are west of UTC.
 
-A value without an offset is read in UTC beside it, so `2024-10-27 02:30:00`
-finds both 02:30s. An hour, a minute or a second is grouped by that clock time
+A value without an offset compared with that clock time is read in UTC beside
+it, so `2024-10-27 02:30:00` finds both 02:30s. An hour, a minute or a second is grouped by that clock time
 and shown as the moment it is in Berlin, with `makeDateTime64(..., 'Europe/Berlin')`:
 the hour the clocks go back over is one row, with the first of its two offsets. A
 day and longer is a date, as before.
