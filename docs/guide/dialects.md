@@ -133,13 +133,11 @@ The `timeGrain` is rendered differently per dialect:
     DATE_TRUNC('month', "order_date")
     DATE_TRUNC('year', "order_date")
     DATE_TRUNC('week', "order_date")                          -- week (Monday)
-    CAST(CAST("order_date" AS DATE) AS TIMESTAMP)             -- day
-    TIMESTAMPADD(HOUR, TIMESTAMPDIFF(HOUR,
-      CAST(CAST("order_date" AS DATE) AS TIMESTAMP), "order_date"),
-      CAST(CAST("order_date" AS DATE) AS TIMESTAMP))          -- hour (minute, second alike)
+    TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day',
+      TIMESTAMPADD(DAY, 719162, "order_date")))              -- day (hour, minute, second alike)
     ```
 
-    Not `DATE_TRUNC` for a day, an hour, a minute or a second: over a column it rounds a time before 1970 up, so New York's 1969-12-31 20:00 fell on 1970-01-01 and 01:30 in the hour of 02:00. The date is exact before 1970 as after, and a shorter unit is that midnight plus the whole units since it. A week, a month, a quarter and a year keep `DATE_TRUNC`, which was right.
+    Not `DATE_TRUNC` of the value for a day, an hour, a minute or a second: over a column it rounds a time before 1970 up, so New York's 1969-12-31 20:00 fell on 1970-01-01 and 01:30 in the hour of 02:00. Moved forward by the 719162 days from the year 1 to 1970, every value is past 1970, where `DATE_TRUNC` is right, and moving it back by the same whole days keeps the start of the unit. The result keeps the value's type (a date stays a date), and Dremio still reads it as a range of the column, so a filter on it skips the files and partitions outside the range, as `DATE_TRUNC` did. A week, a month, a quarter and a year keep `DATE_TRUNC`, which was right.
 
 === "DuckDB"
 

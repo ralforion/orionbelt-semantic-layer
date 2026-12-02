@@ -1,18 +1,18 @@
 WITH "cumulative_base" AS (
-SELECT CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE) AS "Sales Date", CASE WHEN CAST(CASE WHEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("Sales"."salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("Sales"."salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
+SELECT CAST(TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "Sales"."salesdate"))) AS DATE) AS "Sales Date", CASE WHEN CAST(CASE WHEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("Sales"."salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("Sales"."salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
 FROM "orionbelt_1"."sales" AS "Sales"
-WHERE CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE) >= '2021-02-01' AND CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE) < '2021-03-01'
-GROUP BY CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE)
+WHERE CAST(TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "Sales"."salesdate"))) AS DATE) >= '2021-02-01' AND CAST(TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "Sales"."salesdate"))) AS DATE) < '2021-03-01'
+GROUP BY CAST(TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "Sales"."salesdate"))) AS DATE)
 ),
 "cumulative_lookback" AS (
-SELECT CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE) AS "Sales Date", CASE WHEN CAST(CASE WHEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("Sales"."salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("Sales"."salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
+SELECT CAST(TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "Sales"."salesdate"))) AS DATE) AS "Sales Date", CASE WHEN CAST(CASE WHEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("Sales"."salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("Sales"."salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("Sales"."salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
 FROM "orionbelt_1"."sales" AS "Sales"
-GROUP BY CAST(CAST(CAST("Sales"."salesdate" AS DATE) AS TIMESTAMP) AS DATE)
+GROUP BY CAST(TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "Sales"."salesdate"))) AS DATE)
 ),
 "cumulative_rolling" AS (
 SELECT "cumulative_current"."Sales Date" AS "Sales Date", AVG("cumulative_prior"."Total Sales") AS "Rolling 30 Day Sales", MAX("cumulative_prior"."Total Sales") AS "Peak Daily Sales 30D"
 FROM "cumulative_lookback" AS "cumulative_current"
-INNER JOIN "cumulative_lookback" AS "cumulative_prior" ON TIMESTAMPDIFF(DAY, CAST(CAST("cumulative_prior"."Sales Date" AS DATE) AS TIMESTAMP), CAST(CAST("cumulative_current"."Sales Date" AS DATE) AS TIMESTAMP)) >= 0 AND TIMESTAMPDIFF(DAY, CAST(CAST("cumulative_prior"."Sales Date" AS DATE) AS TIMESTAMP), CAST(CAST("cumulative_current"."Sales Date" AS DATE) AS TIMESTAMP)) <= 29 OR "cumulative_current"."Sales Date" IS NULL AND "cumulative_prior"."Sales Date" IS NULL
+INNER JOIN "cumulative_lookback" AS "cumulative_prior" ON TIMESTAMPDIFF(DAY, TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "cumulative_prior"."Sales Date"))), TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "cumulative_current"."Sales Date")))) >= 0 AND TIMESTAMPDIFF(DAY, TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "cumulative_prior"."Sales Date"))), TIMESTAMPADD(DAY, -719162, DATE_TRUNC('day', TIMESTAMPADD(DAY, 719162, "cumulative_current"."Sales Date")))) <= 29 OR "cumulative_current"."Sales Date" IS NULL AND "cumulative_prior"."Sales Date" IS NULL
 GROUP BY "cumulative_current"."Sales Date"
 ),
 "cumulative_joined" AS (
