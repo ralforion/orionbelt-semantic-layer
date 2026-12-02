@@ -5,7 +5,7 @@ See ``design/PLAN_freshness_driven_cache.md``. Public surface:
 - :class:`Cache` Protocol — backend contract.
 - :class:`CachedResult` — return shape from ``get``.
 - :class:`NoopCache` — disabled backend (default).
-- :class:`FileCache` — DuckDB metadata + Parquet result files.
+- :class:`FileCache` — DuckDB metadata + Arrow IPC result files.
 - :func:`build_cache` — factory selecting backend by env.
 - :func:`build_cache_key` — deterministic key from datasource/model/dialect/query.
 - :func:`build_datasource_key` — identity of the physical data source (shared scope).

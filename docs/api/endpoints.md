@@ -1862,7 +1862,7 @@ Every `query/execute` JSON response gains a cache observability block:
 
 `physical_tables` is also surfaced on `query/sql` responses for clients that want to inspect plan reach without executing.
 
-**`execution_time_ms` on cache hits:** when `cached: true`, this field reports the wall-clock time spent reading and decoding the cached entry — *not* the original database run time. The original DB timing is preserved on disk in the Parquet sidecar for forensic inspection but not surfaced on the wire. Combine with the `cached` flag to distinguish "fresh from warehouse" vs "served from cache" durations.
+**`execution_time_ms` on cache hits:** when `cached: true`, this field reports the wall-clock time spent reading and decoding the cached entry — *not* the original database run time. The cache keeps only the rows, so the original database run time is not kept. Combine with the `cached` flag to distinguish "fresh from warehouse" vs "served from cache" durations.
 
 ---
 
