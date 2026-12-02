@@ -480,10 +480,11 @@ Full, two-sided comparisons, including where each of these tools is ahead: [dbt]
 ### Semantic Modeling
 
 - **OBML Format** — YAML-based semantic models with data objects, dimensions, measures, metrics, and joins
+- **[Ontology Links to schema.org, FIBO and your own glossary](https://ralforion.com/orionbelt-semantic-layer/guide/concept-mappings/)**: the model, data objects, dimensions, measures, metrics and rules link to the concepts your organisation already governs, each as a typed SKOS relation (`exact`, `close`, `broader`, `narrower`, `related`) with provenance (`justification`, `source`, `ontologyVersion`, `confidence`). Structured context rather than free-text notes: an undeclared prefix, a malformed IRI or two conflicting relations fail the model load with the YAML line. Agents look links up over REST (`/concept-mappings`, `/namespaces`, and the `/unmapped` gap list), MCP (`find_concept_mappings`) and SPARQL; the compiled SQL never changes
 - **Cross-Schema Queries** — model data objects across multiple databases and schemas in a single model
 - **Static Model Filters** — mandatory WHERE conditions baked into the model, auto-applied with join extension
 - **Business Rules** — declarative `rules` over dimensions, measures and metrics (classification, eligibility, validation, constraint) without SQL; compiled to the query that reports their findings, tested one at a time or all at once into a report, listed and evaluated from the UI's Business Rules tab
-- **OBSL Graph & SPARQL** — RDF graph export and read-only SPARQL querying for every loaded model; external concept mappings link data objects, dimensions, measures and metrics to a business ontology (FIBO, schema.org, a corporate glossary) as SKOS matches
+- **OBSL Graph & SPARQL**: RDF graph export and read-only SPARQL querying for every loaded model, ontology links included as `skos:*Match` triples
 - **OSI Interoperability** — bidirectional conversion between OBML and the Open Semantic Interchange format, now developed as [Apache Ossie (incubating)](https://github.com/apache/ossie)
 
 ### SQL Compilation
