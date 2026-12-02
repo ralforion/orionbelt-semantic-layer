@@ -256,3 +256,45 @@ def test_pgwire_compiles_in_the_connection_s_zone(
     # Labeled with that zone, as REST labels it, not the database session's.
     assert labeled[0]["tz"] == ZoneInfo(zone)
     assert labeled[0]["override_db_tz"] is True
+
+
+def test_a_pgwire_cache_hit_keeps_the_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hit is labeled as the run that stored it, in the zone its SQL is in."""
+    import pyarrow as pa
+
+    from orionbelt.api.query_cache import CachedExecution
+
+    mgr = SessionManager()
+    mgr.get_or_create_named("zoned").load_model(MODEL)
+    router = SemanticRouter(
+        session_manager=mgr, default_dialect="duckdb", cache=object(), cache_config=object()
+    )
+    hit = CachedExecution(
+        cached=True,
+        cache_key="k",
+        ttl_outcome=None,
+        exec_result=None,
+        columns=None,
+        fetch_elapsed_ms=1.0,
+        data_table=pa.table({"Day": [None], "Events": [1]}),
+        timezone=ZoneInfo("America/Chicago"),
+    )
+    rebuilt: list[Any] = []
+
+    async def fake_cached(**_: Any) -> CachedExecution:
+        return hit
+
+    def fake_rebuild(table: Any, **asked: Any) -> ExecutionResult:
+        rebuilt.append(asked.get("tz"))
+        return ExecutionResult(columns=[ColumnMeta("Events", "number")], raw_rows=[], row_count=0)
+
+    monkeypatch.setattr("orionbelt.pgwire.router.execute_query_with_cache", fake_cached)
+    monkeypatch.setattr("orionbelt.pgwire.router.execution_result_from_data", fake_rebuild)
+
+    def run() -> None:
+        asyncio.run(router.handle("SET TIME ZONE 'America/Chicago'", database="zoned"))
+        asyncio.run(router.handle('SELECT "Day", "Events" FROM zoned', database="zoned"))
+
+    _in_a_connection(run)
+    mgr.stop()
+    assert rebuilt == [ZoneInfo("America/Chicago")]

@@ -472,6 +472,8 @@ class SemanticRouter:
                 result = execution_result_from_data(
                     hit_table,
                     execution_time_ms=cached.fetch_elapsed_ms or 0.0,
+                    # Labeled as the run that stored it was: the zone in the SQL.
+                    tz=cached.timezone,
                     columns=cached.hit_columns,
                 )
             elif cached is not None:
