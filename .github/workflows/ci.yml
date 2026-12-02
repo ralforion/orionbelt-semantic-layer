@@ -24,7 +24,49 @@ jobs:
       - name: Verify every Action is pinned to its named release
         run: ./scripts/check-action-pins.sh
 
+  # How much of this workflow a pull request needs, from the paths it changes:
+  # Markdown at the root needs no tests, the docs site needs the tests that
+  # read it, anything else needs every job. See scripts/ci_change_tier.py. A
+  # push to main always runs everything.
+  #
+  # The jobs below skip only on a tier they recognise as light (`prose`,
+  # `docs`), and run under !cancelled(), so a failed classification, which
+  # leaves the outputs empty, runs every job rather than none.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      tier: ${{ steps.tier.outputs.tier }}
+      docs: ${{ steps.tier.outputs.docs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request checks out GitHub's merge commit, whose first parent
+          # is the base branch, so HEAD^1..HEAD is exactly what the PR changes.
+          fetch-depth: 2
+
+      - name: Classify the change
+        id: tier
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        # No pipes: the default shell runs without pipefail, so a pipe would
+        # hide a failing command. The outputs are written in one append, after
+        # every command has succeeded.
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # --no-renames lists a moved file at both paths, so a file moved
+            # out of a tested directory is not read as a root Markdown edit.
+            git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed-paths"
+            python3 scripts/ci_change_tier.py < "$RUNNER_TEMP/changed-paths" > "$RUNNER_TEMP/tier"
+          else
+            printf 'tier=full\ndocs=false\n' > "$RUNNER_TEMP/tier"
+          fi
+          cat "$RUNNER_TEMP/tier"
+          cat "$RUNNER_TEMP/tier" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.tier != 'prose' && needs.changes.outputs.tier != 'docs' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -72,6 +114,8 @@ jobs:
           exit $rc
 
   coverage:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.tier != 'prose' && needs.changes.outputs.tier != 'docs' }}
     runs-on: ubuntu-latest
     # Measure through sys.monitoring rather than sys.settrace. Same numbers,
     # and it halved the job: 201s of test time to 93s, measured on the suite
@@ -109,6 +153,8 @@ jobs:
           --cov=osi_orionbelt --cov-report=term-missing --cov-fail-under=80
 
   lint:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.tier != 'prose' && needs.changes.outputs.tier != 'docs' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -201,6 +247,8 @@ jobs:
   # only one that resolves the same set the container does.
   ui-renders:
     name: UI renders in a browser
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.tier != 'prose' && needs.changes.outputs.tier != 'docs' }}
     runs-on: ubuntu-latest
     # A stalled apt mirror in `playwright install --with-deps` once held this
     # job for an hour; it normally finishes in about two minutes.
@@ -232,6 +280,8 @@ jobs:
 
   ui-shipped-deps:
     name: UI imports on shipped deps
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.tier != 'prose' && needs.changes.outputs.tier != 'docs' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -255,3 +305,43 @@ jobs:
         run: |
           /tmp/ui-venv/bin/python -c "import gradio; print('gradio', gradio.__version__)"
           /tmp/ui-venv/bin/python -c "from orionbelt.ui.app import main; print('UI entrypoint imports OK')"
+
+  # Whenever the docs site changes: a strict build, so a broken link or a page
+  # missing from the nav fails here rather than in the deploy after merge. A
+  # docs-tier pull request skips the test matrix, so this job also runs the
+  # tests that check what docs pages claim: every test module that names a
+  # docs path, found by grep, so a new one is picked up without editing this
+  # file. A full-tier run leaves them to the test job.
+  docs:
+    name: docs
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # git-revision-date-localized dates each page from its history. On a
+          # one-commit checkout it warns under GITHUB_ACTIONS, and --strict
+          # turns that warning into a failed build.
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras --all-groups
+
+      - name: Build the docs site strictly
+        run: uv run mkdocs build --strict
+
+      - name: Run the tests that read docs pages
+        if: needs.changes.outputs.tier == 'docs'
+        run: |
+          modules=$(grep -rlE "[\"']docs[\"'/]" tests --include='*.py' | sort)
+          echo "$modules"
+          uv run pytest --tb=short -q $modules
