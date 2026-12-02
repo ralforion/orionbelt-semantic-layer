@@ -824,15 +824,31 @@ class SemanticValidator:
         errors: list[SemanticError] = []
         for obj_name, obj in model.data_objects.items():
             for i, join in enumerate(obj.joins):
-                if not join.columns_from or not join.columns_to:
+                join_path = f"dataObjects.{obj_name}.joins[{i}]"
+                join_context = {"dataObject": obj_name, "joinTo": join.join_to}
+                empty = [
+                    key
+                    for key, cols in (
+                        ("columnsFrom", join.columns_from),
+                        ("columnsTo", join.columns_to),
+                    )
+                    if not cols
+                ]
+                if empty:
                     errors.append(
                         SemanticError(
                             code="EMPTY_JOIN_COLUMNS",
                             message=(
                                 f"Data object '{obj_name}' join[{i}] to "
-                                f"'{join.join_to}' has empty join columns"
+                                f"'{join.join_to}' has empty {' and '.join(empty)}"
                             ),
-                            path=f"dataObjects.{obj_name}.joins[{i}]",
+                            path=f"{join_path}.{empty[0]}" if len(empty) == 1 else join_path,
+                            hint=(
+                                f"List the key columns of '{obj_name}' in columnsFrom "
+                                f"and the columns of '{join.join_to}' they match in "
+                                "columnsTo, in the same order."
+                            ),
+                            context=join_context,
                         )
                     )
                 elif len(join.columns_from) != len(join.columns_to):
@@ -840,11 +856,18 @@ class SemanticValidator:
                         SemanticError(
                             code="JOIN_COLUMN_COUNT_MISMATCH",
                             message=(
-                                f"Data object '{obj_name}' join[{i}] has "
+                                f"Data object '{obj_name}' join[{i}] to "
+                                f"'{join.join_to}' has "
                                 f"{len(join.columns_from)} columnsFrom and "
                                 f"{len(join.columns_to)} columnsTo"
                             ),
-                            path=f"dataObjects.{obj_name}.joins[{i}]",
+                            path=join_path,
+                            hint=(
+                                "columnsFrom and columnsTo pair up in order: list one "
+                                f"column of '{join.join_to}' for each column of "
+                                f"'{obj_name}'."
+                            ),
+                            context=join_context,
                         )
                     )
                 if join.join_to not in model.data_objects:

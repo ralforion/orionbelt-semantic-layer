@@ -89,9 +89,9 @@ dataObjects:
     joins:                        # optional — defined on fact tables
       - joinType: many-to-one     # many-to-one | one-to-one
         joinTo: Customers         # target data object name
-        columnsFrom:
+        columnsFrom:              # at least one column (EMPTY_JOIN_COLUMNS)
           - Customer ID           # local column name
-        columnsTo:
+        columnsTo:                # as many, paired in order (JOIN_COLUMN_COUNT_MISMATCH)
           - Customer ID           # target column name
         pathName: buyer           # optional on a primary join: names this path
       - joinType: many-to-one     # a second join to the same target
