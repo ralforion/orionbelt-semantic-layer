@@ -74,9 +74,11 @@ from orionbelt.compiler.filter_resolution import (
 )
 from orionbelt.compiler.filter_wrap import kept_by_context, query_item_fields
 from orionbelt.compiler.filters import (
+    ShownIn,
     _resolve_subquery_filter_field,
     build_filter_expr,
     build_measure_filter_condition,
+    clock_times_shown,
 )
 from orionbelt.compiler.grain_dedup import (
     MULTIPLICITY_SAFE_AGGREGATIONS,
@@ -100,9 +102,11 @@ from orionbelt.compiler.resolution import (
     dimension_reference,
     make_column_expr,
     make_period_expr,
+    measure_reads,
     static_filters_after_join,
     tables_as_key_maps,
     timestamps_in_zone,
+    zone_read_in,
 )
 from orionbelt.compiler.star import grouping_flag_alias
 from orionbelt.compiler.type_resolver import (
@@ -1784,6 +1788,7 @@ def plan_federated(
             combiner, {m: (c, sq, scale) for m, (c, _, sq, scale) in variances.items()}
         ),
         read_as_counts(_counts(model, measures)),
+        clock_times_shown(planner.clock_times),
     ):
         combine_sql = compile_leg(combine_query, combine_model, COMBINE_DIALECT)
     if row_count:
@@ -2065,7 +2070,7 @@ def _plan_raw(
         }
     )
     aliases = {field: f.alias for field, f in zip(fields, resolved.fields, strict=True)}
-    with raw_field_aliases(aliases):
+    with raw_field_aliases(aliases), clock_times_shown(planner.clock_times):
         combine_sql = compile_leg(combine_query, combine_model, COMBINE_DIALECT)
     if ranks:
         combine_sql = _sorted_by_ranks(
@@ -2270,7 +2275,8 @@ def _plan_parts(
     read = [
         f"{inner[d.name]}:{d.grain.value}" if at_grain and d.grain else inner[d.name] for d in shown
     ]
-    bounds = _fill_bounds(planner, parts_model, inner) if query.fill else []
+    with clock_times_shown(planner.clock_times):
+        bounds = _fill_bounds(planner, parts_model, inner) if query.fill else []
     if query.grouping is None and not two_grains:
         parts_query = query.model_copy(
             update={
@@ -2287,7 +2293,7 @@ def _plan_parts(
                 "use_path_names": [],
             }
         )
-        with fill_bounds(bounds), read_as_counts(counts):
+        with fill_bounds(bounds), read_as_counts(counts), clock_times_shown(planner.clock_times):
             sql = compile_leg(parts_query, parts_model, COMBINE_DIALECT)
     else:
         # Each row is a group of the union by the dimensions, each read from
@@ -2314,7 +2320,7 @@ def _plan_parts(
                 "use_path_names": [],
             }
         )
-        with fill_bounds(bounds), read_as_counts(counts):
+        with fill_bounds(bounds), read_as_counts(counts), clock_times_shown(planner.clock_times):
             sql = compile_leg(grouped, parts_model, COMBINE_DIALECT)
         sql = _returned(
             sql,
@@ -4710,6 +4716,34 @@ class _Planner:
                 "grains)",
                 hint="Select it as a timestamp with a time zone, without a grain.",
             )
+
+    def clock_times(self) -> ShownIn | None:
+        """What the legs return as a clock time in the plan's zone, which a filter
+        of the combine step compares (:func:`clock_times_shown`)."""
+        if self.result_zone is None:
+            return None
+        types = {DataType.TIMESTAMP}
+        settings = self.model.settings
+        if settings is not None and settings.query_timezone:
+            types.add(DataType.TIMESTAMP_TZ)
+        names = {
+            name
+            for name, dimension in self.model.dimensions.items()
+            if dimension_is_date_bearing(dimension)
+            and self._read_in_zone([(dimension.view, dimension.column)])
+        }
+        for name, measure in self.model.effective_measures.items():
+            if self._read_in_zone(measure_reads(measure)):
+                names.add(name)
+        return ShownIn(zone=self.result_zone, types=frozenset(types), names=frozenset(names))
+
+    def _read_in_zone(self, columns: Iterable[tuple[str, str]]) -> bool:
+        """Whether one of *columns* is read in the plan's zone by its leg."""
+        for view, column in columns:
+            with timestamps_in_zone(self.leg_zone({view})):
+                if zone_read_in(self.model, view, column) is not None:
+                    return True
+        return False
 
     def check_zone_after_join(self, name: str) -> None:
         """Refuse a filter after the join on a date dimension its leg returns with a zone.

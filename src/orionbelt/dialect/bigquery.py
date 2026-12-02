@@ -5,7 +5,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from decimal import Decimal
 
-from orionbelt.ast.nodes import Cast, Except, Expr, FunctionCall, Literal, OrderByItem, RawSQL
+from orionbelt.ast.nodes import (
+    Cast,
+    Except,
+    Expr,
+    FunctionCall,
+    Literal,
+    Moment,
+    OrderByItem,
+    RawSQL,
+)
 from orionbelt.dialect.base import (
     AmbiguousTableReferenceError,
     Dialect,
@@ -378,6 +387,12 @@ class BigQueryDialect(Dialect):
         if from_zone is not None:
             rendered = f"TIMESTAMP({rendered}, {self._quote_zone(from_zone)})"
         return f"DATETIME({rendered}, {self._quote_zone(zone)})"
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        return f"CAST({self._moment_text(moment)} AS TIMESTAMP)"
+
+    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+        return f"DATETIME({self._render_moment_value(moment)}, {self._quote_zone(zone)})"
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
         """BigQuery takes the value first and the unit as a keyword."""

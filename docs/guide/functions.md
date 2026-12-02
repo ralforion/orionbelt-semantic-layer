@@ -439,8 +439,7 @@ GROUP BY q
 | A filter on such a period | compares that clock time | compares that clock time |
 | An hour, minute or second | a moment: the hour the clocks go back over is two rows | a moment |
 | A filter on one, or on the column itself | compares the clock time in that zone | compares the moment; a date is read in the session's zone |
-| A filter value that names an offset (`2024-03-31T22:00:00Z`) | is the moment it names: it finds the quarter that starts at midnight in Berlin | is the moment it names, in the session's zone |
-| Such a value on an hour or on the column itself | finds that moment only: `2024-10-27T00:30:00Z` is one of the two 02:30 of the night the clocks go back, and `2024-10-27 02:30` finds both | finds that moment only |
+| A filter value that names an offset (`2024-03-31T22:00:00Z`) | [as on every engine](query-language.md#values-with-an-offset): a moment on the column, its clock time on a period | is the moment it names, on a period in the session's zone |
 
 This holds for a column declared `timestamp_tz`. Declare a `TIMESTAMP_TZ` column so:
 declared `timestamp`, it is read as a clock time without a zone, and a dimension

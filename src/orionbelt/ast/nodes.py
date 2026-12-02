@@ -350,12 +350,41 @@ class WallClock:
     ``TIMESTAMP_TZ`` keeps each value's own offset and compares as a moment,
     where the other engines' type has one zone for every value.
 
-    A filter's value is one only where it names an offset of its own: it is the
-    clock time of that moment in *zone*, in the session's where that is unset.
+    A filter's value is one only where it names an offset of its own and the query
+    has no zone: it is the clock time of that moment in the session's. In a query
+    zone it is a :class:`MomentClock`.
     """
 
     expr: Expr
     zone: str | None = None
+
+
+@dataclass(frozen=True)
+class Moment:
+    """A filter's value that names an offset (``2024-03-31T22:00:00Z``), compared
+    with a timestamp column as it is stored.
+
+    *clock* is its date and time, *offset* what it adds to UTC (``+00:00``).
+    *stored_in* is the zone a column without one was written in: the clock time
+    there is compared with it.
+    """
+
+    clock: str
+    offset: str
+    stored_in: str | None = None
+
+
+@dataclass(frozen=True)
+class MomentClock:
+    """The clock time a :class:`Moment` has in *zone*, compared with a period, or a
+    time shown, which is one: in SQL, so that every engine shows what it compares.
+
+    *naive* where the period is declared a timestamp without a zone.
+    """
+
+    moment: Moment
+    zone: str
+    naive: bool = False
 
 
 @dataclass(frozen=True)
@@ -431,6 +460,8 @@ Expr = (
     | RelativeDateRange
     | InTimeZone
     | WallClock
+    | Moment
+    | MomentClock
     | PeriodOffset
     | WindowFunction
     | NestedField

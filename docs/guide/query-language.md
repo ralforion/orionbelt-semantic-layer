@@ -840,6 +840,46 @@ With the default January start, `'FY2027'` is `'2027'`.
     - **Snowflake**: `CONTAINS(column, value)`
     - **Dremio/Databricks**: `LOWER(column) LIKE '%' || LOWER(value) || '%'`
 
+#### Values with an Offset
+
+A filter value can name its offset from UTC: `2024-03-31T22:00:00Z`,
+`2024-04-01T00:00:00+02:00`, or `+0200` and `+02`. It is an exact moment, and the
+SQL converts it, on every engine. What it is compared with depends on what you
+filter. With `queryTimezone: Europe/Berlin`:
+
+| You filter | The value is | `2024-03-31T22:00:00Z` finds |
+|---|---|---|
+| A timestamp column, or a dimension over it without a grain | the moment, compared with the column as it is stored | the orders of that moment |
+| A dimension with a grain (a day, a month, an hour) | Berlin's date and time at that moment | the day, month or hour that starts at midnight on April 1 in Berlin |
+| A computed column, a measure in `having`, or a time in `having` | Berlin's date and time at that moment | what shows midnight on April 1 |
+| A date or text column | left as you wrote it | what the database makes of it |
+
+So a value copied from a result finds its row, in whatever zone it is spelled:
+
+```yaml
+where:
+  - field: Order Month
+    op: "="
+    value: "2024-04-01T00:00:00+02:00"   # or 2024-03-31T22:00:00Z
+```
+
+A value without an offset is always Berlin's date and time. The two differ in the
+night the clocks go back, when Berlin has 02:30 twice: `Ordered At =
+2024-10-27T00:30:00Z` finds the first, and `Ordered At = 2024-10-27 02:30:00` finds
+both.
+
+!!! note "Limits"
+    - This holds for a column that is read in a zone: `timestamp_tz` with a
+      `queryTimezone`, and `timestamp` with a `defaultTimezone` too. Any other
+      column gets the value as you wrote it.
+    - A fraction of a second is cut to the digits the engine keeps: 3 on Dremio, 9
+      on Snowflake, 6 on the others.
+    - MySQL reads a `DATETIME` column in the session's zone. Use `TIMESTAMP` if
+      sessions run in several. In a session in Berlin itself, a `TIMESTAMP` cannot
+      tell the two hours of that night apart.
+    - On ClickHouse, the hour the clocks go back over is two hours, and the value
+      finds one of them.
+
 #### Existence Operators
 
 `exists` / `nonexists` express "this row has (or doesn't have) a matching row in a related data object" as a correlated `EXISTS (SELECT 1 FROM …)` subquery. The first-class primitive for regulatory data-quality rules, coverage and anti-join reports, and any "parent has at least one child of kind X" question.

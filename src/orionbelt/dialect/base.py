@@ -28,6 +28,8 @@ from orionbelt.ast.nodes import (
     Join,
     LikeMatch,
     Literal,
+    Moment,
+    MomentClock,
     NestedField,
     OrderByItem,
     PeriodOffset,
@@ -2248,6 +2250,48 @@ class Dialect(ABC):
         """The moment of the clock time *period* (:class:`PeriodOffset`), in SQL."""
         raise NotImplementedError
 
+    def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
+        """``x IN (...)``, or ``NOT IN``."""
+        vals = ", ".join(self.compile_expr(v) for v in node.values)
+        op = "NOT IN" if node.negated else "IN"
+        sql = f"{self.compile_expr(node.expr, _parent_prec=self._PREC_CMP + 1)} {op} ({vals})"
+        return self._wrap_if_lower(sql, self._PREC_CMP, _parent_prec)
+
+    _MOMENT_DIGITS: int = 6
+    """The digits of a second a timestamp keeps; the rest of a value's are cut."""
+
+    def _moment_time(self, moment: Moment) -> str:
+        """The date and time of *moment*, cut to the digits a timestamp keeps."""
+        whole, _, fraction = moment.clock.partition(".")
+        digits = fraction[: self._MOMENT_DIGITS].rstrip("0")
+        return f"{whole}.{digits}" if digits else whole
+
+    def _moment_text(self, moment: Moment) -> str:
+        """*moment* with its offset, as a string literal."""
+        return self.quote_string_literal(f"{self._moment_time(moment)}{moment.offset}")
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        """*moment* as a timestamp that knows its instant.
+
+        Default: ``timestamptz``, which DuckDB and Postgres share.
+        """
+        return f"CAST({self._moment_text(moment)} AS TIMESTAMPTZ)"
+
+    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+        """The clock time of *moment* in *zone*, as a column read there has it."""
+        value = self._render_moment_value(moment)
+        return self._render_infix(f"{value} AT TIME ZONE {self._quote_zone(zone)}")
+
+    def render_moment(self, moment: Moment) -> str:
+        """*moment* as a column is stored (:class:`Moment`), in SQL."""
+        if moment.stored_in is not None:
+            return self._render_moment_in(moment, moment.stored_in)
+        return self._render_moment_value(moment)
+
+    def render_moment_clock(self, node: MomentClock) -> str:
+        """The clock time of a moment in a zone (:class:`MomentClock`), in SQL."""
+        return self._render_moment_in(node.moment, node.zone)
+
     def _quote_zone(self, zone: str) -> str:
         """A time zone name as a SQL string literal."""
         return self.quote_string_literal(zone)
@@ -3119,11 +3163,8 @@ class Dialect(ABC):
             case IsNull(expr=inner, negated=True):
                 sql = f"{self.compile_expr(inner, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL"
                 return self._wrap_if_lower(sql, self._PREC_CMP, _parent_prec)
-            case InList(expr=inner, values=values, negated=negated):
-                vals = ", ".join(self.compile_expr(v) for v in values)
-                op = "NOT IN" if negated else "IN"
-                sql = f"{self.compile_expr(inner, _parent_prec=self._PREC_CMP + 1)} {op} ({vals})"
-                return self._wrap_if_lower(sql, self._PREC_CMP, _parent_prec)
+            case InList():
+                return self._compile_in_list(expr, _parent_prec)
             case CaseExpr(when_clauses=whens, else_clause=else_):
                 parts = ["CASE"]
                 for when_cond, then_val in whens:
@@ -3171,6 +3212,10 @@ class Dialect(ABC):
                 if not self.offset_is_the_values_own:
                     return self.compile_expr(inner, _parent_prec=_parent_prec)
                 return self.render_wall_clock(inner, clock_zone)
+            case Moment():
+                return self.render_moment(expr)
+            case MomentClock():
+                return self.render_moment_clock(expr)
             case PeriodOffset(expr=inner, zone=offset_zone):
                 return self.render_period_offset(inner, offset_zone)
             case RegexMatch(column=column, pattern=pattern, negated=negated):

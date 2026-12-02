@@ -21,6 +21,8 @@ from orionbelt.ast.nodes import (
     IsNull,
     Join,
     Literal,
+    Moment,
+    MomentClock,
     OrderByItem,
     PeriodOffset,
     RawSQL,
@@ -108,6 +110,12 @@ class ASTVisitor:
 
     def visit_wallclock(self, node: WallClock) -> Any:
         return replace(node, expr=self.visit(node.expr))
+
+    def visit_moment(self, node: Moment) -> Any:
+        return node
+
+    def visit_momentclock(self, node: MomentClock) -> Any:
+        return node
 
     def visit_periodoffset(self, node: PeriodOffset) -> Any:
         return replace(node, expr=self.visit(node.expr))

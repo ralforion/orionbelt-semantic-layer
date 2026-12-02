@@ -773,14 +773,19 @@ MOMENT_FILTERS: list[tuple[str, str, list[str]]] = [
 ]
 
 
-def _kept(op: str, values: list[str], shown: Any) -> int:
-    """The rows' amounts a filter keeps, a value with an offset read as its moment
-    and one without as the clock's time, of what *shown* makes of a row's moment."""
+def _kept(op: str, values: list[str], shown: Any = None) -> int:
+    """The rows' amounts a filter keeps: of the column's moments, a value without an
+    offset read as the clock's time, or, with *shown*, of the clock time a row is
+    shown at."""
+
+    def clock(moment: datetime) -> datetime:
+        return moment.astimezone(BERLIN).replace(tzinfo=None) if moment.tzinfo else moment
 
     def compare(moment: datetime, value: str, op: str) -> bool:
         named = datetime.fromisoformat(value)
-        left = moment if named.tzinfo else moment.astimezone(BERLIN).replace(tzinfo=None)
-        wanted = shown(named.astimezone(UTC)) if named.tzinfo else shown(named)
+        left, wanted = (moment, named) if named.tzinfo else (clock(moment), named)
+        if shown is not None:
+            left, wanted = shown(clock(moment)), clock(named)
         return {"=": left == wanted, "<": left < wanted, ">": left > wanted}[op]
 
     def keeps(moment: datetime) -> bool:
@@ -793,7 +798,7 @@ def _kept(op: str, values: list[str], shown: Any) -> int:
         return any(found) is not op.startswith("!")
 
     moments = [(datetime.fromisoformat(f"{t}+00:00"), a) for _, _, t, a in MOMENT_ROWS if t]
-    return sum(amount for moment, amount in moments if keeps(shown(moment)))
+    return sum(amount for moment, amount in moments if keeps(moment))
 
 
 @pytest.fixture(scope="module", params=["TIMESTAMP_TZ", "TIMESTAMP_LTZ"])
@@ -819,7 +824,7 @@ def test_a_moment_in_the_hour_the_clocks_go_back_over(
     table = f"{TABLE}_moments"
     model = _model(moments, "month", table=table, since=(operator, values))
     value = values if len(values) > 1 or op in ("in", "not_in") else values[0]
-    want = _kept(op, values, lambda moment: moment)
+    want = _kept(op, values)
     for field in ("At", "Events.At"):
         assert _revenue(moments, model, (field, op, value)) == want, field
     rows = _run(
@@ -828,7 +833,7 @@ def test_a_moment_in_the_hour_the_clocks_go_back_over(
         select={"dimensions": ["At"], "measures": ["Revenue"]},
         having=[{"field": "At", "op": op, "value": value}],
     )
-    assert sum(_whole(r["revenue"]) for r in rows) == want
+    assert sum(_whole(r["revenue"]) for r in rows) == _kept(op, values, lambda clock: clock)
     assert _whole(_run(moments, model, select={"measures": ["Since"]})[0]["since"]) == want
 
 
@@ -840,7 +845,7 @@ def test_an_hour_the_clocks_go_back_over(
     model = _model(moments, "month", table=f"{TABLE}_moments")
     hours = [v.replace(":30:00", ":00:00") for v in values]
     value = hours if len(hours) > 1 or op in ("in", "not_in") else hours[0]
-    want = _kept(op, hours, lambda moment: moment.replace(minute=0))
+    want = _kept(op, hours, lambda clock: clock.replace(minute=0))
     assert _revenue(moments, model, ("Hour", op, value)) == want
     rows = _run(
         moments,

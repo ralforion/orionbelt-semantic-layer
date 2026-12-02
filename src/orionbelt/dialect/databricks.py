@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from orionbelt.ast.nodes import Cast, Expr, FunctionCall, Literal, OrderByItem, Unnest
+from orionbelt.ast.nodes import Cast, Expr, FunctionCall, Literal, Moment, OrderByItem, Unnest
 from orionbelt.dialect.base import (
     CrossColumnOrderNotSupportedError,
     Dialect,
@@ -244,6 +244,14 @@ class DatabricksDialect(Dialect):
         if from_zone is not None:
             return f"convert_timezone({self._quote_zone(from_zone)}, {target}, {rendered})"
         return f"convert_timezone('UTC', {target}, {self._utc_wall_clock(rendered)})"
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        return f"CAST({self._moment_text(moment)} AS TIMESTAMP)"
+
+    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+        """As :meth:`_render_in_timezone` reads a column that knows its instant."""
+        clock = self._utc_wall_clock(self._render_moment_value(moment))
+        return f"convert_timezone('UTC', {self._quote_zone(zone)}, {clock})"
 
     def _render_week_start_sunday(self, value: Expr) -> str:
         """Spark's ``dayofweek`` numbers Sunday as 1, so the offset is one less."""

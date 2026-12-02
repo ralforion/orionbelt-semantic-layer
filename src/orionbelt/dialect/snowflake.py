@@ -10,6 +10,7 @@ from orionbelt.ast.nodes import (
     Expr,
     FunctionCall,
     Literal,
+    Moment,
     PeriodOffset,
     RawSQL,
     Select,
@@ -331,17 +332,23 @@ class SnowflakeDialect(Dialect):
     def render_wall_clock(self, value: Expr, zone: str | None) -> str:
         """As a ``TIMESTAMP_NTZ``, which keeps the date and time the value shows.
 
-        A filter's value with an offset is a moment first, shown in *zone*: cast
-        as it stands, it would lose the offset and keep the time.
+        A filter's value with an offset is a moment first, shown in the session's
+        zone: cast as it stands, it would lose the offset and keep the time.
         """
         rendered = self.compile_expr(value)
         if isinstance(value, Literal):
-            if zone is None:
-                rendered = f"CAST({rendered} AS TIMESTAMP_LTZ)"
-            else:
-                moment = f"CAST({rendered} AS TIMESTAMP_TZ)"
-                rendered = f"CONVERT_TIMEZONE({self._quote_zone(zone)}, {moment})"
+            rendered = f"CAST({rendered} AS TIMESTAMP_LTZ)"
         return f"CAST({rendered} AS TIMESTAMP_NTZ)"
+
+    _MOMENT_DIGITS = 9
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        return f"CAST({self._moment_text(moment)} AS TIMESTAMP_TZ)"
+
+    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+        """Without the offset, which the clock time it is compared with has not."""
+        value = self._render_moment_value(moment)
+        return f"CAST(CONVERT_TIMEZONE({self._quote_zone(zone)}, {value}) AS TIMESTAMP_NTZ)"
 
     def render_period_offset(self, period: Expr, zone: str | None) -> str:
         """Midnight of the day *period* starts on, as *zone*'s clock has it.
