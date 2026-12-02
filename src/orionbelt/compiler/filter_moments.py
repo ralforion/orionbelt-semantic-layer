@@ -18,9 +18,16 @@ A clock time maps to one moment, except around a clock change:
   Any other comparison with such a time keeps the clock form: no one range of
   moments is the times after 02:30, which come back to 02:00 once.
 
-The clock form stays, too, for a computed column, for a value that is not a
-date or a time, and where the filter compares what the rows are grouped by
-(``having``).
+The clock form stays, too:
+
+- for a column stored without a zone, in a zone whose clocks change (a naive
+  column with ``defaultTimezone: Europe/Berlin``): its stored clock times do
+  not follow the moments in order, so no range of them is a range of moments;
+- for a computed column, other than a period of the column itself;
+- for a value that is not a date or a time, one finer than a microsecond (what
+  Python's ``datetime`` holds), or one whose period reaches past the year 9999;
+- for a list of more than :data:`_MOST_PERIODS` periods;
+- where the filter compares what the rows are grouped by (``having``).
 """
 
 from __future__ import annotations
@@ -53,6 +60,7 @@ from orionbelt.models.semantic import (
     WeekStart,
     calendar_grain,
     fiscal_shift,
+    is_fixed_offset,
 )
 
 #: ``=`` and its negations, as a filter spells them.
@@ -60,6 +68,14 @@ _EQUALITY = frozenset({"=", "!=", "<>"})
 
 #: A date, or a date and time, without an offset: ``2024-04-01``, ``2024-04-01T00:30``.
 _CLOCK = re.compile(r"(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d)?(?:\.\d+)?))?", re.IGNORECASE)
+
+#: The most periods a list is written as ranges of moments for: each is a range,
+#: and an engine has its limits on how many it reads in one condition (DuckDB
+#: 2.0 stops at 2,000 negated ones). A longer list is compared as written.
+_MOST_PERIODS = 100
+
+#: A fraction of a second past the microseconds a ``datetime`` holds.
+_FINER = re.compile(r"\.\d{6}\d*[1-9]")
 
 
 def as_moments(
@@ -83,6 +99,8 @@ def as_moments(
     if read is None:
         return predicate
     stored, zone = read
+    if zone.from_zone is not None and not is_fixed_offset(zone.from_zone):
+        return predicate  # stored clock times that skip and repeat with the zone's
     subject = _Subject(
         col=col,
         stored=stored,
@@ -118,7 +136,8 @@ def _period_of(col: Expr) -> tuple[TimeGrain, tuple[ColumnRef, InTimeZone], bool
     if not isinstance(unit, Literal) or not isinstance(unit.value, str):
         return None
     stored = _stored_column(truncated)
-    return None if stored is None else (TimeGrain(unit.value), stored, dates)
+    grain = next((g for g in TimeGrain if g.value == unit.value.lower()), None)
+    return None if stored is None or grain is None else (grain, stored, dates)
 
 
 class _Subject:
@@ -150,6 +169,13 @@ class _Subject:
     # -- comparisons --------------------------------------------------------
 
     def compared(self, node: Expr) -> Expr | None:
+        """*node* as moments, or ``None`` where it keeps the clock form."""
+        try:
+            return self._compared(node)
+        except (OverflowError, ValueError):
+            return None  # a period or moment past the year 1 or 9999
+
+    def _compared(self, node: Expr) -> Expr | None:
         match node:
             case BinaryOp(left=left, op=op, right=value) if left == self.col:
                 return self._compare(op, value)
@@ -253,6 +279,8 @@ class _Subject:
             joiner = "AND" if negated else "OR"
             rest = InList(expr=self.col, values=left, negated=negated)
             return BinaryOp(left=compared, op=joiner, right=rest)
+        if len(values) > _MOST_PERIODS:
+            return None
         op = "!=" if negated else "="
         each = [(value, self._compare(op, value)) for value in values]
         moments = [compared for _, compared in each if compared is not None]
@@ -260,11 +288,7 @@ class _Subject:
             return None
         kept = [value for value, compared in each if compared is None]
         joined = moments + ([InList(expr=self.col, values=kept, negated=negated)] if kept else [])
-        joiner = "AND" if negated else "OR"
-        result = joined[0]
-        for part in joined[1:]:
-            result = BinaryOp(left=result, op=joiner, right=part)
-        return result
+        return _balanced(joined, "AND" if negated else "OR")
 
     def _equal_moments(self, value: Expr) -> list[Expr] | None:
         """The moments the column equals *value* at, or ``None`` to keep it."""
@@ -306,6 +330,8 @@ class _Subject:
         the moment it names shows there."""
         moment = self.offset_moment(value)
         if moment is not None:
+            if _FINER.search(moment.clock):
+                return None
             named = datetime.fromisoformat(f"{moment.clock}{moment.offset}")
             return named.astimezone(self.zone).replace(tzinfo=None, fold=0)
         if not isinstance(value, Literal) or not isinstance(value.value, str):
@@ -316,6 +342,8 @@ class _Subject:
         day, time = match.groups()
         if self.dates and time is not None:
             return None  # a time compared with a date: as the engine reads it
+        if time is not None and _FINER.search(time):
+            return None  # finer than a datetime holds: as the engine reads it
         try:
             return datetime.fromisoformat(f"{day} {time or '00:00'}")
         except ValueError:
@@ -369,6 +397,15 @@ class _Subject:
             return start + steps[grain]
         months = start.year * 12 + start.month - 1 + GRAIN_MONTHS[calendar_grain(grain)]
         return datetime(months // 12, months % 12 + 1, 1)
+
+
+def _balanced(parts: list[Expr], op: str) -> Expr:
+    """*parts* joined by *op* as a balanced tree: a list of hundreds of periods is
+    as many comparisons, and a chain of them would be as deep."""
+    if len(parts) == 1:
+        return parts[0]
+    middle = len(parts) // 2
+    return BinaryOp(left=_balanced(parts[:middle], op), op=op, right=_balanced(parts[middle:], op))
 
 
 def _bound(compared: Expr | None, op: str, stored: ColumnRef) -> bool:

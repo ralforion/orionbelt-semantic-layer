@@ -157,3 +157,159 @@ def test_the_rows_are_the_clock_forms(
             assert _ids(connection, moments) == _ids(connection, clocks), (op, asked[:3])
             compared += moments != clocks
     assert compared  # the moment form was written, not only the clock form
+
+
+# -- where the clock form stays -------------------------------------------------
+
+
+def _both_forms(
+    model: SemanticModel, where: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str]:
+    """The query's SQL as moments, and in the clock form."""
+    query = QueryObject.model_validate({"select": {"fields": ["Events.Event"]}, "where": where})
+    moments = CompilationPipeline().compile(query, model, "duckdb").sql
+    with monkeypatch.context() as clock_form:
+        clock_form.setattr(filters, "as_moments", lambda predicate, *a, **k: predicate)
+        clocks = CompilationPipeline().compile(query, model, "duckdb").sql
+    return moments, clocks
+
+
+def _naive_model(stored_in: str, query_zone: str) -> SemanticModel:
+    raw, source_map = TrackedLoader().load_string(f"""
+version: 1.0
+settings: {{queryTimezone: {query_zone}, defaultTimezone: {stored_in}}}
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event: {{code: id, abstractType: int, primaryKey: true}}
+      At: {{code: stamp, abstractType: timestamp}}
+dimensions:
+  At: {{dataObject: Events, column: At, resultType: timestamp}}
+  Hour: {{dataObject: Events, column: At, resultType: timestamp, timeGrain: hour}}
+""")
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    return model
+
+
+@pytest.mark.parametrize(
+    ("stored_in", "query_zone", "rewritten"),
+    [
+        # Berlin's stored clock times skip 02:00 in March and show it twice in
+        # October, out of order with the moments: no range of them is one.
+        ("Europe/Berlin", "UTC", False),
+        # UTC's clock times are the moments, in order.
+        ("UTC", "Europe/Berlin", True),
+    ],
+)
+def test_a_column_stored_without_a_zone(
+    connection: Any,
+    stored_in: str,
+    query_zone: str,
+    rewritten: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stamps = [
+        datetime(2024, month, day) + timedelta(minutes=15 * step)
+        for month, day in ((3, 31), (10, 27))
+        for step in range(-8, 24)
+    ]
+    connection.execute(
+        "CREATE OR REPLACE TABLE events AS SELECT * FROM (VALUES "
+        + ", ".join(f"({i}, TIMESTAMP '{t}')" for i, t in enumerate(stamps))
+        + ") v(id, stamp)"
+    )
+    model = _naive_model(stored_in, query_zone)
+    for field, op, value in [
+        ("At", "=", "2024-10-27 00:30:00"),
+        ("At", ">=", "2024-10-27 00:30"),
+        ("At", "<", "2024-03-31 01:15"),
+        ("Hour", ">=", "2024-03-31 01:00"),
+        ("Hour", "=", "2024-10-27 01:00"),
+    ]:
+        moments, clocks = _both_forms(
+            model, [{"field": field, "op": op, "value": value}], monkeypatch
+        )
+        assert (moments != clocks) is rewritten, (field, op, value)
+        assert _ids(connection, moments) == _ids(connection, clocks), (field, op, value)
+
+
+@pytest.mark.parametrize(
+    ("field", "op", "value"),
+    [
+        # Finer than the microseconds a datetime holds, which would round it.
+        ("At", "=", "2024-01-01 00:00:00.000000001"),
+        ("At", ">=", "2024-01-01 00:00:00.1234567"),
+        ("Period:second", "=", "2024-01-01 00:00:00.000000001"),
+        ("Period:second", "=", "2024-01-01T00:00:00.000000001Z"),
+        # A period past the calendar's ends.
+        ("Day", "<", "9999-12-31"),
+        ("Day", "=", "9999-12-31"),
+        ("Period:year", ">", "9999-12-31"),
+        ("At", ">=", "0001-01-01"),
+        ("At", "<=", "9999-12-31 23:59:59"),
+    ],
+)
+def test_a_value_no_moment_holds_keeps_its_clock_form(
+    connection: Any, field: str, op: str, value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection.execute(
+        "CREATE OR REPLACE TABLE events AS SELECT * FROM (VALUES "
+        "(1, TIMESTAMPTZ '2024-01-01 00:00:00+00'), (2, TIMESTAMPTZ '2024-06-15 10:00:00+00')"
+        ") v(id, stamp)"
+    )
+    name, _, grain = field.partition(":")
+    model = _model("America/New_York" if op != ">=" else "Asia/Kolkata", grain or "day")
+    where = [{"field": name, "op": op, "value": value}]
+    moments, clocks = _both_forms(model, where, monkeypatch)
+    assert moments == clocks
+    assert _ids(connection, moments) == _ids(connection, clocks)
+
+
+@pytest.mark.parametrize(("count", "rewritten"), [(100, True), (600, False)])
+def test_a_list_of_periods(
+    connection: Any, count: int, rewritten: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Up to 100 are as many ranges of moments, joined as a balanced tree; a
+    longer list is compared as written, which every engine reads."""
+    connection.execute(
+        "CREATE OR REPLACE TABLE events AS SELECT i AS id, "
+        "TIMESTAMPTZ '2020-01-01 00:00:00+00' + i * INTERVAL 7 HOUR AS stamp "
+        "FROM range(4000) t(i)"
+    )
+    model = _model("Europe/Berlin", "day")
+    days = [str(datetime(2020, 1, 1).date() + timedelta(days=2 * n)) for n in range(count)]
+    for op in ("in", "not_in"):
+        where = [{"field": "Day", "op": op, "value": days}]
+        moments, clocks = _both_forms(model, where, monkeypatch)
+        assert (moments != clocks) is rewritten
+        assert _ids(connection, moments) == _ids(connection, clocks)
+
+
+def test_a_computed_period_in_capitals(connection: Any) -> None:
+    """``DATE_TRUNC('DAY', ...)`` is a day, as the expression's check reads it."""
+    raw, source_map = TrackedLoader().load_string("""
+version: 1.0
+settings: {queryTimezone: Europe/Berlin}
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event: {code: id, abstractType: int, primaryKey: true}
+      At: {code: stamp, abstractType: timestamp_tz}
+      Shouted: {expression: "date_trunc('DAY', {[Events].[At]})", abstractType: timestamp}
+""")
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    body = {
+        "select": {"fields": ["Events.Event"]},
+        "where": [{"field": "Events.Shouted", "op": "=", "value": "2024-06-15"}],
+    }
+    sql = CompilationPipeline().compile(QueryObject.model_validate(body), model, "duckdb").sql
+    connection.execute(
+        "CREATE OR REPLACE TABLE events AS SELECT * FROM (VALUES "
+        "(1, TIMESTAMPTZ '2024-06-14 21:59:00+00'), (2, TIMESTAMPTZ '2024-06-14 22:00:00+00')"
+        ") v(id, stamp)"
+    )
+    assert _ids(connection, sql) == [2]

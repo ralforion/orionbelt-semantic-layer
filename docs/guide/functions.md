@@ -450,6 +450,9 @@ column. A period's bounds follow the model's `weekStart` and
 | A time the clocks show twice (02:30 on the night they go back), with `=`, `in` | both moments |
 | The same time with `>`, `>=`, `<`, `<=` | the clock time, as before: no one range of moments is the times after 02:30, which come back to 02:00 once |
 | A computed column, or `having` | the clock time, as before |
+| A column stored without a zone (`timestamp`) whose `defaultTimezone` changes its clocks | the clock time, as before: its stored clock times skip an hour and repeat one, so no range of them is a range of moments. Stored in UTC, it is compared as stored |
+| A value finer than a microsecond (`00:00:00.000000001`), or a period past the year 9999 | the clock time, as before |
+| A list of more than 100 periods | the clock time, as before: each period is a range, and engines limit how many one condition holds |
 | A relative filter (`last 7 days`) | the clock time, as before: today is known when the query runs |
 
 ### Snowflake: every value has an offset of its own
