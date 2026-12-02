@@ -27,6 +27,9 @@ class PostgresDialect(Dialect):
     #: ``NUMERIC`` multiplies exactly at any size and scale.
     _EXACT_SQUARE = ("NUMERIC", 16383)
 
+    #: A ``timestamp_tz`` column is a ``timestamptz`` (``Dialect.stored_type``).
+    _STORED_TYPE_MAP = {"timestamp_tz": "TIMESTAMPTZ"}
+
     # Exact moments (Dialect._statistic_from_moments) in NUMERIC, which holds
     # any sum: the limit is the double they are rounded to, which reaches
     # 1.8e308, tested on the sums themselves. Values near 10^200 squared as
