@@ -161,6 +161,8 @@ measures:
     {{columns: [{{dataObject: Events, column: Day Read}}], aggregation: max, resultType: date}}
   Latest Day Text:
     {{columns: [{{dataObject: Events, column: Day Read}}], aggregation: max, resultType: string}}
+  Latest Date:
+    {{columns: [{{dataObject: Events, column: At}}], aggregation: max, dataType: date}}
   Since:
     columns: [{{dataObject: Events, column: Amount}}]
     aggregation: sum
@@ -423,17 +425,18 @@ def test_having_compares_a_measures_clock_time(dialect: str, measure: str) -> No
     assert having.startswith(OWN_OFFSET.get(dialect, "(")) is (dialect in OWN_OFFSET)
 
 
-@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text"])
+@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text", "Latest Date"])
 @pytest.mark.parametrize("dialect", DIALECTS)
 def test_having_compares_a_measure_of_dates_as_it_is(dialect: str, measure: str) -> None:
-    """MAX of a day read in Berlin: a date, with no offset to drop, compared with the
-    value's clock time there. ClickHouse refused ``toTimeZone`` of a ``Date32``."""
+    """MAX of a day read in Berlin, or of a time its ``dataType`` casts to a date: a
+    date, with no offset to drop, compared with the value's clock time there.
+    ClickHouse refused ``toTimeZone`` of a ``Date32``."""
     sql = _sql(
         _model(), dialect, dimensions=("Shop",), measures=(measure,), having=_filter(measure)
     )
     having = sql.split("HAVING ")[1].split("\nSETTINGS")[0]
     assert having.endswith(f" >= {CLOCKS[dialect]}")
-    assert having.startswith("MAX(")
+    assert having.startswith("CAST(MAX(" if measure == "Latest Date" else "MAX(")
 
 
 @pytest.mark.parametrize("measure", ["First Day", "Revenue", "Kind"])

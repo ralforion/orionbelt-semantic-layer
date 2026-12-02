@@ -219,6 +219,8 @@ measures:
     {{columns: [{{dataObject: Events, column: Day}}], aggregation: max, resultType: date}}
   Latest Day Text:
     {{columns: [{{dataObject: Events, column: Day}}], aggregation: max, resultType: string}}
+  Latest Date:
+    {{columns: [{{dataObject: Events, column: At}}], aggregation: max, dataType: date}}
   Kind:
     expression: "CASE WHEN {{[Events].[At]}} IS NULL THEN '{TEXT}' ELSE 'other' END"
     aggregation: max
@@ -528,10 +530,11 @@ def test_having_compares_a_measures_clock_time(target: VendorTarget, measure: st
         assert {row["shop"] for row in rows} == shops, (op, value)
 
 
-@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text"])
+@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text", "Latest Date"])
 def test_having_compares_a_measure_of_dates(target: VendorTarget, measure: str) -> None:
-    """Each shop's latest day in Berlin before April, a date: compared with the
-    value's clock time there, as a period is. North's is March 31, south's April 1.
+    """Each shop's latest day in Berlin before April, a date, or its latest time
+    there cast to one by its ``dataType``: compared with the value's clock time
+    there, as a period is. North's is March 31, south's April 1.
     """
     for op, value, shops in (
         (">=", APRIL, {"south"}),

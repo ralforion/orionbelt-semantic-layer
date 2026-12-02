@@ -99,7 +99,7 @@ from orionbelt.models.suggestions import (
     measure_names,
     suggest_names,
 )
-from orionbelt.models.types import DecimalType, parse_data_type
+from orionbelt.models.types import DecimalType, SimpleType, parse_data_type
 from orionbelt.models.warnings import WarningCode, warning
 
 if TYPE_CHECKING:
@@ -403,12 +403,15 @@ def measure_holds_times(model: SemanticModel, measure: Measure) -> bool:
 
 
 def measure_holds_dates(model: SemanticModel, name: str) -> bool:
-    """Whether a measure's values are dates: its column's, where it returns them
-    as they are, else as it declares. A date has no time of day to read in a zone.
+    """Whether a measure's values are dates: cast to them by its ``dataType``,
+    else its column's, where it returns them as they are, else as it declares.
+    A date has no time of day to read in a zone.
     """
     measure = model.effective_measures.get(name)
     if measure is None:
         return False
+    if measure.data_type:
+        return parse_data_type(measure.data_type) == SimpleType(name="date")
     column = passthrough_source_column(measure, model)
     values = column.abstract_type if column is not None else measure.result_type
     return values == DataType.DATE
