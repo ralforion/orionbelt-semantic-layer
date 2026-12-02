@@ -2,7 +2,8 @@
 
 ``scripts/ci_change_tier.py`` lets a Markdown-only pull request skip the test
 matrix, so a wrong answer here skips tests a change needed. Anything the
-script does not recognise must come out ``full``.
+script does not recognise must come out ``full``, and the workflow must run
+every job when the classification itself fails.
 """
 
 from __future__ import annotations
@@ -14,8 +15,11 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 
-_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci_change_tier.py"
+_REPO = Path(__file__).resolve().parents[2]
+_SCRIPT = _REPO / "scripts" / "ci_change_tier.py"
+_WORKFLOW = _REPO / ".github" / "workflows" / "ci.yml"
 
 
 def _load() -> ModuleType:
@@ -45,6 +49,9 @@ tier_script = _load()
         # examples, and a package README ships with its wheel.
         (["integrations/langchain/README.md"], "full", False),
         (["packages/osi-orionbelt/README.md"], "full", False),
+        # A move, as `git diff --no-renames` lists it: the deleted source path
+        # keeps the move out of the prose tier.
+        (["LANGCHAIN.md", "integrations/langchain/README.md"], "full", False),
         # A workflow change runs every job, so the change is checked by them.
         ([".github/workflows/ci.yml"], "full", False),
         # No paths means the diff could not be read, not that nothing changed.
@@ -64,3 +71,27 @@ def test_prints_github_output_lines() -> None:
         check=True,
     )
     assert result.stdout.splitlines() == ["tier=docs", "docs=true"]
+
+
+def _jobs() -> dict[str, dict[str, object]]:
+    jobs: dict[str, dict[str, object]] = yaml.safe_load(_WORKFLOW.read_text())["jobs"]
+    return jobs
+
+
+def test_a_failed_classification_runs_the_gated_jobs() -> None:
+    """A failed ``changes`` job leaves its outputs empty: that must mean run."""
+    gated = {name: job for name, job in _jobs().items() if job.get("needs") == "changes"}
+    assert {"test", "coverage", "lint", "docs"} <= gated.keys()
+    for name, job in gated.items():
+        condition = str(job["if"])
+        assert "!cancelled()" in condition, name
+        assert "!=" in condition and "==" not in condition, name
+
+
+def test_the_classification_step_cannot_hide_a_failure() -> None:
+    steps = _jobs()["changes"]["steps"]
+    assert isinstance(steps, list)
+    script = next(step["run"] for step in steps if step.get("id") == "tier")
+    assert "--no-renames" in script
+    # The default shell runs without pipefail, so a pipe would mask a failure.
+    assert "|" not in script
