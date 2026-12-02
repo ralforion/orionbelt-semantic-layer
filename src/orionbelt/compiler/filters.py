@@ -174,6 +174,7 @@ def _offsets_read(
     temporal: bool,
     grouped: bool,
     shown_in: str | None = None,
+    dates: bool = False,
 ) -> Expr | None:
     """*predicate* on *col*, with each value that names an offset read as its moment.
 
@@ -184,6 +185,8 @@ def _offsets_read(
 
     Of a *temporal* subject: a value of any other column is the text it is. One
     that is *shown_in* a zone, a measure over such a column, is a clock time there.
+    Its values are compared as they are where they are *dates*, which have no
+    offset to drop.
     """
     zoned: list[InTimeZone] = []
     clocks: list[WallClock] = []
@@ -202,18 +205,17 @@ def _offsets_read(
     subject = col.expr if isinstance(col, WallClock) else col
     read: Callable[[Expr], Expr | None]
     if shown_in is not None:
-        read, subject = partial(_clock_of, zone=shown_in, naive=False), WallClock(expr=col)
+        read = partial(_clock_of, zone=shown_in, naive=False)
+        subject = col if dates else WallClock(expr=col, zone=shown_in)
     elif isinstance(subject, InTimeZone) and not grouped:
         read = partial(_moment_of, stored_in=subject.from_zone)
         subject = subject.expr
     elif zoned and (temporal or clocks):
-        read = partial(
-            _clock_of,
-            zone=zoned[0].zone,
-            naive=isinstance(col, Cast) and col.type_name == DataType.TIMESTAMP,
-        )
-        # Snowflake's value may keep an offset of its own, which a clock time has not.
-        subject = col if clocks or isinstance(col, Cast) else WallClock(expr=col)
+        zone = zoned[0].zone
+        naive = isinstance(col, Cast) and col.type_name == DataType.TIMESTAMP
+        read = partial(_clock_of, zone=zone, naive=naive)
+        # A time read in a zone may keep an offset of its own, which a clock time has not.
+        subject = col if clocks or isinstance(col, Cast) else WallClock(expr=col, zone=zone)
     elif clocks:
         read, subject = _sessions_clock_of, col
     else:
@@ -300,19 +302,23 @@ def build_filter_expr(
     fiscal_start: int = 1,
     grouped: bool = False,
     shown_in: str | None = None,
+    dates: bool = False,
 ) -> Expr | None:
     """Build a filter expression from operator and value.
 
     On a *date_bearing* field a period literal (``'2025-Q1'``, ``'FY2027'``) is
     read as its bounds (``period_literals``), a fiscal one from *fiscal_start*,
     the month the model's fiscal year starts in. *grouped* where the filter
-    compares what the rows are grouped by, as ``having`` does, and *shown_in* the
-    zone the clock times of a measure are in (:func:`measure_zone`).
+    compares what the rows are grouped by, as ``having`` does, *shown_in* the
+    zone the clock times of a measure are in (:func:`measure_zone`), and *dates*
+    where its values are dates.
     """
     predicate = _build_filter_expr(
         col, qf, errors, date_bearing=date_bearing, fiscal_start=fiscal_start
     )
-    return _offsets_read(predicate, col, temporal=date_bearing, grouped=grouped, shown_in=shown_in)
+    return _offsets_read(
+        predicate, col, temporal=date_bearing, grouped=grouped, shown_in=shown_in, dates=dates
+    )
 
 
 def _build_filter_expr(

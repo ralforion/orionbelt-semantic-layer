@@ -66,7 +66,8 @@ def _in(dialect: str, zone: str) -> str:
     clock = "CAST('2024-03-31 22:00:00' AS TIMESTAMP)"
     return {
         "bigquery": f"DATETIME({moment}, '{zone}')",
-        "clickhouse": f"toTimeZone({moment}, '{zone}')",
+        "clickhouse": f"addSeconds(toTimeZone({moment}, 'UTC'), "
+        f"timeZoneOffset(toTimeZone({moment}, '{zone}')))",
         "databricks": f"convert_timezone('UTC', '{zone}', "
         f"timestampadd(MICROSECOND, unix_micros({moment}), {epoch}))",
         "dremio": f"CONVERT_TIMEZONE('+00:00', '{zone}', {clock})",
@@ -78,6 +79,9 @@ def _in(dialect: str, zone: str) -> str:
 
 
 CLOCKS = {dialect: _in(dialect, "Europe/Berlin") for dialect in DIALECTS}
+#: How the engines whose time read in a zone keeps an offset of its own begin its
+#: clock time.
+OWN_OFFSET = {"clickhouse": "addSeconds(", "snowflake": "CAST("}
 
 
 def _yaml(
@@ -117,6 +121,7 @@ dataObjects:
       Note: {{code: note, abstractType: string}}
       Later: {{expression: 'COALESCE({{At}}, {{At}})', abstractType: {later}}}
       Text: {{expression: 'CONCAT({{At}}, {{Note}})', abstractType: string}}
+      Day Read: {{expression: "date_trunc('day', {{At}})", abstractType: date}}
       Fallback:
         {{expression: "COALESCE({{At}}, '2024-01-01T00:00:00Z')", abstractType: {column}}}
       Amount: {{code: amount, abstractType: float}}
@@ -152,6 +157,12 @@ measures:
     resultType: string
   First Day:
     {{columns: [{{dataObject: Events, column: Day}}], aggregation: min, resultType: date}}
+  Latest Day:
+    {{columns: [{{dataObject: Events, column: Day Read}}], aggregation: max, resultType: date}}
+  Latest Day Text:
+    {{columns: [{{dataObject: Events, column: Day Read}}], aggregation: max, resultType: string}}
+  Latest Date:
+    {{columns: [{{dataObject: Events, column: At}}], aggregation: max, dataType: date}}
   Since:
     columns: [{{dataObject: Events, column: Amount}}]
     aggregation: sum
@@ -255,7 +266,7 @@ def test_a_declared_period_is_too(dialect: str, result_type: str) -> None:
 def test_a_fraction_stays_in_clickhouses_text() -> None:
     model = _model(result_type="timestamp")
     where = _where(model, "clickhouse", "Period", ">=", "2024-03-31T22:00:00.5Z")
-    assert where.endswith("'Europe/Berlin'), '%Y-%m-%d %H:%i:%S.%f')")
+    assert where.endswith("'Europe/Berlin'))), '%Y-%m-%d %H:%i:%S.%f')")
 
 
 @pytest.mark.parametrize("later", ["timestamp_tz", "timestamp", "date"])
@@ -265,8 +276,8 @@ def test_a_computed_column_is_compared_by_its_clock_time(dialect: str, later: st
     assert where.endswith(f" >= {CLOCKS[dialect]}")
     assert AT in where
     if later != "date":
-        # Snowflake's would keep an offset of its own, which a clock time has not.
-        assert where.startswith("CAST(") is (dialect == "snowflake")
+        # A time read in a zone may keep an offset of its own, which a clock time has not.
+        assert where.startswith(OWN_OFFSET.get(dialect, "(")) is (dialect in OWN_OFFSET)
 
 
 @pytest.mark.parametrize("later", ["timestamp_tz", "timestamp"])
@@ -411,7 +422,21 @@ def test_having_compares_a_measures_clock_time(dialect: str, measure: str) -> No
     )
     having = sql.split("HAVING ")[1].split("\nSETTINGS")[0]
     assert having.endswith(f" >= {CLOCKS[dialect]}")
-    assert having.startswith("CAST(") is (dialect == "snowflake")
+    assert having.startswith(OWN_OFFSET.get(dialect, "(")) is (dialect in OWN_OFFSET)
+
+
+@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text", "Latest Date"])
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_having_compares_a_measure_of_dates_as_it_is(dialect: str, measure: str) -> None:
+    """MAX of a day read in Berlin, or of a time its ``dataType`` casts to a date: a
+    date, with no offset to drop, compared with the value's clock time there.
+    ClickHouse refused ``toTimeZone`` of a ``Date32``."""
+    sql = _sql(
+        _model(), dialect, dimensions=("Shop",), measures=(measure,), having=_filter(measure)
+    )
+    having = sql.split("HAVING ")[1].split("\nSETTINGS")[0]
+    assert having.endswith(f" >= {CLOCKS[dialect]}")
+    assert having.startswith("CAST(MAX(" if measure == "Latest Date" else "MAX(")
 
 
 @pytest.mark.parametrize("measure", ["First Day", "Revenue", "Kind"])

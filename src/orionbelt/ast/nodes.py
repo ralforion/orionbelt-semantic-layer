@@ -346,9 +346,10 @@ class WallClock:
     """The date and time *expr*, a timestamp with a zone, shows on its clock.
 
     What a filter compares and a period truncates, so that midnight is one
-    midnight whatever offset a value carries. Only Snowflake renders it: its
-    ``TIMESTAMP_TZ`` keeps each value's own offset and compares as a moment,
-    where the other engines' type has one zone for every value.
+    midnight whatever offset a value carries, and the hour the clocks go back
+    over is one hour. Snowflake and ClickHouse render it: a ``TIMESTAMP_TZ``,
+    and a ``DateTime64`` read in a zone, compare as the moment they are, where
+    the other engines' time read in a zone is its clock time already.
 
     A filter's value is one only where it names an offset of its own and the query
     has no zone: it is the clock time of that moment in the session's. In a query
@@ -393,11 +394,13 @@ class PeriodOffset:
 
     Put on the final columns only, once the rows are grouped: every period has
     one offset then, and a query inside compares clock times. In the session's
-    zone where *zone* is unset.
+    zone where *zone* is unset. *time_of_day* where the period is an hour, a
+    minute or a second, which starts at that time and not at midnight.
     """
 
     expr: Expr
     zone: str | None = None
+    time_of_day: bool = False
 
 
 @dataclass(frozen=True)

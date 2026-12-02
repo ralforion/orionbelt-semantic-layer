@@ -317,7 +317,8 @@ class TestCompoundPredicate:
         # "Sales Amount" is carried through the window CTE so the predicate resolves.
         assert '"Sales Amount"' in _cte_body(sql, "having_window")
         tail = _tail_after_ctes(sql)
-        assert '"Grand Total" > 5 AND "Sales Amount" > 1' in tail
+        window = '"having_window"'
+        assert f'{window}."Grand Total" > 5 AND {window}."Sales Amount" > 1' in tail
 
 
 class TestRejection:
@@ -346,7 +347,7 @@ class TestRejection:
         )
         predicate = BinaryOp(ColumnRef(name="Total"), ">", Literal.number(1))
         result = apply_having_hoist(windowed, [predicate], cte_name="w")
-        assert result.where is predicate
+        assert result.where == BinaryOp(ColumnRef(name="Total", table="w"), ">", Literal.number(1))
         assert [cte.name for cte in result.ctes] == ["w"]
 
     def test_no_predicates_returns_the_query_untouched(self) -> None:

@@ -191,6 +191,7 @@ dataObjects:
       Event Shop: {{code: shop, abstractType: string}}
       At: {{code: event_time, abstractType: {column}}}
       Later: {{expression: 'COALESCE({{At}}, {{At}})', abstractType: {column}}}
+      Day: {{expression: "date_trunc('day', {{At}})", abstractType: date}}
       Amount: {{code: amount, abstractType: float}}
     joins:
       - {{joinType: many-to-one, joinTo: Shops, columnsFrom: [Event Shop], columnsTo: [Shop]}}
@@ -214,6 +215,12 @@ measures:
   Latest Read: {{expression: '{{[Events].[At]}}', aggregation: max, resultType: {column}}}
   Latest Text:
     {{columns: [{{dataObject: Events, column: At}}], aggregation: max, resultType: string}}
+  Latest Day:
+    {{columns: [{{dataObject: Events, column: Day}}], aggregation: max, resultType: date}}
+  Latest Day Text:
+    {{columns: [{{dataObject: Events, column: Day}}], aggregation: max, resultType: string}}
+  Latest Date:
+    {{columns: [{{dataObject: Events, column: At}}], aggregation: max, dataType: date}}
   Kind:
     expression: "CASE WHEN {{[Events].[At]}} IS NULL THEN '{TEXT}' ELSE 'other' END"
     aggregation: max
@@ -329,11 +336,8 @@ def test_a_computed_column_is_a_clock_time(target: VendorTarget, grain: str) -> 
         assert _revenue(target, model, "Events.Later", op, values) == want, (op, values)
 
 
-def test_an_hour_is_a_clock_time(target: VendorTarget, request: pytest.FixtureRequest) -> None:
+def test_an_hour_is_a_clock_time(target: VendorTarget) -> None:
     """The hour the clocks go back over is one, whichever of the two is named."""
-    if target.dialect == "clickhouse":
-        reason = "ClickHouse groups an hour as a moment, so that hour is two"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     model = _model(target)
     for op, values in (
         ("=", ["2024-10-27T00:00:00Z"]),
@@ -345,6 +349,92 @@ def test_an_hour_is_a_clock_time(target: VendorTarget, request: pytest.FixtureRe
     ):
         want = _kept(op, values, _hour)
         assert _revenue(target, model, "Hour", op, values) == want, (op, values)
+
+
+#: Values without an offset: Berlin's 02:30, twice in the night the clocks go back,
+#: and never in the night they go forward.
+CLOCK_FILTERS: list[tuple[str, list[str]]] = [
+    ("=", ["2024-10-27 02:30:00"]),
+    ("!=", ["2024-10-27 02:30:00"]),
+    ("<", ["2024-03-31 02:30:00"]),
+    (">=", ["2024-03-31 02:30:00"]),
+    ("in", ["2024-10-27 02:30:00", "2024-03-31 03:00:00"]),
+    ("between", ["2024-03-31 02:00:00", "2024-10-27 02:30:00"]),
+]
+
+
+def _on_the_hour(values: list[str]) -> list[str]:
+    return [f"{value[:13]}:00:00" for value in values]
+
+
+@pytest.mark.parametrize(("op", "values"), CLOCK_FILTERS)
+def test_a_value_without_an_offset_is_a_clock_time(
+    target: VendorTarget, op: str, values: list[str]
+) -> None:
+    """Of the column and of the hour, whichever of the two 02:30s a row is at."""
+    model = _model(target)
+    for field in ("At", "Events.At"):
+        assert _revenue(target, model, field, op, values) == _kept(op, values, None), field
+    hours = _on_the_hour(values)
+    assert _revenue(target, model, "Hour", op, hours) == _kept(op, hours, _hour)
+
+
+@pytest.mark.parametrize("extra", [(), ("All Time",)])
+@pytest.mark.parametrize(("op", "values"), CLOCK_FILTERS)
+def test_having_on_the_hour(
+    target: VendorTarget,
+    op: str,
+    values: list[str],
+    extra: tuple[str, ...],
+    request: pytest.FixtureRequest,
+) -> None:
+    """In the grouped query, and moved past a window."""
+    if target.dialect in ("mysql", "bigquery") and not extra:
+        reason = "HAVING takes a grouped column's name, not its expression"
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    hours = _on_the_hour(values)
+    rows = _run(
+        target,
+        _model(target),
+        select={"dimensions": ["Hour"], "measures": ["Revenue", *extra]},
+        having=_filter("Hour", op, hours),
+    )
+    assert sum(_whole(row["revenue"]) for row in rows) == _kept(op, hours, _hour)
+
+
+def _shown(value: Any) -> str | None:
+    """A time as its clock shows it: ``2024-10-27 02:00:00``."""
+    return None if value is None else str(value).replace("T", " ")[:19]
+
+
+@pytest.mark.parametrize("grain", ["hour", "minute", "second"])
+def test_a_time_of_day_is_one_row(
+    target: VendorTarget, grain: str, request: pytest.FixtureRequest
+) -> None:
+    """The hour the clocks go back over is one row, as midnight is one. Where it is
+    shown with an offset, the first of its two."""
+    if target.dialect == "databricks":
+        reason = "Databricks shows Berlin's clock time as a UTC time"
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    floor = {
+        "hour": lambda clock: clock.replace(minute=0, second=0),
+        "minute": lambda clock: clock.replace(second=0),
+        "second": lambda clock: clock,
+    }[grain]
+    want: dict[str | None, int] = {}
+    for _, _, t, amount in ROWS:
+        period = t and _shown(floor(_clock(datetime.fromisoformat(f"{t}+00:00"))))
+        want[period] = want.get(period, 0) + amount
+    rows = _run(
+        target, _model(target, grain), select={"dimensions": ["Period"], "measures": ["Revenue"]}
+    )
+    got = {_shown(row["period"]): _whole(row["revenue"]) for row in rows}
+    assert [len(rows), got] == [len(want), want]
+    for row in rows:
+        shown = row["period"]
+        if isinstance(shown, datetime) and shown.tzinfo is not None:
+            first = shown.replace(fold=0, tzinfo=BERLIN)
+            assert shown.utcoffset() == first.utcoffset(), shown
 
 
 @pytest.mark.parametrize("grain", ["day", "month", "quarter"])
@@ -440,6 +530,29 @@ def test_having_compares_a_measures_clock_time(target: VendorTarget, measure: st
         assert {row["shop"] for row in rows} == shops, (op, value)
 
 
+@pytest.mark.parametrize("measure", ["Latest Day", "Latest Day Text", "Latest Date"])
+def test_having_compares_a_measure_of_dates(target: VendorTarget, measure: str) -> None:
+    """Each shop's latest day in Berlin before April, a date, or its latest time
+    there cast to one by its ``dataType``: compared with the value's clock time
+    there, as a period is. North's is March 31, south's April 1.
+    """
+    for op, value, shops in (
+        (">=", APRIL, {"south"}),
+        ("<", APRIL, {"north"}),
+        ("=", "2024-03-31T22:00:00Z", {"south"}),
+        ("=", "2024-03-30T23:00:00Z", {"north"}),
+        (">", "2024-03-31T21:59:59Z", {"south"}),
+    ):
+        rows = _run(
+            target,
+            _model(target),
+            select={"dimensions": ["Shop"], "measures": [measure, "Revenue"]},
+            where=_filter("At", "<", ["2024-04-01T00:00:00Z"]),
+            having=_filter(measure, op, [value]),
+        )
+        assert {row["shop"] for row in rows} == shops, (op, value)
+
+
 def test_having_on_a_measure_that_only_reads_a_time(target: VendorTarget) -> None:
     """Its values are text, compared as written: the shop of the event without a time."""
     for value, shops in ((TEXT, {None}), ("other", {"north", "south"})):
@@ -481,6 +594,37 @@ def test_a_column_declared_without_a_zone(target: VendorTarget) -> None:
     )
     months = {date.fromisoformat(str(row["period"])[:10]).month for row in rows}
     assert months == {7, 8, 9, 10, 11}
+
+
+#: Moments in 1970's first hours in UTC: in New York, the first is in 1969.
+EPOCH = [("e1", "north", "1970-01-01 01:00:00", 1), ("e2", "north", "1970-01-01 06:00:00", 2)]
+
+
+@pytest.mark.parametrize(
+    ("grain", "shown"),
+    [
+        ("hour", {"1969-12-31 20:00:00": 1, "1970-01-01 01:00:00": 2}),
+        ("day", {"1969-12-31": 1, "1970-01-01": 2}),
+        ("month", {"1969-12-01": 1, "1970-01-01": 2}),
+    ],
+)
+def test_the_first_hours_of_1970_west_of_utc(
+    target: VendorTarget, grain: str, shown: dict[str, int], request: pytest.FixtureRequest
+) -> None:
+    """ClickHouse's ``DateTime`` starts in 1970: a clock time before it wrapped to 2106."""
+    if target.dialect == "dremio" and grain == "day":
+        reason = "Dremio truncates a column's time before 1970 to the next day"
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    kind = "Nullable(DateTime)" if target.dialect == "clickhouse" else MOMENT[target.dialect]
+    suffix = "" if target.dialect in UNZONED else "+00:00"
+    table = f"{TABLE}_1970"
+    columns = [("id", 0), ("shop", 0), ("event_time", kind), ("amount", 1)]
+    _create(target, table, columns, [(i, s, f"{t}{suffix}", a) for i, s, t, a in EPOCH])
+    model = _model(target, grain, table=table, settings="queryTimezone: America/New_York")
+    rows = _run(target, model, select={"dimensions": ["Period"], "measures": ["Revenue"]})
+    width = len(next(iter(shown)))
+    got = {str(row["period"]).replace("T", " ")[:width]: _whole(row["revenue"]) for row in rows}
+    assert got == shown
 
 
 SESSIONS = ["UTC", "America/Los_Angeles", "Asia/Kolkata", "Europe/Berlin"]

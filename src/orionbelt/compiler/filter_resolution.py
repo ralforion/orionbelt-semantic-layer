@@ -390,6 +390,7 @@ def resolve_filter(
         ResolvedFilter,
         make_filter_column_expr,
         make_filter_subject_expr,
+        measure_holds_dates,
         measure_zone,
     )
 
@@ -402,6 +403,7 @@ def resolve_filter(
     # A date-bearing field reads a period literal ('2025-Q1') as its bounds.
     date_bearing = False
     shown_in: str | None = None
+    dates = False
     dim = ctx.model.dimensions.get(qf.field)
     if dim:
         obj_name = dim.view
@@ -413,7 +415,7 @@ def resolve_filter(
         # A grained dimension is filtered by its period, at its own grain
         # whatever grain the query shows it at: the filter means the same in
         # every query.
-        col_expr = make_filter_subject_expr(ctx.model, dim, grouped=is_having)
+        col_expr = make_filter_subject_expr(ctx.model, dim)
         subject_object, subject_column = obj_name, col_name
         date_bearing = dimension_is_date_bearing(dim)
 
@@ -421,6 +423,7 @@ def resolve_filter(
     elif is_having and (qf.field in ctx.model.effective_measures or qf.field in ctx.model.metrics):
         col_expr = ColumnRef(name=qf.field)
         shown_in = measure_zone(ctx.model, qf.field)
+        dates = measure_holds_dates(ctx.model, qf.field)
 
     # 3. Try qualified column: "DataObject.Column"
     elif "." in qf.field:
@@ -514,6 +517,7 @@ def resolve_filter(
             fiscal_start=ctx.model.fiscal_start_month,
             grouped=is_having,
             shown_in=shown_in,
+            dates=dates,
         )
 
     if filter_expr is None:

@@ -14,11 +14,13 @@ from orionbelt.ast.nodes import (
     Expr,
     FunctionCall,
     InList,
+    InTimeZone,
     IsNull,
     Literal,
     Moment,
     MomentClock,
     OrderByItem,
+    PeriodOffset,
     RawSQL,
     Select,
     UnaryOp,
@@ -33,7 +35,7 @@ from orionbelt.dialect.base import (
     _json_path_of,
 )
 from orionbelt.dialect.registry import DialectRegistry
-from orionbelt.models.semantic import TimeGrain
+from orionbelt.models.semantic import SUB_DAY_GRAINS, TimeGrain
 from orionbelt.models.types import DecimalType, OBMLType
 
 #: Ends a statement with an outer join: an unmatched row reads NULL, as on
@@ -1149,6 +1151,51 @@ class ClickHouseDialect(Dialect):
         """
         return f"toTimeZone({self.compile_expr(value)}, {self._quote_zone(zone)})"
 
+    #: A time read in a zone (``toTimeZone``) is compared, grouped and truncated
+    #: as the moment it is: the hour the clocks go back over was two hours.
+    offset_is_the_values_own = True
+
+    @staticmethod
+    def _clock_in_utc(instant: str, zoned: str) -> str:
+        """The date and time *zoned*, the moment *instant* read in a zone, shows
+        there, labelled UTC, which has no clock change: the moment plus its offset,
+        which keeps a fraction of a second. A value without an offset is read in
+        UTC to compare with it.
+        """
+        return f"addSeconds(toTimeZone({instant}, 'UTC'), timeZoneOffset({zoned}))"
+
+    def render_wall_clock(self, value: Expr, zone: str | None) -> str:
+        """The clock time of *value* in the zone it is read in (:meth:`_clock_in_utc`).
+
+        Built from the time read in the zone, as the rows may be grouped by it.
+        Without a zone, as it is: in the zone of its type, which may change its
+        clocks. The moment is a ``DateTime64`` first (:func:`_floor_second`): a
+        ``DateTime`` starts in 1970, and west of UTC its first hours are clock
+        times of 1969, which wrapped to 2106.
+        """
+        rendered = self.compile_expr(value)
+        widened = f"{rendered} + toIntervalMicrosecond(0)"
+        if isinstance(value, InTimeZone):
+            return self._clock_in_utc(widened, rendered)
+        if zone is None:
+            return rendered
+        return self._clock_in_utc(widened, f"toTimeZone({rendered}, {self._quote_zone(zone)})")
+
+    def shows_period_offset(self, grain: TimeGrain, zone: str | None) -> bool:
+        """An hour, a minute or a second in a zone: a longer period is a ``Date32``,
+        and without a zone an hour is the moment it is (:meth:`render_wall_clock`)."""
+        return zone is not None and grain in SUB_DAY_GRAINS
+
+    def render_period_offset(self, node: PeriodOffset) -> str:
+        """The clock time a period starts at, as the moment it is in the zone:
+        where the clocks go back over it, the first of the two.
+        """
+        assert node.zone is not None, "only in a zone (shows_period_offset)"
+        period = self.compile_expr(node.expr)
+        parts = ("toYear", "toMonth", "toDayOfMonth", "toHour", "toMinute", "toSecond")
+        time = ", ".join(f"{part}({period})" for part in parts)
+        return f"makeDateTime64({time}, 0, 6, {self._quote_zone(node.zone)})"
+
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
         """Each value compared on its own where one is a moment's clock time: a
         period is a ``Date32`` by the week and longer, which ``=`` compares with a
@@ -1169,7 +1216,9 @@ class ClickHouseDialect(Dialect):
         return f"parseDateTime64BestEffort({self._moment_text(moment)}, 6, 'UTC')"
 
     def _render_moment_in(self, moment: Moment, zone: str) -> str:
-        return f"toTimeZone({self._render_moment_value(moment)}, {self._quote_zone(zone)})"
+        """As a time read in *zone* is compared (:meth:`_clock_in_utc`)."""
+        value = self._render_moment_value(moment)
+        return self._clock_in_utc(value, f"toTimeZone({value}, {self._quote_zone(zone)})")
 
     def render_moment(self, moment: Moment) -> str:
         """The instant, whatever zone the column was written in: it holds one too
