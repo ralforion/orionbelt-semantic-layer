@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from orionbelt.service.model_store import ModelStore
+from orionbelt.service.model_store import ModelStore, ModelValidationError
 
 # Re-use the sample YAML from conftest
 from tests.conftest import SAMPLE_MODEL_YAML
+from tests.unit.test_parser import _join_columns_model
 
 
 @pytest.fixture
@@ -53,6 +54,28 @@ dimensions:
 """
         with pytest.raises(ValueError, match="validation failed"):
             store.load_model(bad)
+
+    @pytest.mark.parametrize(
+        ("columns_from", "columns_to", "code"),
+        [
+            ("[]", "[id]", "EMPTY_JOIN_COLUMNS"),
+            ("[cust]", "[]", "EMPTY_JOIN_COLUMNS"),
+            ("[]", "[]", "EMPTY_JOIN_COLUMNS"),
+            ("[cust, id]", "[id]", "JOIN_COLUMN_COUNT_MISMATCH"),
+        ],
+        ids=["empty-from", "empty-to", "both-empty", "count-mismatch"],
+    )
+    def test_join_without_paired_columns_is_refused_at_load(
+        self, store: ModelStore, columns_from: str, columns_to: str, code: str
+    ) -> None:
+        """Refused when the model loads, not later by the compiler's ON clause."""
+        with pytest.raises(ModelValidationError) as exc_info:
+            store.load_model(_join_columns_model(columns_from, columns_to))
+        assert [e.code for e in exc_info.value.errors] == [code]
+        assert "'Sales' join[0] to 'Customers'" in exc_info.value.errors[0].message
+
+    def test_join_with_paired_columns_loads(self, store: ModelStore) -> None:
+        assert store.load_model(_join_columns_model("[cust]", "[id]")).data_objects == 2
 
 
 # ---------------------------------------------------------------------------

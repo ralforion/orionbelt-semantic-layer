@@ -242,6 +242,56 @@ dataObjects:
         assert cols["Customer Name"].primary_key is False
 
 
+def _join_columns_model(columns_from: str, columns_to: str) -> str:
+    """A fact joined to one dimension object, its join columns given as YAML flow lists."""
+    return f"""\
+version: 1.0
+dataObjects:
+  Sales:
+    code: SALES
+    database: DB
+    schema: SCH
+    columns:
+      id:
+        code: ID
+        abstractType: string
+      cust:
+        code: CUST
+        abstractType: string
+      amount:
+        code: AMOUNT
+        abstractType: float
+    joins:
+      - joinType: many-to-one
+        joinTo: Customers
+        columnsFrom: {columns_from}
+        columnsTo: {columns_to}
+  Customers:
+    code: CUSTOMERS
+    database: DB
+    schema: SCH
+    columns:
+      id:
+        code: ID
+        abstractType: string
+      name:
+        code: NAME
+        abstractType: string
+dimensions:
+  Customer Name:
+    dataObject: Customers
+    column: name
+    resultType: string
+measures:
+  Revenue:
+    columns:
+      - dataObject: Sales
+        column: amount
+    resultType: float
+    aggregation: sum
+"""
+
+
 class TestSemanticValidator:
     def test_valid_model(self, sales_model) -> None:
         validator = SemanticValidator()
@@ -409,6 +459,65 @@ dataObjects:
         validator = SemanticValidator()
         errors = validator.validate(model)
         assert any(e.code == "JOIN_COLUMN_COUNT_MISMATCH" for e in errors)
+
+    @pytest.mark.parametrize(
+        ("columns_from", "columns_to", "code", "message", "path"),
+        [
+            (
+                "[]",
+                "[id]",
+                "EMPTY_JOIN_COLUMNS",
+                "Data object 'Sales' join[0] to 'Customers' has empty columnsFrom",
+                "dataObjects.Sales.joins[0].columnsFrom",
+            ),
+            (
+                "[cust]",
+                "[]",
+                "EMPTY_JOIN_COLUMNS",
+                "Data object 'Sales' join[0] to 'Customers' has empty columnsTo",
+                "dataObjects.Sales.joins[0].columnsTo",
+            ),
+            (
+                "[]",
+                "[]",
+                "EMPTY_JOIN_COLUMNS",
+                "Data object 'Sales' join[0] to 'Customers' has empty columnsFrom and columnsTo",
+                "dataObjects.Sales.joins[0]",
+            ),
+            (
+                "[cust, id]",
+                "[id]",
+                "JOIN_COLUMN_COUNT_MISMATCH",
+                "Data object 'Sales' join[0] to 'Customers' has 2 columnsFrom and 1 columnsTo",
+                "dataObjects.Sales.joins[0]",
+            ),
+        ],
+        ids=["empty-from", "empty-to", "both-empty", "count-mismatch"],
+    )
+    def test_join_without_paired_columns_is_refused(
+        self,
+        resolver: ReferenceResolver,
+        columns_from: str,
+        columns_to: str,
+        code: str,
+        message: str,
+        path: str,
+    ) -> None:
+        """The join is reported once, naming both data objects and where it is."""
+        raw, source_map = TrackedLoader().load_string(_join_columns_model(columns_from, columns_to))
+        model, result = resolver.resolve(raw, source_map)
+        assert result.valid, result.errors
+        errors = [e for e in SemanticValidator().validate(model) if e.severity == "error"]
+        assert [(e.code, e.message, e.path) for e in errors] == [(code, message, path)]
+        assert errors[0].hint
+        assert errors[0].context == {"dataObject": "Sales", "joinTo": "Customers"}
+
+    def test_join_with_paired_columns_is_valid(self, resolver: ReferenceResolver) -> None:
+        raw, source_map = TrackedLoader().load_string(_join_columns_model("[cust]", "[id]"))
+        model, result = resolver.resolve(raw, source_map)
+        assert result.valid, result.errors
+        errors = [e for e in SemanticValidator().validate(model) if e.severity == "error"]
+        assert errors == []
 
     def test_multipath_join_detection(self, resolver: ReferenceResolver) -> None:
         yaml_content = """\

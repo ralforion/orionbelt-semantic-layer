@@ -311,14 +311,16 @@
         },
         "columnsFrom": {
           "type": "array",
-          "contains": {
+          "description": "Join key columns of this data object, paired in order with columnsTo. At least one, and as many as columnsTo.",
+          "items": {
             "type": "string"
           },
           "minItems": 1
         },
         "columnsTo": {
           "type": "array",
-          "contains": {
+          "description": "Columns of the joinTo data object that the columnsFrom keys match, in the same order. At least one, and as many as columnsFrom.",
+          "items": {
             "type": "string"
           },
           "minItems": 1
