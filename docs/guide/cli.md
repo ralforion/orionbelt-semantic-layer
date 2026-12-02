@@ -65,8 +65,8 @@ For `compile` and `execute` you supply the query one of two ways (exactly one):
 | --- | --- |
 | _common (where remote-capable)_ | `-f, --format {table,json,csv,tsv}` · `-s, --server URL` (env `OBSL_SERVER`) · `--api-key KEY` (env `OBSL_API_KEY`) · `--ca-cert PATH` (env `OBSL_CA_CERT`) · `--client-cert PATH` (env `OBSL_CLIENT_CERT`) · `--client-key PATH` (env `OBSL_CLIENT_KEY`) - see [TLS in remote mode](#tls-in-remote-mode) |
 | `validate` | `--online` · `-d/--dialect NAME` (with `--online`; defaults to `DB_VENDOR`) · `--sample N\|P%` (implies `--online`) · `-f/--format` · `-s/--server` · `--api-key` · TLS options above |
-| `compile` | `-q/--query PATH` · `--sql TEXT` · `-d/--dialect NAME` · `--explain` · `--pretty/--no-pretty` (default pretty) · `-f/--format` · `-s/--server` · `--api-key` · TLS options above |
-| `execute` | `-q/--query PATH` · `--sql TEXT` · `-d/--dialect NAME` · `--limit N` (default 1000; see note) · `-f/--format` · `-s/--server` · `--api-key` · TLS options above |
+| `compile` | `-q/--query PATH` · `--sql TEXT` · `-d/--dialect NAME` · `--explain` · `--pretty/--no-pretty` (default pretty) · `--timezone ZONE` · `-f/--format` · `-s/--server` · `--api-key` · TLS options above |
+| `execute` | `-q/--query PATH` · `--sql TEXT` · `-d/--dialect NAME` · `--limit N` (default 1000; see note) · `--datasource NAME` · `--timezone ZONE` · `-f/--format` · `-s/--server` · `--api-key` · TLS options above |
 | `describe` | `-f/--format` |
 | `diagram` | `--columns/--no-columns` (default columns) · `--theme NAME` (Mermaid theme, default `default`) · `--markdown/--md` · `-o/--output PATH` (Markdown when it ends in `.md`) · `-s/--server` · `--api-key` · TLS options above |
 | `graph` | `-o/--output PATH` · `-s/--server` · `--api-key` · TLS options above |
@@ -222,6 +222,22 @@ database each reads, never credentials), locally or with `--server`:
 obsl datasources
 obsl execute model.yaml -q query.json --datasource shop-us
 ```
+
+## Time zone
+
+A query reads and reports the model's timestamps in one zone, written into its
+SQL: the model's `queryTimezone`, else its `defaultTimezone`, else UTC. Never the
+database session's or your computer's, so the same query answers the same rows
+wherever it runs. `--timezone` asks for another zone for one `compile` or
+`execute`, locally and with `--server`, as `?timezone=` does on REST:
+
+```bash
+obsl execute model.yaml -q query.json --timezone America/New_York
+```
+
+It must be an IANA zone name such as `Europe/Berlin` or `UTC`, in any case. An
+offset such as `+02:00` is refused: it says nothing about the clock changes. See
+[Which time zone a timestamp is read in](functions.md#which-time-zone-a-timestamp-is-read-in).
 
 ## Values
 

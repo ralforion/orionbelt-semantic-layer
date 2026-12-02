@@ -132,22 +132,12 @@ def _resolve_target_model(
     return None
 
 
-def _resolve_effective_timezone(model_settings: ModelSettings | None, db_vendor: str) -> str:
-    """Mirror the runtime timezone resolution at request time.
+def _resolve_effective_timezone(model_settings: ModelSettings | None) -> str:
+    """The zone the model's queries read and report their timestamps in.
 
-    Effective TZ priority (matches ``service/db_executor.py``):
-    - if ``queryTimezone`` is set: that zone
-    - if ``overrideDatabaseTimezone`` is true: model TZ → host → UTC
-    - else: cached DB session TZ → model TZ → host → UTC
-
-    The DB session TZ is read from the lazy cache only — never probed here.
+    Without a request's own, as ``service/db_executor.model_timezone``.
     """
-    zone, override = model_timezone(model_settings)
-    if not override:
-        db_tz = _DB_SESSION_TZ.get(db_vendor)
-        if db_tz is not None:
-            return str(db_tz)
-    return str(zone)
+    return str(model_timezone(model_settings))
 
 
 def _resolve_effective_dialect(model_settings: ModelSettings | None, db_vendor: str) -> str:
@@ -211,7 +201,7 @@ async def get_settings(
         await asyncio.to_thread(warm_db_tz_cache, db_vendor)
     host_tz = _get_host_timezone()
     db_tz = _DB_SESSION_TZ.get(db_vendor)
-    effective_tz_name = _resolve_effective_timezone(settings_block, db_vendor)
+    effective_tz_name = _resolve_effective_timezone(settings_block)
     now_utc = datetime.now(UTC)
     try:
         local_now = now_utc.astimezone(ZoneInfo(effective_tz_name))

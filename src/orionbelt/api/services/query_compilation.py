@@ -32,6 +32,7 @@ from orionbelt.dialect.base import (
     UnsupportedNestedAccessError,
 )
 from orionbelt.dialect.registry import UnsupportedDialectError
+from orionbelt.models.semantic import requested_zone
 from orionbelt.service.model_store import ModelStore
 
 
@@ -82,6 +83,14 @@ def _join_path_steps(result: Any) -> list[JoinPathStep]:
     return steps
 
 
+def checked_request_zone(timezone: str | None) -> str | None:
+    """The request's ``?timezone=``, checked to name an IANA zone (400 if not)."""
+    try:
+        return requested_zone(timezone)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 def compile_query_or_raise(
     *,
     store: ModelStore,
@@ -89,16 +98,19 @@ def compile_query_or_raise(
     query: Any,
     dialect: str,
     session_perspective: bool = True,
+    timezone: str | None = None,
 ) -> Any:
     """Compile a query, translating compile-stage domain errors to HTTPException.
 
     Used by the ``query/sql`` and ``query/execute`` handlers, which surface
     compile failures as 4xx HTTP errors. *session_perspective* as
-    :meth:`ModelStore.compile_query` takes it.
+    :meth:`ModelStore.compile_query` takes it, and *timezone*, the request's
+    ``?timezone=``, is the zone written into the SQL (400 if it names none).
     """
+    zone = checked_request_zone(timezone)
     try:
         return store.compile_query(
-            model_id, query, dialect, session_perspective=session_perspective
+            model_id, query, dialect, session_perspective=session_perspective, timezone=zone
         )
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found") from None
@@ -222,17 +234,18 @@ def build_compile_response(result: Any) -> QueryCompileResponse:
 
 
 def compile_query_for_plan(
-    *, store: ModelStore, model_id: str, query: Any, dialect: str
+    *, store: ModelStore, model_id: str, query: Any, dialect: str, timezone: str | None = None
 ) -> tuple[Any, QueryPlanResponse | None]:
     """Compile for the ``query/plan`` endpoint.
 
     Returns ``(result, None)`` on success, or ``(None, error_response)`` when
     compilation fails — the plan endpoint reports compile failures as a
     200 ``QueryPlanResponse`` with ``would_compile=False`` rather than raising.
-    The 400 ``UnsupportedDialectError`` path still raises.
+    The 400 ``UnsupportedDialectError`` path, and an unknown *timezone*, still raise.
     """
+    zone = checked_request_zone(timezone)
     try:
-        result = store.compile_query(model_id, query, dialect)
+        result = store.compile_query(model_id, query, dialect, timezone=zone)
     except UnsupportedDialectError:
         raise HTTPException(status_code=400, detail=f"Unsupported dialect: '{dialect}'") from None
     except ResolutionError as exc:

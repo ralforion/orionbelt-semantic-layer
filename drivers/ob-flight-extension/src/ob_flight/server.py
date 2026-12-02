@@ -527,9 +527,14 @@ class OBFlightServer(flight.FlightServerBase):  # type: ignore[misc]
         server_execution.reject_write_operation(sql)
 
     def _compile_obml(
-        self, obml: dict[str, Any], model: Any, dialect: str, store: Any = None
+        self,
+        obml: dict[str, Any],
+        model: Any,
+        dialect: str,
+        store: Any = None,
+        timezone: str | None = None,
     ) -> tuple[Any, Any]:
-        return server_execution.compile_obml(self, obml, model, dialect, store)
+        return server_execution.compile_obml(self, obml, model, dialect, store, timezone)
 
     def _execute_sql(
         self,

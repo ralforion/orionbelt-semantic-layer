@@ -176,6 +176,28 @@ conn = dbapi.connect(
 )
 ```
 
+### Picking a time zone
+
+A query reads and reports the model's timestamps in one zone, written into its
+SQL: the model's `queryTimezone`, else its `defaultTimezone`, else UTC. The
+`x-obsl-timezone` header asks for another zone, as `?timezone=` does on REST:
+
+```python
+conn = dbapi.connect(
+    "grpc://127.0.0.1:8815",
+    db_kwargs={
+        "adbc.flight.sql.rpc.call_header.x-obsl-model": "sales",
+        "adbc.flight.sql.rpc.call_header.x-obsl-timezone": "America/New_York",
+    },
+)
+```
+
+It must be an IANA zone name such as `Europe/Berlin` or `UTC`; another value is
+refused with `INVALID_TIMEZONE`. The Arrow Flight SQL JDBC driver passes a URL
+parameter it does not know as a header, so
+`jdbc:arrow-flight-sql://host:8815?x-obsl-timezone=America/New_York` does the
+same in DBeaver or Tableau.
+
 ### Authenticating
 
 With `AUTH_MODE=api_key`, the Flight server validates the credential against the

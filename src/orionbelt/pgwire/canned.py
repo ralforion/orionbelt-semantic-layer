@@ -11,18 +11,22 @@ before they let the user run anything:
 * ``SELECT current_schema()`` / ``current_database()`` / ``current_user``
 * ``SELECT pg_catalog.set_config(...)``           — search_path tweaks
 
-OBSL is read-only and doesn't keep session state, so we accept these
-no-ops with a clean reply rather than letting them fall through to the
-semantic translator (which would treat them as a model query and
-error). DDL / DML / writes still hit the semantic router and bounce
-there per design/PLAN_postgres_wire.md §10.
+OBSL is read-only and keeps one piece of session state, the time zone a
+connection sets (``SET TIME ZONE``), which its queries are compiled in
+(:mod:`orionbelt.pgwire.session`). The other probes are no-ops, accepted
+with a clean reply rather than letting them fall through to the semantic
+translator (which would treat them as a model query and error). DDL / DML /
+writes still hit the semantic router and bounce there per
+design/PLAN_postgres_wire.md §10.
 """
 
 from __future__ import annotations
 
 import re
 
+from orionbelt.models.semantic import requested_zone
 from orionbelt.pgwire import protocol
+from orionbelt.pgwire.session import connection_settings
 
 # Connectivity probes that don't need a model loaded.
 _CONNECTIVITY_PATTERNS: dict[str, tuple[str, str, str]] = {
@@ -80,6 +84,14 @@ _SHOW_ALIASES: dict[str, str] = {
     "show time zone": "timezone",
 }
 _RE_SET = re.compile(r"^set\s+", re.IGNORECASE)
+# ``SET [SESSION | LOCAL] TIME ZONE <zone>`` and ``SET timezone {TO | =} <zone>``.
+_RE_SET_TIME_ZONE = re.compile(
+    r'^set\s+(?:(session|local)\s+)?(?:time\s+zone\s+|"?timezone"?\s*(?:=|to\b)\s*)(.+)$',
+    re.IGNORECASE,
+)
+_RE_RESET_TIME_ZONE = re.compile(r'^reset\s+(?:time\s+zone|"?timezone"?|all)$', re.IGNORECASE)
+# What Postgres answers an unknown zone with: invalid_parameter_value.
+SQLSTATE_INVALID_PARAMETER_VALUE = "22023"
 _RE_RESET = re.compile(r"^reset\s+", re.IGNORECASE)
 _RE_DISCARD = re.compile(r"^discard\s+", re.IGNORECASE)
 _RE_BEGIN = re.compile(r"^(begin|start\s+transaction)\b", re.IGNORECASE)
@@ -224,8 +236,16 @@ def match_canned(
             # and contributed to the DBeaver NPE.
             value = current_schema or database or _SHOW_VALUES["search_path"]
             return _single_text_row(param, value)
+        if param == "timezone":
+            return _single_text_row(param, connection_settings().timezone or "UTC")
         value = _SHOW_VALUES.get(param, "")
         return _single_text_row(param, value)
+
+    time_zone = _RE_SET_TIME_ZONE.match(normalised)
+    if time_zone is not None:
+        return _set_time_zone(time_zone.group(1), time_zone.group(2))
+    if _RE_RESET_TIME_ZONE.match(normalised) is not None or normalised == "discard all":
+        connection_settings().timezone = None
 
     # SET / RESET / DISCARD / transaction wrappers — accept and ignore.
     if _RE_SET.match(normalised) is not None:
@@ -250,6 +270,32 @@ def match_canned(
     # which inserts one row and expects to read it back.
 
     return None
+
+
+def _set_time_zone(scope: str | None, value: str) -> bytes:
+    """``SET TIME ZONE``: the zone this connection's queries are compiled in.
+
+    ``DEFAULT`` and ``LOCAL`` go back to the model's own. ``SET LOCAL`` lasts
+    for a transaction, which OBSL does not keep, so it changes nothing, as in
+    Postgres outside a transaction block. A zone must be an IANA name: an
+    offset such as ``-7`` would say nothing about the clock changes.
+    """
+    value = value.strip()
+    zone: str | None = None
+    if value not in ("default", "local"):
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        try:
+            zone = requested_zone(value)
+        except ValueError as exc:
+            return protocol.build_error_response(
+                severity="ERROR",
+                code=SQLSTATE_INVALID_PARAMETER_VALUE,
+                message=f'invalid value for parameter "TimeZone": "{value}": {exc}',
+            )
+    if scope is None or scope.lower() != "local":
+        connection_settings().timezone = zone
+    return protocol.build_command_complete("SET")
 
 
 def _strip_terminator(sql: str) -> str:

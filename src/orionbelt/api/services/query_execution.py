@@ -549,7 +549,7 @@ async def _run_with_cache(
     TSV and Arrow — shares one entry and is rendered on delivery. Formatting is
     never baked into the cache.
     """
-    tz, override_db_tz = model_timezone(model.settings, timezone_override)
+    tz = model_timezone(model.settings, timezone_override)
 
     # Both the canonical JSON shape and the Arrow stream cache the same typed,
     # locale-neutral rows, so they share entries. TSV and value-formatted JSON
@@ -591,7 +591,7 @@ async def _run_with_cache(
                 cache=cache,
                 cache_config=cache_config,
                 tz=tz,
-                override_db_tz=override_db_tz,
+                override_db_tz=True,
                 cacheable=cacheable,
                 decode_payload=decode_payload,
                 declared_types=declared_for_query,
@@ -608,7 +608,7 @@ async def _run_with_cache(
                 cache=cache,
                 cache_config=cache_config,
                 tz=tz,
-                override_db_tz=override_db_tz,
+                override_db_tz=True,
                 cacheable=cacheable,
                 decode_payload=decode_payload,
                 declared_types=declared_for_query,

@@ -2014,7 +2014,7 @@ The `type` field uses the model's `dataType` when set, falls back to `settings.d
 
 ## Timezone Settings
 
-OrionBelt supports timezone-aware serialization of temporal query results. When executing queries, naive timestamps (without timezone info) from the database are coerced to the configured timezone and serialized in ISO 8601 format.
+Every query reads and reports the model's timestamps in one zone, written into its SQL, and its results are labeled with that zone in ISO 8601. The same query answers the same rows on every engine and every surface, whatever zone the database session or the server runs in.
 
 ### Configuration
 
@@ -2026,31 +2026,43 @@ settings:
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `defaultTimezone` | string | — | IANA timezone (e.g. `Europe/Zagreb`, `America/New_York`, `UTC`) |
-| `overrideDatabaseTimezone` | boolean | `false` | If true, use `defaultTimezone` instead of the auto-detected database session timezone |
+| `defaultTimezone` | string | — | IANA zone (e.g. `Europe/Zagreb`, `America/New_York`, `UTC`) the model's `timestamp` columns (without a zone) were written in. Without a `queryTimezone`, the model's queries are in it too. |
+| `overrideDatabaseTimezone` | boolean | `false` | Deprecated, no effect: results are labeled with the zone written into the SQL, never the database session's. |
 | `defaultDialect` | string | — | One of the 8 registered dialects (`bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mysql`, `postgres`, `snowflake`). Used by `/v1/query/{sql,execute}` when the request omits `dialect`. Resolution order at request time: explicit `dialect` → `settings.defaultDialect` → `DB_VENDOR` env → `postgres`. |
 | `defaultDataSource` | string | — | Name of the configured data source the model's queries run on (`OBSL_DATABASES`, listed by [`GET /v1/datasources`](../api/endpoints.md#get-v1datasources) and `obsl datasources`). A name only, never credentials: the server's environment says where the source is and how to connect, so one model file runs unchanged against a test and a production database. Unset, a query runs on the sole data source of its dialect. Where queries execute, a name that is not configured, or a source of another dialect than the model's, fails the load. |
 | `defaultLocale` | string | — | BCP-47 locale tag (e.g. `en-US`, `de-DE`). Default locale for result value formatting (thousand/decimal separators) on `/v1/query/execute?format_values=true`. Resolution order at request time: explicit `?locale=` → `settings.defaultLocale` → `DEFAULT_LOCALE` env. |
 | `expressionMode` | `permissive` \| `portable` | `permissive` | How function calls in expressions are held to the catalog. See [The escape hatch](functions.md#the-escape-hatch). |
-| `queryTimezone` | string | — | IANA zone (e.g. `Europe/Zagreb`) that timestamp columns are read in, so which day or week a row falls in is the model's decision rather than the warehouse session's. Today's date, for `current_date()` and `relative` filters, is counted in it too, and so is the clock of `current_timestamp()` and `current_time()`. See below. |
+| `queryTimezone` | string | `defaultTimezone`, else `UTC` | IANA zone (e.g. `Europe/Zagreb`) that timestamp columns are read in, so which day or week a row falls in is the model's decision rather than the warehouse session's. Today's date, for `current_date()` and `relative` filters, is counted in it too, and so is the clock of `current_timestamp()` and `current_time()`. A request can ask for another zone. See below. |
 | `weekStart` | `monday` \| `sunday` | `monday` | Which day a week begins on, for `date_trunc('week', …)` and the boundaries `date_diff('week', …)` counts. ISO 8601 by default; `sunday` for a US retail calendar. Week *numbering* from `extract('week', …)` stays ISO either way — see below. |
 | `fiscalYearStartMonth` | integer 1-12 | `1` | The month the fiscal year starts in, for the `fiscal_quarter` and `fiscal_year` grains. See [Fiscal Year](#fiscal-year). |
 
-### Resolution Order
+### Which zone a query is in
 
-The effective timezone for naive timestamp coercion is resolved in this order (first match wins):
+A query reads and reports the model's timestamps in one zone, the first of:
 
-1. **Query timezone** — `settings.queryTimezone`, where the model sets one: its SQL returns every timestamp it converts as wall-clock time there, so that zone labels the result whatever zone the session runs in or a request's `?timezone=` names
-2. **Database session timezone** — `DB_<NAME>_TIMEZONE` (`DB_TIMEZONE` for every source) where the data source declares it, else auto-detected from the connection (one query, cached per data source)
-3. **Model setting** — `settings.defaultTimezone` (fallback when detection fails)
-4. **Host process timezone** — the server's system timezone by its IANA name (`TZ`, else the zone `/etc/localtime` links to), if not UTC
-5. **UTC** — automatic final fallback
+1. **The request's** - `?timezone=` on REST, `--timezone` in the CLI, `SET TIME ZONE` on the Postgres wire, the `x-obsl-timezone` header on Flight SQL
+2. **`settings.queryTimezone`**
+3. **`settings.defaultTimezone`**
+4. **UTC**
 
-A result served from the cache is labeled as the query's run labels it.
+That zone is written into the SQL: a `timestamp_tz` column is converted to it, a
+period is cut at its midnight, and "today" is its date. Results are labeled with
+it. The database session's zone and the server's never decide a result, so the
+same query answers the same rows in a BI tool, the CLI and the REST API.
 
-When `overrideDatabaseTimezone: true` is set and `defaultTimezone` is configured, the model timezone takes priority over the detected database session timezone. Use this when naive timestamps are stored in a known timezone that differs from the DB session (e.g. users storing local timestamps in a UTC-configured database).
+A `timestamp` column (without a zone) was written in the model's
+`defaultTimezone`. It is converted from there into the query's zone, and left
+as it is when the two are the same. Without a `defaultTimezone`, nobody knows its
+zone: it is left as stored and labeled with the query's zone (UTC unless the
+model or the request names one).
 
-**Database session timezone detection** queries each data source once:
+| You have | Set |
+|---|---|
+| Timestamps with a zone, reports in one zone | `queryTimezone`, or `defaultTimezone` if your naive timestamps are in that zone too |
+| Naive timestamps written in a known zone | `defaultTimezone`: they are read there |
+| Nothing set | Everything is read and reported in UTC |
+
+A query [federated across data sources](federation.md#timestamps-without-a-time-zone) reads them in the same zone. Where the model has no `defaultTimezone`, each leg converts its naive timestamps from its source's session timezone, `DB_<NAME>_TIMEZONE` where the data source declares it, else detected from the connection:
 
 | Dialect | Detection Query |
 |---------|----------------|
@@ -2060,12 +2072,8 @@ When `overrideDatabaseTimezone: true` is set and `defaultTimezone` is configured
 | DuckDB | `SELECT current_setting('TimeZone')` |
 | ClickHouse | `SELECT timezone()` |
 | BigQuery | Fixed: UTC |
-| Databricks | Not detected (uses model fallback; declare with `DB_<NAME>_TIMEZONE`) |
-| Dremio | Not detected (uses model fallback; declare with `DB_<NAME>_TIMEZONE`) |
-
-This ensures naive timestamps from the database are labeled with the timezone they actually represent (the database session's timezone), not a potentially different model-level setting.
-
-A query [federated across data sources](federation.md#timestamps-without-a-time-zone) reads them in one zone instead: the model's `queryTimezone`, else its `defaultTimezone`, else the host process's, else UTC. Each leg converts its naive timestamps there from its source's session timezone, unless the model says the zone they were written in, and the result is labeled with it.
+| Databricks | Not detected (declare with `DB_<NAME>_TIMEZONE`) |
+| Dremio | Not detected (declare with `DB_<NAME>_TIMEZONE`) |
 
 ### Serialization Rules
 
@@ -2108,7 +2116,7 @@ measures:
     dataType: "decimal(18, 2)"
 ```
 
-When executing this model, timestamps in the `Order Date` column will be serialized with the `Europe/Zagreb` offset (e.g. `+01:00` in winter, `+02:00` in summer).
+The `Order Date` column holds Zagreb's clock times, and the model's queries are in Zagreb too, so it is left as stored and serialized with Zagreb's offset (`+01:00` in winter, `+02:00` in summer). A request with `?timezone=UTC` converts it into UTC in the SQL.
 
 ## Fiscal Year
 

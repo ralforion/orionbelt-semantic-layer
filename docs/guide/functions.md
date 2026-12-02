@@ -175,8 +175,8 @@ since Dremio is the one dialect that puts them in identifier position.
 | `date_diff(unit, start, end)` | int | **Boundaries crossed**, signed — not complete units elapsed |
 | `extract(unit, x)` | int | **ISO week numbering**, and `'day_of_week'` as **ISO, Monday 1 to Sunday 7**; an integer, not a numeric |
 | `last_day(x)` | date | Last day of `x`'s month |
-| `current_date()` | date | Today, in the model's [`queryTimezone`](#which-time-zone-a-timestamp-is-read-in) where it sets one, else per the database session |
-| `current_timestamp()` | timestamp | The date and time now, as a **wall clock without a time zone**: in `queryTimezone` where the model sets one, else the session's |
+| `current_date()` | date | Today, in the [query's zone](#which-time-zone-a-timestamp-is-read-in) |
+| `current_timestamp()` | timestamp | The date and time now, as a **wall clock without a time zone**, in the query's zone |
 | `current_time()` | time | The time of day of `current_timestamp()`; **`'HH:MM:SS'` text** on ClickHouse and Databricks, where OBML's `time` is text |
 | `json_value(x, path)` | string | Scalar at a **literal JSONPath**; NULL when absent or when the path resolves to an object or array |
 | `cast(x, 'type')` | argument | To a **quoted OBML type**, `decimal(p, s)` or `double` only; a decimal target rounds ties away from zero, except where ClickHouse has no room for the digit the rounding reads |
@@ -383,7 +383,14 @@ TIMEZONE=UTC                  2026-08-09 22:30+00:00  ->  week of 2026-08-03
 TIMEZONE=America/Los_Angeles  2026-08-09 15:30-07:00  ->  week of 2026-08-03
 ```
 
-`settings.queryTimezone` takes that decision away from the connection:
+OrionBelt takes that decision away from the connection. Every query is read and
+reported in one zone, written into its SQL, the first of:
+
+1. the zone the request names: `?timezone=` on REST, `--timezone` in the CLI,
+   `SET TIME ZONE` on the Postgres wire, the `x-obsl-timezone` header on Flight SQL
+2. `settings.queryTimezone`
+3. `settings.defaultTimezone`
+4. UTC
 
 ```yaml
 settings:
@@ -405,13 +412,14 @@ Two column kinds are treated differently, because they are different questions:
 
 | Column | Behaviour |
 |---|---|
-| `timestamp_tz` | carries an instant, so it is read in `queryTimezone` directly |
-| `timestamp` (naive) | carries no zone, so it is first read as `defaultTimezone` — and if that is unset it is **left alone**, with an `UNDECLARED_TIMESTAMP_ZONE` warning, rather than guessed at |
+| `timestamp_tz` | carries an instant, so it is read in the query's zone directly |
+| `timestamp` (naive) | carries no zone, so it is first read as `defaultTimezone`, and left as it is where that is the query's zone. If `defaultTimezone` is unset it is **left alone** rather than guessed at, with an `UNDECLARED_TIMESTAMP_ZONE` warning where the model sets a `queryTimezone` |
 | `date`, `time` | never converted — a date has no instant to move |
 
-The session's own zone is deliberately not used as the fallback: it is a fact
-about the connection, not about the data, and reading it into the SQL would make
-the same query mean different things on different connections.
+The session's own zone is deliberately not used as the fallback, and neither is
+the server's: each is a fact about a connection or a machine, not about the
+data, and would make the same query answer differently in a BI tool and in the
+CLI. UTC is, written into the SQL like any other zone.
 
 ### Snowflake: every value has an offset of its own
 
@@ -420,8 +428,9 @@ A Snowflake `TIMESTAMP_TZ` keeps an offset for each value, also after
 time and January 1 in its summer time are two values there, so a year of orders
 would be two rows, and a filter on it would read its date in the session's zone.
 
-A period of a `timestamp_tz` column is therefore read by the clock. With
-`queryTimezone: Europe/Berlin`, revenue by `Order Quarter` from April on is:
+A period of a `timestamp_tz` column is therefore read by the clock in the
+query's zone. With `queryTimezone: Europe/Berlin`, revenue by `Order Quarter`
+from April on is:
 
 ```sql
 SELECT TIMESTAMP_TZ_FROM_PARTS(YEAR(q), MONTH(q), DAY(q), 0, 0, 0, 0, 'Europe/Berlin') AS "Order Quarter",
@@ -432,13 +441,13 @@ GROUP BY q
 -- q: DATE_TRUNC('quarter', CAST(CONVERT_TIMEZONE('Europe/Berlin', "Orders"."ORDERED_AT") AS TIMESTAMP_NTZ))
 ```
 
-| | With a `queryTimezone` | Without one |
-|---|---|---|
-| A period, from a second to a year | the clock time in that zone | the clock time each value shows |
-| The offset it is returned with | that zone's, at the period's start | the session's, at the period's start |
-| A filter on such a period | compares that clock time | compares that clock time |
-| A filter on the column itself | compares the clock time in that zone | compares the moment; a date is read in the session's zone |
-| A filter value that names an offset (`2024-03-31T22:00:00Z`) | [as on every engine](query-language.md#values-with-an-offset): a moment on the column, its clock time on a period | is the moment it names, on a period in the session's zone |
+| | In the query's zone |
+|---|---|
+| A period, from a second to a year | the clock time in that zone |
+| The offset it is returned with | that zone's, at the period's start |
+| A filter on such a period | compares that clock time |
+| A filter on the column itself | compares the clock time in that zone |
+| A filter value that names an offset (`2024-03-31T22:00:00Z`) | [as on every engine](query-language.md#values-with-an-offset): a moment on the column, its clock time on a period |
 
 An hour, a minute or a second is shown the same way, with its time of day. In the
 night the clocks go back, Berlin's 02:00 is one row, shown as `02:00 +02:00`, the
@@ -456,9 +465,8 @@ hour is two moments, so it was two rows, and a value without an offset, which
 ClickHouse reads in Berlin too, found one of the two 02:30s, and moved a time the
 clocks skip (02:30 on March 31).
 
-With a `queryTimezone`, a filter and a period compare the clock time in that
-zone, as on the other engines: the time in Berlin, labelled UTC, which has no
-clock change.
+A filter and a period compare the clock time in the query's zone, as on the
+other engines: the time in Berlin, labelled UTC, which has no clock change.
 
 ```sql
 addSeconds(toTimeZone(t + toIntervalMicrosecond(0), 'UTC'), timeZoneOffset(t))
@@ -474,7 +482,7 @@ and shown as the moment it is in Berlin, with `makeDateTime64(..., 'Europe/Berli
 the hour the clocks go back over is one row, with the first of its two offsets. A
 day and longer is a date, as before.
 
-Today's date is counted in `queryTimezone` too: `current_date()` and every
+Today's date is counted in the query's zone too: `current_date()` and every
 [`relative` filter](query-language.md#range-operators) ("the last 7
 days", "this month"). A filter on today compares a column read in the query
 zone with today's date, so both have to be read in one zone. Counted in the
@@ -483,26 +491,25 @@ where `CURRENT_DATE` is UTC's by default, sees no orders from 19:00 on (20:00 in
 by then UTC is already on the next day. The current moment is read in the zone
 as a column is (`CAST(CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York' AS
 DATE)` on DuckDB and Postgres, `CURRENT_DATE('America/New_York')` on BigQuery),
-whatever zone the session runs in. Without `queryTimezone`, today is the
-session's, as before.
+whatever zone the session runs in.
 
 `current_timestamp()` and `current_time()` read the same clock. Each is the
-current instant read in `queryTimezone` as a timestamp column is, a timestamp
+current instant read in the query's zone as a timestamp column is, a timestamp
 without a time zone, so `{[Orders].[Placed At]} <= current_timestamp()`
 compares one zone's wall clock on both sides. The engines disagree on what
 their own `CURRENT_TIMESTAMP` is (an instant on Postgres, DuckDB, Snowflake,
 BigQuery and Databricks, the session's wall clock on MySQL, UTC's on Dremio),
 so each renders the wall clock itself:
 
-| Engine | `current_timestamp()` in `queryTimezone` | Without `queryTimezone` |
-|---|---|---|
-| DuckDB, Postgres | `CURRENT_TIMESTAMP AT TIME ZONE 'zone'` | `LOCALTIMESTAMP` |
-| BigQuery | `CURRENT_DATETIME('zone')` | `CURRENT_DATETIME()`, UTC unless the script sets `@@time_zone` |
-| Snowflake | `CONVERT_TIMEZONE('zone', CURRENT_TIMESTAMP())` as `TIMESTAMP_NTZ` | `CURRENT_TIMESTAMP()` as `TIMESTAMP_NTZ` |
-| ClickHouse | `toTimeZone(now64(6), 'zone')` | `now64(6)` |
-| Databricks | the instant's UTC clock converted with `convert_timezone('UTC', 'zone', ...)` | `current_timestamp()` as `TIMESTAMP_NTZ` |
-| MySQL | `CONVERT_TZ(UTC_TIMESTAMP(6), '+00:00', 'zone')` | `NOW(6)` |
-| Dremio | `CONVERT_TIMEZONE('zone', CURRENT_TIMESTAMP)` | `CURRENT_TIMESTAMP`, UTC's |
+| Engine | `current_timestamp()` in the query's zone |
+|---|---|
+| DuckDB, Postgres | `CURRENT_TIMESTAMP AT TIME ZONE 'zone'` |
+| BigQuery | `CURRENT_DATETIME('zone')` |
+| Snowflake | `CONVERT_TIMEZONE('zone', CURRENT_TIMESTAMP())` as `TIMESTAMP_NTZ` |
+| ClickHouse | `toTimeZone(now64(6), 'zone')` |
+| Databricks | the instant's UTC clock converted with `convert_timezone('UTC', 'zone', ...)` |
+| MySQL | `CONVERT_TZ(UTC_TIMESTAMP(6), '+00:00', 'zone')` |
+| Dremio | `CONVERT_TIMEZONE('zone', CURRENT_TIMESTAMP)` |
 
 `current_time()` is its time of day: `CAST(... AS TIME)`, `TIME(6)` on MySQL to
 keep the fraction of a second, and `'HH:MM:SS'` text on ClickHouse and

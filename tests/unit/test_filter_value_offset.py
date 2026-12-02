@@ -301,17 +301,34 @@ def test_a_column_that_is_not_read_in_a_zone_is_left_alone(dialect: str) -> None
     assert _where(naive, dialect, "At") == f"{AT} >= '{VALUE}'"
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "defaultTimezone: Europe/Berlin",
+        "queryTimezone: Europe/Berlin, defaultTimezone: Europe/Berlin",
+    ],
+)
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_a_value_with_an_offset_on_a_column_read_in_its_own_zone(
+    dialect: str, settings: str
+) -> None:
+    """The column is left as it is stored, a clock time there already, and the
+    value read there as its moment: not compared as the text it is."""
+    model = _model(column="timestamp", later="timestamp", settings=settings)
+    where = _where(model, dialect, "At").replace("`", '"')
+    assert where.startswith(f"{AT} >= ")
+    assert f"'{VALUE}'" not in where
+    assert "TIME ZONE" not in where.split(" >= ")[0]
+
+
 @pytest.mark.parametrize("field", ["At", "Period", "Hour", "Events.Later"])
 @pytest.mark.parametrize("dialect", DIALECTS)
-def test_without_a_query_zone_the_sql_is_as_it_was(
-    dialect: str, field: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = _model(settings="defaultTimezone: Asia/Kolkata")
-    sql = _sql(model, dialect, measures=("Since",), where=_filter(field))
-    assert "Asia/Kolkata" not in sql
-    if dialect != "snowflake":
-        monkeypatch.setattr(filters, "_offsets_read", lambda predicate, col, **asked: predicate)
-        assert sql == _sql(model, dialect, measures=("Since",), where=_filter(field))
+def test_without_a_query_zone_a_value_is_read_in_the_default_zone(dialect: str, field: str) -> None:
+    """The zone the model's timestamps were written in, written into the SQL."""
+    default = _model(settings="defaultTimezone: Asia/Kolkata")
+    stated = _model(settings="queryTimezone: Asia/Kolkata, defaultTimezone: Asia/Kolkata")
+    body = {"measures": ("Since",), "where": _filter(field)}
+    assert _sql(default, dialect, **body) == _sql(stated, dialect, **body)
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)
@@ -558,8 +575,9 @@ def test_the_combine_step_compares_the_clock_time_its_legs_return(
     sql = _combine_sql(body, result_type=result_type)
     assert f"'{VALUE}'" not in sql
     assert CLOCKS["duckdb"] in sql
-    if result_type == "timestamp_tz":
-        assert f"'{VALUE}'" in _combine_sql(body, result_type=result_type, settings="")
+    # Without a queryTimezone the legs return UTC's clock times, which it compares too.
+    in_utc = _combine_sql(body, result_type=result_type, settings="queryTimezone: UTC")
+    assert _combine_sql(body, result_type=result_type, settings="") == in_utc
 
 
 @pytest.mark.parametrize("column", ["timestamp_tz", "timestamp"])

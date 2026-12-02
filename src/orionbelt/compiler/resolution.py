@@ -83,6 +83,7 @@ from orionbelt.models.semantic import (
     Metric,
     MetricType,
     ModelFilter,
+    ModelSettings,
     PeriodOverPeriodComparison,
     ReaggregateAggType,
     SemanticModel,
@@ -91,6 +92,7 @@ from orionbelt.models.semantic import (
     WindowSpan,
     grain_derives,
     held_grain_cost,
+    query_zone,
     result_type_holds_grain,
 )
 from orionbelt.models.suggestions import (
@@ -359,8 +361,28 @@ def make_filter_column_expr(model: SemanticModel, object_name: str, column_label
 
 
 def query_timezone(model: SemanticModel) -> str | None:
-    """The zone the model's timestamps are read in, if it states one."""
+    """The zone the model's timestamps are read in, if it states one.
+
+    A compiled query's model always does (:func:`in_query_zone`); a federated
+    combine step's does not, its legs having read the timestamps in it.
+    """
     return model.settings.query_timezone if model.settings is not None else None
+
+
+def in_query_zone(model: SemanticModel, requested: str | None = None) -> SemanticModel:
+    """*model*, with the zone a query on it is in as its ``queryTimezone``.
+
+    That zone (:func:`~orionbelt.models.semantic.query_zone`) is the request's,
+    the model's ``queryTimezone``, its ``defaultTimezone``, else UTC, so every
+    timestamp with a zone is converted to it in the SQL.
+    """
+    zone = query_zone(model.settings, requested)
+    settings = model.settings or ModelSettings()
+    if settings.query_timezone == zone:
+        return model
+    return model.model_copy(
+        update={"settings": settings.model_copy(update={"query_timezone": zone})}
+    )
 
 
 def has_a_zone(model: SemanticModel, object_name: str, column_label: str) -> bool:
@@ -745,8 +767,8 @@ def columns_in_own_zone(columns: Iterable[tuple[str, str]]) -> Iterator[None]:
 class LegZone:
     """The zone a federated leg reads its timestamps without a zone in.
 
-    ``zone`` is the query's: the model's ``queryTimezone``, else its
-    ``defaultTimezone``, else the server's. ``source`` looks up the zone the
+    ``zone`` is the query's, the model's ``queryTimezone`` as a compiled query
+    has it (:func:`in_query_zone`). ``source`` looks up the zone the
     leg's data source runs its sessions in, which a naive timestamp it returns
     is in: once, and only when the leg reads one. ``None`` from it is a zone
     not known, and the leg returns such timestamps as its source does;
@@ -928,7 +950,9 @@ def _in_query_timezone(ref: Expr, column: DataObjectColumn, model: SemanticModel
         return ref
     # A naive column means nothing until the model says which zone it was
     # written in, which is what ``defaultTimezone`` states. Without that,
-    # the engine's own reading is left alone rather than guessed at.
+    # the engine's own reading is left alone rather than guessed at. Read in
+    # the zone it was written in, the SQL leaves it as it is (``InTimeZone``),
+    # and a filter value with an offset is read in that zone.
     from_zone = settings.default_timezone if column.abstract_type is DataType.TIMESTAMP else None
     if column.abstract_type is DataType.TIMESTAMP and from_zone is None:
         return ref

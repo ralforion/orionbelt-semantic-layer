@@ -69,6 +69,14 @@ FormatOpt = Annotated[
     OutputFormat,
     typer.Option("--format", "-f", help="Output format for tabular results."),
 ]
+TimezoneOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--timezone",
+        help="IANA zone (e.g. Europe/Berlin) the SQL reads and reports the model's "
+        "timestamps in, over the model's own.",
+    ),
+]
 ServerOpt = Annotated[
     str | None,
     typer.Option(
@@ -340,6 +348,7 @@ def compile(  # noqa: A001 — "compile" is the natural verb for this command
     pretty: Annotated[
         bool, typer.Option("--pretty/--no-pretty", help="Pretty-print the SQL.")
     ] = True,
+    timezone: TimezoneOpt = None,
     fmt: FormatOpt = OutputFormat.table,
     server: ServerOpt = None,
     api_key: ApiKeyOpt = None,
@@ -366,10 +375,10 @@ def compile(  # noqa: A001 — "compile" is the natural verb for this command
         client = _remote_client(server, api_key, client_cert, client_key, ca_cert)
         try:
             if sql:
-                item = client.compile_obsql(sql, dialect)
+                item = client.compile_obsql(sql, dialect, timezone)
             else:
                 assert q is not None  # guaranteed by _require_one_query_input
-                item = client.compile(q, dialect)
+                item = client.compile(q, dialect, timezone)
         except CliError as exc:
             raise _fail(str(exc)) from None
         payload = {
@@ -395,10 +404,14 @@ def compile(  # noqa: A001 — "compile" is the natural verb for this command
         model_yaml = _io.read_text(model)
         try:
             if sql:
-                result = _local.compile_obsql(model_yaml, sql, dialect, pretty=pretty)
+                result = _local.compile_obsql(
+                    model_yaml, sql, dialect, pretty=pretty, timezone=timezone
+                )
             else:
                 assert q is not None  # guaranteed by _require_one_query_input
-                result = _local.compile_query(model_yaml, q, dialect, pretty=pretty)
+                result = _local.compile_query(
+                    model_yaml, q, dialect, pretty=pretty, timezone=timezone
+                )
         except ModelValidationError as exc:
             raise _model_invalid(exc) from None
         except CliError as exc:
@@ -465,6 +478,7 @@ def execute(
             "settings.defaultDataSource. Local execution only.",
         ),
     ] = None,
+    timezone: TimezoneOpt = None,
     fmt: FormatOpt = OutputFormat.table,
     server: ServerOpt = None,
     api_key: ApiKeyOpt = None,
@@ -499,10 +513,10 @@ def execute(
         client = _remote_client(server, api_key, client_cert, client_key, ca_cert)
         try:
             if sql:
-                item = client.execute_obsql(sql, dialect)
+                item = client.execute_obsql(sql, dialect, timezone)
             else:
                 assert q is not None  # guaranteed by _require_one_query_input
-                item = client.execute(q, dialect)
+                item = client.execute(q, dialect, timezone)
         except CliError as exc:
             raise _fail(str(exc)) from None
         columns = [c.get("name", "") for c in (item.get("columns") or [])]
@@ -529,12 +543,22 @@ def execute(
         try:
             if sql:
                 compiled, executed = _local.execute_obsql(
-                    model_yaml, sql, dialect, limit=effective_limit, datasource=datasource
+                    model_yaml,
+                    sql,
+                    dialect,
+                    limit=effective_limit,
+                    datasource=datasource,
+                    timezone=timezone,
                 )
             else:
                 assert q is not None  # guaranteed by _require_one_query_input
                 compiled, executed = _local.execute_query(
-                    model_yaml, q, dialect, limit=effective_limit, datasource=datasource
+                    model_yaml,
+                    q,
+                    dialect,
+                    limit=effective_limit,
+                    datasource=datasource,
+                    timezone=timezone,
                 )
         except ModelValidationError as exc:
             raise _model_invalid(exc) from None

@@ -44,6 +44,7 @@ from orionbelt.pgwire.auth import (
 )
 from orionbelt.pgwire.extended import ExtendedSession
 from orionbelt.pgwire.scram import SCRAM_SHA_256, ScramError, ScramServerExchange
+from orionbelt.pgwire.session import begin_connection
 from orionbelt.pgwire.statements import split_statements
 from orionbelt.service import db_executor
 
@@ -535,6 +536,9 @@ class PgWireServer:
             startup.database,
         )
 
+        # What this connection sets for itself (``SET TIME ZONE``), read by
+        # the router for every query this task runs.
+        begin_connection()
         # Per-connection extended-query state.  Each Bind eagerly runs
         # the query through ``self._handler``; the cached reply replays
         # for the matching Describe + Execute pair.

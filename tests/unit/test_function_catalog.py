@@ -589,9 +589,26 @@ class TestQueryTimezone:
     application.
     """
 
-    def test_nothing_changes_when_the_model_does_not_ask(self) -> None:
+    def test_without_a_query_zone_an_aware_column_is_read_in_utc(self) -> None:
+        """Written into the SQL rather than left to the session's zone."""
         sql = _tz_sql("  defaultDialect: duckdb", "timestamp_tz", "Occurred At")
+        assert '("Events"."occurred_at" AT TIME ZONE \'UTC\')' in sql
+
+    def test_without_a_query_zone_an_aware_column_is_read_in_the_default_zone(self) -> None:
+        sql = _tz_sql("  defaultTimezone: Europe/Zagreb", "timestamp_tz", "Occurred At")
+        assert '("Events"."occurred_at" AT TIME ZONE \'Europe/Zagreb\')' in sql
+
+    def test_a_naive_column_in_the_zone_it_was_written_in_is_left_alone(self) -> None:
+        """Converting it from Zagreb to Zagreb would move a time the clocks skip."""
+        sql = _tz_sql(
+            "  queryTimezone: Europe/Zagreb\n  defaultTimezone: Europe/Zagreb",
+            "timestamp",
+            "Occurred At",
+        )
         assert "AT TIME ZONE" not in sql
+        assert "AT TIME ZONE" not in _tz_sql(
+            "  defaultTimezone: Europe/Zagreb", "timestamp", "Occurred At"
+        )
 
     def test_an_aware_column_is_read_in_the_query_zone(self) -> None:
         sql = _tz_sql("  queryTimezone: Europe/Zagreb", "timestamp_tz", "Occurred At")
@@ -850,12 +867,17 @@ class TestTodayInTheQueryZone:
         assert "CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York'" in sql
         assert "CURRENT_DATE" not in sql
 
-    def test_without_a_query_zone_today_is_the_sessions(self) -> None:
+    def test_without_a_query_zone_today_is_the_default_zone_s(self) -> None:
         sql = _today_sql(
             "  defaultTimezone: America/New_York", {**self.BY_DAY, "where": [_LAST_WEEK]}
         )
-        assert "CURRENT_DATE" in sql
-        assert "AT TIME ZONE" not in sql
+        assert "CURRENT_TIMESTAMP AT TIME ZONE 'America/New_York'" in sql
+        assert "CURRENT_DATE" not in sql
+
+    def test_without_any_zone_today_is_utc_s(self) -> None:
+        sql = _today_sql("  defaultDialect: duckdb", {**self.BY_DAY, "where": [_LAST_WEEK]})
+        assert "CURRENT_TIMESTAMP AT TIME ZONE 'UTC'" in sql
+        assert "CURRENT_DATE" not in sql
 
     @pytest.mark.parametrize(
         ("dialect", "expected"),

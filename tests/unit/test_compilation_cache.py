@@ -43,9 +43,15 @@ class _Counting(CompilationPipeline):
         super().__init__()
         self.calls = 0
 
-    def compile(self, query: QueryObject, model: SemanticModel, dialect_name: str) -> Any:
+    def compile(
+        self,
+        query: QueryObject,
+        model: SemanticModel,
+        dialect_name: str,
+        timezone: str | None = None,
+    ) -> Any:
         self.calls += 1
-        return super().compile(query, model, dialect_name)
+        return super().compile(query, model, dialect_name, timezone)
 
 
 def _cache(**kwargs: int) -> CompilationCache:
@@ -88,6 +94,17 @@ class TestHits:
         cache.compile(pipeline, _query(), model, "duckdb")
         cache.compile(pipeline, _query(), model, "duckdb")
         assert pipeline.calls == 2
+
+    def test_each_requested_zone_has_its_own_entry(self, model: SemanticModel) -> None:
+        """The zone is written into the SQL, so a query in another is another entry."""
+        cache, pipeline = _cache(), _Counting()
+        by_zone = {
+            zone: cache.compile(pipeline, _query(), model, "duckdb", zone)
+            for zone in (None, "Europe/Berlin", "America/New_York", "Europe/Berlin")
+        }
+        assert pipeline.calls == 3
+        for zone, result in by_zone.items():
+            assert result == CompilationPipeline().compile(_query(), model, "duckdb", zone)
 
     def test_camel_case_and_snake_case_share_an_entry(self, model: SemanticModel) -> None:
         cache, pipeline = _cache(), _Counting()

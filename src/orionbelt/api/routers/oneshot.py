@@ -316,7 +316,8 @@ async def _run_query(
             )
 
         model = store.get_model(model_id)
-        tz, override_db_tz = model_timezone(model.settings)
+        tz = model_timezone(model.settings)
+        override_db_tz = True
         if compile_result.federation is not None:
             return await _run_federated(
                 store=store,

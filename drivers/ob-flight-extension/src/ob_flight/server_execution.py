@@ -27,6 +27,7 @@ from orionbelt.service.db_executor import arrow_type_to_hint, try_fetch_arrow
 from pyarrow import flight
 
 from ob_flight.converters import rows_to_batch, schema_from_description
+from ob_flight.server_routing import timezone_from_context
 
 if TYPE_CHECKING:
     from ob_flight.datasources import DataSource
@@ -498,7 +499,9 @@ def _prepare_sql(
         logger.info("OBML request:\n%s", sql)
         if scope is not None and obml.get("perspective") is None:
             obml = {**obml, "perspective": scope}
-        query, compiled = server._compile_obml(obml, model, dialect, store)
+        query, compiled = server._compile_obml(
+            obml, model, dialect, store, timezone_from_context(context)
+        )
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:
             return _federated(server, compiled, model, query, dialect, context)
@@ -545,7 +548,15 @@ def _prepare_sql(
             ) from None
         if scope is not None and query.perspective is None:
             query = query.model_copy(update={"perspective": scope})
-        compiled = _compile(server, CompilationPipeline(), query, model, dialect, store)
+        compiled = _compile(
+            server,
+            CompilationPipeline(),
+            query,
+            model,
+            dialect,
+            store,
+            timezone_from_context(context),
+        )
         dialect = _compiled_dialect(compiled, dialect)
         if getattr(compiled, "federation", None) is not None:
             return _federated(server, compiled, model, query, dialect, context)
@@ -846,7 +857,12 @@ def reject_write_operation(sql: str) -> None:
 
 
 def compile_obml(
-    server: OBFlightServer, obml: dict[str, Any], model: Any, dialect: str, store: Any = None
+    server: OBFlightServer,
+    obml: dict[str, Any],
+    model: Any,
+    dialect: str,
+    store: Any = None,
+    timezone: str | None = None,
 ) -> tuple[Any, Any]:
     """Compile OBML to SQL using the OrionBelt pipeline directly.
 
@@ -856,17 +872,23 @@ def compile_obml(
     built from. The query used to be parsed here and dropped, which left the
     OBML path advertising a schema inferred from the rows while the OBSQL path
     advertised the model's own - the same request answered two ways depending
-    on which spelling asked it. *store* is as for :func:`_compile`.
+    on which spelling asked it. *store* and *timezone* are as for :func:`_compile`.
     """
     from orionbelt.compiler.pipeline import CompilationPipeline
     from orionbelt.models.query import QueryObject
 
     query = QueryObject.model_validate(obml)
-    return query, _compile(server, CompilationPipeline(), query, model, dialect, store)
+    return query, _compile(server, CompilationPipeline(), query, model, dialect, store, timezone)
 
 
 def _compile(
-    server: OBFlightServer, pipeline: Any, query: Any, model: Any, dialect: str, store: Any = None
+    server: OBFlightServer,
+    pipeline: Any,
+    query: Any,
+    model: Any,
+    dialect: str,
+    store: Any = None,
+    timezone: str | None = None,
 ) -> Any:
     """Compile through the session manager's compilation cache when there is one.
 
@@ -875,16 +897,20 @@ def _compile(
     a fan-out) is a Flight error carrying each refusal's code, as a
     translation failure is: it used to reach the client as a traceback. With
     *store*, the session store the model is loaded in, a refusal is kept in
-    the gap log (:func:`_record_refusal`).
+    the gap log (:func:`_record_refusal`). *timezone*, the call's
+    ``x-obsl-timezone`` header, is the zone written into the SQL.
     """
     from orionbelt.compiler.fanout import FanoutError
     from orionbelt.compiler.resolution import ResolutionError
 
+    # Passed only when the header names a zone: an orionbelt without
+    # per-request zones compiles the rest as before.
+    zone = {"timezone": _requested_zone(timezone)} if timezone else {}
     manager = server._session_manager
     try:
         if manager is None:
-            return pipeline.compile(query, model, dialect)
-        return manager.compilation_cache.compile(pipeline, query, model, dialect)
+            return pipeline.compile(query, model, dialect, **zone)
+        return manager.compilation_cache.compile(pipeline, query, model, dialect, **zone)
     except gap_log.REFUSALS as exc:
         if store is not None:
             _record_refusal(store, exc, query)
@@ -892,6 +918,19 @@ def _compile(
             raise
         detail = "; ".join(f"[{e.code}] {e.message}" for e in exc.errors)
         raise flight.FlightServerError(f"OrionBelt query refused: {detail}") from None
+
+
+def _requested_zone(timezone: str) -> str:
+    """The ``x-obsl-timezone`` header's zone as IANA spells it; a Flight error if
+    it names none."""
+    from orionbelt.models.semantic import requested_zone
+
+    try:
+        zone = requested_zone(timezone)
+    except ValueError as exc:
+        raise flight.FlightServerError(f"[INVALID_TIMEZONE] {exc}") from None
+    assert zone is not None  # a header naming nothing is not passed in
+    return zone
 
 
 def _record_refusal(store: Any, exc: Exception, query: Any = None) -> None:

@@ -1051,12 +1051,14 @@ class ModelStore:
         dialect: str,
         *,
         session_perspective: bool = True,
+        timezone: str | None = None,
     ) -> CompilationResult:
         """Compile a query against a loaded model; a refusal goes to the gap log.
 
         A query naming no perspective is in the session's, where the model
         declares it, unless *session_perspective* is false: a query OBSL
         writes itself (a rule's, a value search's) reads what it needs.
+        *timezone* is the zone the request names, written into the SQL.
         """
         model = self.get_model(model_id)
         scope = self.perspective_for(model, None) if session_perspective else None
@@ -1064,8 +1066,8 @@ class ModelStore:
             query = query.model_copy(update={"perspective": scope})
         try:
             if self._compilation_cache is None:
-                return self._pipeline.compile(query, model, dialect)
-            return self._compilation_cache.compile(self._pipeline, query, model, dialect)
+                return self._pipeline.compile(query, model, dialect, timezone)
+            return self._compilation_cache.compile(self._pipeline, query, model, dialect, timezone)
         except gap_log.REFUSALS as exc:
             gap_log.record_refusal(model_id, exc, query)
             raise

@@ -484,16 +484,20 @@ class ShortcutQueryRequest(QueryObject):
 async def shortcut_compile_query(
     body: ShortcutQueryRequest,
     dialect: str | None = None,
+    timezone: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> QueryCompileResponse:
     """Compile a query (auto-resolves session/model). When ``dialect`` is
-    omitted, falls back to ``model.settings.defaultDialect`` then ``DB_VENDOR``."""
+    omitted, falls back to ``model.settings.defaultDialect`` then ``DB_VENDOR``.
+    ``?timezone=`` is the zone the SQL reads and reports timestamps in."""
     from orionbelt.api.routers.sessions import _resolve_dialect
 
     store, model_id = _resolve_store_and_model(mgr)
     model = store.get_model(model_id)
     dialect = _resolve_dialect(request_dialect=dialect, model=model, fallback=get_db_vendor())
-    result = compile_query_or_raise(store=store, model_id=model_id, query=body, dialect=dialect)
+    result = compile_query_or_raise(
+        store=store, model_id=model_id, query=body, dialect=dialect, timezone=timezone
+    )
 
     explain_resp = None
     if result.explain:
@@ -582,8 +586,8 @@ async def shortcut_execute_query(
       formats client-side. Default false.
     * ``locale`` — BCP-47 locale tag (e.g. ``de``, ``en-US``). Falls back
       to ``DEFAULT_LOCALE`` env when omitted.
-    * ``timezone`` — IANA TZ name (e.g. ``Europe/Berlin``). Overrides the
-      model's ``default_timezone`` for naive timestamp coercion.
+    * ``timezone`` — IANA zone (e.g. ``Europe/Berlin``) the SQL reads and
+      reports the model's timestamps in, over the model's own.
     """
     from orionbelt.api.deps import (
         get_query_default_limit,
@@ -609,7 +613,9 @@ async def shortcut_execute_query(
     if query.limit is None:
         query = query.model_copy(update={"limit": get_query_default_limit()})
 
-    result = compile_query_or_raise(store=store, model_id=model_id, query=query, dialect=dialect)
+    result = compile_query_or_raise(
+        store=store, model_id=model_id, query=query, dialect=dialect, timezone=timezone
+    )
 
     # Resolve the session_id that owns the resolved store so the cache key
     # remains scoped per session (matching the session-scoped endpoint).
@@ -652,6 +658,7 @@ class ShortcutSemanticQLRequest(SemanticQLRequest):
 )
 async def shortcut_compile_semantic_ql(
     body: ShortcutSemanticQLRequest,
+    timezone: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> SemanticQLCompileResponse:
     """Translate Semantic QL → QueryObject and compile (auto-resolves session/model)."""
@@ -660,7 +667,7 @@ async def shortcut_compile_semantic_ql(
     store, model_id = _resolve_store_and_model(mgr)
     session_id = _session_id_for_store(mgr, store)
     body.model_id = model_id
-    return await compile_semantic_ql(session_id, body, mgr)
+    return await compile_semantic_ql(session_id, body, timezone=timezone, mgr=mgr)
 
 
 @router.post(
@@ -706,6 +713,7 @@ async def shortcut_execute_semantic_ql(
 )
 async def shortcut_plan_query(
     body: QueryPlanRequest,
+    timezone: str | None = None,
     mgr: SessionManager = Depends(get_session_manager),  # noqa: B008
 ) -> QueryPlanResponse:
     """Return the planner's understanding of a query (auto-resolves session/model).
@@ -720,7 +728,7 @@ async def shortcut_plan_query(
     _, model_id, _ = _resolve_single_model(mgr)
     body.model_id = model_id
     session_id = _session_id_for_store(mgr, _resolve_store_and_model(mgr)[0])
-    return await plan_query(session_id, body, mgr)
+    return await plan_query(session_id, body, timezone=timezone, mgr=mgr)
 
 
 @router.get("/rules", response_model=RuleListResponse, tags=["rules"])

@@ -69,7 +69,7 @@ flowchart LR
   distinct keys with the dimensions the query reads there, the keys of the
   edges leaving it, and any column a measure reads there ([measures reading another source](#measures-reading-another-source)). A source not configured where the
   query is compiled gets the dialect the query is compiled for. Every leg
-  returns its keys as stored, not in the model's `queryTimezone`, as one
+  returns its keys as stored, not in the query's time zone, as one
   database's join compares them: two instants an hour apart are one
   wall-clock time in the hour a zone falls back.
 - **Combine.** The combine query is the original query, compiled for DuckDB
@@ -423,10 +423,9 @@ ORDER BY "leg_0"."Orders.Amount" DESC
 A filter reading the facts' source alone runs in the fact leg, an `exists`
 on a subject there too; any other runs after the join, on the columns the
 legs return, as one database runs it on the joined rows. Static filters run
-as beside a measure. Without the model's `queryTimezone`, such a filter on a
-dimension that truncates or casts a timestamp with a time zone is refused: the
-leg returns the timestamp zoned, and the combine step would truncate it in its
-own time zone, not the source's. No keys are injected, and the query's `limit` applies
+as beside a measure. The legs return a timestamp with a time zone as its
+clock time in the query's zone, so the combine step truncates it as the source
+would. No keys are injected, and the query's `limit` applies
 after the join, so the fact leg returns every fact row its filters keep:
 `FEDERATION_MAX_LEG_ROWS` bounds the facts a raw query can read. Fields of
 independent facts, which one database unions, are refused.
@@ -702,7 +701,7 @@ FROM "leg_0_rows" AS "leg_0" ...
 So an aggregation the fact leg's engine lacks, such as `corr` on MySQL, is
 available across sources too. The rows a leg stands for count against
 `FEDERATION_MAX_LEG_ROWS` (7 orders returned as 5 groups are 7). The leg reads
-its columns in the model's `queryTimezone`, as one database does, except the
+its columns in the query's time zone, as one database does, except the
 key a `first` or `last` is ordered by, which it returns as stored. Over
 doubles far from zero the result depends on the order values are added in, as
 on one source, and an integer variance beside a median is DuckDB's variance of
@@ -717,7 +716,7 @@ Such a measure is computed from rows, after the join:
 
 - the dimension leg of the other source returns each column the measure reads
   beside its keys, read there as one database reads it (a `first` or `last`
-  ordering key as stored, any other column in the `queryTimezone`);
+  ordering key as stored, any other column in the query's time zone);
 - the fact leg returns its rows, as above, and the combine query joins the two
   and computes the measure over the joined rows, as one database does.
 
@@ -1029,8 +1028,8 @@ legs read such timestamps in one zone, the query's:
 
 | Zone | Which |
 |---|---|
-| The query's | the model's `queryTimezone`, else its `defaultTimezone`, else the OBSL server's (`TZ`, else the zone of its system clock), else UTC |
-| A source's | `DB_<NAME>_TIMEZONE`, else `DB_TIMEZONE`, else the zone its session reports, [detected](model-format.md#resolution-order) once per source; BigQuery's is UTC, and Databricks' and Dremio's are not detected |
+| The query's | the request's, else the model's `queryTimezone`, else its `defaultTimezone`, else UTC (see [Which zone a query is in](model-format.md#which-zone-a-query-is-in)) |
+| A source's | `DB_<NAME>_TIMEZONE`, else `DB_TIMEZONE`, else the zone its session reports, [detected](model-format.md#which-zone-a-query-is-in) once per source; BigQuery's is UTC, and Databricks' and Dremio's are not detected |
 
 A leg whose source runs in another zone converts each such timestamp at its
 column, before a grain, a filter or an aggregate reads it (`"placed_at" AT
@@ -1045,10 +1044,9 @@ it, and a converted value read through an [unnest](#lists-in-another-database) i
 where one read in `queryTimezone` is.
 
 A model that says which zone its timestamps were written in, its
-`defaultTimezone` beside a `queryTimezone`, or with
-`overrideDatabaseTimezone`, has every leg read them so, whatever zone a
-session runs in: from its `defaultTimezone` into its `queryTimezone`, or as
-stored. A leg whose source's zone is not known returns its timestamps as
+`defaultTimezone`, has every leg read them so, whatever zone a session runs
+in: from its `defaultTimezone` into the query's zone, or as stored where the
+two are the same. A leg whose source's zone is not known returns its timestamps as
 stored, and the query warns `UNDECLARED_TIMESTAMP_ZONE`, naming the source;
 `DB_<NAME>_TIMEZONE` declares its zone. A value a driver hands over with a
 zone, Databricks' `TIMESTAMP` or a ClickHouse `DateTime` read in one, is its
@@ -1228,7 +1226,6 @@ DuckDB compares values differently than the source database.
 | `exists` or `nonexists` on the orders' database (the orders with a return) in an `or` with a condition on another database, or in a filter group that can be true for orders without a customer (one with `is_null`, for example) | Use it as a filter of its own, or combine it only with conditions on the orders' database | `FEDERATION_UNSUPPORTED_FILTER` |
 | `exists` or `nonexists` that a measure's `filterContext` leaves out | Keep it in every measure's `filterContext` | `FEDERATION_UNSUPPORTED_FILTER` |
 | Raw mode: `exists` or `nonexists` on a table of another database than the orders | Ask for dimensions and measures, or test a table of the orders' database | `FEDERATION_UNSUPPORTED_FILTER` |
-| Raw mode without a `queryTimezone`: a filter that mixes both databases, on a timestamp with a time zone grouped by period | Set the model's `queryTimezone` | `FEDERATION_UNSUPPORTED_FILTER` |
 
 `exists` over a list in another database is under
 [Lists in another database](#lists-in-another-database).
@@ -1254,8 +1251,6 @@ one database's. Most have a setting that makes them agree.
 | A row added while the query runs, counted in one database but not in the other | Each database is read at its own moment. There is no common snapshot | Query changing data at quiet times |
 | Times off by some hours | A database whose time zone OBSL does not know (Databricks, Dremio, MySQL set to `SYSTEM`) returns times as stored, while the others are converted. OBSL warns with `UNDECLARED_TIMESTAMP_ZONE` | Set `DB_<NAME>_TIMEZONE` |
 | Timestamps that do not match in a join | They are compared as stored: 10:00 in UTC and 05:00 in New York are the same moment, but not the same value | Store join timestamps in one time zone |
-| "Today" is another day around midnight | Without the model's `queryTimezone`, a `relative` filter counts from today's date where it runs: in the database's time zone, or in the OBSL server's time zone when the filter mixes both databases | Set the model's `queryTimezone`: every database and the OBSL server then count today in it. Or filter on fixed dates |
-| A timestamp with a time zone compared with a date such as `'2023-12-01'` returns other rows | When the filter mixes both databases, the date is read in the OBSL server's time zone | Set the model's `queryTimezone` |
 | Raw mode: `'a'` and `'A'` from MySQL as two rows | `distinct` runs in DuckDB, which tells them apart | Select them as dimensions: grouping matches MySQL |
 | A `like` or `contains` on MySQL text matches other rows | Inside an `or` with a condition on another database, the pattern runs in DuckDB, which compares bytes | Keep the pattern out of such an `or` |
 | Join keys that differ only in upper and lower case do not match | Keys are compared byte by byte. MySQL would match `'abc'` and `'ABC'` | Join on IDs or codes stored the same way in both databases |

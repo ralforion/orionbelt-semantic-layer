@@ -15,7 +15,6 @@ from orionbelt.ast.nodes import ColumnRef, Literal, PeriodOffset, WallClock
 from orionbelt.ast.visitor import ASTVisitor
 from orionbelt.compiler import (
     cumulative_wrap,
-    having_hoist,
     period_offset,
     resolution,
 )
@@ -139,7 +138,11 @@ metrics:
 
 
 def _model(**asked: Any) -> SemanticModel:
-    raw, source_map = TrackedLoader().load_string(_yaml(**asked))
+    return _loaded(_yaml(**asked))
+
+
+def _loaded(yaml_text: str) -> SemanticModel:
+    raw, source_map = TrackedLoader().load_string(yaml_text)
     model, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
     return model
@@ -164,7 +167,6 @@ def _where(field: str, value: Any = "2024-04-01", op: str = ">=") -> list[dict[s
 CLOCK = f"""CAST(CONVERT_TIMEZONE('{ZONE}', "Events"."at") AS TIMESTAMP_NTZ)"""
 PERIOD = f"DATE_TRUNC('month', {CLOCK})"
 HOUR = f"DATE_TRUNC('hour', {CLOCK})"
-OWN = """DATE_TRUNC('month', CAST("Events"."at" AS TIMESTAMP_NTZ))"""
 
 
 def _with_offset(period: str, *, time_of_day: bool = False) -> str:
@@ -198,13 +200,10 @@ def test_a_period_is_grouped_by_its_clock_time() -> None:
     assert _sql(model, select=select).endswith("\nGROUP BY ALL")
 
 
-@pytest.mark.parametrize("zone", [ZONE, None])
 @pytest.mark.parametrize(("op", "value"), [(">=", "2024-04-01"), ("in", ["2024-04-01"])])
-def test_having_compares_the_grouped_period(op: str, value: Any, zone: str | None) -> None:
-    model = _model(zone=zone)
-    period = PERIOD if zone else OWN
-    sql = _sql(model, select=_select("Period", "Revenue"), having=_where("Period", value, op))
-    assert f"\nGROUP BY {period}\nHAVING {period} " in sql
+def test_having_compares_the_grouped_period(op: str, value: Any) -> None:
+    sql = _sql(_model(), select=_select("Period", "Revenue"), having=_where("Period", value, op))
+    assert f"\nGROUP BY {PERIOD}\nHAVING {PERIOD} " in sql
 
 
 def test_having_compares_the_grouped_hour() -> None:
@@ -215,9 +214,6 @@ def test_having_compares_the_grouped_hour() -> None:
         assert sql.endswith(f"\nGROUP BY {HOUR}\nHAVING {HOUR} >= {compared}")
     sql = _sql(_model(), select=select, where=_where("Hour"))
     assert sql.endswith(f"\nWHERE {HOUR} >= '2024-04-01'\nGROUP BY {HOUR}")
-    own = """DATE_TRUNC('hour', CAST("Events"."at" AS TIMESTAMP_NTZ))"""
-    sql = _sql(_model(zone=None), select=select, having=_where("Hour"))
-    assert sql.endswith(f"\nGROUP BY {own}\nHAVING {own} >= '2024-04-01'")
 
 
 @pytest.mark.parametrize("measure", ["Share", "All Time", "Regions"])
@@ -295,34 +291,11 @@ def test_having_past_a_window_reads_the_finest_grain(
     assert moved == f"DATE_TRUNC('month', {clock}) >= '2024-04-01'"
 
 
-@pytest.mark.parametrize("dialect", ["snowflake", *OTHERS])
-def test_without_a_query_zone_having_is_moved_as_it_was(
-    dialect: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    body = {"select": _select("Period", "Share"), "having": _where("Period")}
-    model = _model(zone=None)
-    sql = _sql(model, dialect, **body)
-    monkeypatch.setattr(having_hoist, "InTimeZone", type(None))
-    assert sql == _sql(model, dialect, **body)
-
-
 def test_having_compares_the_grouped_time() -> None:
     """Its clock time, which the other engines group it by."""
     for value, compared in (("2024-04-01", "'2024-04-01'"), (MOMENT, MOMENTS_CLOCK)):
         sql = _sql(_model(), select=_select("At", "Revenue"), having=_where("At", value))
         assert sql.endswith(f"\nGROUP BY ALL\nHAVING {CLOCK} >= {compared}")
-
-
-@pytest.mark.parametrize(("dimension", "grain"), [("Period", "month"), ("Hour", "hour")])
-def test_without_a_query_zone_it_is_the_values_own(dimension: str, grain: str) -> None:
-    sql = _sql(
-        _model(zone=None),
-        select=_select(dimension, "Revenue"),
-        where=_where(dimension),
-    )
-    own = f"""DATE_TRUNC('{grain}', CAST("Events"."at" AS TIMESTAMP_NTZ))"""
-    assert f'CAST({own} AS TIMESTAMP_TZ) AS "{dimension}"' in sql
-    assert f"WHERE {own} >= '2024-04-01'" in sql
 
 
 @pytest.mark.parametrize("result_type", ["timestamp", "date"])
@@ -374,12 +347,6 @@ def test_a_filter_compares_the_query_zones_clock_time(field: str) -> None:
     sql = _sql(_model(), select=_select("Revenue"), where=_where(field))
     where = sql.split("WHERE ")[1]
     assert re.search(r"AS TIMESTAMP_NTZ\)+ >= '2024-04-01'", where)
-
-
-@pytest.mark.parametrize("field", ["At", "Events.At"])
-def test_without_a_query_zone_a_time_is_compared_as_the_moment(field: str) -> None:
-    sql = _sql(_model(zone=None), select=_select("Revenue"), where=_where(field))
-    assert "TIMESTAMP_NTZ" not in sql
 
 
 @pytest.mark.parametrize("name", ["Since", "Scoped", "Scoped Column"])
@@ -570,10 +537,12 @@ def test_the_columns_own_literals_are_not_the_filters(
     for field in ("Later", "Events.Later"):
         sql = _sql(model, select=_select("Revenue"), where=_where(field, value, op))
         where = sql.split("WHERE ")[1]
+        # As the compile reads it: in the query's zone, UTC where the model sets none.
+        zoned = resolution.in_query_zone(model)
         subject = (
-            resolution.make_filter_subject_expr(model, model.dimensions["Later"])
+            resolution.make_filter_subject_expr(zoned, zoned.dimensions["Later"])
             if field == "Later"
-            else resolution.make_filter_column_expr(model, "Events", "Later")
+            else resolution.make_filter_column_expr(zoned, "Events", "Later")
         )
         shown = dialect.compile_expr(subject)
         assert shown in where
@@ -592,13 +561,6 @@ def test_a_measures_filter_keeps_the_columns_own_literals() -> None:
     sql = _sql(_with_literals(yaml_text, expression), select=_select("Since"))
     later = f"CAST(COALESCE({ZONED}, {OWN_LITERAL}) AS TIMESTAMP_NTZ)"
     assert f"CASE WHEN {later} >= {MOMENTS_CLOCK} THEN" in sql
-
-
-def test_without_a_query_zone_it_is_the_moment_in_the_sessions() -> None:
-    model = _model(zone=None)
-    sql = _sql(model, select=_select("Revenue"), where=_where("Period", MOMENT))
-    assert f"CAST(CAST('{MOMENT}' AS TIMESTAMP_LTZ) AS TIMESTAMP_NTZ)" in sql
-    assert "LTZ" not in _sql(model, select=_select("Revenue"), where=_where("At", MOMENT))
 
 
 @pytest.mark.parametrize(
@@ -748,15 +710,12 @@ BODIES: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize(
-    ("dialect", "zone"), [*((d, z) for d in CLOCKS for z in (ZONE, None)), ("clickhouse", None)]
-)
+@pytest.mark.parametrize(("dialect", "zone"), [(d, z) for d in CLOCKS for z in (ZONE, None)])
 @pytest.mark.parametrize("body", BODIES.values(), ids=BODIES)
 def test_the_other_engines_sql_is_as_it_was(
     dialect: str, body: dict[str, Any], zone: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Their type has one zone for every value, and the query zone's time none.
-    ClickHouse's time without a zone is the moment it is, as it was."""
+    """Their type has one zone for every value, and the query zone's time none."""
     model = _model(zone=zone)
     sql = _sql(model, dialect, **body)
     for name in ("period_is_wall_clock", "compares_wall_clock"):
@@ -764,6 +723,28 @@ def test_the_other_engines_sql_is_as_it_was(
     monkeypatch.setattr(period_offset, "period_is_wall_clock", lambda *args: False)
     monkeypatch.setattr(cumulative_wrap, "has_a_zone", lambda *args: False)
     assert sql == _sql(model, dialect, **body)
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", *OTHERS])
+@pytest.mark.parametrize("body", BODIES.values(), ids=BODIES)
+def test_without_a_query_zone_the_query_is_in_utc(dialect: str, body: dict[str, Any]) -> None:
+    """Written into the SQL, whatever zone the warehouse session runs in."""
+    assert _sql(_model(zone=None), dialect, **body) == _sql(_model(zone="UTC"), dialect, **body)
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", *OTHERS])
+@pytest.mark.parametrize("body", BODIES.values(), ids=BODIES)
+def test_without_a_query_zone_the_query_is_in_the_default_zone(
+    dialect: str, body: dict[str, Any]
+) -> None:
+    """The zone the model's timestamps without one were written in."""
+    in_default = _yaml(zone=None).replace(
+        "name: zoned_period\n", "name: zoned_period\nsettings: {defaultTimezone: Europe/Berlin}\n"
+    )
+    both = _yaml().replace(
+        f"queryTimezone: {ZONE}", f"queryTimezone: {ZONE}, defaultTimezone: {ZONE}"
+    )
+    assert _sql(_loaded(in_default), dialect, **body) == _sql(_loaded(both), dialect, **body)
 
 
 def test_the_nodes_are_walked() -> None:

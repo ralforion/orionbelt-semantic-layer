@@ -168,7 +168,7 @@ def test_compile_requires_exactly_one_query_input(model_file, query_file):
 def test_compile_obsql_remote(monkeypatch, model_file):
     from orionbelt.cli import _remote
 
-    def fake_compile_obsql(self, sql, dialect):
+    def fake_compile_obsql(self, sql, dialect, timezone=None):
         return {"sql": f"-- {sql}", "dialect": dialect or "postgres", "sql_valid": True}
 
     monkeypatch.setattr(_remote.RemoteClient, "compile_obsql", fake_compile_obsql)
@@ -350,7 +350,7 @@ def test_compile_remote_curated(monkeypatch, query_file):
     """Remote compile queries the server's curated model — no MODEL needed."""
     from orionbelt.cli import _remote
 
-    def fake_compile(self, query, dialect):
+    def fake_compile(self, query, dialect, timezone=None):
         return {"sql": "SELECT 1", "dialect": dialect or "postgres", "sql_valid": True}
 
     monkeypatch.setattr(_remote.RemoteClient, "compile", fake_compile)
@@ -364,7 +364,7 @@ def test_compile_remote_curated(monkeypatch, query_file):
 def test_execute_remote_curated(monkeypatch, query_file):
     from orionbelt.cli import _remote
 
-    def fake_execute(self, query, dialect):
+    def fake_execute(self, query, dialect, timezone=None):
         return {
             "columns": [{"name": "Customer Country"}, {"name": "Revenue"}],
             "rows": [["US", 100]],
@@ -377,6 +377,72 @@ def test_execute_remote_curated(monkeypatch, query_file):
     result = runner.invoke(app, ["execute", "-q", query_file, "-s", "http://example", "-f", "csv"])
     assert result.exit_code == 0
     assert "US" in result.stdout
+
+
+_ZONED_MODEL = """
+version: 1.0
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event: {code: id, abstractType: string, primaryKey: true}
+      At: {code: at, abstractType: timestamp_tz}
+dimensions:
+  Day: {dataObject: Events, column: At, resultType: timestamp_tz, timeGrain: day}
+measures:
+  Events: {columns: [{dataObject: Events, column: Event}], aggregation: count}
+"""
+
+
+@pytest.mark.parametrize(
+    ("asked", "written"),
+    [
+        ([], "UTC"),
+        (["--timezone", "Europe/Berlin"], "Europe/Berlin"),
+        (["--timezone", "asia/tokyo"], "Asia/Tokyo"),
+    ],
+)
+def test_compile_local_writes_the_zone_into_the_sql(tmp_path, asked, written):
+    """The model's zone, UTC as it sets none, or the one --timezone names."""
+    model = tmp_path / "zoned.yaml"
+    model.write_text(_ZONED_MODEL, encoding="utf-8")
+    query = tmp_path / "q.json"
+    query.write_text(json.dumps({"select": {"dimensions": ["Day"], "measures": ["Events"]}}))
+    result = runner.invoke(app, ["compile", str(model), "-q", str(query), "-d", "duckdb", *asked])
+    assert result.exit_code == 0, result.output
+    assert f"AT TIME ZONE '{written}'" in result.stdout
+
+
+def test_compile_local_refuses_an_unknown_zone(model_file, query_file):
+    result = runner.invoke(
+        app, ["compile", model_file, "-q", query_file, "--timezone", "Mars/Base"]
+    )
+    assert result.exit_code != 0
+    assert "IANA time zone" in result.output
+
+
+@pytest.mark.parametrize("command", ["compile", "execute"])
+def test_remote_passes_the_zone(monkeypatch, query_file, command):
+    """--timezone reaches the server as ?timezone=, where its SQL is compiled."""
+    from orionbelt.cli import _remote
+
+    asked: dict[str, object] = {}
+
+    def fake_request(self, method, path, *, json=None, params=None, text=False):
+        asked.update(path=path, params=params)
+        if command == "compile":
+            return {"sql": "SELECT 1", "dialect": "duckdb", "sql_valid": True}
+        return {"columns": [], "rows": [], "row_count": 0, "execution_time_ms": 1.0}
+
+    monkeypatch.setattr(_remote.RemoteClient, "_request", fake_request)
+    result = runner.invoke(
+        app, [command, "-q", query_file, "-s", "http://example", "--timezone", "Europe/Berlin"]
+    )
+    assert result.exit_code == 0, result.output
+    assert asked == {
+        "path": f"/query/{'sql' if command == 'compile' else 'execute'}",
+        "params": {"timezone": "Europe/Berlin"},
+    }
 
 
 def test_compile_local_requires_model(query_file):
@@ -402,7 +468,7 @@ def test_execute_remote_sql_limit_warns(monkeypatch, query_file):
     """--limit can't be honored for remote --sql; the CLI warns instead of lying."""
     from orionbelt.cli import _remote
 
-    def fake_execute_obsql(self, sql, dialect):
+    def fake_execute_obsql(self, sql, dialect, timezone=None):
         return {
             "columns": [{"name": "x"}],
             "rows": [[1]],

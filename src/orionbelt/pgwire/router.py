@@ -61,6 +61,7 @@ from orionbelt.pgwire import protocol
 from orionbelt.pgwire.canned import match_canned
 from orionbelt.pgwire.catalog import CATALOG_SCHEMA, CatalogEmulator
 from orionbelt.pgwire.catalog_guard import catalog_rejection, qualify_bare_names
+from orionbelt.pgwire.session import connection_settings
 from orionbelt.pgwire.statements import without_leading_comments
 from orionbelt.pgwire.types import (
     can_encode_binary,
@@ -352,7 +353,9 @@ class SemanticRouter:
         )
 
         try:
-            compile_result = target.store.compile_query(target.model_id, query, dialect)
+            compile_result = target.store.compile_query(
+                target.model_id, query, dialect, timezone=connection_settings().timezone
+            )
         except UnsupportedDialectError as exc:
             return protocol.build_error_response(
                 severity="ERROR",

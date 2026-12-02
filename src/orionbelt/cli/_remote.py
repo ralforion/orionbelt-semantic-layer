@@ -130,6 +130,12 @@ def path_reason(exc: BaseException) -> str:
     return str(reason or exc).strip() or exc.__class__.__name__
 
 
+def _query_params(dialect: str | None, timezone: str | None) -> dict[str, Any] | None:
+    """A query request's ``?dialect=`` and ``?timezone=``, where given."""
+    params = {"dialect": dialect, "timezone": timezone}
+    return {key: value for key, value in params.items() if value} or None
+
+
 class RemoteClient:
     """Thin wrapper over the OrionBelt REST API for the CLI's remote path."""
 
@@ -206,21 +212,25 @@ class RemoteClient:
     def _query_body(self, query: QueryObject) -> dict[str, Any]:
         return query.model_dump(by_alias=True, mode="json", exclude_none=True)
 
-    def compile(self, query: QueryObject, dialect: str | None) -> dict[str, Any]:
+    def compile(
+        self, query: QueryObject, dialect: str | None, timezone: str | None = None
+    ) -> dict[str, Any]:
         """Compile a query against the server's curated model (no upload).
 
         Uses the top-level ``/query/sql`` shortcut, which auto-resolves the
         single deployed model — so this respects governed, single-model
         deployments where ad-hoc model upload is disabled.
         """
-        params = {"dialect": dialect} if dialect else None
+        params = _query_params(dialect, timezone)
         return cast(
             "dict[str, Any]", self._post("/query/sql", self._query_body(query), params=params)
         )
 
-    def execute(self, query: QueryObject, dialect: str | None) -> dict[str, Any]:
+    def execute(
+        self, query: QueryObject, dialect: str | None, timezone: str | None = None
+    ) -> dict[str, Any]:
         """Execute a query against the server's curated model (no upload)."""
-        params = {"dialect": dialect} if dialect else None
+        params = _query_params(dialect, timezone)
         return cast(
             "dict[str, Any]", self._post("/query/execute", self._query_body(query), params=params)
         )
@@ -242,17 +252,30 @@ class RemoteClient:
             body["dialect"] = dialect
         return body
 
-    def compile_obsql(self, sql: str, dialect: str | None) -> dict[str, Any]:
+    def compile_obsql(
+        self, sql: str, dialect: str | None, timezone: str | None = None
+    ) -> dict[str, Any]:
         """Compile an OBSQL string against the server's curated model."""
         return cast(
             "dict[str, Any]",
-            self._post("/query/semantic-ql/compile", self._obsql_body(sql, dialect)),
+            self._post(
+                "/query/semantic-ql/compile",
+                self._obsql_body(sql, dialect),
+                params=_query_params(None, timezone),
+            ),
         )
 
-    def execute_obsql(self, sql: str, dialect: str | None) -> dict[str, Any]:
+    def execute_obsql(
+        self, sql: str, dialect: str | None, timezone: str | None = None
+    ) -> dict[str, Any]:
         """Execute an OBSQL string against the server's curated model."""
         return cast(
-            "dict[str, Any]", self._post("/query/semantic-ql", self._obsql_body(sql, dialect))
+            "dict[str, Any]",
+            self._post(
+                "/query/semantic-ql",
+                self._obsql_body(sql, dialect),
+                params=_query_params(None, timezone),
+            ),
         )
 
     def convert_osi_to_obml(self, input_yaml: str) -> dict[str, Any]:
