@@ -535,6 +535,22 @@ class TestDremioDialect:
         assert dialect.capabilities.supports_arrays is False
         assert dialect.capabilities.supports_ilike is False
 
+    def test_not_in_of_a_computed_value_leaves_null_null(self, dialect: DremioDialect) -> None:
+        """Dremio's planner takes a period for never NULL, and made ``NOT IN`` of
+        dates no period starts at true for a row without a time."""
+        period = FunctionCall(name="DATE_TRUNC", args=[Literal.string("quarter"), col("at")])
+        values: list[Expr] = [Literal.string("2024-03-01"), Literal.string("2023-12-01")]
+        assert dialect.compile_expr(InList(expr=period, values=values, negated=True)) == (
+            """CASE WHEN DATE_TRUNC('quarter', "at") IS NULL THEN NULL """
+            """ELSE DATE_TRUNC('quarter', "at") NOT IN ('2024-03-01', '2023-12-01') END"""
+        )
+        assert dialect.compile_expr(InList(expr=period, values=values)) == (
+            """DATE_TRUNC('quarter', "at") IN ('2024-03-01', '2023-12-01')"""
+        )
+        assert dialect.compile_expr(InList(expr=col("at"), values=values, negated=True)) == (
+            """"at" NOT IN ('2024-03-01', '2023-12-01')"""
+        )
+
     def test_a_decimal_cast_fails_past_its_type(self, dialect: DremioDialect) -> None:
         """Dremio casts a value past a decimal's width to 0: a cast that comes
         back 0 of a value of at least one unit of the last place, compared as

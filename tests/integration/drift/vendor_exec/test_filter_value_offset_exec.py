@@ -305,21 +305,15 @@ def test_the_column_is_a_moment(
 @pytest.mark.parametrize("grain", GRAINS)
 def test_a_period_is_a_clock_time(target: VendorTarget, grain: str, result_type: str) -> None:
     model = _model(target, grain, result_type=result_type)
-    fiscal = target.dialect == "dremio" and grain.startswith("fiscal") and result_type != "date"
     for op, values in PERIOD_FILTERS:
-        if fiscal and op == "not_in":
-            continue  # see test_not_in_leaves_out_a_row_without_a_time
         want = _kept(op, values, _midnight(grain))
         assert _revenue(target, model, "Period", op, values) == want, (op, values)
 
 
 @pytest.mark.parametrize("grain", ["fiscal_quarter", "fiscal_year"])
-def test_not_in_leaves_out_a_row_without_a_time(
-    target: VendorTarget, grain: str, request: pytest.FixtureRequest
-) -> None:
-    if target.dialect == "dremio":
-        reason = "Dremio keeps a fiscal period without a time under NOT IN of two values"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_not_in_leaves_out_a_row_without_a_time(target: VendorTarget, grain: str) -> None:
+    """No fiscal period starts at a value: Dremio's planner made ``NOT IN`` of
+    them true, for the row without a time too."""
     model = _model(target, grain, result_type="timestamp")
     for values in ([APRIL, NEW_YEAR], ["2024-04-01", "2024-01-01"]):
         want = _kept("not_in", values, _midnight(grain))
