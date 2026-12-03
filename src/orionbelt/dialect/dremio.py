@@ -15,6 +15,8 @@ from orionbelt.ast.nodes import (
     ColumnRef,
     Expr,
     FunctionCall,
+    InList,
+    IsNull,
     Literal,
     Moment,
     OrderByItem,
@@ -519,6 +521,22 @@ class DremioDialect(Dialect):
 
     #: Probed: a fraction of more digits is "Invalid millis for timestamp value".
     _MOMENT_DIGITS = 3
+
+    def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
+        """``NOT IN`` of a computed value as a ``CASE`` that leaves NULL as NULL.
+
+        Dremio's planner takes a period (``DATE_TRUNC``, and the fiscal and
+        pre-1970 floors around it) for never NULL: ``NOT IN`` a list of dates
+        none of which a period starts at it makes ``TRUE``, and a row without a
+        time passed it (measured: 10 rows where 9 hold). The ``CASE`` is the same
+        three-valued answer, which the planner keeps. Not in ``HAVING``, where
+        it still kept the group without a time. A column is left as it is.
+        """
+        if not node.negated or isinstance(node.expr, ColumnRef):
+            return super()._compile_in_list(node, _parent_prec)
+        missing = self.compile_expr(IsNull(expr=node.expr))
+        compared = super()._compile_in_list(node, 0)
+        return f"CASE WHEN {missing} THEN NULL ELSE {compared} END"
 
     def _render_moment_value(self, moment: Moment) -> str:
         """In UTC, the zone of every Dremio timestamp, which keeps none of its own."""
