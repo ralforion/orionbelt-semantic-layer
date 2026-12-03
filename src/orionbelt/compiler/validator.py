@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
 import threading
 from collections import OrderedDict
+from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import TokenType
@@ -20,18 +20,12 @@ class ObslDremio(Trino):
     The Dremio dialect writes text outside Latin-1 as ``SUBSTR(_UTF8'...', 1)``
     (:meth:`~orionbelt.dialect.dremio.DremioDialect.quote_string_literal`),
     which Trino's tokenizer rejects. Registered with sqlglot as
-    ``obsldremio``, its class name lowercased. sqlglot writes an introducer
-    back with a space, which Dremio rejects (measured), so :func:`_pretty`
-    joins it to its literal again.
+    ``obsldremio``, its class name lowercased. It parses Dremio's SQL to
+    validate it; it does not write it (:func:`_laid_out`).
     """
 
     class Tokenizer(Trino.Tokenizer):
         KEYWORDS = {**Trino.Tokenizer.KEYWORDS, "_UTF8": TokenType.INTRODUCER}
-
-
-# A string literal or quoted identifier, consumed whole so nothing inside one is
-# rewritten, or the space sqlglot writes between ``_UTF8`` and its literal.
-_INTRODUCER_SPACE = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|(_UTF8) (?=')")
 
 
 # Map OrionBelt dialect names to sqlglot dialect identifiers.
@@ -99,13 +93,143 @@ def _without_settings(sql: str, dialect_name: str) -> tuple[str, str]:
 
 
 def _pretty(sql: str, sg_dialect: str) -> str:
+    if sg_dialect == "obsldremio":
+        return _laid_out(sql, sg_dialect)
     try:
-        pretty = sqlglot.transpile(sql, read=sg_dialect, write=sg_dialect, pretty=True)[0]
+        return sqlglot.transpile(sql, read=sg_dialect, write=sg_dialect, pretty=True)[0]
     except SqlglotError:
         return sql
-    if sg_dialect == "obsldremio":
-        return _INTRODUCER_SPACE.sub(lambda m: m.group(1) or m.group(0), pretty)
-    return pretty
+
+
+#: A clause of a query, which starts a line of its own.
+_CLAUSES = frozenset(
+    {
+        TokenType.WITH,
+        TokenType.SELECT,
+        TokenType.FROM,
+        TokenType.WHERE,
+        TokenType.GROUP_BY,
+        TokenType.HAVING,
+        TokenType.QUALIFY,
+        TokenType.ORDER_BY,
+        TokenType.LIMIT,
+        TokenType.OFFSET,
+        TokenType.FETCH,
+        TokenType.UNION,
+        TokenType.EXCEPT,
+        TokenType.INTERSECT,
+        TokenType.JOIN,
+    }
+)
+
+#: The words that start a join before ``JOIN``: ``LEFT OUTER JOIN`` is one clause.
+_JOIN_WORDS = frozenset(
+    {
+        TokenType.LEFT,
+        TokenType.RIGHT,
+        TokenType.INNER,
+        TokenType.OUTER,
+        TokenType.FULL,
+        TokenType.CROSS,
+        TokenType.NATURAL,
+    }
+)
+
+#: The clauses whose items, separated by commas, are listed one per line.
+_LISTS = frozenset({TokenType.SELECT, TokenType.GROUP_BY, TokenType.ORDER_BY})
+
+
+@dataclass
+class _Query:
+    """A query being laid out: the parentheses it is inside, and its indent."""
+
+    depth: int
+    indent: str
+
+
+def _laid_out(sql: str, sg_dialect: str) -> str:
+    """*sql*, a line for each clause and list item, indented by query: only the
+    space between its tokens changes.
+
+    For Dremio, which no sqlglot dialect writes back as it was: Trino, the one
+    it is parsed with, rewrites ``CONVERT_TIMEZONE``, ``TIMESTAMPDIFF``,
+    ``DAYOFWEEK``, ``PERCENTILE_DISC`` and more into functions Dremio does not
+    have or that compute something else, and sqlglot's own Dremio dialect
+    others, so the SQL shown could not be run as it was. Every token here is
+    the one the compiler wrote, and the result is returned only if it reads as
+    the same tokens.
+    """
+    dialect = sqlglot.Dialect.get_or_raise(sg_dialect)
+    try:
+        tokens = dialect.tokenize(sql)
+    except SqlglotError:
+        return sql
+    queries = [_Query(depth=0, indent="")]
+    depth, end, line = 0, 0, ""
+    listing = closed = False
+    parts: list[str] = []
+    for i, token in enumerate(tokens):
+        gap = sql[end : token.start]
+        end = token.end + 1
+        kind = token.token_type
+        before = tokens[i - 1].token_type if i else None
+        after = tokens[i + 1].token_type if i + 1 < len(tokens) else None
+        query = queries[-1]
+        # Whether the query in parentheses just closed, carried over its comma.
+        cte, closed = closed, closed and kind == TokenType.COMMA
+        if kind == TokenType.R_PAREN and depth == query.depth and len(queries) > 1:
+            queries.pop()
+            line = queries[-1].indent
+            gap = "\n" + line
+            closed = True
+        elif gap.strip():
+            pass  # a comment, kept where it is
+        elif not i:
+            gap = ""
+        elif depth != query.depth:
+            gap = " " if gap else ""
+        elif _starts_clause(kind, before, after):
+            line = query.indent
+            gap = "\n" + line
+        elif listing and kind not in (TokenType.DISTINCT, TokenType.ALL):
+            line = query.indent + "  "
+            gap = "\n" + line
+        elif before == TokenType.COMMA:
+            # The next common table expression starts where the first one did.
+            line = query.indent + ("" if cte else "  ")
+            gap = "\n" + line
+        else:
+            gap = " " if gap else ""
+        if listing and kind not in (TokenType.DISTINCT, TokenType.ALL):
+            listing = False
+        if depth == query.depth and kind in _LISTS and after != TokenType.ALL:
+            listing = True
+        parts.append(gap + sql[token.start : end])
+        if kind == TokenType.L_PAREN:
+            depth += 1
+            if after in (TokenType.SELECT, TokenType.WITH):
+                queries.append(_Query(depth=depth, indent=line + "  "))
+                line = queries[-1].indent
+        elif kind == TokenType.R_PAREN:
+            depth -= 1
+    laid = "".join(parts) + sql[end:].rstrip()
+    try:
+        again = dialect.tokenize(laid)
+    except SqlglotError:
+        return sql
+    if [(t.token_type, t.text) for t in again] != [(t.token_type, t.text) for t in tokens]:
+        return sql
+    return laid
+
+
+def _starts_clause(kind: TokenType, before: TokenType | None, after: TokenType | None) -> bool:
+    """Whether a token of *kind* starts a clause: ``LEFT`` of ``LEFT JOIN`` but
+    not of ``LEFT(name, 3)``, and ``JOIN`` only where no join word came before."""
+    if kind in _JOIN_WORDS:
+        return before not in _JOIN_WORDS and after != TokenType.L_PAREN
+    if kind == TokenType.JOIN:
+        return before not in _JOIN_WORDS
+    return kind in _CLAUSES
 
 
 class _FormatMemo:

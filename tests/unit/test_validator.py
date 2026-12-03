@@ -11,6 +11,7 @@ from orionbelt.compiler.validator import (
     _DIALECT_MAP,
     _FORMAT_MEMO,
     _FormatMemo,
+    _laid_out,
     format_sql,
     validate_sql,
 )
@@ -72,6 +73,67 @@ def test_dremio_utf8_literals_format_as_dremio_reads_them() -> None:
     assert "SUBSTR(_UTF8'東京', 1)" in formatted
     assert "'_UTF8 ''y'" in formatted
     assert "_UTF8 '" not in formatted.replace("'_UTF8 ''y'", "")
+
+
+#: Dremio's functions that sqlglot wrote as others: Trino's ``AT_TIMEZONE``,
+#: ``DATE_DIFF``, ``DAY_OF_WEEK``, ``APPROX_PERCENTILE``, ``SEQUENCE``, ...
+_DREMIO_FUNCTIONS = (
+    "SELECT CONVERT_TIMEZONE('+00:00', 'UTC', CAST('2024-03-31 22:00:00' AS TIMESTAMP)) AS \"a\", "
+    'TIMESTAMPDIFF(HOUR, "t"."x", "t"."y") AS "b", DAYOFWEEK("t"."x") AS "c", '
+    'MEDIAN("t"."v") AS "d", PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY "t"."v") AS "e", '
+    'MOD("t"."v", 7) AS "f", STRING_AGG("t"."s", \',\') AS "g", ANY_VALUE("t"."s") AS "h"\n'
+    'FROM "t"\nGROUP BY ALL'
+)
+
+
+def _tokens(sql: str) -> list[tuple[object, str]]:
+    return [
+        (t.token_type, t.text) for t in sqlglot.Dialect.get_or_raise("obsldremio").tokenize(sql)
+    ]
+
+
+def test_dremio_sql_is_shown_with_every_function_as_written() -> None:
+    """Only the space between the tokens changes: the SQL shown is the SQL run."""
+    formatted = format_sql(_DREMIO_FUNCTIONS, "dremio")
+    assert _tokens(formatted) == _tokens(_DREMIO_FUNCTIONS)
+    assert formatted.splitlines()[:3] == [
+        "SELECT",
+        "  CONVERT_TIMEZONE('+00:00', 'UTC', CAST('2024-03-31 22:00:00' AS TIMESTAMP)) AS \"a\",",
+        '  TIMESTAMPDIFF(HOUR, "t"."x", "t"."y") AS "b",',
+    ]
+    assert formatted.endswith('\nFROM "t"\nGROUP BY ALL')
+
+
+def test_dremio_sql_is_laid_out_by_clause_and_query() -> None:
+    sql = (
+        'WITH "a" AS (SELECT LEFT("t"."v", 3) AS "l", EXTRACT(YEAR FROM "t"."d") AS "y" '
+        'FROM "t" LEFT OUTER JOIN "u" ON "t"."k" = "u"."k"), "b" AS (SELECT 1 AS "one") '
+        'SELECT "l" FROM "a" WHERE "l" IN (SELECT "v" FROM "w") ORDER BY "l" DESC LIMIT 5'
+    )
+    assert format_sql(sql, "dremio") == (
+        'WITH "a" AS (\n'
+        "  SELECT\n"
+        '    LEFT("t"."v", 3) AS "l",\n'
+        '    EXTRACT(YEAR FROM "t"."d") AS "y"\n'
+        '  FROM "t"\n'
+        '  LEFT OUTER JOIN "u" ON "t"."k" = "u"."k"\n'
+        "),\n"
+        '"b" AS (\n'
+        "  SELECT\n"
+        '    1 AS "one"\n'
+        ")\n"
+        "SELECT\n"
+        '  "l"\n'
+        'FROM "a"\n'
+        'WHERE "l" IN (\n'
+        "  SELECT\n"
+        '    "v"\n'
+        '  FROM "w"\n'
+        ")\n"
+        "ORDER BY\n"
+        '  "l" DESC\n'
+        "LIMIT 5"
+    )
 
 
 def test_dialect_map_covers_all_registered_dialects() -> None:
@@ -221,7 +283,7 @@ def test_parse_only_validation_reports_what_transpile_did(dialect: str, sql: str
     assert validate_sql(sql, dialect) == _transpile_errors(sql, _DIALECT_MAP[dialect])
 
 
-@pytest.mark.parametrize("dialect", sorted(_DIALECT_MAP))
+@pytest.mark.parametrize("dialect", sorted(set(_DIALECT_MAP) - {"dremio"}))
 @pytest.mark.parametrize("sql", _PARITY_SQL)
 def test_memoized_format_matches_transpile(dialect: str, sql: str) -> None:
     sg = _DIALECT_MAP[dialect]
@@ -231,6 +293,15 @@ def test_memoized_format_matches_transpile(dialect: str, sql: str) -> None:
         expected = sql
     assert format_sql(sql, dialect) == expected
     assert format_sql(sql, dialect) == expected  # the memoized answer too
+
+
+@pytest.mark.parametrize("sql", _PARITY_SQL)
+def test_memoized_dremio_format_is_its_layout(sql: str) -> None:
+    """Dremio's SQL is laid out, never written again by sqlglot."""
+    expected = _laid_out(sql, "obsldremio")
+    assert format_sql(sql, "dremio") == expected
+    assert format_sql(sql, "dremio") == expected
+    assert sql == expected or _tokens(expected) == _tokens(sql)
 
 
 def test_repeated_format_is_served_from_the_memo() -> None:

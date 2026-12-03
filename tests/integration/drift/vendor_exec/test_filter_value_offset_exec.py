@@ -688,10 +688,7 @@ def test_the_sessions_zone_moves_nothing(target: VendorTarget, session: str) -> 
         assert _revenue(target, model, "At", op, values) == _kept(op, values, None), (op, values)
 
 
-def test_the_sql_shown_is_the_sql_run(target: VendorTarget, request: pytest.FixtureRequest) -> None:
-    if target.dialect == "dremio":
-        reason = "the formatter writes CONVERT_TIMEZONE as AT_TIMEZONE, which Dremio has not"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_the_sql_shown_is_the_sql_run(target: VendorTarget) -> None:
     for result_type in ("timestamp_tz", "timestamp"):
         model = _model(target, result_type=result_type)
         where = [*_filter("At", ">=", [NEW_YEAR]), *_filter("Period", "in", [APRIL])]
