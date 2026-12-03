@@ -136,10 +136,12 @@ def test_dremio_sql_is_laid_out_by_clause_and_query() -> None:
     )
 
 
-def test_dremio_literal_continued_stays_on_its_next_line() -> None:
+@pytest.mark.parametrize("prefix", ["", "N", "X", "U&"])
+def test_dremio_literal_continued_stays_on_its_next_line(prefix: str) -> None:
     """Dremio joins ``'ab'`` and ``'cd'`` across a line break and refuses them on
     one line: "String literal continued on same line"."""
-    assert format_sql("SELECT 'ab'\n'cd' AS v", "dremio") == "SELECT\n  'ab'\n'cd' AS v"
+    sql = f"SELECT {prefix}'ab'\n'cd' AS v"
+    assert format_sql(sql, "dremio") == f"SELECT\n  {prefix}'ab'\n'cd' AS v"
 
 
 @pytest.mark.parametrize("comment", ["/* why */", "-- why\n"], ids=["block", "line"])

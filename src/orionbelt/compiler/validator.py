@@ -135,6 +135,21 @@ _JOIN_WORDS = frozenset(
     }
 )
 
+#: A string literal's tokens. Dremio reads one written on the next line as
+#: the same literal (``N'ab'`` then ``'cd'``), and only there.
+_STRINGS = frozenset(
+    {
+        TokenType.STRING,
+        TokenType.NATIONAL_STRING,
+        TokenType.HEX_STRING,
+        TokenType.UNICODE_STRING,
+        TokenType.BIT_STRING,
+        TokenType.BYTE_STRING,
+        TokenType.RAW_STRING,
+        TokenType.NATIONAL_RAW_STRING,
+    }
+)
+
 #: The clauses whose items, separated by commas, are listed one per line.
 _LISTS = frozenset({TokenType.SELECT, TokenType.GROUP_BY, TokenType.ORDER_BY})
 
@@ -184,7 +199,7 @@ def _laid_out(sql: str, sg_dialect: str) -> str:
             closed = True
         elif gap.strip():
             pass  # a comment, kept where it is
-        elif before == kind == TokenType.STRING:
+        elif before in _STRINGS and kind in _STRINGS:
             pass  # a literal continued: Dremio reads it only on the next line
         elif not i:
             gap = ""
