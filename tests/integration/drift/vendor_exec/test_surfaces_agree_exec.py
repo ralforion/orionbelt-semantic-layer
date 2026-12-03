@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """REST, pgwire, Flight and the CLI answer a query in its zone alike, on every engine.
 
 One API process per engine serves all four, with the model's zone Berlin. Each
