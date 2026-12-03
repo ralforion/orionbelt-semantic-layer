@@ -6,7 +6,7 @@ description: OrionBelt Semantic Layer is a source-available Semantic and Context
   <img src="assets/ORIONBELT_Logo.png" alt="OrionBelt Logo" width="400">
 </p>
 
-# OrionBelt&reg; Semantic and Context Layer, Rule Engine, and Semantic Sidecar
+# OrionBelt Semantic and Context Layer, Rule Engine, and Semantic Sidecar
 
 **A source-available Semantic and Context Layer and Rule Engine, run as a Semantic Sidecar for agentic AI, analytics, data quality, and governance systems.**
 
@@ -222,5 +222,5 @@ Contact [RALFORION d.o.o.](https://ralforion.com) for details.
   <br>
   Copyright &copy; 2025-2026 RALFORION d.o.o. &mdash; Licensed under BUSL-1.1
   <br>
-  OrionBelt&reg; is a registered trademark of RALFORION d.o.o.
+  OrionBelt&reg; is a trademark registered in the European Union (EUTM 019338987), owned by Ralf Becher and RALFORION d.o.o.
 </p>
