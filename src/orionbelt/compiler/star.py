@@ -72,6 +72,11 @@ def grouped_by_name(
     (:meth:`~orionbelt.dialect.base.Dialect.names_grouped_in_having`); every one
     of them reads the name of a column the query selects. Only a dimension the
     query selects at its own grain, from its own column, is the same value.
+
+    Applied before a measure's aggregate is written into the predicate: an
+    aggregate of the same expression (``SUM(ABS(x))`` beside a dimension
+    ``ABS(x)``) is no grouped value, and named it would read a column of the
+    table of that name.
     """
     named: list[tuple[Expr, Expr]] = []
     for dim in resolved.dimensions:
@@ -287,7 +292,7 @@ class StarSchemaPlanner:
         for hf in resolved.having_filters:
             if hf.referenced_fields & deferred:
                 continue
-            builder.having(named(inline_measure_aliases(hf.expression, measure_exprs)))
+            builder.having(inline_measure_aliases(named(hf.expression), measure_exprs))
 
         # ORDER BY: a time-grained dimension is already its alias
         # (:func:`~orionbelt.compiler.filter_resolution.resolve_order_by_field`).

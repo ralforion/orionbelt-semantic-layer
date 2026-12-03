@@ -361,6 +361,28 @@ def test_having_beside_another_query(
     }
 
 
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
+@pytest.mark.parametrize("grain", ["day", "month", "quarter", "fiscal_quarter"])
+def test_having_on_a_period_and_a_scoped_measure(
+    target: VendorTarget, grain: str, result_type: str
+) -> None:
+    """The predicate on the scoped measure moves out of the grouped query, and
+    the rest of its ``having`` is written again there: the period named as the
+    planner names it, or MySQL and ClickHouse refused it."""
+    rows = _run(
+        target,
+        _model(target, grain, result_type=result_type),
+        select={"dimensions": ["Period"], "measures": ["Revenue", "Scoped"]},
+        having=[
+            {"field": "Period", "op": ">=", "value": "2024-01-01"},
+            {"field": "Scoped", "op": ">", "value": 0},
+        ],
+    )
+    assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
+        p: v for p, v in _periods(grain).items() if p and str(p) >= SINCE
+    }
+
+
 def _regions(grain: str) -> dict[date | None, int]:
     """The regions each period's events name, counted once."""
     named: dict[date | None, set[str]] = defaultdict(set)
@@ -368,6 +390,30 @@ def _regions(grain: str) -> dict[date | None, int]:
         period = _floor(_clock(moment).date(), grain) if moment else None
         named[period].update([region] if region else [])
     return {period: len(regions) for period, regions in named.items()}
+
+
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
+@pytest.mark.parametrize("grain", ["day", "month", "quarter", "fiscal_quarter"])
+def test_having_on_a_period_and_a_deduplicated_measure(
+    target: VendorTarget, grain: str, result_type: str
+) -> None:
+    """As beside a scoped measure: the predicate on the deduplicated count moves
+    out, and the period's is written again in the grouped query."""
+    rows = _run(
+        target,
+        _model(target, grain, result_type=result_type),
+        select={"dimensions": ["Period"], "measures": ["Revenue", "Regions"]},
+        having=[
+            {"field": "Period", "op": ">=", "value": "2024-01-01"},
+            {"field": "Regions", "op": ">", "value": 0},
+        ],
+    )
+    regions = _regions(grain)
+    assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
+        p: v
+        for p, v in _periods(grain).items()
+        if p and str(p) >= "2024-01-01" and regions.get(p, 0) > 0
+    }
 
 
 def _kind(value: Any) -> tuple[str, bool]:

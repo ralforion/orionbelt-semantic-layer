@@ -342,6 +342,46 @@ def test_the_other_engines_compare_the_grouped_expression(dialect: str) -> None:
         assert not _having(dialect, _model(), [dimension], dimension).startswith(f'"{dimension}"')
 
 
+BUCKET_MODEL = """
+version: "1.0"
+name: bucket
+dataObjects:
+  T:
+    code: t
+    columns:
+      Id: {code: id, abstractType: string, primaryKey: true}
+      X: {code: x, abstractType: int}
+      Stored Bucket: {code: Bucket, abstractType: int}
+      Abs X: {expression: 'ABS({X})', abstractType: int}
+dimensions:
+  Bucket: {dataObject: T, column: Abs X, resultType: int}
+measures:
+  Total: {columns: [{dataObject: T, column: Abs X}], aggregation: sum, resultType: int}
+"""
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "bigquery"])
+def test_having_names_no_value_inside_an_aggregate(dialect: str) -> None:
+    """``SUM(ABS(x))`` is no grouped value: written ``SUM(Bucket)`` it read the
+    table's own ``Bucket`` column on MySQL."""
+    select = {"dimensions": ["Bucket"], "measures": ["Total"]}
+    having = [*_where("Total", 1, ">"), *_where("Bucket", 0, ">")]
+    sql = _sql(_loaded(BUCKET_MODEL), dialect, select=select, having=having)
+    compared = sql.split("\nHAVING ")[1]
+    assert "SUM(ABS(`T`.`x`))" in compared
+    assert compared.endswith(" AND `Bucket` > 0")
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "bigquery"])
+def test_having_beside_a_scoped_measure_names_the_period(dialect: str) -> None:
+    """The scoped measure's predicate moves out, and the rest of ``having`` is
+    written again in the grouped query: named there as the planner names it."""
+    select = _select("Period", "Revenue", "Scoped")
+    having = [*_where("Period"), *_where("Scoped", 0, ">")]
+    sql = _sql(_model(), dialect, select=select, having=having)
+    assert "\nHAVING `Period` >= '2024-04-01'" in sql
+
+
 def test_having_names_only_the_column_at_the_dimensions_own_grain() -> None:
     """``Period:year`` is another period than the month a filter on Period compares."""
     model = _model()
