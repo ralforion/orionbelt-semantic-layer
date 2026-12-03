@@ -84,7 +84,10 @@ class Cursor:
         Arrow Flight support.
         """
         self._check_open()
-        self._results = self._query(self._resolve_sql(operation), parameters)
+        # The rows, not the job: a query job states its schema only for a dry
+        # run, so ``description`` read from it was ``None`` and Flight answered
+        # a status in place of the result.
+        self._results = self._query(self._resolve_sql(operation), parameters).result()
         self._arrow_table = self._results.to_arrow()
         pydict = self._arrow_table.to_pydict()
         col_names = list(pydict.keys())
@@ -108,7 +111,7 @@ class Cursor:
 
         job = self._query(self._resolve_sql(operation), parameters)
         rows = job.result()
-        self._results = job
+        self._results = rows
         self._arrow_table = None
         self._rows = []
         self._index = 0

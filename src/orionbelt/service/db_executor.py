@@ -727,7 +727,8 @@ def warm_db_tz_cache(dialect: str, source: DataSource | None = None) -> ZoneInfo
 def _serialize_value(val: Any, tz: ZoneInfo | None = None) -> Any:
     """Convert a Python value to a display-ready, mostly JSON-serializable type.
 
-    For naive datetimes, applies the resolved timezone if available.
+    A datetime is shown in the resolved timezone if available: a naive one is
+    its clock time there, an aware one the moment it names.
     Microseconds are elided when zero for cleaner output.
 
     ``Decimal`` is preserved as-is rather than cast to ``float``: a float
@@ -750,8 +751,11 @@ def _serialize_value(val: Any, tz: ZoneInfo | None = None) -> Any:
     if isinstance(val, (str, int, float, bool)):
         return val
     if isinstance(val, datetime):
-        if val.tzinfo is None and tz is not None:
-            val = val.replace(tzinfo=tz)
+        if tz is not None:
+            # A clock time is the zone's; a moment is shown in it. A driver
+            # may hand back the moments the SQL wrote in that zone in its
+            # session's (Snowflake's TIMESTAMP_TZ in America/Los_Angeles).
+            val = val.replace(tzinfo=tz) if val.tzinfo is None else val.astimezone(tz)
         s = val.isoformat()
         if s.endswith("+00:00"):
             s = s[:-6] + "Z"

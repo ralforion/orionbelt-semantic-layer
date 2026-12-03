@@ -2050,6 +2050,18 @@ period is cut at its midnight, and "today" is its date. Results are labeled with
 it. The database session's zone and the server's never decide a result, so the
 same query answers the same rows in a BI tool, the CLI and the REST API.
 
+Each surface carries that label its own way, for a `timestamp_tz` shown in
+Berlin:
+
+| Surface | 00:30 on April 1 in Berlin |
+|---|---|
+| REST, the CLI | `2024-04-01T00:30:00+02:00` |
+| Flight SQL | the moment, typed `timestamp[us, tz=Europe/Berlin]` |
+| Postgres wire | `2024-04-01 00:30:00`, the zone's clock time (the column carries no offset) |
+
+A `timestamp` (without a zone) is its clock time on all four, labeled with the
+zone's offset on REST and the CLI.
+
 A `timestamp` column (without a zone) was written in the model's
 `defaultTimezone`. It is converted from there into the query's zone, and left
 as it is when the two are the same. Without a `defaultTimezone`, nobody knows its

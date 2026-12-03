@@ -4,20 +4,20 @@ FROM `orionbelt_1`.`sales` AS `Sales`
 LEFT JOIN `orionbelt_1`.`clients` AS `Clients` ON `Sales`.`salesclient` = `Clients`.`clientid`
 LEFT JOIN `orionbelt_1`.`countries` AS `Countries` ON `Clients`.`clientcountryid` = `Countries`.`countryid`
 LEFT JOIN `orionbelt_1`.`regions` AS `Regions` ON `Countries`.`region` = `Regions`.`regionid`
-WHERE CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS DATE) >= '2022-03-01' AND CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS DATE) < '2022-07-01'
+WHERE CAST(CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS TIMESTAMP_NTZ) AS DATE) >= '2022-03-01' AND CAST(CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS TIMESTAMP_NTZ) AS DATE) < '2022-07-01'
 GROUP BY ALL
 ),
 `cumulative_as_of_shown` AS (
-SELECT `Regions`.`regionname` AS `Sales Region Name`, CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS DATE) AS `Sales Month`, CAST(SUM(`Sales`.`salesamount`) AS DECIMAL(18, 2)) AS `Total Sales`
+SELECT `Regions`.`regionname` AS `Sales Region Name`, CAST(CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS TIMESTAMP_NTZ) AS DATE) AS `Sales Month`, CAST(SUM(`Sales`.`salesamount`) AS DECIMAL(18, 2)) AS `Total Sales`
 FROM `orionbelt_1`.`sales` AS `Sales`
 LEFT JOIN `orionbelt_1`.`clients` AS `Clients` ON `Sales`.`salesclient` = `Clients`.`clientid`
 LEFT JOIN `orionbelt_1`.`countries` AS `Countries` ON `Clients`.`clientcountryid` = `Countries`.`countryid`
 LEFT JOIN `orionbelt_1`.`regions` AS `Regions` ON `Countries`.`region` = `Regions`.`regionid`
-WHERE CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS DATE) >= '2022-03-01' AND CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS DATE) < '2022-07-01'
+WHERE CAST(CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS TIMESTAMP_NTZ) AS DATE) >= '2022-03-01' AND CAST(CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS TIMESTAMP_NTZ) AS DATE) < '2022-07-01'
 GROUP BY ALL
 ),
 `cumulative_as_of_periods` AS (
-SELECT `Regions`.`regionname` AS `Sales Region Name`, CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS DATE) AS `Sales Month`, CAST(SUM(`Sales`.`salesamount`) AS DECIMAL(18, 2)) AS `Total Sales`
+SELECT `Regions`.`regionname` AS `Sales Region Name`, CAST(CAST(DATE_TRUNC('month', `Sales`.`salesdate`) AS TIMESTAMP_NTZ) AS DATE) AS `Sales Month`, CAST(SUM(`Sales`.`salesamount`) AS DECIMAL(18, 2)) AS `Total Sales`
 FROM `orionbelt_1`.`sales` AS `Sales`
 LEFT JOIN `orionbelt_1`.`clients` AS `Clients` ON `Sales`.`salesclient` = `Clients`.`clientid`
 LEFT JOIN `orionbelt_1`.`countries` AS `Countries` ON `Clients`.`clientcountryid` = `Countries`.`countryid`
@@ -29,10 +29,10 @@ SELECT MAX(`Sales Month`) AS `as_of`
 FROM `cumulative_as_of_shown` AS `cumulative_as_of_shown`
 ),
 `cumulative_as_of` AS (
-SELECT `cumulative_as_of_periods`.`Sales Region Name` AS `Sales Region Name`, SUM(CASE WHEN date_diff(YEAR, DATE_TRUNC('year', `cumulative_as_of_periods`.`Sales Month`), DATE_TRUNC('year', `cumulative_as_of_point`.`as_of`)) = 0 THEN `cumulative_as_of_periods`.`Total Sales` END) AS `YTD Sales`, SUM(`cumulative_as_of_periods`.`Total Sales`) AS `Cumulative Sales`
+SELECT `cumulative_as_of_periods`.`Sales Region Name` AS `Sales Region Name`, SUM(CASE WHEN date_diff(YEAR, CAST(DATE_TRUNC('year', `cumulative_as_of_periods`.`Sales Month`) AS TIMESTAMP_NTZ), CAST(DATE_TRUNC('year', `cumulative_as_of_point`.`as_of`) AS TIMESTAMP_NTZ)) = 0 THEN `cumulative_as_of_periods`.`Total Sales` END) AS `YTD Sales`, SUM(`cumulative_as_of_periods`.`Total Sales`) AS `Cumulative Sales`
 FROM `cumulative_as_of_periods` AS `cumulative_as_of_periods`
 CROSS JOIN `cumulative_as_of_point` AS `cumulative_as_of_point`
-WHERE date_diff(MONTH, DATE_TRUNC('month', `cumulative_as_of_periods`.`Sales Month`), DATE_TRUNC('month', `cumulative_as_of_point`.`as_of`)) >= 0
+WHERE date_diff(MONTH, CAST(DATE_TRUNC('month', `cumulative_as_of_periods`.`Sales Month`) AS TIMESTAMP_NTZ), CAST(DATE_TRUNC('month', `cumulative_as_of_point`.`as_of`) AS TIMESTAMP_NTZ)) >= 0
 GROUP BY ALL
 ),
 `cumulative_joined` AS (

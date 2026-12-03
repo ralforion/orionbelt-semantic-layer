@@ -157,3 +157,53 @@ def test_a_fixed_offset_is_labelled_as_one() -> None:
     """
     value = dt.datetime(2026, 8, 15, 13, 45, tzinfo=dt.timezone(dt.timedelta(hours=2)))
     assert _streamed(value).schema.field(0).type == pa.timestamp("us", tz="+02:00")
+
+
+def _berlin_schema() -> pa.Schema:
+    """What Flight advertises for a ``timestamp_tz`` in a query whose zone is Berlin."""
+    return pa.schema([pa.field("When", pa.timestamp("us", tz="Europe/Berlin"))])
+
+
+def test_a_clock_time_under_a_zoned_declaration_is_the_moment_it_is_there() -> None:
+    """Five engines return the query zone's clock time without a zone; cast as
+    it was, 00:30 in Berlin streamed as 00:30 UTC."""
+    table = pa.table({"When": pa.array([dt.datetime(2024, 4, 1, 0, 30)], type=pa.timestamp("us"))})
+    aligned = align_cached_table(table, _berlin_schema())
+    assert aligned.schema.field(0).type == pa.timestamp("us", tz="Europe/Berlin")
+    moment = aligned.column(0)[0].as_py()
+    assert moment == dt.datetime(2024, 3, 31, 22, 30, tzinfo=dt.UTC)
+    assert moment.utcoffset() == dt.timedelta(hours=2)
+
+
+@pytest.mark.parametrize(
+    ("zone", "clock", "moment"),
+    [
+        # Shown twice: the first, as REST labels it.
+        ("Europe/Berlin", dt.datetime(2024, 10, 27, 2, 0), dt.datetime(2024, 10, 27, 0, 0)),
+        # A day that starts where the clocks skip its midnight: when they jump.
+        ("America/Santiago", dt.datetime(2024, 9, 8), dt.datetime(2024, 9, 8, 4, 0)),
+    ],
+)
+def test_a_clock_time_the_clocks_change_at(
+    zone: str, clock: dt.datetime, moment: dt.datetime
+) -> None:
+    table = pa.table({"When": pa.array([clock], type=pa.timestamp("us"))})
+    schema = pa.schema([pa.field("When", pa.timestamp("us", tz=zone))])
+    aligned = align_cached_table(table, schema)
+    # In UTC: Python never finds a time the clocks show twice equal to another zone's.
+    in_utc = aligned.column(0).cast(pa.timestamp("us", tz="UTC"))
+    assert in_utc[0].as_py() == moment.replace(tzinfo=dt.UTC)
+
+
+def test_a_day_returned_as_a_date_is_its_midnight_there() -> None:
+    """MySQL and ClickHouse return the day of a ``timestamp_tz`` as a date."""
+    table = pa.table({"When": pa.array([dt.date(2024, 4, 1)], type=pa.date32())})
+    aligned = align_cached_table(table, _berlin_schema())
+    assert aligned.column(0)[0].as_py() == dt.datetime(2024, 3, 31, 22, 0, tzinfo=dt.UTC)
+
+
+def test_a_moment_under_a_zoned_declaration_keeps_its_moment() -> None:
+    """Snowflake and ClickHouse name the moment: only its label changes."""
+    table = _zoned(dt.datetime(2024, 4, 1, 0, 30, tzinfo=BERLIN))
+    aligned = align_cached_table(table, _berlin_schema())
+    assert aligned.column(0)[0].as_py() == dt.datetime(2024, 3, 31, 22, 30, tzinfo=dt.UTC)

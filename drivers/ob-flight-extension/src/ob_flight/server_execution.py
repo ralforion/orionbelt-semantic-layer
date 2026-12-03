@@ -403,16 +403,27 @@ def classify_sql(server: OBFlightServer, sql: str, model: Any) -> str:
     return _MODE_REJECTED
 
 
-def semantic_result_schema(server: OBFlightServer, query: Any, model: Any) -> pa.Schema:
+def semantic_result_schema(
+    server: OBFlightServer,
+    query: Any,
+    model: Any,
+    context: flight.ServerCallContext | None = None,
+) -> pa.Schema:
     """The result schema for a semantic query, from the model, without DB I/O.
 
     Thin wrapper over ``orionbelt.service.result_schema.declared_result_schema``,
     which REST and pgwire share. ``server`` is unused and kept so the Flight
-    call sites do not have to change.
+    call sites do not have to change. A ``timestamp_tz`` is declared in the zone
+    the query is compiled in: the call's ``x-obsl-timezone``, else the model's.
     """
-    from orionbelt.service.result_schema import declared_result_schema
+    from orionbelt.service.db_executor import model_timezone
+    from orionbelt.service.result_schema import declared_result_schema, in_zone
 
-    return declared_result_schema(query, model)
+    schema = declared_result_schema(query, model)
+    if not any(pa.types.is_timestamp(f.type) and f.type.tz is not None for f in schema):
+        return schema
+    zone = model_timezone(getattr(model, "settings", None), timezone_from_context(context))
+    return in_zone(schema, zone.key)
 
 
 def prepare_sql(
@@ -524,7 +535,7 @@ def _prepare_sql(
         # And the same declared schema. Without it the OBML path fell back to
         # probing the rows, so a model-declared ``timestamp`` streamed with
         # whatever zone the engine attached rather than as the wall clock.
-        schema_hint = server._semantic_result_schema(query, model)
+        schema_hint = server._semantic_result_schema(query, model, context)
         return sql, dialect, model, schema_hint, _MODE_SEMANTIC, cache_meta
 
     # A connection reads only the model its header selects: a statement naming
@@ -566,7 +577,7 @@ def _prepare_sql(
             return _federated(server, compiled, model, query, dialect, context)
         sql = compiled.sql
         logger.info("Compiled SQL:\n%s", sql)
-        schema_hint = server._semantic_result_schema(query, model)
+        schema_hint = server._semantic_result_schema(query, model, context)
         cache_meta = server._build_cache_meta(
             compiled_sql=sql,
             dialect=dialect,
@@ -628,7 +639,7 @@ def _federated(
         "store": store,
         "model_id": model_id,
     }
-    schema_hint = server._semantic_result_schema(query, model)
+    schema_hint = server._semantic_result_schema(query, model, context)
     return compiled.sql, dialect, model, schema_hint, _MODE_SEMANTIC, {"federated": federated}
 
 
@@ -974,7 +985,7 @@ def align_cached_table(table: pa.Table, schema: pa.Schema | None) -> pa.Table:
             # Column set/order differs from the advertised schema — don't risk
             # a positional cast onto the wrong columns.
             return table
-        return _wall_clock_where_naive(table, schema).cast(schema)
+        return _moment_where_zoned(_wall_clock_where_naive(table, schema), schema).cast(schema)
     except Exception:
         logger.debug("cache hit schema align failed; streaming raw", exc_info=True)
         return table
@@ -1018,6 +1029,34 @@ def _wall_clock_where_naive(table: pa.Table, schema: pa.Schema) -> pa.Table:
             and field.type.tz is None
         ):
             table = table.set_column(i, field.name, pc.local_timestamp(table.column(i)))
+    return table
+
+
+def _moment_where_zoned(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    """Read a clock time as the moment it is, where the schema declares a zone.
+
+    A query returns a ``timestamp_tz`` as the clock time in the zone written
+    into its SQL, which the schema declares (:func:`semantic_result_schema`).
+    Most engines return it without a zone, and a day of one as a date
+    (MySQL, ClickHouse); a plain cast would read that clock time as UTC's, so
+    00:30 in Berlin streamed as 00:30 UTC. It is read in the declared zone
+    instead, as REST labels it: a time the clocks show twice as the first of
+    its moments, a period start they skip (Santiago's midnight) as the moment
+    they jump. A column that already names its moment is left to the cast,
+    which keeps the moment.
+    """
+    for i, field in enumerate(schema):
+        target = field.type
+        if not (pa.types.is_timestamp(target) and target.tz is not None):
+            continue
+        column = table.column(i)
+        if pa.types.is_date(column.type):
+            column = column.cast(pa.timestamp(target.unit))
+        if pa.types.is_timestamp(column.type) and column.type.tz is None:
+            moments = pc.assume_timezone(
+                column, target.tz, ambiguous="earliest", nonexistent="latest"
+            )
+            table = table.set_column(i, field.name, moments)
     return table
 
 

@@ -77,3 +77,21 @@ def test_parameters_are_bound_by_name() -> None:
 
     config = native.query.call_args.kwargs["job_config"]
     assert [(p.name, p.type_, p.value) for p in config.query_parameters] == [("n", "INT64", 0)]
+
+
+def test_execute_describes_the_result() -> None:
+    """From the rows' schema: a query job states one only for a dry run, and a
+    cursor without a description reads to Flight as a statement with no result."""
+    from google.cloud.bigquery import SchemaField
+
+    native = MagicMock()
+    rows = native.query.return_value.result.return_value
+    rows.schema = [SchemaField("At", "TIMESTAMP"), SchemaField("Revenue", "FLOAT")]
+    rows.total_rows = 1
+    rows.to_arrow.return_value = pa.table({"At": [None], "Revenue": [1.0]})
+    native.query.return_value.schema = None
+    cursor = Cursor(native)
+    cursor.execute("SELECT 1")
+    assert cursor.description is not None
+    assert [column[0] for column in cursor.description] == ["At", "Revenue"]
+    assert cursor.rowcount == 1

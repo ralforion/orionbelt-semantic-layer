@@ -44,6 +44,7 @@ from orionbelt.service.model_store import (
     ModelStore,
     ValidationSummary,
 )
+from orionbelt.service.result_schema import declared_arrow_types
 
 if TYPE_CHECKING:
     from orionbelt.obsl.sparql import SPARQLResult
@@ -217,17 +218,23 @@ def _execute_loaded(
         query = query.model_copy(update={"limit": limit})
     resolved_dialect = resolve_dialect(model, dialect)
     compiled = _compile(store, model_id, query, resolved_dialect, timezone)
-    return compiled, _run_compiled(model, compiled, timezone)
+    return compiled, _run_compiled(model, compiled, query, timezone)
 
 
 def _run_compiled(
-    model: SemanticModel, compiled: CompilationResult, timezone: str | None = None
+    model: SemanticModel,
+    compiled: CompilationResult,
+    query: QueryObject,
+    timezone: str | None = None,
 ) -> ExecutionResult:
     """Execute compiled SQL, its timestamps labeled with the zone they are in.
 
     *timezone* is the zone the query was compiled in, if the request named
     one. In the dialect it was compiled for: a query reading one source of a
     model read from several is written in that source's, not the model's default.
+    Its columns are reconciled with the types the model declares for *query*, as
+    REST and pgwire reconcile theirs: a ``timestamp`` ClickHouse returns with a
+    zone is the wall clock it shows, not a moment to show in the query's zone.
     """
     tz = model_timezone(getattr(model, "settings", None), timezone)
     # See ``db_executor.ensure_arrow``: without it the executor cannot take a
@@ -239,14 +246,17 @@ def _run_compiled(
         # server runs it. Imported here: only a federated query needs it.
         from orionbelt.api.query_cache import execute_federated
 
-        return execute_federated(model=model, compile_result=compiled, tz=tz, override_db_tz=True)
-    return execute_sql(
-        compiled.sql,
-        dialect=compiled.dialect,
-        source=resolve_query_source(model, compiled),
-        tz=tz,
-        override_db_tz=True,
-    )
+        result = execute_federated(model=model, compile_result=compiled, tz=tz, override_db_tz=True)
+    else:
+        result = execute_sql(
+            compiled.sql,
+            dialect=compiled.dialect,
+            source=resolve_query_source(model, compiled),
+            tz=tz,
+            override_db_tz=True,
+        )
+    result.reconcile_to_declared(declared_arrow_types(model, query))
+    return result
 
 
 def federation_payload(result: CompilationResult, *, pretty: bool) -> dict[str, Any] | None:
@@ -359,7 +369,7 @@ def search_values(
 
     async def run(query: QueryObject) -> QueryRun:
         compiled = _compile(store, model_id, query, resolved)
-        executed = _run_compiled(model, compiled)
+        executed = _run_compiled(model, compiled, query)
         return QueryRun(
             values=[row[0] for row in executed.rows],
             sql=compiled.sql,
@@ -493,7 +503,7 @@ def run_rules(
         if not execute:
             continue
         try:
-            executed = _run_compiled(model, compiled)
+            executed = _run_compiled(model, compiled, query)
         except ExecutionError as exc:
             outcome.status, outcome.error = "failed", str(exc)
             continue

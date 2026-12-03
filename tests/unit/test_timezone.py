@@ -234,12 +234,16 @@ class TestSerializeTemporalValues:
         assert "+02:00" in result or "+01:00" in result
         assert "2026-04-19T14:30:00" in result
 
-    def test_datetime_aware_ignores_passed_tz(self) -> None:
+    def test_datetime_aware_is_shown_in_the_passed_tz(self) -> None:
+        """The same moment, at the offset the query's zone has then: a driver
+        may hand back a moment in its session's zone (Snowflake's)."""
         dt = datetime(2026, 4, 19, 14, 30, 0, tzinfo=UTC)
         tz = ZoneInfo("Europe/Zagreb")
-        result = _serialize_value(dt, tz=tz)
-        # Already tz-aware — don't override
-        assert result.endswith("Z")
+        assert _serialize_value(dt, tz=tz) == "2026-04-19T16:30:00+02:00"
+
+    def test_datetime_aware_keeps_its_offset_without_a_tz(self) -> None:
+        dt = datetime(2026, 4, 19, 14, 30, 0, tzinfo=UTC)
+        assert _serialize_value(dt, tz=None) == "2026-04-19T14:30:00Z"
 
 
 class TestParserSettings:

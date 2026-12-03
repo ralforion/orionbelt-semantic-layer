@@ -401,10 +401,27 @@ class TestReconciliationNeverDowngrades:
         out, _ = reconcile_to_declared(table, {"n": pa.int32()})
         assert out.schema.field("n").type == pa.int64()
 
-    def test_a_zoned_timestamp_is_left_to_the_wall_clock_path(self) -> None:
-        """ClickHouse's zoned-for-naive case is the same shape but needs the
-        clock preserved value by value (#407); a plain cast converts to UTC and
-        moves it."""
+    def test_a_zoned_timestamp_declared_naive_is_its_wall_clock(self) -> None:
+        """ClickHouse's zoned-for-naive case: the clock it shows, value by value
+        (#407), as Flight streams it; a plain cast converts to UTC and moves it."""
+        import datetime
+        import zoneinfo
+
+        berlin = zoneinfo.ZoneInfo("Europe/Berlin")
+        table = pa.table(
+            {
+                "at": pa.array(
+                    [datetime.datetime(2026, 8, 15, 13, 45, tzinfo=berlin)],
+                    type=pa.timestamp("us", tz="Europe/Berlin"),
+                )
+            }
+        )
+        out, skipped = reconcile_to_declared(table, {"at": pa.timestamp("us")})
+        assert out.schema.field("at").type == pa.timestamp("us")
+        assert out.column("at").to_pylist() == [datetime.datetime(2026, 8, 15, 13, 45)]
+        assert skipped == []
+
+    def test_a_zoned_timestamp_declared_zoned_is_left_alone(self) -> None:
         import datetime
 
         table = pa.table(
@@ -415,9 +432,8 @@ class TestReconciliationNeverDowngrades:
                 )
             }
         )
-        out, skipped = reconcile_to_declared(table, {"at": pa.timestamp("us")})
-        assert out.schema.field("at").type == pa.timestamp("us", tz="UTC")
-        assert skipped == []
+        out, _ = reconcile_to_declared(table, {"at": pa.timestamp("us", tz="UTC")})
+        assert out.equals(table)
 
     def test_the_two_gaps_this_exists_for_still_reconcile(self) -> None:
         import datetime
@@ -703,3 +719,48 @@ class TestCarriedSkipsReachTheResponse:
         columns, warnings = self._built([("Flag", "declared boolean but ...")])
         assert warnings == ["DECLARED_TYPE_NOT_APPLIED"]
         assert columns[0].type == "number"
+
+
+class TestInZone:
+    """A ``timestamp_tz`` is declared in the zone the query's SQL is in."""
+
+    def test_a_zoned_timestamp_takes_the_zone(self) -> None:
+        from orionbelt.service.result_schema import in_zone
+
+        schema = pa.schema(
+            [
+                pa.field("at", pa.timestamp("us", tz="UTC")),
+                pa.field("wall", pa.timestamp("us")),
+                pa.field("n", pa.int64()),
+            ]
+        )
+        out = in_zone(schema, "Europe/Berlin")
+        assert out.field("at").type == pa.timestamp("us", tz="Europe/Berlin")
+        assert out.field("wall").type == pa.timestamp("us")
+        assert out.field("n").type == pa.int64()
+
+
+def test_a_raw_field_is_declared_as_its_column() -> None:
+    """``select.fields`` names physical columns: each is typed as its data object
+    declares it, so its wall clock is read as a dimension's is."""
+    from types import SimpleNamespace
+
+    from orionbelt.parser.loader import TrackedLoader
+    from orionbelt.parser.resolver import ReferenceResolver
+    from orionbelt.service.result_schema import declared_arrow_types
+
+    raw, source_map = TrackedLoader().load_string(
+        """
+version: 1.0
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event: {code: id, abstractType: string, primaryKey: true}
+      Wall: {code: at_ntz, abstractType: timestamp}
+"""
+    )
+    model, validation = ReferenceResolver().resolve(raw, source_map)
+    assert validation.valid, validation.errors
+    query = SimpleNamespace(select=SimpleNamespace(fields=["Events.Wall"], dimensions=[]))
+    assert declared_arrow_types(model, query)["Events.Wall"] == pa.timestamp("us")

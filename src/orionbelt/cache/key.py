@@ -44,7 +44,10 @@ from typing import Any
 # looked like: ISO strings and base64 from REST and pgwire, native types from
 # Flight, in the same key. A v4 entry read as v5 would hand a string to a
 # column the sidecar calls a datetime, so the version moves and they age out.
-KEY_VERSION = 5
+# v6: a column declared ``timestamp`` is stored as the wall clock it shows,
+# where ClickHouse's zoned ``DateTime64`` was stored as its moment; read now,
+# a v5 entry would be shown in the query's zone, its clock moved.
+KEY_VERSION = 6
 
 # Separator for composite datasource keys; an ASCII unit separator that cannot
 # appear in a dialect name or a sanitized principal id.

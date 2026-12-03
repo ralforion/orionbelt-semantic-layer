@@ -865,7 +865,7 @@ def _fake_execution(monkeypatch):
     from orionbelt.cli import _local
     from orionbelt.service.db_executor import ColumnMeta, ExecutionResult
 
-    def fake_run(model, compiled):
+    def fake_run(model, compiled, query, timezone=None):
         return ExecutionResult([ColumnMeta("Name", "str")], raw_rows=[["x"]], row_count=1)
 
     monkeypatch.setattr(_local, "_run_compiled", fake_run)
@@ -1358,3 +1358,56 @@ def test_values_range_remote(monkeypatch):
 def test_values_local_requires_model():
     result = runner.invoke(app, ["values", "Country"])
     assert result.exit_code != 0
+
+
+# -- a timestamp's wall clock -------------------------------------------------
+
+_WALL_MODEL = """
+version: 1.0
+settings: {queryTimezone: Europe/Berlin, defaultTimezone: Europe/Berlin}
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event: {code: id, abstractType: string, primaryKey: true}
+      Wall: {code: at_ntz, abstractType: timestamp}
+dimensions:
+  Wall: {dataObject: Events, column: Wall, resultType: timestamp}
+"""
+
+
+@pytest.mark.parametrize(
+    ("select", "label"),
+    [({"dimensions": ["Wall"]}, "Wall"), ({"fields": ["Events.Wall"]}, "Events.Wall")],
+    ids=["dimension", "raw field"],
+)
+def test_a_timestamp_keeps_its_wall_clock_locally(monkeypatch, select, label):
+    """ClickHouse returns a ``timestamp`` with a zone; read as a moment and shown
+    in Berlin, the stored 22:30 became 00:30 the next day. It is the wall clock,
+    as REST, pgwire and Flight read it."""
+    import datetime as dt
+
+    import pyarrow as pa
+
+    from orionbelt.cli import _local
+    from orionbelt.compiler.pipeline import CompilationPipeline
+    from orionbelt.models.query import QueryObject
+    from orionbelt.parser.loader import TrackedLoader
+    from orionbelt.parser.resolver import ReferenceResolver
+    from orionbelt.service.db_executor import ColumnMeta, ExecutionResult
+
+    raw, source_map = TrackedLoader().load_string(_WALL_MODEL)
+    model, validation = ReferenceResolver().resolve(raw, source_map)
+    assert validation.valid, validation.errors
+    query = QueryObject.model_validate({"select": select})
+    compiled = CompilationPipeline().compile(query, model, "clickhouse")
+    stored = dt.datetime(2024, 3, 31, 22, 30, tzinfo=dt.UTC)
+    table = pa.table({label: pa.array([stored], type=pa.timestamp("ms", tz="UTC"))})
+
+    def fake_execute(sql, *, dialect, source, tz, override_db_tz):
+        return ExecutionResult([ColumnMeta(label, "datetime")], arrow_table=table, tz=tz)
+
+    monkeypatch.setattr(_local, "execute_sql", fake_execute)
+    monkeypatch.setattr(_local, "resolve_query_source", lambda model, compiled: None)
+    result = _local._run_compiled(model, compiled, query)
+    assert result.rows == [["2024-03-31T22:30:00+02:00"]]
