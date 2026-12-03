@@ -317,6 +317,29 @@ def make_dimension_expr(
     return dialect.cast_to_obml_type(col, parse_data_type(declared.result_type.value))
 
 
+def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | None:
+    """The type of the value *dim* is projected as (:func:`make_dimension_expr`),
+    for a NULL that stands in for it in another leg of a union.
+
+    The type the dimension declares, except a period of a column with a zone
+    that the dimension casts to no type of its own: every engine reads that
+    column as its clock time in the query's zone, so the period is the clock
+    time it starts at, a ``timestamp``. BigQuery takes no union of a
+    ``TIMESTAMP`` NULL with a ``DATETIME`` period, PostgreSQL none of a
+    ``VARCHAR`` NULL with a ``timestamp``.
+    """
+    declared = model.dimensions.get(dim.dimension)
+    if declared is None:
+        return None
+    if (
+        dim.grain is not None
+        and declared.result_type not in CASTABLE_TEMPORAL_TYPES
+        and has_a_zone(model, declared.view, declared.column)
+    ):
+        return DataType.TIMESTAMP.value
+    return declared.result_type.value
+
+
 def make_period_expr(model: SemanticModel, dim: Dimension, grain: TimeGrain) -> Expr:
     """The period *dim*'s column falls in at *grain*, typed as *dim* shows it.
 

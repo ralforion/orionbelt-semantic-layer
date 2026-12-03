@@ -604,6 +604,37 @@ def test_the_legs_of_two_facts_group_by_the_clock_time() -> None:
     assert outer.endswith('\nGROUP BY "Region", "Period", "Back"')
 
 
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "string"])
+@pytest.mark.parametrize(
+    ("dialect", "pad"),
+    [
+        ("bigquery", "DATETIME"),
+        ("postgres", "TIMESTAMP"),
+        ("clickhouse", "Nullable(DateTime)"),
+        ("databricks", "TIMESTAMP_NTZ"),
+        ("mysql", "DATETIME"),
+        ("dremio", "TIMESTAMP"),
+    ],
+)
+def test_a_leg_pads_the_other_facts_period_as_a_clock_time(
+    dialect: str, pad: str, result_type: str
+) -> None:
+    """Read in the zone, a period is the clock time it starts at, whatever it
+    declares: BigQuery took no union of a ``TIMESTAMP`` NULL with a ``DATETIME``,
+    PostgreSQL none of a ``VARCHAR`` NULL with a ``timestamp``."""
+    model = _model(result_type=result_type)
+    sql = _sql(model, dialect, select=_select("Period", "Back", "Revenue", "Quantity"))
+    legs = sql.replace("`", '"').split("UNION ALL")
+    assert f'CAST(NULL AS {pad}) AS "Back"' in legs[0]
+    assert f'CAST(NULL AS {pad}) AS "Period"' in legs[1]
+
+
+def test_a_leg_pads_a_time_without_a_grain_as_stored() -> None:
+    """Projected as stored, and read in the zone in the outer query."""
+    sql = _sql(_model(), "bigquery", select=_select("At", "Back", "Revenue", "Quantity"))
+    assert "CAST(NULL AS TIMESTAMP) AS `At`" in sql.split("UNION ALL")[1]
+
+
 def test_a_rollup_groups_by_the_clock_time() -> None:
     sql = _sql(_model(), select=_select("Period", "Revenue"), grouping="rollup")
     assert f"GROUP BY ROLLUP({PERIOD})" in sql

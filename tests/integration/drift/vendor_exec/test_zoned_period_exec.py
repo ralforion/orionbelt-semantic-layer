@@ -601,14 +601,13 @@ def test_the_prior_period(target: VendorTarget, grain: str) -> None:
     assert got == {p: (v, prior(p) if p else 0) for p, v in sums.items()}
 
 
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "string"])
 @pytest.mark.parametrize("grain", ["month", "quarter"])
-def test_two_facts(target: VendorTarget, grain: str, request: pytest.FixtureRequest) -> None:
-    """The union of the two facts' legs groups by the same period."""
-    if target.dialect == "bigquery":
-        reason = "the union's NULL for a moment is a TIMESTAMP, its value in the zone a DATETIME"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_two_facts(target: VendorTarget, grain: str, result_type: str) -> None:
+    """The union of the two facts' legs groups by the same period. A leg pads the
+    other fact's period with a NULL of the type it is projected as, a clock time."""
     select = {"dimensions": ["Region", "Period", "Back"], "measures": ["Revenue", "Quantity"]}
-    rows = _run(target, _model(target, grain), select=select)
+    rows = _run(target, _model(target, grain, result_type=result_type), select=select)
     for column, measure, source in (
         ("period", "revenue", ROWS),
         ("back", "quantity", RETURN_ROWS),
