@@ -18,6 +18,12 @@ A clock time maps to one moment, except around a clock change:
   Any other comparison with such a time keeps the clock form: no one range of
   moments is the times after 02:30, which come back to 02:00 once.
 
+A relative filter (``last 7 days``) is compared with moments too, but its dates
+are today's, which only the engine knows when it runs: the SQL computes the
+moment each starts at in the zone, the first one that shows the date's midnight
+or later (``Dialect.compile_relative_date_range``). On a period, each date is
+first moved to the start of the first period on or after it.
+
 The clock form stays, too:
 
 - for a column stored without a zone, in a zone whose clocks change (a naive
@@ -27,7 +33,11 @@ The clock form stays, too:
 - for a value that is not a date or a time, one finer than a microsecond (what
   Python's ``datetime`` holds), or one whose period reaches past the year 9999;
 - for a list of more than :data:`_MOST_PERIODS` periods;
-- where the filter compares what the rows are grouped by (``having``).
+- where the filter compares what the rows are grouped by (``having``);
+- for a relative filter that reaches a date the zone's clocks once went back
+  from into the date before (St. John's, from 00:01 to 23:01, until 2010): the
+  times that show the date or later were two ranges of moments, not one
+  (:func:`_back_over_midnight`).
 """
 
 from __future__ import annotations
@@ -36,6 +46,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from functools import cache
 from zoneinfo import ZoneInfo
 
 from orionbelt.ast.nodes import (
@@ -49,6 +60,7 @@ from orionbelt.ast.nodes import (
     InTimeZone,
     Literal,
     Moment,
+    RelativeDateRange,
     UnaryOp,
     WallClock,
 )
@@ -59,6 +71,7 @@ from orionbelt.models.semantic import (
     TimeGrain,
     WeekStart,
     calendar_grain,
+    calendar_unit,
     fiscal_shift,
     is_fixed_offset,
 )
@@ -79,6 +92,14 @@ _MOST_PERIODS = 100
 
 #: A fraction of a second past the microseconds a ``datetime`` holds.
 _FINER = re.compile(r"\.\d{6}\d*[1-9]")
+
+#: The most days a step of a relative filter's unit spans.
+_LONGEST_STEP = {"day": 1, "week": 7, "month": 31, "quarter": 92, "year": 366}
+
+#: The zone history searched for a clock going back over midnight, and how often
+#: its offset is read: closer than that, no two changes of a zone have been.
+_HISTORY = (datetime(1800, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))
+_SAMPLED = timedelta(hours=6)
 
 
 def as_moments(
@@ -203,6 +224,17 @@ class _Subject:
                 return UnaryOp(op="NOT", operand=inside) if negated else inside
             case InList(expr=expr, values=values, negated=negated) if expr == self.col:
                 return self._any_of(values, negated)
+            case RelativeDateRange(column=column) if column == self.col:
+                gone_back = _back_over_midnight(self.zone.key)
+                if gone_back is not None and gone_back >= _earliest_date(node):
+                    return None
+                return replace(
+                    node,
+                    column=self.stored,
+                    zone=self.zone.key,
+                    stored_in=self.stored_in,
+                    grain=None if self.grain is None else self.grain.value,
+                )
         return None
 
     def _compare(self, op: str, value: Expr) -> Expr | None:
@@ -404,6 +436,54 @@ class _Subject:
             return start + steps[grain]
         months = start.year * 12 + start.month - 1 + GRAIN_MONTHS[calendar_grain(grain)]
         return datetime(months // 12, months % 12 + 1, 1)
+
+
+def _earliest_date(node: RelativeDateRange) -> date:
+    """A date before any *node* takes, whenever the query runs: its dates count
+    from today, which is today or later then."""
+    step = _LONGEST_STEP[calendar_unit(node.unit)]
+    return datetime.now(UTC).date() - timedelta(days=(node.count + 1) * step + 2)
+
+
+@cache
+def _back_over_midnight(zone_name: str) -> date | None:
+    """The last date the clocks in *zone_name* went back from into the date
+    before it, or ``None``.
+
+    After such a change the clock shows that date, then the one before again:
+    the times that show the date or later are two ranges of moments, not one.
+    St. John's went from 00:01 back to 23:01 until 2010; Phoenix once, in 1944.
+    A change back onto midnight itself (Havana's, from 01:00 to 00:00) is not
+    one: the clock stays on the date.
+    """
+    zone = ZoneInfo(zone_name)
+    last = None
+    at, end = _HISTORY
+    offset = at.astimezone(zone).utcoffset()
+    while at < end:
+        later = at + _SAMPLED
+        later_offset = later.astimezone(zone).utcoffset()
+        if later_offset is not None and offset is not None and later_offset < offset:
+            change = _change_after(at, later, zone)
+            left = (change - timedelta(microseconds=1)).astimezone(zone).date()
+            if change.astimezone(zone).date() < left:
+                last = left
+        at, offset = later, later_offset
+    return last
+
+
+def _change_after(start: datetime, end: datetime, zone: ZoneInfo) -> datetime:
+    """The second the offset of *zone* changes, between *start* and *end*: zones
+    change on whole seconds."""
+    offset = start.astimezone(zone).utcoffset()
+    low, high = int(start.timestamp()), int(end.timestamp())
+    while high - low > 1:
+        middle = (low + high) // 2
+        if datetime.fromtimestamp(middle, zone).utcoffset() == offset:
+            low = middle
+        else:
+            high = middle
+    return datetime.fromtimestamp(high, UTC)
 
 
 def _balanced(parts: list[Expr], op: str) -> Expr:

@@ -392,8 +392,13 @@ class BigQueryDialect(Dialect):
     def _render_moment_value(self, moment: Moment) -> str:
         return f"CAST({self._moment_text(moment)} AS TIMESTAMP)"
 
-    def _render_moment_in(self, moment: Moment, zone: str) -> str:
-        return f"DATETIME({self._render_moment_value(moment)}, {self._quote_zone(zone)})"
+    def _render_clock_in(self, value_sql: str, zone: str) -> str:
+        return f"DATETIME({value_sql}, {self._quote_zone(zone)})"
+
+    def _render_date_moment(self, day_sql: str, zone: str) -> str:
+        """``TIMESTAMP(date, zone)``: the moment the clocks jump past a midnight
+        they skip, the first of two they show twice."""
+        return f"TIMESTAMP({day_sql}, {self._quote_zone(zone)})"
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
         """BigQuery takes the value first and the unit as a keyword."""

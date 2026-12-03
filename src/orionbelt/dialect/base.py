@@ -65,6 +65,11 @@ from orionbelt.models.semantic import (
 )
 from orionbelt.models.types import DecimalType, OBMLType, SimpleType, parse_data_type
 
+#: The periods every date starts one of, at its midnight.
+_DAY_OR_SHORTER = frozenset(
+    {TimeGrain.DAY.value, TimeGrain.HOUR.value, TimeGrain.MINUTE.value, TimeGrain.SECOND.value}
+)
+
 #: The ordered-set percentile aggregates, rendered by :meth:`Dialect._compile_percentile`.
 _PERCENTILES = frozenset({"PERCENTILE_CONT", "PERCENTILE_DISC"})
 
@@ -2304,8 +2309,13 @@ class Dialect(ABC):
 
     def _render_moment_in(self, moment: Moment, zone: str) -> str:
         """The clock time of *moment* in *zone*, as a column read there has it."""
-        value = self._render_moment_value(moment)
-        return self._render_infix(f"{value} AT TIME ZONE {self._quote_zone(zone)}")
+        return self._render_clock_in(self._render_moment_value(moment), zone)
+
+    def _render_clock_in(self, value_sql: str, zone: str) -> str:
+        """The clock time *value_sql*, a timestamp as :meth:`_render_moment_value`
+        writes one, shows in *zone*: as a column stored without a zone there
+        compares it."""
+        return self._render_infix(f"{value_sql} AT TIME ZONE {self._quote_zone(zone)}")
 
     def render_moment(self, moment: Moment) -> str:
         """*moment* as a column is stored (:class:`Moment`), in SQL."""
@@ -3282,6 +3292,9 @@ class Dialect(ABC):
                 include_current=include_current,
                 calendar=calendar,
                 to_date=to_date,
+                zone=zone,
+                stored_in=stored_in,
+                grain=grain,
             ):
                 return self.compile_relative_date_range(
                     column=column,
@@ -3291,6 +3304,9 @@ class Dialect(ABC):
                     include_current=include_current,
                     calendar=calendar,
                     to_date=to_date,
+                    zone=zone,
+                    stored_in=stored_in,
+                    grain=grain,
                 )
             case WindowFunction(
                 func_name=fname,
@@ -3375,6 +3391,9 @@ class Dialect(ABC):
         include_current: bool,
         calendar: bool = False,
         to_date: bool = False,
+        zone: str | None = None,
+        stored_in: str | None = None,
+        grain: str | None = None,
     ) -> str:
         """Compile a relative date range predicate to SQL.
 
@@ -3382,8 +3401,33 @@ class Dialect(ABC):
         *calendar*, whole periods counted from the start of the current one:
         the current quarter, or the last full month without it. *to_date* ends
         the current period at today.
+
+        With *zone*, *column* is a timestamp as stored, compared with the moments
+        the dates start at in that zone (:class:`~orionbelt.ast.nodes.RelativeDateRange`);
+        with *grain*, each date first moves to the start of that period on or
+        after it.
         """
         col_sql = self.compile_expr(column)
+        start, end = self._relative_dates(
+            unit, count, direction, include_current, calendar, to_date
+        )
+        if zone is not None:
+            start, end = (
+                self._date_moment(self._period_on_or_after(day, grain), zone, stored_in)
+                for day in (start, end)
+            )
+        return f"({col_sql} >= {start} AND {col_sql} < {end})"
+
+    def _relative_dates(
+        self,
+        unit: str,
+        count: int,
+        direction: str,
+        include_current: bool,
+        calendar: bool,
+        to_date: bool,
+    ) -> tuple[str, str]:
+        """The first date of a relative range and the date after its last, in SQL."""
         base = self._render_today(self.current_date_sql())
         # A fiscal quarter (year) is as long as a calendar one: periods step by it.
         step = calendar_unit(unit)
@@ -3403,7 +3447,7 @@ class Dialect(ABC):
                 first += 1
             start = shifted(first)
             end = self.date_add_sql(base, "day", 1) if to_date else shifted(first + count)
-            return f"({col_sql} >= {start} AND {col_sql} < {end})"
+            return start, end
 
         if direction == "future":
             start = base if include_current else self.date_add_sql(base, "day", 1)
@@ -3411,8 +3455,52 @@ class Dialect(ABC):
         else:
             end = self.date_add_sql(base, "day", 1) if include_current else base
             start = self.date_add_sql(end, step, -count)
+        return start, end
 
-        return f"({col_sql} >= {start} AND {col_sql} < {end})"
+    def _period_on_or_after(self, day_sql: str, grain: str | None) -> str:
+        """The start of the first *grain* period on or after the date *day_sql*.
+
+        A period is on or after a date exactly when it starts on or after it, so
+        the column's times from that start are the ones whose period is. One day
+        back, truncated, one period on: the date itself where a period starts on
+        it, else the next start. Every date starts a day, an hour, a minute and
+        a second.
+        """
+        if grain is None or grain in _DAY_OR_SHORTER:
+            return day_sql
+        floor = self.render_date_trunc_sql(self.date_add_sql(day_sql, "day", -1), grain)
+        return self.date_add_sql(floor, calendar_unit(grain), 1)
+
+    def _date_moment(self, day_sql: str, zone: str, stored_in: str | None) -> str:
+        """The first moment the clock in *zone* shows the date *day_sql* or later,
+        as the column it is compared with is stored: one that knows its moment,
+        or one written in *stored_in* without a zone."""
+        if stored_in is None:
+            return self._render_date_moment(day_sql, zone)
+        return self._render_date_moment_in(day_sql, zone, stored_in)
+
+    def _render_date_moment(self, day_sql: str, zone: str) -> str:
+        """The first moment the clock in *zone* shows the date *day_sql* or later,
+        as a timestamp that knows its moment (:meth:`_render_moment_value`).
+
+        Where the clocks skip the date's midnight, the moment they jump past it;
+        where they show it twice, the first of the two. Default: DuckDB's and
+        Postgres's ``AT TIME ZONE``, which takes a time shown twice for the
+        second, so the date is read once more with the offset a day earlier,
+        and the earlier reading that shows the date taken.
+        """
+        midnight = f"CAST({day_sql} AS TIMESTAMP)"
+        quoted = self._quote_zone(zone)
+        read = f"({midnight} AT TIME ZONE {quoted})"
+        earlier = f"((({midnight} - INTERVAL '1 day') AT TIME ZONE {quoted}) + INTERVAL '24 hours')"
+        return (
+            f"CASE WHEN ({earlier} AT TIME ZONE {quoted}) >= {midnight} "
+            f"THEN LEAST({read}, {earlier}) ELSE {read} END"
+        )
+
+    def _render_date_moment_in(self, day_sql: str, zone: str, stored_in: str) -> str:
+        """:meth:`_render_date_moment` as the clock time it is in *stored_in*."""
+        return self._render_clock_in(self._render_date_moment(day_sql, zone), stored_in)
 
 
 def _holds(node: object, kind: type) -> bool:

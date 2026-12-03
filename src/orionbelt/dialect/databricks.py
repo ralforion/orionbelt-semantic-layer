@@ -248,10 +248,17 @@ class DatabricksDialect(Dialect):
     def _render_moment_value(self, moment: Moment) -> str:
         return f"CAST({self._moment_text(moment)} AS TIMESTAMP)"
 
-    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+    def _render_clock_in(self, value_sql: str, zone: str) -> str:
         """As :meth:`_render_in_timezone` reads a column that knows its instant."""
-        clock = self._utc_wall_clock(self._render_moment_value(moment))
+        clock = self._utc_wall_clock(value_sql)
         return f"convert_timezone('UTC', {self._quote_zone(zone)}, {clock})"
+
+    def _render_date_moment(self, day_sql: str, zone: str) -> str:
+        """From the date's parts in *zone*, whatever zone the session is in: the
+        moment the clocks jump past a midnight they skip, the first of two
+        they show twice."""
+        day = ", ".join(f"{part}({day_sql})" for part in ("year", "month", "day"))
+        return f"make_timestamp({day}, 0, 0, 0, {self._quote_zone(zone)})"
 
     def _render_week_start_sunday(self, value: Expr) -> str:
         """Spark's ``dayofweek`` numbers Sunday as 1, so the offset is one less."""

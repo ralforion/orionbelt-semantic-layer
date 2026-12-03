@@ -417,6 +417,15 @@ class RelativeDateRange:
     ``count`` units back from today."""
     to_date: bool = False
     """The current calendar period up to today (year to date); ``calendar`` only."""
+    zone: str | None = None
+    """Set where *column* is a timestamp column as stored and the range's dates are
+    the clock's in this zone: it is compared with the moments they start at there
+    (:mod:`orionbelt.compiler.filter_moments`)."""
+    stored_in: str | None = None
+    """With *zone*, the zone a column stored without one was written in."""
+    grain: str | None = None
+    """With *zone*, the period the filter's subject is (a month, a fiscal quarter):
+    each date is moved to the first start of one on or after it."""
 
 
 @dataclass(frozen=True)
