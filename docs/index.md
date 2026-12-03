@@ -30,7 +30,7 @@ OBSL applies the same pattern to **semantics**:
 - It's a **runtime, not a rewrite.** Existing BI tools, AI agents, governance systems, and DQ pipelines keep talking to their databases — OBSL attaches a governed semantic interface alongside them.
 - It's **multi-surface by design.** The same model is reachable over REST (for agents and apps), MCP (for LLM clients), Arrow Flight SQL + PostgreSQL wire (for BI tools), and direct DB-API drivers (for Python). One model, many channels.
 - It's **opinionated about correctness, not deployment.** Dialect-aware SQL generation, fan-trap-safe joins, and dimensional metrics are non-negotiable; where to run OBSL — embedded in your app, alongside a warehouse, behind a proxy, in a single container — is your call.
-- It's **source-available, with a clock on it.** BUSL-1.1 today, converts to Apache 2.0 in 2030. No SaaS lock-in is required to use the full v2.6 surface.
+- It's **source-available, with a clock on it.** BUSL-1.1 today; each version converts to Apache 2.0 four years after its release. No SaaS lock-in is required to use the full v2.6 surface.
 
 ## What is a Context Layer?
 

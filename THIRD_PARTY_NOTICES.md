@@ -1,7 +1,8 @@
 # Third-party notices
 
 OrionBelt Semantic Layer is distributed under the [Business Source License 1.1](LICENSE)
-(SPDX: `BUSL-1.1`), converting to Apache License 2.0 on 2030-03-16.
+(SPDX: `BUSL-1.1`); each version converts to the Apache License 2.0 four years
+after its first public release.
 
 This document covers third-party works that OrionBelt **redistributes**, with
 their sources, licences, and where their licence text lives. Attribution
