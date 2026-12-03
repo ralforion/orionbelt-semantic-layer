@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """AES-256-GCM sealing of a BI token's warehouse sign-in, and ``TOKEN_STORE_KEY``."""
 
 from __future__ import annotations

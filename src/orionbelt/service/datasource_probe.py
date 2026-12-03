@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Probe the configured datasource for the tables and columns a model declares.
 
 Validation is otherwise entirely offline. :mod:`orionbelt.parser.validator`

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests for the session-scoped OSI model endpoints.
 
 Covers ``POST /v1/sessions/{id}/models/from-osi`` (load_model_from_osi)

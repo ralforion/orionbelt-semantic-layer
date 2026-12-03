@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests for the one-shot batch endpoint and model dedup behavior."""
 
 from __future__ import annotations

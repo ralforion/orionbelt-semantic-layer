@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tokens for BI tools: the store, how a token authenticates, and where it may not.
 
 See design/PLAN_bi_tokens.md (decisions T1-T9) and docs/guide/bi-tokens.md.

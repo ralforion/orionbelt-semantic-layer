@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Broad-except growth guard (Phase 7.4).
 
 Boundary modules (HTTP, wire protocols, caches, DB drivers, the YAML

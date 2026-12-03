@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The BI tokens page (``/tokens``): sign in, then create, list and revoke tokens.
 
 A small page served by the API, outside ``/v1``. It signs in at the identity

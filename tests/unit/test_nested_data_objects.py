@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A data object whose rows come from unnesting a parent's array column.
 
 A repeated column is a table - one nested table per parent row - so it is

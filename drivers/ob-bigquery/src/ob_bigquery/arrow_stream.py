@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A result's pages as one Arrow stream, for a consumer that reads it batch by batch.
 
 A ``pyarrow.RecordBatchReader`` has one schema, and the pages of one result

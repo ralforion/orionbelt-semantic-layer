@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``obsl`` — the OrionBelt Semantic Layer command-line interface.
 
 A local-first CLI: ``validate``, ``compile``, ``execute``, ``describe``,

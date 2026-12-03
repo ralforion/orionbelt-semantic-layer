@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """ADBC conformance harness for the OBSL Flight SQL surface.
 
 Track II-1 of ``design/PLAN_adbc.md``. OBSL implements the Flight SQL

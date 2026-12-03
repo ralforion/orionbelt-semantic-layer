@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``obsql`` — tiny Arrow Flight SQL CLI for OBSL.
 
 A minimal command-line client for running OBSQL against an OBSL Flight

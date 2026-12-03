@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """One cache entry means the same thing to every surface that reads it.
 
 REST, pgwire and Flight share a cache: same key, same blob (KEY_VERSION). They

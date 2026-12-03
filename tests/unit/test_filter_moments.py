@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filter on a timestamp read in the query's zone compares the column as stored.
 
 The moments are computed when the query is compiled, so the engine compares

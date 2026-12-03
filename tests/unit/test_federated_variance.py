@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated ``variance`` or ``stddev``: from the legs' exact moments.
 
 Each group's rows sit under several federation keys, so the fact leg returns

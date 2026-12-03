@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Perspectives: named subsets of a model (``perspectives:``, ``perspective``).
 
 The demo model with two perspectives. A query in one names only its members,

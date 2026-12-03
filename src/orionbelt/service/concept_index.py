@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Model-local index of external concept mappings.
 
 Answers the discovery questions the REST API and, later, context packages

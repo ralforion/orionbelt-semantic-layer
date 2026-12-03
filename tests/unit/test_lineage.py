@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """LineageBuilder: transitive graphs, planner joins, Mermaid and Turtle rendering."""
 
 from __future__ import annotations

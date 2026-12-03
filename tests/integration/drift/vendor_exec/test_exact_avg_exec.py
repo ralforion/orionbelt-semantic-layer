@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Execute the exact-AVG rewrite, per vendor, against values the seed lacks.
 
 ``AVG`` is a floating-point aggregate on several engines whatever the input

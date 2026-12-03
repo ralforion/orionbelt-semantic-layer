@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``first`` / ``last`` as a reaggregate metric's second stage (DuckDB, commerce).
 
 Stage 1 is the measure per month; stage 2 takes the value of the earliest /

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 1 §3.7 — filter additivity.
 
 Over disjoint partition values, ``WHERE x IN (a, b)`` must equal

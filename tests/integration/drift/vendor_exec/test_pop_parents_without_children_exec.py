@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A period-over-period query keeps the rows without a period, on every engine.
 
 The customers without orders are added to the PoP source as a branch of its

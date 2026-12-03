@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Benchmark query compilation on a model and a directory of query files.
 
 Measures warm compilation only: the model is loaded and every query parsed into

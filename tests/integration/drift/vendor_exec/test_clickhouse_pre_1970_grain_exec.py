@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A ClickHouse time grain keeps a date or an instant before 1970.
 
 Measured before the fix: ``toStartOfMonth`` and the rest of its family answer

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 type objects — re-exported from ob-driver-core plus MySQL field type mapping.
 
 MySQL's column-definition packet carries an integer field type, which

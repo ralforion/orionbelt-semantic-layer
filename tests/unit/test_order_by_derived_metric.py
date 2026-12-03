@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """ORDER BY a derived metric sorts by the metric's own column.
 
 A derived metric's expression is a formula over its components' aliases

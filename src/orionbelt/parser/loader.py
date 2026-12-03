@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """YAML loader with position tracking for rich error reporting."""
 
 from __future__ import annotations

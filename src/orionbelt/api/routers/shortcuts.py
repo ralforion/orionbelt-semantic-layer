@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Top-level shortcut endpoints that auto-resolve session/model when unambiguous.
 
 These endpoints mirror the session-scoped model discovery routes but without

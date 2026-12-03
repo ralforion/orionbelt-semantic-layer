@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Period-over-period by the hour, the minute and the second, on every engine.
 
 The rows span more than a year, so at second grain the periods number past what

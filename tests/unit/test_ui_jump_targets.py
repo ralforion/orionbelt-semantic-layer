@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The model editor's "Jump to" navigator (``model_jump_targets``)."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """First-class compiler passes for the aggregate-mode wrapper stage.
 
 The compilation pipeline applies a fixed sequence of AST wrappers after

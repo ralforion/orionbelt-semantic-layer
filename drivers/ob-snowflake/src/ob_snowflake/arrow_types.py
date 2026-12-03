@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Arrow schema a Snowflake result carries, taken from its metadata.
 
 The connector answers Arrow natively, and picks an integer's width from the

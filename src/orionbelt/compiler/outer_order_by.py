@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How an ORDER BY reads once the planner's query has been wrapped in a CTE.
 
 Four passes put the planner's SELECT inside a CTE and build an outer query over

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for the Arrow IPC + gzip cache codec (``orionbelt.cache.result_codec``).
 
 See ``design/PLAN_arrow_cache.md``. The codec stores ONLY row data as an

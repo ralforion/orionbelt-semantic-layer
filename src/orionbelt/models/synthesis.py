@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Auto-synthesized row-count measures.
 
 Every countable :class:`~orionbelt.models.semantic.DataObject` bound to a model

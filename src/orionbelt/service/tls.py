@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reading a listener's TLS material off disk.
 
 Shared by the two surfaces that listen on their own port: Arrow Flight SQL

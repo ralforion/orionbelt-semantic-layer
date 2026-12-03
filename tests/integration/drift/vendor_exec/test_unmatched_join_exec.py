@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """An order whose customer is missing reads NULL for the customer's columns.
 
 =========  ========        ===========  ========  ======

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 Cursor wrapping a clickhouse-connect Client for ClickHouse.
 
 clickhouse-connect is **not** DB-API 2.0 — it exposes a ``Client`` with

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Dialect plugin registry — discover and register dialect implementations."""
 
 from __future__ import annotations

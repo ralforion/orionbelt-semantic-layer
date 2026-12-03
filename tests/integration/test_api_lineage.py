@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Lineage endpoints: per-type artefact routes, query lineage, formats, shortcuts."""
 
 from __future__ import annotations

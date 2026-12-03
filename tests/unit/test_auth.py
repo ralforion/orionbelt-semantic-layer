@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for the shared auth subsystem (design/PLAN_authentication.md Phase 1)."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The scope each ``/v1`` endpoint requires.
 
 One explicit entry per endpoint, keyed ``<router module>.<function name>``,

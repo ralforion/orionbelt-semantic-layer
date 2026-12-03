@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """An average's total reads the argument a dialect's rewrite of it still holds.
 
 ``total: true`` on an average re-aggregates it from ``SUM`` and ``COUNT``

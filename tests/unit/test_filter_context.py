@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for Phase 2: Filter Context via CTE Isolation."""
 
 from __future__ import annotations

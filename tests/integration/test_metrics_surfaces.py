@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A query counts under the surface it came in through, across threads.
 
 REST runs a query in an executor thread and pgwire on its connection's task;

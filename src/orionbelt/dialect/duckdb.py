@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """DuckDB / MotherDuck dialect implementation."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """pgwire auth integration tests (design/PLAN_authentication.md Phase 2 + SCRAM).
 
 Drives a live PgWireServer on an ephemeral port and exercises both password

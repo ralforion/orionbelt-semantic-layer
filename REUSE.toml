@@ -1,0 +1,84 @@
+version = 1
+
+# License and copyright of the files that carry no header of their own
+# (https://reuse.software). Code files (.py, .sh, .ts, Dockerfiles) are not
+# listed here: each states its license in an SPDX header, so a new code file
+# without one fails `reuse lint` in CI. When several tables match a file, the
+# last one wins.
+
+# Data, fixtures, snapshots, docs, notebooks, images and configuration.
+# A header would break some of them: the SQL snapshots under
+# tests/integration/drift are compared byte for byte, and YAML fixtures feed
+# tests that check source line numbers.
+[[annotations]]
+path = [
+  "**.sql", "**.md", "**.yaml", "**.yml", "**.json", "**.ipynb", "**.toml",
+  "**.ttl", "**.parquet", "**.png", "**.html", "**.css", "**.js", "**.txt",
+  "**.xml", "**.typed", "**.example", "**.template", "**.lock",
+  "**.gitignore", "**.dockerignore", ".gitattributes",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "RALFORION d.o.o."
+SPDX-License-Identifier = "BUSL-1.1"
+
+# The Apache Ossie converter is its own package under Apache-2.0. Its files are
+# left without SPDX headers: some carry the Apache Software Foundation's header
+# for the upstream copy, and a change under src/ would need a version bump.
+[[annotations]]
+path = "packages/osi-orionbelt/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "RALFORION d.o.o."
+SPDX-License-Identifier = "Apache-2.0"
+
+# Third-party files bundled in the wheel (see THIRD_PARTY_NOTICES.md).
+[[annotations]]
+path = ["src/orionbelt/ui/static/ace-sparql.min.js", "src/orionbelt/ui/static/ace.LICENSE.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2010 Ajax.org B.V."
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = ["src/orionbelt/ui/static/vis-network.min.js", "src/orionbelt/ui/static/vis-network.LICENSE.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2011-2017 Almende B.V.", "2017-2019 visjs contributors"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["src/orionbelt/ui/static/mermaid.min.js", "src/orionbelt/ui/static/mermaid.LICENSE.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2014-2022 Knut Sveidqvist"
+SPDX-License-Identifier = "MIT"
+
+# The docs site's theme override: Material for MkDocs' toc partial, with the
+# OBML and OrionBelt version badge added.
+[[annotations]]
+path = "overrides/partials/toc.html"
+precedence = "override"
+SPDX-FileCopyrightText = ["2016-2025 Martin Donath", "RALFORION d.o.o."]
+SPDX-License-Identifier = "MIT"
+
+# The docs site's fonts.
+[[annotations]]
+path = "docs/fonts/roboto-v*.woff2"
+precedence = "override"
+SPDX-FileCopyrightText = "2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)"
+SPDX-License-Identifier = "OFL-1.1"
+
+[[annotations]]
+path = "docs/fonts/roboto-mono-v*.woff2"
+precedence = "override"
+SPDX-FileCopyrightText = "2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono)"
+SPDX-License-Identifier = "OFL-1.1"
+
+# The RALFORION and OrionBelt logos are not licensed: without this table the
+# "**.png" rule above would put them under BUSL-1.1, and so under the Change
+# License after the Change Date.
+[[annotations]]
+path = [
+  "docs/assets/ORIONBELT_Logo.png", "docs/assets/RALFORION_doo_Logo.png",
+  "docs/assets/logo.png", "docs/assets/logo_w.png", "docs/assets/favicon.png",
+  "src/orionbelt/ui/favicon.png",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "RALFORION d.o.o."
+SPDX-License-Identifier = "LicenseRef-RALFORION-Logo"

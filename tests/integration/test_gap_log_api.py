@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``GET .../gaps``: refused queries over REST, read back by the caller that made them."""
 
 from __future__ import annotations

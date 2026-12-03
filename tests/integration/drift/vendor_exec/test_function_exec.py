@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Execution matrix for the portable function catalog.
 
 Every canonical call in ``models/functions.py`` is rendered for the vendor's

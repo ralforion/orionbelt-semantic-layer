@@ -24,6 +24,7 @@ uv run pytest              # tests
 uv run ruff check src/     # lint
 uv run ruff format src/ tests/
 uv run mypy src/           # type check (strict)
+uvx --from 'reuse[charset-normalizer]==6.2.0' reuse lint  # every file states its license
 ```
 
 The [development guide](docs/getting-started/development.md) covers the project layout, the docs
@@ -34,6 +35,7 @@ build, and what to update together when the OBML model format changes.
 - Branch off `main` and keep one topic per pull request.
 - `ruff check`, `ruff format`, `mypy` and `pytest` must pass; CI runs them on every pull request.
 - Add tests for any change in behavior.
+- Start every new code file (`.py`, `.sh`, `.ts`, Dockerfile) with the SPDX header the others carry; `reuse annotate` writes it (see the development guide). Third-party files and new file types go into `REUSE.toml`.
 - Describe user-visible changes in [CHANGELOG.md](CHANGELOG.md) under `[Unreleased]`.
 - A change to the OBML format also updates the JSON Schema, the contract manifest, the docs and
   the converter in `packages/osi-orionbelt`; see "Changing the OBML model" in the development

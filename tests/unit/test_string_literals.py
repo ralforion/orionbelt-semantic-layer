@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How a string becomes SQL text, per dialect.
 
 Two conventions, and each is *wrong* on the other side rather than merely

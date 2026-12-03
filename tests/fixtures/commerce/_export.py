@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Regenerate the parquet fixtures in ``tests/fixtures/commerce/`` from the
 bundled demo DuckDB.
 

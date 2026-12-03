@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Percentile measures through the planner on the commerce model (DuckDB).
 
 The dialect renderings are asserted on all eight engines in

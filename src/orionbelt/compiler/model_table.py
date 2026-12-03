@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The ``model`` table: a model read as one table by a SQL client.
 
 Both wire surfaces announce, per model, a table named ``model`` whose columns

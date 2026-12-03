@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Semantic-SQL dispatcher for the Postgres wire surface.
 
 The router takes a raw SQL string + the ``database`` value from the

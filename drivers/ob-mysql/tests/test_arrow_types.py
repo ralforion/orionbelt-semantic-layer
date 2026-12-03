@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """One Arrow schema for a MySQL result, whichever client read it.
 
 PyMySQL's rows take their schema from the column-definition packet, so a

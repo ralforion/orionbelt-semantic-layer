@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A perspective as a SQL client sees it: a table of the model's schema.
 
 Real clients against real servers over a real DuckDB file: psycopg over

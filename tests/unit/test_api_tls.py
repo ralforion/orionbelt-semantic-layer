@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """TLS on the REST listener.
 
 The two wire surfaces gained TLS in 2.28.0 and REST did not, which left it as

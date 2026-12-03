@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Moving aggregates over a row frame (window metric ``frame``), run on DuckDB.
 
 ``windowFunction: sum | avg | min | max | count`` with ``frame: {preceding: N}``

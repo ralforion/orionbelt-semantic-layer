@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A period-over-period query keeps the rows without a period.
 
 By order month, a customer without orders and an order without a date have

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 1 §3.1 — aggregation invariance.
 
 A grouped aggregation summed back over its dim must equal the ungrouped

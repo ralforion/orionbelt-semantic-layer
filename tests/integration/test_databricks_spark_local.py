@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Execute the Databricks dialect on a local PySpark session.
 
 Databricks SQL *is* Spark SQL — Databricks Runtime runs Apache Spark, and the

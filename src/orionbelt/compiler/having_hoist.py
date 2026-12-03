@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Move HAVING predicates past a window wrapper.
 
 Several wrappers rewrite the planner's query as ``WITH base AS (<grouped

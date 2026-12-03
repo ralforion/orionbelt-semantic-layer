@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A fixed order for a query's AND-ed conditions, for its result-cache key.
 
 Two queries that differ only in the order of their filters, ``Client = 'A' AND

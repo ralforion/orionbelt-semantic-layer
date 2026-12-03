@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filter context's measure under a rollup or cube has its subtotals, on every engine.
 
 The measure is a scan of its own, joined to the query's rows by their

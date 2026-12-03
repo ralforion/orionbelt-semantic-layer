@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A cube past its engine's grouping-set limit, as a union of chunks, on each engine.
 
 Snowflake takes 128 grouping sets in one ``GROUP BY`` (a cube of 7

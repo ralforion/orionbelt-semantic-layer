@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Phase 0 architecture inventory — informational, never fails CI.
 
 This test computes the architecture inventory (largest modules, import

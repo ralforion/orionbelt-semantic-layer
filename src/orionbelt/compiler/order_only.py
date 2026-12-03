@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Sorting by a measure the query does not select.
 
 "The three customers with the most revenue", showing only their names. The

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests for the pgwire surface.
 
 Drives a live ``PgWireServer`` on an ephemeral port using raw asyncio

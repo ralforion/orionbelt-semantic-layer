@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """TLS on the pgwire surface, driven by a real Postgres client.
 
 Postgres does not start encrypted. The client sends an ``SSLRequest``, the

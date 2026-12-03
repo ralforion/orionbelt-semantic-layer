@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Read-only SPARQL query execution over OBSL graphs."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A summed term reading only a conformed fact repeats once per anchor row.
 
 Anchored on Returns, each sale date's sales are conformed to one total per

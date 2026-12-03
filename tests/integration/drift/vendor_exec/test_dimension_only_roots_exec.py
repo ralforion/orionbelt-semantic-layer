@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A dimension-only query over several roots, on every engine.
 
 Orders and Returns both join Customers and Products: region by category is

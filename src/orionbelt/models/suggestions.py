@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """'Did you mean?' suggestions for names a query or model could not resolve."""
 
 from __future__ import annotations

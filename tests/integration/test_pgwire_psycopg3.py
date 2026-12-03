@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Live psycopg3 client tests against the pgwire surface (Step 5).
 
 psycopg3 uses the extended-query protocol for any parameterised

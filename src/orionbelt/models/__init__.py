@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Pydantic domain models for OrionBelt Semantic Layer."""
 
 from orionbelt.models.errors import SemanticError, SourceSpan

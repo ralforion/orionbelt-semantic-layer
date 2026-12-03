@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Schema inspection on a real ClickHouse: the catalog SQL itself, not only its rows.
 
 The unit tests read ClickHouse's catalog through a stand-in runner, which

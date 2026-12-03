@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for the vendor-exec row normaliser.
 
 The vendor-exec sweep compares row sets across DB engines by routing

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """ORDER BY a derived metric, executed on every engine.
 
 The sort key is the metric's own column. Its formula over the components'

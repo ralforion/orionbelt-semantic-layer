@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A period of a timestamp with a zone, given back the offset it starts with.
 
 On Snowflake a ``TIMESTAMP_TZ`` keeps each value's own offset, and is compared

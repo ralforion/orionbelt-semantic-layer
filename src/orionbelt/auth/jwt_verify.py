@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Verify OIDC access tokens (JWT) against the issuer's published keys.
 
 The key set comes from the issuer's discovery document, from

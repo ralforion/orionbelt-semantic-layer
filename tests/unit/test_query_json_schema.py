@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """JSON-schema-side validation of the shipped ``query-schema.json``.
 
 The Pydantic ``QueryFilter`` validator already enforces these constraints at

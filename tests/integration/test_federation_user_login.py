@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A query across data sources when one of them logs in as the user.
 
 ``shop`` holds the orders, a DuckDB file read with OBSL's own login. ``crm``

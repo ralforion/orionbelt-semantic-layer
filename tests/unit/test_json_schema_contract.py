@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """JSON Schema ↔ Pydantic model contract (v2.7.6, issue #85).
 
 The hand-maintained JSON Schemas in ``schema/`` exist so external tools

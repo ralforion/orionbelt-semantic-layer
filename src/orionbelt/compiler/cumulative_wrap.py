@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Wrapper CTE for cumulative (running/rolling/grain-to-date) metrics.
 
 Cumulative metrics aggregate already-aggregated measures along a time

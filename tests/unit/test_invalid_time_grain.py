@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """An unknown time grain in a query is a typed error naming the valid grains.
 
 ``Order Date:day_of_week`` raised pydantic's untyped ``'day_of_week' is not a

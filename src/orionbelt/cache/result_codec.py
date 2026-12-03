@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Arrow IPC + gzip codec for cached query results.
 
 See ``design/PLAN_arrow_cache.md`` §3. The cache stores **only the row data** as

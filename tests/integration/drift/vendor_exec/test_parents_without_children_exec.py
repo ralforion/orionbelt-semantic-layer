@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Parents without children, and children without a parent, on every engine.
 
 A customer measure beside an order measure is read through the orders; the

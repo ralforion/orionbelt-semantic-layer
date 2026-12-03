@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """CFL outer-projection / null-padding / measure-ref helpers.
 
 Extracted from ``cfl.py``. Functions that need planner state take the

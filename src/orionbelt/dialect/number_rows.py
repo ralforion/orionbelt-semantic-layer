@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The numbers from 0 to *last*, as rows, where an engine has no series of its own.
 
 A date spine adds them to its first period, so it has to have them all: one

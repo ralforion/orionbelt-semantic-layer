@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Window metrics over a reaggregate metric (DuckDB, commerce).
 
 The window runs over the query's result rows after the reaggregate pass has

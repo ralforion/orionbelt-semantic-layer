@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Dimensions, Measures / Metrics and Columns pickers write into the query YAML.
 
 A pick adds to the key the query already has, at whatever indentation the editor

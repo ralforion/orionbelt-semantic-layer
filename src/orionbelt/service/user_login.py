@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Logging in to a data source as the signed-in user.
 
 A named data source with ``DB_<NAME>_AUTH=user`` is queried as the caller,

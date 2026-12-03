@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Freshness-driven result cache.
 
 See ``design/PLAN_freshness_driven_cache.md``. Public surface:

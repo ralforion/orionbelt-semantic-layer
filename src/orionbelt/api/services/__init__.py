@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Service layer for the session router.
 
 Pure helper and core-logic functions extracted from the (formerly fat)

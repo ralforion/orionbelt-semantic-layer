@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """ConceptMappingIndex: the lookups behind the concept-mapping discovery API."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A relative filter on a timestamp compares the column as stored, on every engine.
 
 Its dates are today's in the query's zone, and the SQL compares the column with

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Quickstart notebook setup — hides infrastructure details from business users."""
 
 from __future__ import annotations

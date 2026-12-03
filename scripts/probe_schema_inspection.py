@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Probe schema inspection on each engine: the catalog SQL against a real schema.
 
 The unit tests read most engines' catalogs through a stand-in runner, which

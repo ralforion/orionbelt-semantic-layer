@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 1 §3.5 — metric algebra.
 
 Where a metric is defined as algebra over base measures, the test recomputes

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # Tests for the Docker Compose setup in deploy/compose: OBSL alone, with the
 # local lake (COMPOSE_PROFILES=lake), and with the DuckDB workers
 # (compose.pool.yml) with and without the lake, including what a worker does

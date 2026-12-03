@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Regression: computed (``expression:``) columns inline at every call site.
 
 A column declared with ``expression:`` instead of ``code:`` used to inline

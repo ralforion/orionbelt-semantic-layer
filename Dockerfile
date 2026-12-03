@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # --- Build stage: install dependencies ---
 FROM python:3.14-slim AS builder
 
@@ -35,6 +39,10 @@ RUN uv sync --no-dev --no-install-project --frozen \
 # schemas; schema/ here is for the main package's reference endpoints).
 COPY src/ src/
 COPY schema/ schema/
+# The license files pyproject.toml lists: the build leaves out any it cannot
+# find, so the installed package would carry LICENSE alone.
+COPY THIRD_PARTY_NOTICES.md ./
+COPY LICENSES/LicenseRef-RALFORION-Logo.txt LICENSES/
 RUN uv sync --no-dev --no-editable --frozen \
     $(for extra in $(echo "${OB_EXTRA}" | tr ',' ' '); do printf -- '--extra %s ' "$extra"; done)
 

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``.env`` resolution must agree between the two things that read it.
 
 ``Settings`` declares ``env_file=".env"``, which pydantic-settings reads as

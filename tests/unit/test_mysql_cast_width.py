@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A measure's decimal cast carries at least 38 digits on MySQL.
 
 Every other supported engine refuses a value the target type cannot hold.

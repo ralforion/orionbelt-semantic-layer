@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``date_diff`` and ``date_add`` answer alike on all eight engines.
 
 The catalog's rules: ``date_diff`` counts the unit boundaries crossed (a week

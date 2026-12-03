@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A period-over-period offset is a whole number of periods, at every grain.
 
 The offset moves the start of each period to the start of the one it is

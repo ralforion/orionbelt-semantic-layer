@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Verify the PEP 249 exception hierarchy."""
 
 from ob_driver_core.exceptions import (

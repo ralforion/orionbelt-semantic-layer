@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Derived metrics that reference other metrics.
 
 The planner inlines a metric's components into one expression. It used to

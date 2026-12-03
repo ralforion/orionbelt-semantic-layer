@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every tracked example / demo / fixture model and query validates against
 the published JSON schema (drift guard for shipped OBML).
 

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``having`` on a computed dimension beside a column of the table of the same name.
 
 MySQL and BigQuery name a grouped dimension by its column in ``HAVING``

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """What an agent may add on top of a curated model: measures and metrics only.
 
 With ``MODEL_FILES`` (curated mode) and ``CURATED_EXTENSIONS_ENABLED=true``, a

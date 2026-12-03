@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The BI tokens page (``/tokens``): when it is served, what it is told, its CSP."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Corpus loader — reads the manifest and the per-query OBML YAML files.
 
 The corpus is split across two locations to keep query files faithful to

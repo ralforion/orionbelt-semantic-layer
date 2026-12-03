@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A zero divisor yields NULL, on every dialect.
 
 Left alone, the same ratio means five different things across the supported

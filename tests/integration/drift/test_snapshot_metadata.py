@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 2 metadata gate — every drift snapshot must point to a real Tier 1 test.
 
 Plan §4.1 specifies that every execution-snapshot YAML carries a

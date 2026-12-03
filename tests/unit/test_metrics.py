@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Prometheus metrics (``service/metrics.py``): off by default, then what they count.
 
 REST requests by route template and status, queries by surface, dialect, data

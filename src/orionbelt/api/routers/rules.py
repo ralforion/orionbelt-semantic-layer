@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Business rule endpoints: list with statistics, describe, compile one, compile all.
 
 Session-scoped under /sessions/{session_id}/models/{model_id}/rules. A rule

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Authenticated principal returned by every auth validator.
 
 A single ``Principal`` shape flows out of all auth modes so route code

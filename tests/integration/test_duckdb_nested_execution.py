@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A nested data object, compiled and executed against DuckDB.
 
 The point of these is the *numbers*, not the SQL. Every claim the design makes

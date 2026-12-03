@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A cumulative metric without its time dimension is evaluated as of one period.
 
 The value per group is the one the row for that period shows when the query

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Aggregation values are validated against the controlled OBSL surface.
 
 Pre-v2.7.5 bug (review finding 3): ``Measure.aggregation`` was a plain

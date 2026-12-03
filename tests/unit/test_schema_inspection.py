@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A data source's schemas and tables, read from its catalog.
 
 DuckDB answers for real: a schema with a composite primary key, a composite

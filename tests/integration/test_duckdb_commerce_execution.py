@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Commerce-data integration tests: DuckDB executes the full COMMERCE_CASES
 battery against the parquet fixtures.
 

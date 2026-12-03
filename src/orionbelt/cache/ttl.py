@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """TTL composition over the physical tables a query touches.
 
 See ``design/PLAN_freshness_driven_cache.md`` §8. The planner identifies the

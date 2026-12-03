@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Vendor database routing for Flight SQL query execution.
 
 Which database a connection goes to is a :class:`~ob_flight.datasources.DataSource`.

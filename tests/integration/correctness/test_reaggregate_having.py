@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics with ``having``, checked against their first stage.
 
 A reaggregate metric's ``having`` keeps the first-stage groups that meet its

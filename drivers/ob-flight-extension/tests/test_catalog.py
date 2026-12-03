@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for Flight catalog (model -> FlightInfo conversion)."""
 
 from __future__ import annotations

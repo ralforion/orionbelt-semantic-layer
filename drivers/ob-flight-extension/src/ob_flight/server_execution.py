@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """SQL classification / preparation / execution helpers for
 :class:`~ob_flight.server.OBFlightServer`.
 

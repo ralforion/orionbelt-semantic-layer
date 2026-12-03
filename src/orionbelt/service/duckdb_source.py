@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Connections to a DuckDB data source, opened alike on every surface.
 
 REST, pgwire and Flight SQL all open a DuckDB source here, so its settings

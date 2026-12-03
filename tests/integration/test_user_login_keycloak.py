@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBSL's token exchange against a real identity provider: Keycloak, in a container.
 
 A Snowflake source with ``DB_<NAME>_OAUTH_EXCHANGE=token_exchange`` asks the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Shared helpers for the OSI <-> OBML conversion endpoints.
 
 Both the stateless ``/convert`` router and the session-scoped model

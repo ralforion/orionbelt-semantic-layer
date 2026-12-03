@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Execute a measure whose value outgrows its type, per vendor.
 
 The contract this pins is not "the same answer everywhere" - it cannot be,

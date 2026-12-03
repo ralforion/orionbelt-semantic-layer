@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 1 §3.2 — hierarchical rollup.
 
 Coarser grain = sum of finer grain. This catches time-grain composition

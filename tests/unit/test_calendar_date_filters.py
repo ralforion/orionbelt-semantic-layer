@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Calendar-aligned relative filters and period literals.
 
 ``relative`` with ``calendar: true`` takes whole calendar periods (this

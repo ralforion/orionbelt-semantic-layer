@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated fact leg joining a map of a small dimension leg's keys.
 
 The fact leg is compiled again joining the keys and their ordinals as rows of

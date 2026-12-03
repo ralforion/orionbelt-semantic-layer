@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for the OSI converter import seam.
 
 ``osi-orionbelt`` is an optional dependency, so the import helper must raise a

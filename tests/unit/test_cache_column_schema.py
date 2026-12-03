@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The result column schema is cached alongside the row data (entry sidecar).
 
 Covers two review findings on the data-only cache:

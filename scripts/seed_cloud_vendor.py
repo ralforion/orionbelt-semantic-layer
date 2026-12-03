@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Load the commerce seed into a cloud warehouse.
 
 The vendor-execution suite seeds Postgres, MySQL and ClickHouse into a

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``exists`` / ``nonexists`` inside a subquery's filters, executed on DuckDB.
 
 An inner test correlates to the object its field is on, in the body around

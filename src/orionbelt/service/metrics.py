@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Prometheus metrics, served when ``METRICS_ENABLED`` is on.
 
 Off by default. On, ``/metrics`` answers on ``METRICS_HOST``:``METRICS_PORT``

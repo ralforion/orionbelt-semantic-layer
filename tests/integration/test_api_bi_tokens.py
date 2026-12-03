@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """BI tokens over REST: create, use, list and revoke (``/v1/auth/tokens``)."""
 
 from __future__ import annotations

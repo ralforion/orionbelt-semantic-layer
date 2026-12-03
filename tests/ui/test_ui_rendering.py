@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """What the UI actually renders in a browser.
 
 Every other test in this repo asserts what the server *sends*. That was

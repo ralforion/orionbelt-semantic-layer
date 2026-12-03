@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filter on a conformed fact chooses that fact's rows before it is conformed.
 
 An anchored measure reads an independent fact through a subquery that

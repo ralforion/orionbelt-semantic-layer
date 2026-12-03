@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A measure filter on another data object is applied to the rows it gates.
 
 A measure filter is evaluated on the row of the value it gates

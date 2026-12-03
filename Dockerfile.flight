@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # --- Build stage: install dependencies with Flight + vendor drivers ---
 FROM python:3.14-slim AS builder
 
@@ -19,6 +23,10 @@ RUN uv sync --no-dev --no-install-project --extra flight --extra hardcharger --f
 # Copy source and install everything (osi-orionbelt vendors its own schemas).
 COPY src/ src/
 COPY schema/ schema/
+# The license files pyproject.toml lists: the build leaves out any it cannot
+# find, so the installed package would carry LICENSE alone.
+COPY THIRD_PARTY_NOTICES.md ./
+COPY LICENSES/LicenseRef-RALFORION-Logo.txt LICENSES/
 RUN uv sync --no-dev --no-editable --extra flight --extra hardcharger --frozen
 
 # The ADBC MySQL driver ob_mysql reads through (not on PyPI; pinned and

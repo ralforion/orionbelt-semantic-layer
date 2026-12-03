@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """UI auth-credential forwarding (design/PLAN_authentication.md Phase 3)."""
 
 from __future__ import annotations

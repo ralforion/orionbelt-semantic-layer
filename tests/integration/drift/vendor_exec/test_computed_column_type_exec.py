@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A computed column declared ``abstractType: date`` returns a date.
 
 Measured over a DATE column before the fix: ``date_trunc('month', d)`` came

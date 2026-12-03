@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The statistical aggregates, run on each of the eight engines.
 
 ``stddev`` and ``variance`` are the sample statistics. MySQL's ``STDDEV`` and

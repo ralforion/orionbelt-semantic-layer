@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for the online datasource probe (``service/datasource_probe.py``).
 
 The probe's whole job is to turn what a warehouse says into findings, so the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBML data type registry: parse, validate, and render abstract data types."""
 
 from __future__ import annotations

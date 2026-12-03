@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics with ``carryForward`` (DuckDB, commerce).
 
 The commerce sales stand in for balance snapshots: a client's balance at a

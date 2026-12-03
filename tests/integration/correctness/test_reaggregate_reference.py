@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics against hand-written two-stage SQL on the commerce seed.
 
 Each metric is a measure aggregated per group, then aggregated again. The

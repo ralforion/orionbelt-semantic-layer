@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated query through pgwire, Flight SQL, OBSQL and the CLI, and its lineage.
 
 Each surface runs the same query on the model split over the ``shop`` and

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Runtime smoke for ``examples/notebook_setup.py`` display helpers.
 
 v2.7.5 caught the static-only nature of ``test_notebook_contracts.py``:

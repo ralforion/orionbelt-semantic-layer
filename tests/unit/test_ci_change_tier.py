@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How much of CI a pull request runs, decided from the paths it changes.
 
 ``scripts/ci_change_tier.py`` lets a Markdown-only pull request skip the test

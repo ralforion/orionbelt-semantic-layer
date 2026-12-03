@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A measure expression reading two independent facts.
 
 ``SUM({[Sales].[Qty]} * {[Returns].[Qty]})`` has no value until something says

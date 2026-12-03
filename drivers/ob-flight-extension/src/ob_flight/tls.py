@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Flight's view of the shared listener TLS loader.
 
 The loader itself lives in ``orionbelt.service.tls`` because pgwire needs it

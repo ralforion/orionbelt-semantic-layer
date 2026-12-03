@@ -1,4 +1,9 @@
 #!/usr/bin/env python
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Wire up the Dremio side of the semantic-sidecar demo, then prove it.
 
 Idempotent. Run after `docker compose up -d` once Dremio is healthy:

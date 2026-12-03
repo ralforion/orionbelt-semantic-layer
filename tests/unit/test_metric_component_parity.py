@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A metric over a measure must mean what the measure means.
 
 Every compiler pass that reads ``resolved.measures`` has a sibling path through

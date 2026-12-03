@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The commerce demo carries synthetic external concept mappings, and every
 SPARQL example in the OBSL guide runs against its exported graph.
 

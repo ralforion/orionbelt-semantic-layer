@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """AppRuntime ownership (Phase 4).
 
 ``create_app`` consolidates per-app runtime state into a single

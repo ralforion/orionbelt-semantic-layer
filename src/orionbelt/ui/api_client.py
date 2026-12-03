@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """HTTP/auth client helpers for the Gradio UI.
 
 Thin wrappers over the OrionBelt REST API: credential handling, settings /

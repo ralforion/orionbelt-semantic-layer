@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Track II-3: the ADBC auth matrix, driven through a real client.
 
 Before this, none of it worked. ``SharedKeyAuthHandler`` implements Flight's

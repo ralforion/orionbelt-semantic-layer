@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBML contract drift gate (Phase 2).
 
 ``schema/obml-contract.yml`` is the single, hand-maintained manifest of the

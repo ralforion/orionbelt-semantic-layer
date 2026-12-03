@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Verify PEP 249 type objects."""
 
 from ob_driver_core.type_codes import BINARY, DATETIME, NUMBER, ROWID, STRING, DBAPITypeObject

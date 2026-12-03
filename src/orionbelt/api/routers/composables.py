@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Artefacts Composability Resolution (ACR) endpoints.
 
 Given an anchor (a whole in-progress query, or one or more named artefacts),

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``mode`` answers the smallest of the most frequent values, on every engine that can.
 
 Two values as frequent as each other are a tie, and engines settle it as they

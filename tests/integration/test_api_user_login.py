@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How a data source that logs in as the user answers on REST and Flight, and at startup."""
 
 from __future__ import annotations

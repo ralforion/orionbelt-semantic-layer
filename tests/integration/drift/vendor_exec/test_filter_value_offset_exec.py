@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filter value that names an offset (``2024-03-31T22:00:00Z``), on every engine.
 
 On the column it is a moment, and on a period, a computed column, a measure or

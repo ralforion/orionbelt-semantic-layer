@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Raw-mode field resolution extracted from ``QueryResolver``.
 
 Functions take the owning ``QueryResolver`` as their first argument

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Join graphs are built once per model and path overrides inside a compilation.
 
 One compilation asks for the same ``JoinGraph`` several times. Inside

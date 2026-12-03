@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A period of a timestamp with a zone, on Snowflake and on the other engines.
 
 The rows are checked live (``vendor_exec/test_zoned_period_exec.py``); here the

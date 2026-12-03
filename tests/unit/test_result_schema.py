@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The declared result schema, shared by every surface.
 
 This mapping decided a column's type on Flight and nowhere else, which is why

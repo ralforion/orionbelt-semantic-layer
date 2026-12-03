@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Period-over-period periods, empty priors and NULL groups, on every engine.
 
 Only periods with rows are returned; a prior period without rows inside the

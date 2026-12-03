@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The release guard that would have caught the 2.24.0 converter publish gap.
 
 ``scripts/check_osi_version_bump.py`` fails a PR that edits the packaged

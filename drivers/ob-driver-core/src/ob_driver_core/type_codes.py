@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 DB-API 2.0 type objects.
 
 Type objects compare equal to any value in their set, enabling:

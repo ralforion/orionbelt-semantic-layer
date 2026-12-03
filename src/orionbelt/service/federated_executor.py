@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Running a federated query: its legs on their data sources, then the combine step.
 
 ``compiler/federation.py`` splits a query reading several data sources into

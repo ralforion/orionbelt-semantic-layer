@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """One-shot batch endpoint: POST /v1/oneshot/batch.
 
 Loads (or references) a model and runs N independent queries against it in

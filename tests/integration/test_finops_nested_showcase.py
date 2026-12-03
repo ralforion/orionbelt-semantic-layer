@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The FinOps demo's nested columns, executed against the generated database.
 
 The showcase exists to demonstrate something a flattened model cannot do, and

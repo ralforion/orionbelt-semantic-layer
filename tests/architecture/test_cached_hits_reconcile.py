@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every rebuild of a cached result must reconcile it.
 
 This rule was rediscovered four times, once per read path, because each site

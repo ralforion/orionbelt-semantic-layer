@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The semi-additive recipe from the model-format guide (DuckDB, commerce).
 
 A closing balance is a ``last`` measure reaggregated with ``sum`` per member,

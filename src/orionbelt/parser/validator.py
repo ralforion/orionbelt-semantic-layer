@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Semantic validation: cycles, ambiguous joins, reference integrity (spec §3.8)."""
 
 from __future__ import annotations

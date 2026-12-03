@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A union leg whose fact cannot reach a dimension says so.
 
 The leg NULL-pads the dimension, so every value of its measures lands in the

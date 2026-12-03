@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A DuckDB source's queries run on Hardcharger workers (``duckdb_pool``).
 
 The pool is tested against a stand-in for ``adbc-driver-hardcharger`` that

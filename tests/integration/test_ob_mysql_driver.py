@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests: ob-mysql PEP 249 driver against a real MySQL via testcontainers.
 
 Tests the full driver path: OBML YAML → detect → compile → execute → fetch.

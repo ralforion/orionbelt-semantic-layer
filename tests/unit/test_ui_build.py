@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Smoke test: the Gradio UI assembles without launching.
 
 ``create_blocks`` wires together every UI helper (API client, graph

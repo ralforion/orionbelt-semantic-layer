@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A DuckDB data source's queries run on Hardcharger workers: the execution pool.
 
 A DuckDB source runs in this process unless its ``DB_<NAME>_DUCKDB_BACKEND``

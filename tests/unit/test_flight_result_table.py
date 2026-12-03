@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Flight executor takes the driver's Arrow schema, not one it guesses.
 
 ``ob_flight.server_execution`` used to build every result by reading rows out

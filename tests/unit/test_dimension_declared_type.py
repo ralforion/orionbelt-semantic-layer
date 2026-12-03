@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A time-grained dimension keeps the type its model declares (#369).
 
 A dimension declaring ``resultType: date`` kept that type until it was given a

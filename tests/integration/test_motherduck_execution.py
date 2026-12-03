@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests: compile + execute a semantic model on live MotherDuck.
 
 MotherDuck is DuckDB served remotely, so it needs **no new dialect** — the

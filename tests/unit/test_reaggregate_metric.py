@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics: the OBML surface (model, parser, schema, graph, lineage).
 
 Compiled results are checked against hand-written SQL in

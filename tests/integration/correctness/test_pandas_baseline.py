@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 1 §3.4 — pandas baseline.
 
 For queries whose semantics are awkward to express as a single hand-SQL

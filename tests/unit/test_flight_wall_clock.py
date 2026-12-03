@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A zoned column under a naive declaration is a wall clock, not an instant.
 
 OBML declares two timestamp types and the difference is the whole point of the

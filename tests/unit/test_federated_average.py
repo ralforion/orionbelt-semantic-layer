@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated ``avg``: the legs' partial sums over their counts, divided exactly.
 
 The rows are the hard cases of the probe that decided the route (integers past

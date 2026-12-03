@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """RawSQL containment gate (Phase 7.5).
 
 ``RawSQL`` is the dialect escape hatch: a SQL string spliced into the AST

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """pgwire refuses to start under AUTH_MODE=oidc when no client could log in."""
 
 from __future__ import annotations

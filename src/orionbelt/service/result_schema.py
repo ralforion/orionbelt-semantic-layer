@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Arrow schema a model *declares* for a query's result.
 
 Separate from what a warehouse happens to return. An engine answers in the

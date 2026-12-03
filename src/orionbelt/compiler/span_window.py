@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Rolling windows over a span of time: the measure over its rows in the span.
 
 A cumulative metric with ``windowSpan: {count: 90, unit: day}`` is, for each

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 1 §3.6 — CFL split.
 
 A cross-fact query (CFL — measures from independent fact tables) must
