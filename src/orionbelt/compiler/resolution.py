@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -315,6 +315,80 @@ def make_dimension_expr(
     if declared is None or declared.result_type not in CASTABLE_TEMPORAL_TYPES:
         return col
     return dialect.cast_to_obml_type(col, parse_data_type(declared.result_type.value))
+
+
+def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | None:
+    """The type of the value *dim* is projected as (:func:`make_dimension_expr`),
+    for a NULL that stands in for it in another leg of a union.
+
+    The type the dimension declares, except a period whose column is a clock
+    time (:func:`_is_a_clock_time`) and which the dimension casts to no type of
+    its own: the period is the clock time it starts at, a ``timestamp``.
+    BigQuery takes no union of a ``TIMESTAMP`` NULL with a ``DATETIME`` period,
+    PostgreSQL none of a ``VARCHAR`` NULL with a ``timestamp``. A computed
+    column whose result is no clock time, ``TIMESTAMP_SECONDS({Epoch})`` or
+    ``TIMESTAMP(date_trunc('day', {At}), 'Europe/Berlin')`` declared
+    ``timestamp_tz``, keeps the type it declares.
+    """
+    declared = model.dimensions.get(dim.dimension)
+    if declared is None:
+        return None
+    if (
+        dim.grain is not None
+        and declared.result_type not in CASTABLE_TEMPORAL_TYPES
+        and declared.view in model.data_objects
+        and declared.column in model.data_objects[declared.view].columns
+        and _is_a_clock_time(make_column_expr(model, declared.view, declared.column))
+    ):
+        return DataType.TIMESTAMP.value
+    return declared.result_type.value
+
+
+#: The functions whose result is one of their arguments, by the argument positions
+#: that can be it (``None``: every one): a clock time when those are.
+_PASSING_ON: dict[str, tuple[int, ...] | None] = {
+    "coalesce": None,
+    "ifnull": None,
+    "nvl": None,
+    "greatest": None,
+    "least": None,
+    "nullif": (0,),
+    "date_trunc": (1,),
+}
+
+
+def _is_a_clock_time(expr: Expr) -> bool:
+    """Whether *expr*'s result is a time without an offset, by what produces it.
+
+    A time converted to the query's zone, or a column stored without one, is;
+    so is what passes such times on (:data:`_PASSING_ON`, a ``CASE`` whose
+    every result is one). Any other function's result is not known here, even
+    of a clock time: ``TIMESTAMP(x, zone)`` makes a moment of one.
+    """
+    match expr:
+        case InTimeZone():
+            return True
+        case WallClock(expr=inner):
+            return _is_a_clock_time(inner)
+        case ColumnRef(abstract_type=abstract_type):
+            return abstract_type == DataType.TIMESTAMP.value
+        case FunctionCall(name=name, args=args) if name.lower() in _PASSING_ON:
+            positions = _PASSING_ON[name.lower()]
+            results = args if positions is None else [args[i] for i in positions if i < len(args)]
+            return _all_clock_times(results)
+        case CaseExpr(when_clauses=whens, else_clause=otherwise):
+            return _all_clock_times([*(then for _, then in whens), otherwise])
+    return False
+
+
+def _all_clock_times(results: Sequence[Expr | None]) -> bool:
+    """Whether every one of *results* that is not NULL is a clock time, and one is."""
+    values = [r for r in results if r is not None and not _is_null(r)]
+    return bool(values) and all(_is_a_clock_time(r) for r in values)
+
+
+def _is_null(expr: Expr) -> bool:
+    return isinstance(expr, Literal) and expr.value is None
 
 
 def make_period_expr(model: SemanticModel, dim: Dimension, grain: TimeGrain) -> Expr:

@@ -50,7 +50,7 @@ from orionbelt.compiler.resolution import (
     make_column_expr,
     make_dimension_expr,
 )
-from orionbelt.compiler.star import grouping_flag_alias
+from orionbelt.compiler.star import grouped_by_name, grouping_flag_alias
 from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import (
@@ -504,17 +504,22 @@ def wrap_with_filter_context(
     # as a HAVING over it would apply them twice, over columns no longer
     # grouped. Its filter stays as it is.
     if outer_having and not resolved.dedup_targets:
+        dimensions = {dim.name for dim in resolved.dimensions}
         planner_exprs = {
             alias: col.expr
             for col in ast.columns
-            if isinstance(col, AliasedExpr) and (alias := _get_alias(col)) is not None
+            if isinstance(col, AliasedExpr)
+            and (alias := _get_alias(col)) is not None
+            and alias not in dimensions
         }
         # A predicate on a measure a *later* wrapper windows stays withheld:
         # the planner left it out deliberately and ``PASS_HAVING_WINDOW``
-        # applies it once over the windowed rows.
+        # applies it once over the windowed rows. A dimension is named where
+        # the engine sees it no other way, as the planner names it.
         deferred = hoisted | windowed
+        named = grouped_by_name(resolved, model, dialect)
         main_having = _combine_exprs(
-            _substitute_aliases(hf.expression, planner_exprs)
+            _substitute_aliases(named(hf.expression), planner_exprs)
             for hf in resolved.having_filters
             if not hf.referenced_fields & deferred
         )

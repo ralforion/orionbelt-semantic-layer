@@ -502,7 +502,7 @@ Multiple top-level filters are combined with **AND**. For **OR** logic or more c
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `field` | string | Dimension name or `DataObject.Column` (`where`), measure name (`having`) |
+| `field` | string | Dimension name or `DataObject.Column` (`where`), measure name or a selected dimension (`having`) |
 | `op` | string | Filter operator (see table below) |
 | `value` | any | Comparison value (string, number, boolean, date, list, etc.) |
 
@@ -670,7 +670,13 @@ where:
         subquery: {dataObject: Orders, filter: [{field: Status, op: "=", value: ok}]}
 ```
 
-A `having` filter field must reference a **measure** name.
+A `having` filter field names a **measure**, or a dimension the query selects.
+A dimension in `having` compares what the rows are grouped by: `Order Month >=
+2025-01-01` keeps the months from January on. On MySQL and BigQuery, and on
+ClickHouse for a period declared `date` or `timestamp`, the SQL names the column
+the dimension is selected as (``HAVING `Order Month` >= '2025-01-01'``): those
+engines do not match the period's expression in `HAVING` with the one they group
+by.
 
 ### Filter Operators
 

@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from orionbelt.ast.nodes import (
     Cast,
+    ColumnRef,
     Except,
     Expr,
     FunctionCall,
@@ -608,6 +609,12 @@ class BigQueryDialect(Dialect):
             ob = ", ".join(self.compile_order_by(o) for o in order_by)
             inner += f" ORDER BY {ob}"
         return f"STRING_AGG({inner})"
+
+    def names_grouped_in_having(self, grouped: Expr) -> bool:
+        """Any but a plain column: BigQuery matches no expression in ``HAVING``
+        with the one grouped by, even written the same, and refuses the column
+        inside it as "neither grouped nor aggregated"."""
+        return not isinstance(grouped, ColumnRef)
 
     def current_date_sql(self) -> str:
         return "CURRENT_DATE()"

@@ -299,6 +299,97 @@ def test_having_compares_the_grouped_time() -> None:
         assert sql.endswith(f"\nGROUP BY ALL\nHAVING {CLOCK} >= {compared}")
 
 
+def _having(dialect: str, model: SemanticModel, dimensions: list[str], field: str) -> str:
+    """What a ``having`` on *field* compares, with backticks as double quotes."""
+    select = {"dimensions": dimensions, "measures": ["Revenue"]}
+    sql = _sql(model, dialect, select=select, having=_where(field))
+    return sql.split("\nHAVING ")[1].split("\nSETTINGS ")[0].replace("`", '"')
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "bigquery"])
+@pytest.mark.parametrize("dimension", ["Period", "Hour", "At", "Later"])
+def test_having_names_the_column_where_the_engine_sees_no_grouped_expression(
+    dialect: str, dimension: str
+) -> None:
+    """MySQL and BigQuery match no expression in ``having`` with the one grouped
+    by, and refuse the column inside it. The column selected is the same value."""
+    having = _having(dialect, _model(), [dimension], dimension)
+    assert having == f"\"{dimension}\" >= '2024-04-01'"
+
+
+@pytest.mark.parametrize(
+    ("result_type", "named"),
+    [("timestamp", True), ("date", True), ("timestamp_tz", False), ("string", False)],
+)
+def test_clickhouse_names_a_period_cast_to_its_type(result_type: str, named: bool) -> None:
+    """Grouped by ``toDate32`` and compared as the portable truncation, a day cast
+    to the type it declares is written in two ways; one not cast is grouped by
+    what the comparison reads."""
+    model = _model(grain="day", result_type=result_type)
+    having = _having("clickhouse", model, ["Period"], "Period")
+    assert (having == "\"Period\" >= '2024-04-01'") is named
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "bigquery", "clickhouse"])
+def test_having_compares_a_plain_column_as_grouped(dialect: str) -> None:
+    having = _having(dialect, _model(), ["Region"], "Region")
+    assert having == '"Stores"."region" >= \'2024-04-01\''
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb", "snowflake", "databricks", "dremio"])
+def test_the_other_engines_compare_the_grouped_expression(dialect: str) -> None:
+    for dimension in ("Period", "At"):
+        assert not _having(dialect, _model(), [dimension], dimension).startswith(f'"{dimension}"')
+
+
+BUCKET_MODEL = """
+version: "1.0"
+name: bucket
+dataObjects:
+  T:
+    code: t
+    columns:
+      Id: {code: id, abstractType: string, primaryKey: true}
+      X: {code: x, abstractType: int}
+      Stored Bucket: {code: Bucket, abstractType: int}
+      Abs X: {expression: 'ABS({X})', abstractType: int}
+dimensions:
+  Bucket: {dataObject: T, column: Abs X, resultType: int}
+measures:
+  Total: {columns: [{dataObject: T, column: Abs X}], aggregation: sum, resultType: int}
+"""
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "bigquery"])
+def test_having_names_no_value_inside_an_aggregate(dialect: str) -> None:
+    """``SUM(ABS(x))`` is no grouped value: written ``SUM(Bucket)`` it read the
+    table's own ``Bucket`` column on MySQL."""
+    select = {"dimensions": ["Bucket"], "measures": ["Total"]}
+    having = [*_where("Total", 1, ">"), *_where("Bucket", 0, ">")]
+    sql = _sql(_loaded(BUCKET_MODEL), dialect, select=select, having=having)
+    compared = sql.split("\nHAVING ")[1]
+    assert "SUM(ABS(`T`.`x`))" in compared
+    assert compared.endswith(" AND `Bucket` > 0")
+
+
+@pytest.mark.parametrize("dialect", ["mysql", "bigquery"])
+def test_having_beside_a_scoped_measure_names_the_period(dialect: str) -> None:
+    """The scoped measure's predicate moves out, and the rest of ``having`` is
+    written again in the grouped query: named there as the planner names it."""
+    select = _select("Period", "Revenue", "Scoped")
+    having = [*_where("Period"), *_where("Scoped", 0, ">")]
+    sql = _sql(_model(), dialect, select=select, having=having)
+    assert "\nHAVING `Period` >= '2024-04-01'" in sql
+
+
+def test_having_names_only_the_column_at_the_dimensions_own_grain() -> None:
+    """``Period:year`` is another period than the month a filter on Period compares."""
+    model = _model()
+    both = _having("mysql", model, ["Period", "Period:year"], "Period")
+    assert both == "\"Period\" >= '2024-04-01'"
+    assert not _having("mysql", model, ["Period:year"], "Period").startswith('"Period')
+
+
 @pytest.mark.parametrize("result_type", ["timestamp", "date"])
 def test_a_declared_clock_time_is_cast_once(result_type: str) -> None:
     """It is grouped by the cast, which drops the offset already; the filter
@@ -602,6 +693,76 @@ def test_the_legs_of_two_facts_group_by_the_clock_time() -> None:
     assert "TIMESTAMP_TZ_FROM_PARTS" not in legs
     assert outer.count("TIMESTAMP_TZ_FROM_PARTS") == 2
     assert outer.endswith('\nGROUP BY "Region", "Period", "Back"')
+
+
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "string"])
+@pytest.mark.parametrize(
+    ("dialect", "pad"),
+    [
+        ("bigquery", "DATETIME"),
+        ("postgres", "TIMESTAMP"),
+        ("clickhouse", "Nullable(DateTime)"),
+        ("databricks", "TIMESTAMP_NTZ"),
+        ("mysql", "DATETIME"),
+        ("dremio", "TIMESTAMP"),
+    ],
+)
+def test_a_leg_pads_the_other_facts_period_as_a_clock_time(
+    dialect: str, pad: str, result_type: str
+) -> None:
+    """Read in the zone, a period is the clock time it starts at, whatever it
+    declares: BigQuery took no union of a ``TIMESTAMP`` NULL with a ``DATETIME``,
+    PostgreSQL none of a ``VARCHAR`` NULL with a ``timestamp``."""
+    model = _model(result_type=result_type)
+    sql = _sql(model, dialect, select=_select("Period", "Back", "Revenue", "Quantity"))
+    legs = sql.replace("`", '"').split("UNION ALL")
+    assert f'CAST(NULL AS {pad}) AS "Back"' in legs[0]
+    assert f'CAST(NULL AS {pad}) AS "Period"' in legs[1]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "pad"), [("bigquery", "DATETIME"), ("databricks", "TIMESTAMP_NTZ")]
+)
+def test_a_leg_pads_a_period_of_a_column_stored_without_a_zone_as_a_clock_time(
+    dialect: str, pad: str
+) -> None:
+    """Read in the zone it was written in, it is not converted, and is a clock
+    time as it is stored, whatever type its dimension declares."""
+    model = _model(column="timestamp", zone=None)
+    sql = _sql(model, dialect, select=_select("Period", "Back", "Revenue", "Quantity"))
+    assert f"CAST(NULL AS {pad}) AS `Back`" in sql.split("UNION ALL")[0]
+
+
+def test_a_leg_pads_a_time_without_a_grain_as_stored() -> None:
+    """Projected as stored, and read in the zone in the outer query."""
+    sql = _sql(_model(), "bigquery", select=_select("At", "Back", "Revenue", "Quantity"))
+    assert "CAST(NULL AS TIMESTAMP) AS `At`" in sql.split("UNION ALL")[1]
+
+
+@pytest.mark.parametrize(
+    ("expression", "pad"),
+    [
+        ("TIMESTAMP_SECONDS({Epoch})", "TIMESTAMP"),
+        ("TIMESTAMP(date_trunc(''day'', {At}), ''Europe/Berlin'')", "TIMESTAMP"),
+        ("COALESCE(TIMESTAMP_SECONDS({Epoch}), {At})", "TIMESTAMP"),
+        ("COALESCE({At}, {At})", "DATETIME"),
+        ("NULLIF({At}, {At})", "DATETIME"),
+        ("CASE WHEN {Epoch} > 1 THEN {At} END", "DATETIME"),
+        ("CASE WHEN {Epoch} > 1 THEN {At} ELSE NULL END", "DATETIME"),
+    ],
+)
+def test_a_leg_pads_a_computed_period_as_its_expression_returns(expression: str, pad: str) -> None:
+    """By what produces the result: a time read in the zone, or what passes one
+    on, is a clock time; any other function's result keeps the declared type,
+    a ``TIMESTAMP`` on BigQuery, though it reads a clock time."""
+    yaml_text = _yaml().replace(
+        "      Later: {expression: 'COALESCE({At}, {At})',",
+        f"      Epoch: {{code: epoch, abstractType: int}}\n"
+        f"      Later: {{expression: '{expression}',",
+    )
+    select = _select("Later", "Back", "Revenue", "Quantity")
+    sql = _sql(_loaded(yaml_text), "bigquery", select=select)
+    assert f"CAST(NULL AS {pad}) AS `Later`" in sql.split("UNION ALL")[1]
 
 
 def test_a_rollup_groups_by_the_clock_time() -> None:

@@ -12,6 +12,7 @@ from orionbelt.ast.nodes import (
     BinaryOp,
     CaseExpr,
     Cast,
+    ColumnRef,
     Expr,
     FunctionCall,
     Literal,
@@ -260,6 +261,12 @@ class MySQLDialect(Dialect):
         if grouping == "cube":
             raise UnsupportedGroupingError(dialect="mysql", grouping="cube")
         return f"GROUP BY {groups}"
+
+    def names_grouped_in_having(self, grouped: Expr) -> bool:
+        """Any but a plain column: MySQL reads in ``HAVING`` the columns it
+        selects and groups by, but matches no expression with the one grouped
+        by, and the column inside it is "unknown in 'having clause'"."""
+        return not isinstance(grouped, ColumnRef)
 
     def compile_order_by(self, node: OrderByItem) -> str:
         """MySQL doesn't accept ``NULLS FIRST`` / ``NULLS LAST`` keywords.
