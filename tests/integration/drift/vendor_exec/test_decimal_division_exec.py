@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A decimal division keeps its value and its places on every engine.
 
 ClickHouse divided at ``Decimal(38, 14)`` on both sides. Its decimal division

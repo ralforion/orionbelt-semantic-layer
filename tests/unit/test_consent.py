@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBSL's one sign-in that gives a new BI token its warehouse sign-in (``auth/consent.py``)."""
 
 from __future__ import annotations

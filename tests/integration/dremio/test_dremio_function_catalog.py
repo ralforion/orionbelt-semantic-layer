@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Execute the portable function catalog against live Dremio.
 
 Dremio was the one dialect the catalog's execution matrix could not reach:

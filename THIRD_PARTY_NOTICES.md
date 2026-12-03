@@ -10,22 +10,35 @@ what ships inside the wheel, and what ships inside the container images.
 
 ## Bundled in the Python wheel
 
-One third-party file is copied into the package and published on PyPI as part
-of `orionbelt-semantic-layer`.
+Three third-party files are copied into the package and published on PyPI as
+part of `orionbelt-semantic-layer`, each with its licence text next to it.
 
 | Shipped as | Upstream | Version | Licence | Text |
 |---|---|---|---|---|
 | `orionbelt/ui/static/vis-network.min.js` | [vis-network](https://visjs.github.io/vis-network/) | 9.1.2 | Apache-2.0 OR MIT (redistributed under MIT) | `orionbelt/ui/static/vis-network.LICENSE.txt` |
 | `orionbelt/ui/static/mermaid.min.js` | [mermaid](https://mermaid.js.org/) | 11.17.2 | MIT | `orionbelt/ui/static/mermaid.LICENSE.txt` |
+| `orionbelt/ui/static/ace-sparql.min.js` | [Ace](https://ace.c9.io/) ([ace-builds](https://github.com/ajaxorg/ace-builds)) | 1.44.0 | BSD-3-Clause | `orionbelt/ui/static/ace.LICENSE.txt` |
 
 vis-network is dual licensed and may be distributed under either licence;
 OrionBelt redistributes it under the MIT License. The minified file carries a
 header naming both licences but **not** their text, which MIT requires to
-accompany redistribution — hence the adjacent `.LICENSE.txt`.
+accompany redistribution, hence the adjacent `.LICENSE.txt`.
 
-It powers the Ontology Graph tab in the Gradio UI. Nothing else in the wheel is
+`ace-sparql.min.js` joins Ace's editor, its SPARQL mode and two of its themes
+into one file, with a local fix to the SPARQL mode's keyword matching. The
+minified file carries no notice of its own; `ace.LICENSE.txt` holds Ace's
+copyright notice and licence and describes the fix.
+
+In the Gradio UI, vis-network draws the Ontology Graph tab, mermaid the ER
+diagram, and Ace is the SPARQL tab's editor. Nothing else in the wheel is
 third-party: the JSON Schemas under `orionbelt/schema/` and the ontology under
 `ontology/` are OrionBelt's own work.
+
+One file of OrionBelt's own is not under the Business Source License either:
+`orionbelt/ui/favicon.png`, the OrionBelt logo. Like every RALFORION and
+OrionBelt logo it is not licensed; `LICENSES/LicenseRef-RALFORION-Logo.txt`,
+shipped with this file among the package's licence files, says what you may do
+with it.
 
 ## Python runtime dependencies
 
@@ -55,7 +68,7 @@ images. Licences are read from each distribution's metadata.
 All permissive (MIT, BSD-3-Clause, Apache-2.0). None is copyleft, so none
 imposes a licensing obligation on OrionBelt's own source.
 
-Installing from PyPI does not redistribute these — pip fetches them itself.
+Installing from PyPI does not redistribute these: pip fetches them itself.
 They are listed because the container images below *do* contain them.
 
 ## Bundled in the container images
@@ -68,12 +81,12 @@ each group adds **on top of** the runtime dependencies above.
 Most packages ship their own licence text in `dist-info/licenses/` inside the
 image. A few declare a licence in metadata and ship no file at all; for those
 the upstream project is the authoritative source. Measured per image when this
-was written — the images differ, so a single figure would be wrong for two of
+was written; the images differ, so a single figure would be wrong for two of
 them:
 
 | Image | Carry licence text | Ship none |
 |---|---|---|
-| `…-api` | 50 of 50 | — |
+| `…-api` | 50 of 50 | none |
 | `…-flight` | 109 of 112 | `et_xmlfile`, `openpyxl`, `thrift` |
 | `…-ui` | 71 of 73 | `ffmpy`, `gradio_client` |
 
@@ -88,7 +101,7 @@ Built from `Dockerfile` with `OB_EXTRA` defaulting to `flight-duckdb-only`.
 | Package | Licence |
 |---|---|
 | pyarrow | Apache-2.0 |
-| ob-flight-extension, ob-driver-core, ob-duckdb, osi-orionbelt | OrionBelt's own — see below |
+| ob-flight-extension, ob-driver-core, ob-duckdb, osi-orionbelt | OrionBelt's own, see below |
 
 ### `ralforion/orionbelt-semantic-layer-flight`
 
@@ -100,7 +113,7 @@ run on Hardcharger workers.
 |---|---|
 | pyarrow | Apache-2.0 |
 | adbc-driver-hardcharger | Apache-2.0 |
-| ob-flight-extension, ob-driver-core, osi-orionbelt, and the eight `ob-<vendor>` drivers | OrionBelt's own — see below |
+| ob-flight-extension, ob-driver-core, osi-orionbelt, and the eight `ob-<vendor>` drivers | OrionBelt's own, see below |
 
 The vendor drivers each depend on that vendor's own client SDK
 (`snowflake-connector-python`, `databricks-sql-connector`,
@@ -127,7 +140,7 @@ API, so it carries no drivers and no converter.
 
 ### Transitive dependencies
 
-Not enumerated here — including the vendor client SDKs the drivers pull in, and
+Not enumerated here, including the vendor client SDKs the drivers pull in, and
 everything `gradio` brings with it. They are resolved and pinned in
 [`uv.lock`](uv.lock), which records the exact version of every package in a
 build, and each carries its own licence in its distribution metadata.
@@ -143,8 +156,8 @@ docker run --rm ralforion/orionbelt-semantic-layer-api \
 ## Not redistributed
 
 Installing `orionbelt-semantic-layer` from PyPI pulls its dependencies from
-PyPI directly — OrionBelt does not vendor or re-publish them, so that path
-redistributes nothing but OrionBelt's own code and the two bundled files above.
+PyPI directly; OrionBelt does not vendor or re-publish them, so that path
+redistributes nothing but OrionBelt's own code and the three bundled files above.
 
 ## Where these terms came from
 

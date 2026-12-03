@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Apache Ossie's compliance models convert, load and answer on DuckDB.
 
 The two models of Ossie's query compliance suites (``compliance/wide_table``

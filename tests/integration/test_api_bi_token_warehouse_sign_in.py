@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A BI token with a warehouse sign-in, on a data source that logs in as the user (T5).
 
 The whole chain over REST, with a stand-in for the identity provider (code,

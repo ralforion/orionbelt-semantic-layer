@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Static API-key store with constant-time validation.
 
 The store pre-builds a frozenset at startup; ``validate()`` is O(number of

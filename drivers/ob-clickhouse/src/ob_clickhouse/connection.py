@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 Connection wrapping a clickhouse-connect ``Client``.
 
 ClickHouse has no transactions — ``commit()`` and ``rollback()`` are no-ops

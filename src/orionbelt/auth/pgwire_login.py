@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How a Postgres wire client logs in: the password mechanism, and its description.
 
 Kept with authentication, below both the Postgres wire surface (which offers

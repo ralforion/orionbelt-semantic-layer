@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A computed column declaring a date or time is that type, on every engine.
 
 ``date_trunc`` and ``date_add`` over a DATE return a timestamp on DuckDB and

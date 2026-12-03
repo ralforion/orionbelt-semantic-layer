@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """RDF projection of external concept mappings (PR 2 of the context/ontology plan).
 
 Every mapping becomes a direct ``skos:*Match`` triple from the modeling

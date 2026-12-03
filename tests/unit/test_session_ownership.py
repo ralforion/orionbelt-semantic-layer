@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Sessions belong to their creator (design/PLAN_authentication.md D3, Phase 4a)."""
 
 from __future__ import annotations

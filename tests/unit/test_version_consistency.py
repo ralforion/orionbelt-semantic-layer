@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every package's exported ``__version__`` must match its pyproject version.
 
 A published wheel self-reports through ``<pkg>.__version__``, so a version bump

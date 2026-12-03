@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Federated planning: a query over two data sources returns what one would.
 
 The differential test of ``design/PLAN_federation.md`` §10. The same tables

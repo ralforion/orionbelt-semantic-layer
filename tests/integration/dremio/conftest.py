@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Fixtures for the Dremio-as-pgwire-client integration suite.
 
 Stage 1 only: Dremio reaches into OBSL's pgwire surface as if OBSL were

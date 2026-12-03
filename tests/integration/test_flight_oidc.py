@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Arrow Flight SQL under AUTH_MODE=oidc, with a real ADBC client and real tokens.
 
 The server is built with the auth the app installs (``build_shared_auth()``,

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Stage 1: Dremio talks to OBSL via the Postgres wire protocol.
 
 Asserts that:

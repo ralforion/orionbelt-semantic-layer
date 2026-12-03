@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Bidirectional ontology-drift guard (v2.7.6, issue #84).
 
 v2.7.5 shipped a one-direction guard (``test_ontology_drift.py``) that

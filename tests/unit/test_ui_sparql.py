@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The SPARQL tab's callbacks: local fallback, API path, ASK, and refusals."""
 
 from __future__ import annotations

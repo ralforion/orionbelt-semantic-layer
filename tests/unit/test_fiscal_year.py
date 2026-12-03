@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The fiscal year: ``settings.fiscalYearStartMonth`` and the fiscal grains.
 
 Every bucket is checked against :func:`_fiscal_start`, which counts months

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Compute structural health of a loaded model's join graph.
 
 See ``design/PLAN_agent_api_improvements.md`` §1.

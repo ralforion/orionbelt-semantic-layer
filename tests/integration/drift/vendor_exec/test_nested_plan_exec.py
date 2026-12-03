@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A whole query over a nested data object, compiled and run on each engine.
 
 ``test_unnest_render_exec`` executes each dialect's unnest *fragment*. This

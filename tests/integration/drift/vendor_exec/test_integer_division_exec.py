@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A metric dividing integers is a true division on every engine.
 
 Postgres divides a bigint by an integer as integers, and ``COUNT(*)`` is a

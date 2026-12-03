@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The zone a request names is written into its SQL, on REST and the Postgres wire.
 
 The CLI's ``--timezone`` is in ``test_cli.py`` and Flight SQL's

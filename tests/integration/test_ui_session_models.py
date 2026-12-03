@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The UI keeps working however often the model is edited, after its API
 session expired, and its actions never take a model from each other.
 

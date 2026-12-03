@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics beside the other wrappers, checked against themselves.
 
 A reaggregate metric selected beside a total, a grain override, a filterContext,

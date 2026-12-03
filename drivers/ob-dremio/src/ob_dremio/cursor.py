@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 Cursor executing over an ADBC Flight SQL connection to Dremio.
 
 Dremio exposes query execution via Arrow Flight SQL, so the generic

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for ``GROUP BY ALL`` emission on modern OLAP dialects.
 
 Snowflake (2022+), Databricks/Spark (3.4+), DuckDB (0.7+), BigQuery, and

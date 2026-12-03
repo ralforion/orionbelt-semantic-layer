@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A period-over-period query returns the periods with rows, and NULL groups compare.
 
 Three defects in one place. The date spine's empty periods were rows of the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Period literals in date filter values: ``'2025'``, ``'2025-Q1'``, ``'2025-03'``,
 and the fiscal ``'FY2027'`` and ``'FY2027-Q1'``.
 

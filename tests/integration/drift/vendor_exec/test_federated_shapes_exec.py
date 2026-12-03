@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The shapes a federated query took on since 2.36.0, with every leg on each engine.
 
 An ``exists`` / ``nonexists`` subquery in the leg of its subject's source, a

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Identifier normalization + validation for multi-model addressing.
 
 Used by both the OBML ``name:`` field validator and the multi-model

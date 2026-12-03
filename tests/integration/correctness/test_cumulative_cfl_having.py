@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Cumulative metrics beside another fact, and under HAVING.
 
 A cumulative metric next to a measure from an independent fact compiles to a

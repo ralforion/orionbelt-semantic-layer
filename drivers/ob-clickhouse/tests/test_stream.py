@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``execute_stream()``: the HTTP response read block by block, not buffered."""
 
 from __future__ import annotations

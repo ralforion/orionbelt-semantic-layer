@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A time filter picks the periods shown; it does not cut what they read.
 
 Year-to-date for March reads January and February, and a month-over-month

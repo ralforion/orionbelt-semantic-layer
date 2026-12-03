@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Stable warning code taxonomy for the OBSL API.
 
 These codes are part of the public API contract: agents may branch on them.

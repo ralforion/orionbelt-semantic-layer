@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The caller of the current request, and what it may use.
 
 A surface adapter binds the authenticated :class:`Principal` for the

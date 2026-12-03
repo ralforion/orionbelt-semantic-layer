@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A dimension read ``via`` a fact, in a query over several facts.
 
 Each fact is a leg of the union, and a leg that cannot reach the dimension's

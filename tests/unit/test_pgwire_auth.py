@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for pgwire/auth.py against the shared auth subsystem."""
 
 from __future__ import annotations

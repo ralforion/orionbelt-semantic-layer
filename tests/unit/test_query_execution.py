@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for the surface-agnostic cache plan (service.query_execution).
 
 Issue #126: REST, pgwire, and Flight must derive the *same* cache key and

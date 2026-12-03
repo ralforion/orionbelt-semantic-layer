@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How the OpenAPI document and Swagger UI (/docs) describe and do authentication.
 
 With auth on, every ``/v1`` operation declares the credentials it accepts, so

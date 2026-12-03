@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Conform an independent fact to a measure's anchor grain.
 
 A measure whose expression reads two facts no join path reaches together has no

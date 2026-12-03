@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Authentication handlers for the Flight SQL server.
 
 When OBSL's shared auth subsystem is on (``AUTH_MODE=api_key`` or ``oidc``),

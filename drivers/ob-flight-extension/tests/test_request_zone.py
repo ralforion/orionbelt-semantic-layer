@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A call's ``x-obsl-timezone`` header is the zone its query is compiled in.
 
 Over the model's own zone, as REST's ``?timezone=`` is; without the header, the

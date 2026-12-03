@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics compiled and run on each of the eight engines.
 
 ``tests/integration/test_reaggregate_execution.py`` checks the arithmetic on

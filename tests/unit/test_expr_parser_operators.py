@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``%``, ``||``, ``[NOT] ILIKE`` and ``IS [NOT] DISTINCT FROM`` in OBML expressions.
 
 Standard SQL that Apache Ossie's expression language has and OBML's parser did

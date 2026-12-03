@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Post-generation SQL validation and pretty-printing using sqlglot."""
 
 from __future__ import annotations

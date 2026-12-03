@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Encrypting a secret OBSL must read back: AES-256-GCM under ``TOKEN_STORE_KEY``.
 
 The BI token store keeps hashes of its own secrets, but an identity provider's

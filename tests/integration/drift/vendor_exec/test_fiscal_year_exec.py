@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The fiscal year (``settings.fiscalYearStartMonth``), on every engine.
 
 The fiscal year starts in February, so neither its quarters nor its years are

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated query reads timestamps without a time zone in the query's zone.
 
 Each leg converts them at the column, from the zone its source's sessions run

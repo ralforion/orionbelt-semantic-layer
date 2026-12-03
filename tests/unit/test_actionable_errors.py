@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Refusals tell the caller how to repair the query.
 
 An agent that compiles first and asks later only gets anywhere if the refusal

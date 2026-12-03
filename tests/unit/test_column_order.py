@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A query returns its measures in the order it selects them.
 
 A planner or wrapper projected a measure where it computed it: the union of

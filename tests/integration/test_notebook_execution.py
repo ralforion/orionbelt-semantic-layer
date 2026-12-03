@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """End-to-end notebook execution smoke test (v2.7.5+).
 
 Static contract checks live in ``tests/unit/test_notebook_contracts.py``

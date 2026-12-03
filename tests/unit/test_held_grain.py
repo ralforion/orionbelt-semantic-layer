@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A grain finer than the one a column's values hold is refused.
 
 A column of month starts, truncated to a day, is its month starts: ``Order

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """HTTP client for the ``obsl --server`` remote path.
 
 Targets a deployed OrionBelt REST API.

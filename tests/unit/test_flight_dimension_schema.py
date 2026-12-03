@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The advertised schema names the columns the stream actually carries.
 
 ``semantic_result_schema`` reads each ``select.dimensions`` entry, and an entry

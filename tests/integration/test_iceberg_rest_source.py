@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """An Iceberg catalog served over REST, read through a DuckDB data source.
 
 Starts MinIO and Apache Iceberg's REST catalog fixture, writes tables of two

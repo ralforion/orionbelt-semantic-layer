@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics over a measure some wrapper computes, checked against stage 1.
 
 The first stage is the measure at the query's dimensions plus ``per``, exactly

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filter on a conformed fact is applied inside its subquery, on every engine.
 
 An anchored measure aggregates an independent fact to the key it shares with

@@ -1,4 +1,9 @@
 #!/usr/bin/env python
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Build the demo's two derived assets from the bundled commerce DuckDB seed.
 
 1. Parquet export - every ``orionbelt_1`` table is written as a folder of

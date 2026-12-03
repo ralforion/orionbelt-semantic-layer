@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for the ob-mysql DB-API 2.0 driver.
 
 Both clients are faked: PyMySQL by a cursor holding rows and column-definition

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """JSON Schema validation at the REST ingestion boundary.
 
 The model-load and query endpoints validate raw request payloads against

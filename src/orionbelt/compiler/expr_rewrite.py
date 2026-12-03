@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Structure-preserving rewrites over the SQL expression AST.
 
 Several passes need to walk an arbitrary ``Expr`` and rebuild it with some

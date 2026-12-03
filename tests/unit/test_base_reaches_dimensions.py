@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The base object reaches the query's dimensions, not only its measures.
 
 Orders -> Customers -> Regions, one join each. Grouped by the month of the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 exceptions — re-exported from ob-driver-core for convenience.
 
 Allows users to do: ``from ob_postgres.exceptions import ProgrammingError``

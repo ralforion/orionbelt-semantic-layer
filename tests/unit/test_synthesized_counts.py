@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Auto-synthesized row-count measures (name == label, e.g. "Sales Count").
 
 Covers the settled decisions in ``design/PLAN_synthesized_count_measures.md``:

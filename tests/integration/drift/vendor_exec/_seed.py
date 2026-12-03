@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Vendor-execution seed loader.
 
 Extracts the bundled commerce DuckDB seed once at session start and

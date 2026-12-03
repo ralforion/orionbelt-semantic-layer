@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A dimension, measure or metric selected twice is refused.
 
 Each one named the same output column twice (``SELECT tier AS "Tier", tier AS

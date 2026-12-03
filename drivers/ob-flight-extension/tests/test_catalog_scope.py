@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Flight SQL catalog calls list and describe only the models a connection reaches.
 
 A connection whose ``database`` header selects ``commerce`` sees ``commerce``;

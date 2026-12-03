@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBML YAML query detection.
 
 Determines whether a query string is an OBML semantic query or plain SQL.

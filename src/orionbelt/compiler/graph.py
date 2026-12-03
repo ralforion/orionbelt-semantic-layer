@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Join graph: data objects as nodes, joins as edges. Uses networkx for path resolution."""
 
 from __future__ import annotations

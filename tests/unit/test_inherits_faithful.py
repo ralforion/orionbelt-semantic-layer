@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Inheritance must round-trip every OBML field — not just a small subset.
 
 Pre-v2.7.5 bug (review finding 1): ``ModelStore._model_to_raw`` was a

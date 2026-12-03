@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unknown ``?page=`` names get a 404, not a 500 with a traceback.
 
 Gradio's root route looks the ``page`` query parameter up in its page table

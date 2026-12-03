@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for OBSL-Core 0.2 exporter, SPARQL execution, and graph storage."""
 
 from __future__ import annotations

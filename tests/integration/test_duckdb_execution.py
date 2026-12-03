@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests: compile queries and execute against in-memory DuckDB.
 
 Validates that the DuckDB dialect produces correct, executable SQL that

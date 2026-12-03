@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Variances, covariances, correlations and regressions of integers and decimals, exact.
 
 Dremio's variance and covariance and Snowflake's covariance, correlation and

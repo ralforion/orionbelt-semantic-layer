@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Which dimensions a measure cannot be queried without.
 
 Both measure sweeps ask every measure of the commerce model to execute, one

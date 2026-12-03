@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """One Arrow schema for a MySQL result, whichever client read it.
 
 The driver reads MySQL through the ADBC MySQL driver when it is installed and

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Execute every measure and metric against every local vendor engine.
 
 The corpus-based ``test_vendor_exec`` checks 15 curated queries for

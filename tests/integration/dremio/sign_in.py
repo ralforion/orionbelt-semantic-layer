@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The signing key of the Dremio stack's OrionBelt with sign-in (``obsl-auth``).
 
 ``obsl-auth`` runs under ``AUTH_MODE=oidc`` and reads its identity provider's

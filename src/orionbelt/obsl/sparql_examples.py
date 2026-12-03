@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Ready-to-run SPARQL examples over the exported OBSL graph.
 
 One gallery, used by the Gradio UI's SPARQL tab and checked by tests

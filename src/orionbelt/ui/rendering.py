@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Graph / diagram / SQL rendering helpers for the Gradio UI.
 
 Pure presentation: local Mermaid ER generation, the self-contained

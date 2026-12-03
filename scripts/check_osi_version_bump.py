@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Fail when the osi-orionbelt source changes without leaving the version publishable.
 
 ``pypi-publish.yml`` publishes ``osi-orionbelt`` with ``skip-existing: true``,

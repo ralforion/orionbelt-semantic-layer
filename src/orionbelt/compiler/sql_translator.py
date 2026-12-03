@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Natural-SQL → QueryObject translator.
 
 Accepts BI-style SQL against a per-model virtual table and returns a

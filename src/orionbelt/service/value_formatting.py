@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Locale-aware value formatting shared by the UI and the REST API.
 
 Both surfaces apply the same column ``format`` patterns (e.g. ``#,##0.00``,

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Business Rules tab's callbacks: listing, testing one rule, the report, and errors."""
 
 from __future__ import annotations

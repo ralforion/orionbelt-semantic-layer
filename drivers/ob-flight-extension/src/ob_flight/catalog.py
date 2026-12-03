@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Flight catalog — maps OrionBelt model metadata to Flight schema info."""
 
 from __future__ import annotations

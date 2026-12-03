@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Fanout detection: identifies join paths that cause row multiplication."""
 
 from __future__ import annotations

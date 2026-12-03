@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for the cross-session content-addressed ModelCache.
 
 Two ``ModelStore`` instances sharing one ``ModelCache`` model the real

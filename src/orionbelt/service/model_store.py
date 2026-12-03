@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """In-memory model registry — core service layer for the REST API."""
 
 from __future__ import annotations

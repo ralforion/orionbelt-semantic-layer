@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Filter expression builder — converts QueryFilter and MeasureFilter to AST expressions."""
 
 from __future__ import annotations

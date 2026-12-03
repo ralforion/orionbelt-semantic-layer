@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated ``variance`` or ``stddev`` is the exact one, whichever engine holds the facts.
 
 The fact leg runs on the engine: per federation key, a count, a sum and a sum

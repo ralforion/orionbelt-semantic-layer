@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """CFL dimensionsExclude planning: EXCEPT-based anti-join group.
 
 Extracted from ``cfl.py`` as module-level functions whose first argument is

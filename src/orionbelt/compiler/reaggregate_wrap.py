@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Two-stage aggregation for ``MetricType.REAGGREGATE``.
 
 A reaggregate metric is its measure computed at the query grain plus the

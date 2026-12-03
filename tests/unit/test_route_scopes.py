@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every /v1 endpoint has a reviewed scope (design/PLAN_authentication.md §5)."""
 
 from __future__ import annotations

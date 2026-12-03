@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Probe candidate scalar-function spellings against a live engine.
 
 Runs one ``SELECT <expression>`` per candidate and prints what the engine did

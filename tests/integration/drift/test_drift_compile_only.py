@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 2 drift — per-dialect compile-only SQL snapshots.
 
 For every (corpus query, registered dialect) pair, capture the compiled

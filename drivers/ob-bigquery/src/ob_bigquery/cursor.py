@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 Cursor with OBML interception for BigQuery.
 
 ``execute()`` fetches results as an Arrow table via ``RowIterator.to_arrow()``

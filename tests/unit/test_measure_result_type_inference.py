@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A measure that omits ``resultType`` takes it from the column it reads.
 
 A count is an integer and a ``min`` of dates a date; a ``sum`` keeps its

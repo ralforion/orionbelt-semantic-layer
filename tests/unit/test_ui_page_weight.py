@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The UI page stays small enough to serve to every visitor.
 
 The deployed ``/ui/`` page was 16 MB of HTML, uncompressed: Gradio inlined a

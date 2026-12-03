@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A date spine reaches from the first period to the last, however far apart.
 
 Period-over-period and ``fill: true`` read their periods off a generated spine.

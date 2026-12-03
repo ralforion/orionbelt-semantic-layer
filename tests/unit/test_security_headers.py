@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Which Content-Security-Policy a path gets, also under a root path and through a mount."""
 
 from __future__ import annotations

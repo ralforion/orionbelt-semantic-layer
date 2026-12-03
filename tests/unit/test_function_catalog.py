@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Portable scalar-function catalog — catalog integrity, validation, rendering.
 
 The catalog (``models/functions.py``) pins what a function *means*; these tests

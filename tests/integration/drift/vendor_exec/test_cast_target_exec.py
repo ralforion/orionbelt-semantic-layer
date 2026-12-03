@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every OBML type this dialect can render must be a legal CAST target.
 
 ``render_obml_type`` feeds ``cast_to_obml_type``, which is what a measure's

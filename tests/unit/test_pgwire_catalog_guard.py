@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The pgwire catalog connection runs the catalog and OBSL objects, nothing else."""
 
 from __future__ import annotations

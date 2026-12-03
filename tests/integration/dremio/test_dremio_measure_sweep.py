@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Execute every measure and metric of the commerce model against live Dremio.
 
 For each measure and metric, run a query through the OBSL pgwire surface

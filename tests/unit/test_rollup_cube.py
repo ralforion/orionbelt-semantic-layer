@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for WITH ROLLUP / WITH CUBE — IR field + compiler + dialect emission.
 
 Spec: design/PLAN_with_rollup.md

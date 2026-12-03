@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Data source endpoints: GET /datasources, and what each one holds."""
 
 from __future__ import annotations

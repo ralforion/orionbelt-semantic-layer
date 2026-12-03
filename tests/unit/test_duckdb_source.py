@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A DuckDB data source is opened alike on every surface (``duckdb_source``).
 
 Setup statements run on every connection; a source without a database file

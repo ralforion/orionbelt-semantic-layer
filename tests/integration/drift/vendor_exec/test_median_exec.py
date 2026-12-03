@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``aggregation: median`` compiled and run on each of the eight engines.
 
 The median is the exact, continuous one: the mean of the two middle values

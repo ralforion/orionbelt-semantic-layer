@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Vendor-execution sweep — every corpus query × every available vendor.
 
 For each ``(corpus_entry, vendor)`` pair this test:

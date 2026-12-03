@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Choosing among several roles of one data object.
 
 When two facts join the same conformed dimension, that dimension is reachable

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Perspectives: a query in one names only what it lists.
 
 A perspective (``SemanticModel.perspectives``) is a named subset of a model's

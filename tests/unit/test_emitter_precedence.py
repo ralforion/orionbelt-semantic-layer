@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Precedence-aware SQL emitter (v2.7.4, issue #79).
 
 Pre-v2.7.4 every ``BinaryOp`` / ``IsNull`` / ``Between`` / ``InList`` /

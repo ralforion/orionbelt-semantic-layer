@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Model discovery endpoints: schema, dimensions, measures, metrics, explain, find, join-graph.
 
 Session-scoped routes under /sessions/{session_id}/models/{model_id}/.

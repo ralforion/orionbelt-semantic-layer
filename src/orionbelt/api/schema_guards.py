@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Request-body JSON Schema guards for the REST ingestion boundary.
 
 These FastAPI dependencies validate incoming model and query payloads

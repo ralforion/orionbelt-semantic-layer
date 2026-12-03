@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A fragment over a curated model: what it may hold, and how the store loads it."""
 
 from __future__ import annotations

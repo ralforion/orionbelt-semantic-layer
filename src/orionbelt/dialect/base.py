@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Abstract base dialect with capability flags and default SQL compilation."""
 
 from __future__ import annotations

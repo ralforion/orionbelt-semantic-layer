@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """SCRAM-SHA-256 server-side exchange for the pgwire surface.
 
 Implements the server half of RFC 5802 / RFC 7677 as used by the Postgres

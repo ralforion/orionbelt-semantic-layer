@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Who did what: the audit log on REST, the Postgres wire protocol and Flight SQL.
 
 See design/PLAN_auth_phase6.md (A5-A7): off by default; one event per REST

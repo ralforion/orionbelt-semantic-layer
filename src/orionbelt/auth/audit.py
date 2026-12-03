@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Who did what: one audit event per authenticated action, and per refusal.
 
 ``AUDIT_LOG`` turns it on: ``log`` writes each event through the logger

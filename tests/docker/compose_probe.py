@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Run one statement on a Hardcharger worker and print the outcome as JSON.
 
 Used by test_compose.sh from a container on the Compose project's network, the

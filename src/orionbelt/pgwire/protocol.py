@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Postgres v3 wire-protocol frame readers and writers.
 
 Pure I/O helpers — no business logic. The protocol is described in

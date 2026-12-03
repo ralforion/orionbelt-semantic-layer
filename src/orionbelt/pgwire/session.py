@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """What one pgwire connection has set for itself: the zone its queries are in.
 
 A connection is served by one asyncio task, so its settings live in a context

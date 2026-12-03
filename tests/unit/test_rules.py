@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Business rules: the OBML ``rules`` block, its validation, and the rule compiler.
 
 A rule reads dimensions (row-level, a WHERE predicate) or measures and

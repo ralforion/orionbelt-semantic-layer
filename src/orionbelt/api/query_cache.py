@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Surface-agnostic cached query execution.
 
 The freshness-driven result cache used to live inline in the REST query

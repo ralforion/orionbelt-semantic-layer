@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """One dimension selected at two grains (DuckDB, commerce).
 
 ``Sales Date:year`` beside ``Sales Date:month`` gives two columns, the second

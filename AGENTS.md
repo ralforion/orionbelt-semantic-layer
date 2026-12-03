@@ -22,6 +22,7 @@ uv run pytest -k "test_revenue"   # by name pattern
 uv run ruff check src/            # lint
 uv run ruff format src/ tests/    # format
 uv run mypy src/                  # type check
+uvx --from 'reuse[charset-normalizer]==6.2.0' reuse lint   # every file states its license
 
 uv sync --extra docs && uv run mkdocs serve  # docs on :8080
 
@@ -133,6 +134,7 @@ Env vars / `.env` via pydantic-settings (the `Settings` model is the source of t
 ## Tooling Notes
 
 - Python 3.12+, `from __future__ import annotations` everywhere
+- Every new code file (`.py`, `.sh`, `.ts`, Dockerfile) starts with the 3-line SPDX header (`SPDX-FileCopyrightText: RALFORION d.o.o.`, a bare `#`, `SPDX-License-Identifier: BUSL-1.1`); CI's `reuse lint` fails without it. `packages/osi-orionbelt` (Apache-2.0) and non-code files are covered by `REUSE.toml`; a third-party file or a new file type needs an entry there. `LICENSES/BUSL-1.1.txt` and `drivers/*/LICENSE` stay byte-identical to `LICENSE`
 - Ruff rules: `["E", "F", "I", "N", "UP", "B", "A", "SIM"]`, line-length 100
 - mypy strict mode with `pydantic.mypy` plugin; needs `types-networkx` and `types-PyYAML` stubs
 - `list` is invariant in mypy: `list[Literal]` != `list[Expr]` — annotate with `list[Expr]`

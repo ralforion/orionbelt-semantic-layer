@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # --- Build stage: install dependencies ---
 FROM python:3.14-slim AS builder
 
@@ -16,11 +20,19 @@ RUN uv sync --no-dev --extra ui --no-install-project --frozen
 # under packages/ is not needed in this image.
 COPY src/ src/
 COPY schema/ schema/
+# The license files pyproject.toml lists: the build leaves out any it cannot
+# find, so the installed package would carry LICENSE alone.
+COPY THIRD_PARTY_NOTICES.md ./
+COPY LICENSES/LicenseRef-RALFORION-Logo.txt LICENSES/
 COPY examples/ examples/
 RUN uv sync --no-dev --extra ui --no-editable --frozen
 
 # --- Runtime stage: minimal image ---
 FROM python:3.14-slim
+
+# Also set by docker-publish.yml; here for images built without it (the Cloud
+# Run deploy, local builds).
+LABEL org.opencontainers.image.licenses="BUSL-1.1"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

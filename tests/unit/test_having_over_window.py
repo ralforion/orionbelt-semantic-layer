@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """HAVING on a value produced by a window wrapper must run after the window.
 
 ``total_wrap``, ``window_wrap`` and ``cumulative_wrap`` all compute a measure's

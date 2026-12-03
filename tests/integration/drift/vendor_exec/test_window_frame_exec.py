@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Moving aggregates over a row frame (window metric ``frame``) on every engine.
 
 Each function is the base measure over the current row and the rows before it,

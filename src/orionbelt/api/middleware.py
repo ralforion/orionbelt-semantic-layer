@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Middleware: security headers, body limits, request ID, timing, rate limiting."""
 
 from __future__ import annotations

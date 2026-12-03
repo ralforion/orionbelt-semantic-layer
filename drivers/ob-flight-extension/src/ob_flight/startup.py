@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Flight server lifecycle management — daemon thread startup/shutdown."""
 
 from __future__ import annotations

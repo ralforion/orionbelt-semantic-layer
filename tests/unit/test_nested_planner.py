@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Planning a query over a nested data object.
 
 ``test_nested_data_objects`` covers the OBML surface and ``test_unnest_ast`` the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests: compile + execute the commerce battery on real PostgreSQL.
 
 The full ``COMMERCE_CASES`` battery defined in

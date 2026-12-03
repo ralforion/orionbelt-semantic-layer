@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Public model discovery endpoint.
 
 ``GET /v1/models`` lists the admin-pre-loaded models (via ``MODEL_FILES``)

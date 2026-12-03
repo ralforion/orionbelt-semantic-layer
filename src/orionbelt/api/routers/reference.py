@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reference endpoints: OBML / OBSQL grammars + JSON schemas.
 
 ``GET /v1/reference`` lists all available references. ``GET /v1/reference/{name}``

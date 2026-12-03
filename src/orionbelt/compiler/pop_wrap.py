@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Wrapper CTEs for period-over-period (PoP) metrics.
 
 Generates four CTEs using the synthetical date pattern:

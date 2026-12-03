@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics over reaggregate metrics, checked against the inner one.
 
 A reaggregate metric whose ``measure`` names another reaggregate metric has

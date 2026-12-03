@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 2 drift — the portable function catalog rendered per dialect.
 
 One golden file per (dialect, catalog group) holding the SQL every canonical

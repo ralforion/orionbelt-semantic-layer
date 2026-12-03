@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """ob-flight-extension — Arrow Flight SQL server for OrionBelt Semantic Layer.
 
 Adds Arrow Flight SQL protocol to the orionbelt-api FastAPI server.

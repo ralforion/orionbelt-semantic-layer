@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated fact leg reading only the keys a filtered dimension leg returned.
 
 The fact leg is compiled again with ``key IN (...)``, the keys written as the

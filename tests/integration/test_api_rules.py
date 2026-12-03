@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Business rule endpoints: list with statistics, detail, compile one, compile all, shortcuts."""
 
 from __future__ import annotations

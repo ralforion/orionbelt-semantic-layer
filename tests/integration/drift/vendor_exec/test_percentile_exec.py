@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``percentile_cont`` and ``percentile_disc`` compiled and run on each engine.
 
 Five engines have both as ordered-set aggregates and agree on them; BigQuery

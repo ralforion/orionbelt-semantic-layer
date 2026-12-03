@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A data source that logs in as the signed-in user (design/PLAN_sso_database_passthrough.md P1).
 
 Databricks: the caller's IdP token is exchanged at the workspace for a

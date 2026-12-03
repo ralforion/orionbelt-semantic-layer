@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filter context's measure under a rollup or cube has its subtotals.
 
 Its scan was grouped by the dimensions alone and joined to the query's rows

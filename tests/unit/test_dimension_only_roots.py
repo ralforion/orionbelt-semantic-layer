@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A dimension-only query takes the combinations of every root joining its dimensions.
 
 Orders and Returns both join Customers and Products. Region by category is the

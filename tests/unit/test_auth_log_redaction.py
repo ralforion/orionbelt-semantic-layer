@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """No log line or error message carries a full API key (PLAN_authentication.md §9).
 
 Each surface is driven with the right key, a near miss, and no key, with

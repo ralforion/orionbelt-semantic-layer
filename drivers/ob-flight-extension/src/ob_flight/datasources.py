@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Data sources: the databases this server can connect to, by name.
 
 Connections used to be global per dialect: ``POSTGRES_HOST`` and friends, one

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Session management — TTL-scoped ModelStore instances for multi-client use."""
 
 from __future__ import annotations

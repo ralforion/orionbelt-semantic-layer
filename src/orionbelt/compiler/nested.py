@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Putting a nested data object into a FROM clause.
 
 A ``nestedIn`` object's rows are an array column on its parent, so it reaches

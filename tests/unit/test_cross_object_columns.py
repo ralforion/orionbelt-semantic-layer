@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Computed columns that read a column of another data object.
 
 A computed column names a sibling with ``{Column}`` and a column of another

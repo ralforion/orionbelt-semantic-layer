@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Rolling windows over a span of time (``windowSpan``) on every engine.
 
 The span joins each shown period to the measure's rows by a ``date_add`` range

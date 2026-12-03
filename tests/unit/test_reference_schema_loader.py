@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for the reference JSON Schema loader.
 
 Regression guard for the deployment bug where the schema files were not

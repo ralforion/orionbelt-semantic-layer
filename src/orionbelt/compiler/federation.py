@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Federated queries: one query over data objects in several data sources.
 
 A data object names the data source its table is read from (``dataSource``,

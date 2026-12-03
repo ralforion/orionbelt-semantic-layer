@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Dimension-value search on every engine.
 
 The search's queries (``service/value_search.py``) are ordinary dimension-only

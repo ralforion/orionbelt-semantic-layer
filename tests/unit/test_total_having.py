@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A HAVING filter does not change a total or grain-override measure.
 
 ``total`` and ``grain: {mode: FIXED}`` sum every group at their grain in a

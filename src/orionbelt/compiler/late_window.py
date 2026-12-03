@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Window and cumulative metrics over a reaggregate metric, after the reaggregate pass.
 
 A window metric (rank / lag / ...) applies its window over the query's result

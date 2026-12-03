@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A deduplicated measure at a grain of its own, executed on every engine.
 
 The products are replicated by the sales joined to them: p1 is sold in both

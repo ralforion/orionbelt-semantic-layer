@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """REST adapter for the shared auth subsystem.
 
 Reads the credential from the configured header (or ``Authorization:

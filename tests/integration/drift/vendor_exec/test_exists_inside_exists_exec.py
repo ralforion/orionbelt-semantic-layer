@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``exists`` / ``nonexists`` inside a subquery's filters, on every engine.
 
 An inner test is a correlated subquery inside a correlated subquery: it

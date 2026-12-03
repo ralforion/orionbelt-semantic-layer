@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The UI does not keep a copy of every result in the container's memory.
 
 Each run writes its result to a temp dir for the download button. Nothing

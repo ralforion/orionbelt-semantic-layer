@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Sub-day period-over-period: the rows, the model and the answer, in Python.
 
 The expected values are computed here from the raw rows, bucketed and shifted

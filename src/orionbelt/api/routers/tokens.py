@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tokens for BI tools: create, list and revoke them (``/v1/auth/tokens``).
 
 A signed-in user creates a token for one BI tool; the tool sends it as its

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Gradio demo UI — thin HTTP client for the OrionBelt REST API.
 
 This module owns the Gradio assembly (``create_blocks``/``create_ui``/``main``)

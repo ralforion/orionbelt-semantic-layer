@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBSL-Core 0.2 exporter — SemanticModel → RDF graph.
 
 Produces an in-memory rdflib.Graph that represents the full OBSL-Core 0.2

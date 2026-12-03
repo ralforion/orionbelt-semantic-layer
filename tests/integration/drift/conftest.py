@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Snapshot save/load harness for the Tier 2 drift suite.
 
 Tier 2 captures the compiled SQL and (for execution snapshots) the result

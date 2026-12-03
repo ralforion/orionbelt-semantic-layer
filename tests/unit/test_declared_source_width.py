@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A measure over a column the model declares as wide gets a type that fits.
 
 The built-in default carries 16 integer digits. A model saying its column is

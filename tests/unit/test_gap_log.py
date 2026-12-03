@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The gap log: what it keeps of a refused query, and who reads it back."""
 
 from __future__ import annotations

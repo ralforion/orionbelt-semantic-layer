@@ -32,7 +32,11 @@ uv run pytest -k "test_revenue"   # by name pattern
 uv run ruff check src/            # lint
 uv run ruff format src/ tests/    # format
 uv run mypy src/                  # type check
+uvx --from 'reuse[charset-normalizer]==6.2.0' reuse lint   # licenses
 ```
+
+Every code file (`.py`, `.sh`, `.ts`, Dockerfiles) starts with an SPDX header naming its license, and CI fails on a file without one. Add it to a new file with
+`uvx --from 'reuse[charset-normalizer]==6.2.0' reuse annotate --copyright "RALFORION d.o.o." --license BUSL-1.1 --exclude-year <file>`. Files under `packages/osi-orionbelt` (Apache-2.0) and files that cannot hold a comment are covered by `REUSE.toml`; a file of a new type, or a third-party file, needs an entry there.
 
 ## Build Documentation
 

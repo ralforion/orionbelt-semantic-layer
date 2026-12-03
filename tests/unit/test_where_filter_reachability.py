@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A WHERE filter the caller wrote is applied, or skipped by name, never dropped.
 
 A query filter on an object the plan does not reach used to be skipped as

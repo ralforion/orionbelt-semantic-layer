@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The compilation cache returns what the compiler would, and only for the same inputs."""
 
 from __future__ import annotations

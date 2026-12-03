@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Write the OBML function table osi-orionbelt ships beside its OBML schema.
 
 The converter cannot import OrionBelt, yet must not write a measure OBML's

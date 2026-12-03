@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Read-only OBML-contract code generation + drift check (Phase 6, read-only slice).
 
 This is the *generate-and-compare* slice of Phase 6: a deterministic

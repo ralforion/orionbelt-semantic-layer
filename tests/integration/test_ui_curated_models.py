@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The UI on an API with several curated models (``MODEL_FILES``).
 
 Model upload is refused in that mode, so the UI used to show the bundled

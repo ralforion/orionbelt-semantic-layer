@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Data sources are configured by name, so one server can reach two databases of a kind.
 
 Connections were global per dialect: one ``POSTGRES_HOST``, one pool, so a

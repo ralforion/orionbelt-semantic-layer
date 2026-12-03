@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """AUTH_MODE=oidc: scopes from claims, and API keys next to tokens (D2)."""
 
 from __future__ import annotations

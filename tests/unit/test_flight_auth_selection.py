@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Flight auth handler is chosen from Settings and reported accurately.
 
 The handler is constructed from Settings in the lifespan and always passed

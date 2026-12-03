@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for dialect-specific render_date_spine_cte_sql implementations."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Wrapper CTE for ``MetricType.WINDOW``: rank, lag, lead, ntile, first/last
 value, and moving aggregates (sum, avg, min, max, count) over a row frame.
 

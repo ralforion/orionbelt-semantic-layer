@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Fuzzy matching for /find recovery.
 
 Phase A: deterministic — Levenshtein + trigram overlap. No external deps.

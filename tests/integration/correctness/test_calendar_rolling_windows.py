@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A rolling window counts calendar periods, not rows.
 
 ``Rolling 30 Day Sales`` for a day is the average of the daily sales of that day

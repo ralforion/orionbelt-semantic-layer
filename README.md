@@ -784,7 +784,7 @@ nothing about whether that action belongs in this repo at all.
 
 ## License
 
-Copyright © 2026 [RALFORION d.o.o.](https://ralforion.com)
+Copyright © 2025-2026 [RALFORION d.o.o.](https://ralforion.com)
 
 OrionBelt® is a registered trademark of RALFORION d.o.o.
 
@@ -792,7 +792,7 @@ Licensed under the [Business Source License 1.1](LICENSE) (SPDX: `BUSL-1.1`). Th
 
 Third-party works redistributed by OrionBelt, and their terms, are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-By contributing to this project, you agree to the [Contributor License Agreement](CLA.md).
+By contributing to this project, you agree to the [Contributor License Agreement](CLA.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute.
 
 For commercial licensing inquiries, contact: licensing@ralforion.com
 

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Effective measures are computed once per model instance inside a compilation.
 
 ``SemanticModel.effective_measures`` rebuilds the synthesized counts on every

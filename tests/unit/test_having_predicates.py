@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every HAVING predicate names a measure by its aggregate, never its alias.
 
 Postgres rejects a SELECT alias in HAVING. The planners swap each measure

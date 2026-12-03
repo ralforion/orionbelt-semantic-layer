@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """In-process implementations of the ``obsl`` commands.
 
 Every function here calls the same service-layer internals the REST API uses

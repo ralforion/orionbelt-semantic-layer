@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Measures anchored on different data objects, in one query.
 
 An anchored measure runs on its anchor's own rows: ``Net`` once per customer,

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """End-to-end compilation tests using the sales model fixture."""
 
 from __future__ import annotations

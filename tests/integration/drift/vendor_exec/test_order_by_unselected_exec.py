@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """ORDER BY a measure or metric the query does not select, on every engine.
 
 The measure is computed in a query of its own, LEFT JOINed onto the finished

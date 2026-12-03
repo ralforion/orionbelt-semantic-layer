@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """CTE isolation for measures with filterContext overrides.
 
 When a measure has ``filterContext``, it needs its own query context (different

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Resolver must round-trip top-level + dataObject metadata (v2.7.5, #83).
 
 Pre-fix bug: ``ReferenceResolver`` parsed ``name`` / ``description`` at

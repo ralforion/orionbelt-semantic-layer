@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Phase 1: Resolve semantic references to physical expressions."""
 
 from __future__ import annotations

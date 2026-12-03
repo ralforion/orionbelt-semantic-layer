@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 2 drift — DuckDB execution snapshots.
 
 For every entry in the v0 corpus, capture the compiled SQL and the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Filter and order-by resolution extracted from ``QueryResolver``.
 
 Covers static model filters, query WHERE/HAVING filters (leaf + group),

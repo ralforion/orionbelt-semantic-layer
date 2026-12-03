@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OIDC configuration and the mapping from token claims to OBSL scopes.
 
 Pure functions and a frozen config, no I/O: ``jwt_verify.py`` does the

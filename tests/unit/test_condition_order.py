@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The result cache keys on a query's SQL with its AND-ed conditions in a fixed order.
 
 Filters given in another order return the same rows; they must share a cache

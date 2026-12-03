@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """AUTH_MODE=oidc against a real Keycloak. Opt-in: set OBSL_TEST_KEYCLOAK_URL.
 
 Start a throwaway Keycloak (admin / admin) and point the test at it:

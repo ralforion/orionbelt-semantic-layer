@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OrionBelt compilation bridge for DB-API 2.0 drivers.
 
 Compiles OBML query dicts to SQL by calling the OrionBelt REST API.

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Live ADBC-postgres regression tests.
 
 Off by default (need a real Postgres). Run with::

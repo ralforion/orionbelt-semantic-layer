@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The bundled starter model must run, not merely compile.
 
 The previous starter (``examples/sem-layer.obml.yml``) declared column codes

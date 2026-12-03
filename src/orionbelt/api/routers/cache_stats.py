@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Cache stats / sweep endpoints — under /v1/cache."""
 
 from __future__ import annotations

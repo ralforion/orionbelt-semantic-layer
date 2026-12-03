@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Expanding a metric's ``{[Name]}`` placeholders into the values they name.
 
 A metric formula parses to an AST whose leaves are table-less ``ColumnRef``

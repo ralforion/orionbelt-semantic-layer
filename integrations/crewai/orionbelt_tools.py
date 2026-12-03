@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """CrewAI tools for the OrionBelt Semantic Layer REST API.
 
 These tools wrap the shortcut endpoints (auto-resolve session/model) and work

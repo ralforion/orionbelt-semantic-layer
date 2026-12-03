@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A value past its decimal type is never answered with another number.
 
 Revenue of 50,000,000,000 times a cost of 35,000,000,000 is 1.75e21, past the

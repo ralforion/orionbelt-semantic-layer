@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated median, percentile or correlation, from the fact leg's rows, on every engine.
 
 The fact leg runs on the engine: its rows grouped by every value the measures

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The UI fetches results as the length-prefixed Arrow frame; verify its decoder
 reconstructs the same dict shape the JSON path yields (rows + fresh envelope)."""
 

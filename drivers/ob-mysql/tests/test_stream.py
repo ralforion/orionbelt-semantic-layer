@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``execute_stream()``: an ADBC result read batch by batch, in :meth:`execute`'s schema."""
 
 from __future__ import annotations

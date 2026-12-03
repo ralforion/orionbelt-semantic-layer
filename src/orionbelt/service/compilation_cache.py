@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Bounded, in-memory cache of compilation results.
 
 Compilation is a pure function of the query, the model and the dialect: it

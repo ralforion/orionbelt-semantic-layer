@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``exists`` / ``nonexists`` over a nested data object, executed on DuckDB.
 
 A nested object's rows are an array column on its parent: there is no table

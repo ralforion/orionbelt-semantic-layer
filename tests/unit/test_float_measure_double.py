@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A ``resultType: float`` sum or average is the engine's ``double``.
 
 It was cast to the ``decimal(18, 2)`` default, so an average of 1, 1, 1 and

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Two things the model can now state that the engine used to decide.
 
 ``Measure.defaultValue`` says what an aggregate over nothing reads as, and

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Integration tests for cache stats + heartbeat endpoints, refresh block parsing."""
 
 from __future__ import annotations
