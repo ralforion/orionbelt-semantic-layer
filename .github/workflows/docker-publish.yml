@@ -96,9 +96,14 @@ jobs:
             type=raw,value=${{ steps.ver.outputs.mm }},enable=${{ github.event_name == 'workflow_dispatch' }}
             type=raw,value=${{ steps.ver.outputs.m }},enable=${{ github.event_name == 'workflow_dispatch' }}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+          # The licence label is set here, not left to metadata-action: it copies
+          # the licence GitHub detects, and GitHub reports BUSL-1.1 as
+          # NOASSERTION. These labels go to the build as --label, which wins
+          # over the Dockerfile's LABEL of the same name.
           labels: |
             org.opencontainers.image.title=${{ matrix.title }}
             org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.licenses=BUSL-1.1
 
       # Prove the container boots BEFORE anything reaches Docker Hub.
       #
