@@ -136,6 +136,18 @@ def test_dremio_sql_is_laid_out_by_clause_and_query() -> None:
     )
 
 
+def test_dremio_literal_continued_stays_on_its_next_line() -> None:
+    """Dremio joins ``'ab'`` and ``'cd'`` across a line break and refuses them on
+    one line: "String literal continued on same line"."""
+    assert format_sql("SELECT 'ab'\n'cd' AS v", "dremio") == "SELECT\n  'ab'\n'cd' AS v"
+
+
+@pytest.mark.parametrize("comment", ["/* why */", "-- why\n"], ids=["block", "line"])
+def test_dremio_comment_before_a_subquery_closes_is_kept(comment: str) -> None:
+    formatted = format_sql(f"SELECT * FROM (SELECT 1 AS n {comment}) t", "dremio")
+    assert formatted == f"SELECT\n  *\nFROM (\n  SELECT\n    1 AS n {comment.strip()}\n) t"
+
+
 def test_dialect_map_covers_all_registered_dialects() -> None:
     """Every registered dialect must have an entry in the validator's _DIALECT_MAP."""
     registered = set(DialectRegistry.available())

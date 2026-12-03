@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 import sqlglot
-from sqlglot import TokenType
+from sqlglot import Token, TokenType
 from sqlglot.dialects.trino import Trino
 from sqlglot.errors import SqlglotError
 
@@ -157,7 +157,7 @@ def _laid_out(sql: str, sg_dialect: str) -> str:
     have or that compute something else, and sqlglot's own Dremio dialect
     others, so the SQL shown could not be run as it was. Every token here is
     the one the compiler wrote, and the result is returned only if it reads as
-    the same tokens.
+    the same tokens with the same comments.
     """
     dialect = sqlglot.Dialect.get_or_raise(sg_dialect)
     try:
@@ -180,10 +180,12 @@ def _laid_out(sql: str, sg_dialect: str) -> str:
         if kind == TokenType.R_PAREN and depth == query.depth and len(queries) > 1:
             queries.pop()
             line = queries[-1].indent
-            gap = "\n" + line
+            gap = gap.rstrip() + "\n" + line  # with a comment before it
             closed = True
         elif gap.strip():
             pass  # a comment, kept where it is
+        elif before == kind == TokenType.STRING:
+            pass  # a literal continued: Dremio reads it only on the next line
         elif not i:
             gap = ""
         elif depth != query.depth:
@@ -217,9 +219,14 @@ def _laid_out(sql: str, sg_dialect: str) -> str:
         again = dialect.tokenize(laid)
     except SqlglotError:
         return sql
-    if [(t.token_type, t.text) for t in again] != [(t.token_type, t.text) for t in tokens]:
+    if _read(again) != _read(tokens):
         return sql
     return laid
+
+
+def _read(tokens: list[Token]) -> list[tuple[TokenType, str, list[str]]]:
+    """What *tokens* say: each one's type and text, and the comments by it."""
+    return [(t.token_type, t.text, t.comments) for t in tokens]
 
 
 def _starts_clause(kind: TokenType, before: TokenType | None, after: TokenType | None) -> bool:
