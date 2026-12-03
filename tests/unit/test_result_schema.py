@@ -764,3 +764,16 @@ dataObjects:
     assert validation.valid, validation.errors
     query = SimpleNamespace(select=SimpleNamespace(fields=["Events.Wall"], dimensions=[]))
     assert declared_arrow_types(model, query)["Events.Wall"] == pa.timestamp("us")
+
+
+@pytest.mark.parametrize("target", [pa.timestamp("us", tz="UTC"), pa.timestamp("us")])
+def test_a_date_declared_a_timestamp_is_its_midnight(target: pa.DataType) -> None:
+    """MySQL and ClickHouse return the day of a ``timestamp_tz`` as a date: as the
+    clock time of its midnight, the query's zone labels it like any other."""
+    import datetime
+
+    table = pa.table({"day": pa.array([datetime.date(2024, 4, 1)], type=pa.date32())})
+    out, skipped = reconcile_to_declared(table, {"day": target})
+    assert out.schema.field("day").type == pa.timestamp("us")
+    assert out.column("day").to_pylist() == [datetime.datetime(2024, 4, 1)]
+    assert skipped == []

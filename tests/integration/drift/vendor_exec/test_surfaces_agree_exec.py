@@ -14,10 +14,11 @@ Before, Flight labelled Berlin's clock time UTC on five engines and answered
 BigQuery with a status in place of the rows; Snowflake's REST and pgwire showed
 the moment in its session's zone; Databricks' periods were a UTC time.
 
-Two differences between engines stay out of the rows, as they are not the
+One difference between engines stays out of the rows, as it is not the
 surfaces': the hour the clocks go back over (ClickHouse and Snowflake keep its
-two moments of the column apart, the others one clock time), and MySQL's and
-ClickHouse's day of a ``timestamp_tz``, which REST shows as a date.
+two moments of the column apart, the others one clock time). MySQL's and
+ClickHouse's day of a ``timestamp_tz``, a date there, is its midnight in Berlin
+on every surface.
 """
 
 from __future__ import annotations
@@ -74,8 +75,6 @@ DIMENSIONS = {
     "Wall": ("Wall", "timestamp", None),
     "Wall Hour": ("Wall", "timestamp", "hour"),
 }
-#: The day of a ``timestamp_tz`` comes back a date there (see the module docstring).
-DAY_AS_DATE = ("mysql", "clickhouse")
 #: The dimensions the CLI is checked on: one process per query.
 CLI_DIMENSIONS = ("At", "Day", "Wall")
 
@@ -356,7 +355,6 @@ def surfaces(
 @pytest.mark.parametrize("dimension", list(DIMENSIONS))
 def test_every_surface_answers_alike(surfaces: Surfaces, dimension: str) -> None:
     _, kind, _ = DIMENSIONS[dimension]
-    dialect = surfaces.target.dialect
     answers = {
         "rest": surfaces.rest(dimension),
         "pgwire": surfaces.pgwire(dimension),
@@ -365,13 +363,6 @@ def test_every_surface_answers_alike(surfaces: Surfaces, dimension: str) -> None
     if dimension in CLI_DIMENSIONS:
         answers["cli"] = surfaces.cli(dimension)
     for surface, raw in answers.items():
-        if surface in ("rest", "cli") and dimension == "Day" and dialect in DAY_AS_DATE:
-            shown_days = {str(value)[:10]: total for value, total in raw}
-            want_days = {
-                f"{value:%Y-%m-%d}": total for value, total in _expected(dimension).items()
-            }
-            assert shown_days == want_days, (surface, raw)
-            continue
         rows = [(_as_shown(value), total) for value, total in raw]
         if surface == "pgwire" or kind == "timestamp" and surface == "flight":
             _check_clock(rows, dimension, surface)

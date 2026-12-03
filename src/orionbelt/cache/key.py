@@ -46,7 +46,9 @@ from typing import Any
 # column the sidecar calls a datetime, so the version moves and they age out.
 # v6: a column declared ``timestamp`` is stored as the wall clock it shows,
 # where ClickHouse's zoned ``DateTime64`` was stored as its moment; read now,
-# a v5 entry would be shown in the query's zone, its clock moved.
+# a v5 entry would be shown in the query's zone, its clock moved. A column
+# declared a timestamp that an engine returns as a date (MySQL's and
+# ClickHouse's day of a ``timestamp_tz``) is stored as its midnight.
 KEY_VERSION = 6
 
 # Separator for composite datasource keys; an ASCII unit separator that cannot

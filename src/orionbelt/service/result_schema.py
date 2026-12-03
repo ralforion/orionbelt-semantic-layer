@@ -476,7 +476,7 @@ def reconcile_to_declared(
     """
     import pyarrow as pa
 
-    table = wall_clock_where_naive(table, declared)
+    table = wall_clock_where_naive(midnight_where_a_date(table, declared), declared)
     skipped: list[tuple[str, str]] = []
     fields: list[Any] = []
     changed = False
@@ -534,6 +534,25 @@ def wall_clock_where_naive(table: Any, declared: dict[str, Any]) -> Any:
             and field.type.tz is not None
         ):
             table = table.set_column(i, field.name, pc.local_timestamp(table.column(i)))
+    return table
+
+
+def midnight_where_a_date(table: Any, declared: dict[str, Any]) -> Any:
+    """*table* with each column declared a timestamp that arrives as a date read
+    as the clock time its midnight is.
+
+    MySQL and ClickHouse return a day of a ``timestamp_tz`` as a ``DATE``, so
+    REST showed ``2024-04-01`` where the other engines answer
+    ``2024-04-01T00:00:00+02:00``. As a clock time it is labelled with the
+    query's zone like theirs, and Flight reads it so already.
+    """
+    import pyarrow as pa
+
+    for i, field in enumerate(table.schema):
+        target = declared.get(field.name)
+        if target is not None and pa.types.is_timestamp(target) and pa.types.is_date(field.type):
+            midnight = table.column(i).cast(pa.timestamp(target.unit))
+            table = table.set_column(i, field.name, midnight)
     return table
 
 
