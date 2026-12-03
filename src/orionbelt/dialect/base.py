@@ -2967,6 +2967,13 @@ class Dialect(ABC):
 
         return "\n".join(parts)
 
+    def names_grouped_in_having(self, grouped: Expr) -> bool:
+        """Whether ``HAVING`` compares *grouped*, the period or column of a
+        dimension the query groups by, by the name of the column it is selected
+        as. Default: no, the engine sees the expression written again as the one
+        it groups by."""
+        return False
+
     def compile_group_by(self, group_by: list[Expr], grouping: str | None) -> str:
         """Render the GROUP BY clause.
 

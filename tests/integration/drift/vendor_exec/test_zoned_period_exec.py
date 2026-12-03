@@ -320,24 +320,10 @@ def test_without_a_query_zone_a_period_is_the_model_zones(
     assert _revenue(target, model, ("Period", ">=", str(middle))) == since
 
 
-def _having_refused(dialect: str, grain: str, result_type: str) -> str | None:
-    """Why the engine refuses a ``having`` on the period in the grouped query, if it does:
-    it is written out again, and the engine does not see the grouped expression in it."""
-    if dialect in ("mysql", "bigquery"):
-        return "HAVING takes a grouped column's name, not its expression"
-    if dialect == "clickhouse" and grain == "day" and result_type in ("timestamp", "date"):
-        return "a day declared a date or timestamp is written in two ways"
-    return None
-
-
 @pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
 @pytest.mark.parametrize("grain", GRAINS)
-def test_having_on_a_period(
-    target: VendorTarget, grain: str, result_type: str, request: pytest.FixtureRequest
-) -> None:
+def test_having_on_a_period(target: VendorTarget, grain: str, result_type: str) -> None:
     """It compares what the rows are grouped by, and keeps the rows ``where`` would."""
-    if reason := _having_refused(target.dialect, grain, result_type):
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     model = _model(target, grain, result_type=result_type)
     sums = {period: revenue for period, revenue in _periods(grain).items() if period}
     middle = sorted(sums)[len(sums) // 2]
@@ -361,18 +347,9 @@ def test_having_on_a_period(
 @pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
 @pytest.mark.parametrize("grain", ["day", "month", "quarter", "fiscal_quarter"])
 def test_having_beside_another_query(
-    target: VendorTarget,
-    grain: str,
-    result_type: str,
-    extra: str,
-    request: pytest.FixtureRequest,
+    target: VendorTarget, grain: str, result_type: str, extra: str
 ) -> None:
     """Moved past a window, it compares the period shown, which is in the zone already."""
-    reason = None
-    if extra in ("Running", "Scoped"):  # not moved
-        reason = _having_refused(target.dialect, grain, result_type)
-    if reason:
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     rows = _run(
         target,
         _model(target, grain, result_type=result_type),
@@ -384,6 +361,28 @@ def test_having_beside_another_query(
     }
 
 
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
+@pytest.mark.parametrize("grain", ["day", "month", "quarter", "fiscal_quarter"])
+def test_having_on_a_period_and_a_scoped_measure(
+    target: VendorTarget, grain: str, result_type: str
+) -> None:
+    """The predicate on the scoped measure moves out of the grouped query, and
+    the rest of its ``having`` is written again there: the period named as the
+    planner names it, or MySQL and ClickHouse refused it."""
+    rows = _run(
+        target,
+        _model(target, grain, result_type=result_type),
+        select={"dimensions": ["Period"], "measures": ["Revenue", "Scoped"]},
+        having=[
+            {"field": "Period", "op": ">=", "value": "2024-01-01"},
+            {"field": "Scoped", "op": ">", "value": 0},
+        ],
+    )
+    assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
+        p: v for p, v in _periods(grain).items() if p and str(p) >= SINCE
+    }
+
+
 def _regions(grain: str) -> dict[date | None, int]:
     """The regions each period's events name, counted once."""
     named: dict[date | None, set[str]] = defaultdict(set)
@@ -391,6 +390,30 @@ def _regions(grain: str) -> dict[date | None, int]:
         period = _floor(_clock(moment).date(), grain) if moment else None
         named[period].update([region] if region else [])
     return {period: len(regions) for period, regions in named.items()}
+
+
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
+@pytest.mark.parametrize("grain", ["day", "month", "quarter", "fiscal_quarter"])
+def test_having_on_a_period_and_a_deduplicated_measure(
+    target: VendorTarget, grain: str, result_type: str
+) -> None:
+    """As beside a scoped measure: the predicate on the deduplicated count moves
+    out, and the period's is written again in the grouped query."""
+    rows = _run(
+        target,
+        _model(target, grain, result_type=result_type),
+        select={"dimensions": ["Period"], "measures": ["Revenue", "Regions"]},
+        having=[
+            {"field": "Period", "op": ">=", "value": "2024-01-01"},
+            {"field": "Regions", "op": ">", "value": 0},
+        ],
+    )
+    regions = _regions(grain)
+    assert {_day(r["period"]): _whole(r["revenue"]) for r in rows} == {
+        p: v
+        for p, v in _periods(grain).items()
+        if p and str(p) >= "2024-01-01" and regions.get(p, 0) > 0
+    }
 
 
 def _kind(value: Any) -> tuple[str, bool]:
@@ -430,11 +453,7 @@ def test_a_deduplicated_measure_by_the_period(
 
 
 @pytest.mark.parametrize("field", ["Hour", "At"])
-def test_having_on_the_time(
-    target: VendorTarget, field: str, request: pytest.FixtureRequest
-) -> None:
-    if reason := _having_refused(target.dialect, "hour", "timestamp_tz"):
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_having_on_the_time(target: VendorTarget, field: str) -> None:
     rows = _run(
         target,
         _model(target, "month"),

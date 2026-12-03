@@ -671,6 +671,14 @@ class ClickHouseDialect(Dialect):
             return f"GROUP BY {groups} WITH CUBE"
         return super().compile_group_by(group_by, grouping)
 
+    def names_grouped_in_having(self, grouped: Expr) -> bool:
+        """A period cast to the type its dimension declares: grouped by the
+        engine's own truncation, ``toDate32(x)`` for a day, and compared as the
+        portable ``date_trunc``, ``toDateTime64(toDate32(x), ...)``, it is written
+        in two ways, and ClickHouse finds ``x`` in neither grouping key. The
+        column is cast to the same type, so it compares the same."""
+        return isinstance(grouped, Cast)
+
     def _float_dividend(self, dividend_sql: str) -> str:
         """Divide in Float64: the one division ClickHouse can do for every
         operand without a silent wrong number.

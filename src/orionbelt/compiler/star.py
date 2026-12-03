@@ -15,7 +15,7 @@ from orionbelt.ast.nodes import (
     Select,
 )
 from orionbelt.compiler.anchored import conformed_join_type, plan_conformed_facts
-from orionbelt.compiler.expr_rewrite import inline_measure_aliases
+from orionbelt.compiler.expr_rewrite import inline_measure_aliases, map_nodes
 from orionbelt.compiler.graph import JoinGraph, JoinStep
 from orionbelt.compiler.metric_expansion import exact_components, expand_metric_expression
 from orionbelt.compiler.nested import emit_join_step
@@ -23,6 +23,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     make_dimension_expr,
+    make_filter_subject_expr,
 )
 from orionbelt.compiler.type_resolver import (
     cast_measure_to_resolved_type,
@@ -57,6 +58,45 @@ def grouping_flag_alias(dim_alias: str) -> str:
     subtotal vs grand-total rows.
     """
     return f"{_GROUPING_FLAG_PREFIX}{dim_alias}"
+
+
+def grouped_by_name(
+    resolved: ResolvedQuery, model: SemanticModel, dialect: Dialect | None
+) -> Callable[[Expr], Expr]:
+    """A ``HAVING`` predicate, with each dimension it compares named by its column
+    where the engine sees the grouped value no other way.
+
+    A ``having`` filter on a dimension compares its period or column, written
+    again (:func:`~orionbelt.compiler.resolution.make_filter_subject_expr`).
+    Some engines do not see that as what they group by
+    (:meth:`~orionbelt.dialect.base.Dialect.names_grouped_in_having`); every one
+    of them reads the name of a column the query selects. Only a dimension the
+    query selects at its own grain, from its own column, is the same value.
+
+    Applied before a measure's aggregate is written into the predicate: an
+    aggregate of the same expression (``SUM(ABS(x))`` beside a dimension
+    ``ABS(x)``) is no grouped value, and named it would read a column of the
+    table of that name.
+    """
+    named: list[tuple[Expr, Expr]] = []
+    for dim in resolved.dimensions:
+        declared = model.dimensions.get(dim.dimension)
+        if dialect is None or declared is None:
+            continue
+        if (dim.object_name, dim.column_name, dim.grain) != (
+            declared.view,
+            declared.column,
+            declared.time_grain,
+        ):
+            continue
+        grouped = make_filter_subject_expr(model, declared)
+        if dialect.names_grouped_in_having(grouped):
+            named.append((grouped, ColumnRef(name=dim.name)))
+
+    def name(node: Expr) -> Expr | None:
+        return next((column for grouped, column in named if node == grouped), None)
+
+    return lambda predicate: map_nodes(predicate, name) if named else predicate
 
 
 def _substitute_measure_refs(
@@ -248,10 +288,11 @@ class StarSchemaPlanner:
         from orionbelt.compiler.having_hoist import windowed_aliases
 
         deferred = windowed_aliases(resolved)
+        named = grouped_by_name(resolved, model, dialect)
         for hf in resolved.having_filters:
             if hf.referenced_fields & deferred:
                 continue
-            builder.having(inline_measure_aliases(hf.expression, measure_exprs))
+            builder.having(inline_measure_aliases(named(hf.expression), measure_exprs))
 
         # ORDER BY: a time-grained dimension is already its alias
         # (:func:`~orionbelt.compiler.filter_resolution.resolve_order_by_field`).

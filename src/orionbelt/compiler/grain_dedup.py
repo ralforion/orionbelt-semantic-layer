@@ -106,7 +106,7 @@ from orionbelt.compiler.resolution import (
     make_column_expr,
     make_dimension_expr,
 )
-from orionbelt.compiler.star import grouping_flag_alias
+from orionbelt.compiler.star import grouped_by_name, grouping_flag_alias
 from orionbelt.compiler.window_wrap import _ddm_window_components
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, Grouping, QueryFilter, Subquery
@@ -776,8 +776,9 @@ def wrap_with_grain_dedup(
         # the windowed rows. Dedup composes with totals, cumulative and direct
         # window metrics, so this path is reachable.
         deferred = hoisted | windowed | filter_context_owned
+        named = grouped_by_name(resolved, model, dialect)
         main_having = _combine(
-            _substitute_aliases(hf.expression, planner_exprs)
+            _substitute_aliases(named(hf.expression), planner_exprs)
             for hf in resolved.having_filters
             if not hf.referenced_fields & deferred
         )
