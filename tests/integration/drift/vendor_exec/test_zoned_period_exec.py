@@ -625,6 +625,35 @@ def test_two_facts(target: VendorTarget, grain: str, result_type: str) -> None:
         assert dict(got) == dict(want)
 
 
+#: A time from a number, which no zone is applied to: each engine's own function.
+FROM_SECONDS = {
+    "bigquery": "TIMESTAMP_SECONDS(1700000000 + LENGTH({Event}))",
+    "clickhouse": "toDateTime(1700000000 + length({Event}))",
+    "databricks": "timestamp_seconds(1700000000 + length({Event}))",
+    "dremio": "TO_TIMESTAMP(1700000000 + LENGTH({Event}))",
+    "duckdb": "TO_TIMESTAMP(1700000000 + LENGTH({Event}))",
+    "mysql": "FROM_UNIXTIME(1700000000 + LENGTH({Event}))",
+    "postgres": "TO_TIMESTAMP(1700000000 + LENGTH({Event}))",
+    "snowflake": "TO_TIMESTAMP_TZ(1700000000 + LENGTH({Event}))",
+}
+
+
+def test_two_facts_beside_a_computed_time_read_in_no_zone(target: VendorTarget) -> None:
+    """A computed column converting no time keeps its own type, which the other
+    fact's leg pads it with: BigQuery took no ``DATETIME`` NULL beside the
+    ``TIMESTAMP`` of ``TIMESTAMP_SECONDS``. Every event's is a few seconds past
+    2023-11-14 22:13:20 UTC, in November in any zone."""
+    model = _model(target, "month", later=FROM_SECONDS[target.dialect])
+    select = {"dimensions": ["Later", "Back"], "measures": ["Revenue", "Quantity"]}
+    rows = _run(target, model, select=select)
+    later = [r for r in rows if r["later"] is not None]
+    assert {_day(r["later"]) for r in later} == {date(2023, 11, 1)}
+    assert sum(_whole(r["revenue"]) for r in later) == sum(a for *_, a in ROWS)
+    assert sum(_whole(r["quantity"]) for r in rows if r["back"] is not None) == sum(
+        q for *_, q in RETURN_ROWS
+    )
+
+
 @pytest.mark.parametrize("grain", ["month", "quarter"])
 def test_subtotals(target: VendorTarget, grain: str) -> None:
     select = {"dimensions": ["Period", "Event Region"], "measures": ["Revenue"]}

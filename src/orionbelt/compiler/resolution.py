@@ -321,12 +321,15 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     """The type of the value *dim* is projected as (:func:`make_dimension_expr`),
     for a NULL that stands in for it in another leg of a union.
 
-    The type the dimension declares, except a period of a column with a zone
-    that the dimension casts to no type of its own: every engine reads that
-    column as its clock time in the query's zone, so the period is the clock
-    time it starts at, a ``timestamp``. BigQuery takes no union of a
-    ``TIMESTAMP`` NULL with a ``DATETIME`` period, PostgreSQL none of a
-    ``VARCHAR`` NULL with a ``timestamp``.
+    The type the dimension declares, except a period of a column that reads a
+    time converted to the query's zone (:func:`zone_read_in`), which the
+    dimension casts to no type of its own: every engine reads that time as its
+    clock time there, so the period is the clock time it starts at, a
+    ``timestamp``. BigQuery takes no union of a ``TIMESTAMP`` NULL with a
+    ``DATETIME`` period, PostgreSQL none of a ``VARCHAR`` NULL with a
+    ``timestamp``. A computed column that converts no time, as
+    ``TIMESTAMP_SECONDS({Epoch})`` declared ``timestamp_tz``, keeps the type its
+    expression has, which is the one it declares.
     """
     declared = model.dimensions.get(dim.dimension)
     if declared is None:
@@ -334,7 +337,7 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     if (
         dim.grain is not None
         and declared.result_type not in CASTABLE_TEMPORAL_TYPES
-        and has_a_zone(model, declared.view, declared.column)
+        and zone_read_in(model, declared.view, declared.column) is not None
     ):
         return DataType.TIMESTAMP.value
     return declared.result_type.value
