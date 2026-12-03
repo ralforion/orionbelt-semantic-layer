@@ -320,6 +320,22 @@ def test_not_in_leaves_out_a_row_without_a_time(target: VendorTarget, grain: str
         assert _revenue(target, model, "Period", "not_in", values) == want, values
 
 
+@pytest.mark.parametrize("grain", ["fiscal_quarter", "fiscal_year"])
+def test_having_not_in_leaves_out_the_period_without_a_time(
+    target: VendorTarget, grain: str, request: pytest.FixtureRequest
+) -> None:
+    """The same in ``having``, where the ``CASE`` that keeps a row without a time
+    out of ``where`` on Dremio does not: no SQL form found leaves its group out.
+    The fix would be to drop, when compiling, the values no period starts at."""
+    if target.dialect == "dremio":
+        reason = "Dremio keeps the period without a time under HAVING NOT IN of such dates"
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    model = _model(target, grain, result_type="timestamp")
+    values = ["2024-04-01", "2024-01-01"]
+    want = _kept("not_in", values, _midnight(grain))
+    assert _having(target, model, "Period", "not_in", values) == want
+
+
 @pytest.mark.parametrize("grain", ["day", "month"])
 def test_a_computed_column_is_a_clock_time(target: VendorTarget, grain: str) -> None:
     model = _model(target, grain)
