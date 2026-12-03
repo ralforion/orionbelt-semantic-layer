@@ -654,6 +654,34 @@ def test_two_facts_beside_a_computed_time_read_in_no_zone(target: VendorTarget) 
     )
 
 
+#: A moment made of the time read in the zone: each engine's own function, whose
+#: result is no clock time though it reads one.
+FROM_A_CLOCK = {
+    "bigquery": "TIMESTAMP(date_trunc('day', {At}), 'Europe/Berlin')",
+    "clickhouse": "toTimeZone({At}, 'UTC')",
+    "databricks": "to_utc_timestamp({At}, 'Europe/Berlin')",
+    "dremio": "CONVERT_TIMEZONE('Europe/Berlin', 'UTC', {At})",
+    "duckdb": "timezone('Europe/Berlin', {At})",
+    "mysql": "TIMESTAMP({At})",
+    "postgres": "timezone('Europe/Berlin', {At})",
+    "snowflake": "CONVERT_TIMEZONE('UTC', {At})",
+}
+
+
+def test_two_facts_beside_a_moment_made_of_a_clock_time(target: VendorTarget) -> None:
+    """The type is the one its outermost function returns: BigQuery's
+    ``TIMESTAMP(datetime, zone)`` is a moment, and a ``DATETIME`` NULL beside it
+    was refused although it reads the time in the zone."""
+    model = _model(target, "month", later=FROM_A_CLOCK[target.dialect].replace("'", "''"))
+    select = {"dimensions": ["Later", "Back"], "measures": ["Revenue", "Quantity"]}
+    rows = _run(target, model, select=select)
+    timed = sum(a for _, _, t, a in ROWS if t)
+    assert sum(_whole(r["revenue"]) for r in rows if r["later"] is not None) == timed
+    assert sum(_whole(r["quantity"]) for r in rows if r["back"] is not None) == sum(
+        q for *_, q in RETURN_ROWS
+    )
+
+
 @pytest.mark.parametrize("grain", ["month", "quarter"])
 def test_subtotals(target: VendorTarget, grain: str) -> None:
     select = {"dimensions": ["Period", "Event Region"], "measures": ["Revenue"]}
