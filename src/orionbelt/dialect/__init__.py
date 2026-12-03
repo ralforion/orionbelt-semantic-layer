@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """SQL dialect plugin system for OrionBelt Semantic Layer."""
 
 # Import dialects to trigger registration

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Probe what Arrow type each driver returns for a declared OBML type.
 
 A semantic layer's promise is that a measure declared ``decimal(18, 2)``

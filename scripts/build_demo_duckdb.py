@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Build the demo DuckDB file for the public OrionBelt deploy.
 
 Creates ``examples/orionbelt_1_commerce.duckdb`` with the 15 tables that match

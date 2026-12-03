@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Process-wide, content-addressed cache of compiled models.
 
 Every session owns its own :class:`~orionbelt.service.model_store.ModelStore`,

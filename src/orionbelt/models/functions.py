@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Portable scalar-function catalog for OBML expressions.
 
 An expression body — a computed column, a measure expression, a metric formula —

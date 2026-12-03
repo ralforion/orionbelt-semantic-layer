@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Postgres wire protocol under AUTH_MODE=oidc, with psycopg (libpq) and real tokens.
 
 A token is the password, accepted only over TLS (SCRAM cannot check a token);

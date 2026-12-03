@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Totals and grain overrides computed apart, on each of the eight engines.
 
 A total or grain override no window over the grouped rows combines - a

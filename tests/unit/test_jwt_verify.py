@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OIDC access-token verification (auth/jwt_verify.py)."""
 
 from __future__ import annotations

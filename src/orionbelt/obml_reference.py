@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBML reference text — served via the REST API reference endpoint."""
 
 from __future__ import annotations

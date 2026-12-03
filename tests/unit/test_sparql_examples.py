@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The SPARQL example gallery runs against the commerce demo's graph.
 
 The gallery feeds the Gradio UI's SPARQL tab, and the demo model is what

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """What a data source holds: its schemas, tables, columns and keys.
 
 Ported from OrionBelt Analytics' database drivers, which reflect a schema

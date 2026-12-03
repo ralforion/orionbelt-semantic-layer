@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Placeholder scanning for computed-column and measure expressions.
 
 A computed column's ``expression`` refers to sibling columns of the same data

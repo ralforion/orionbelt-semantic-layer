@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A ``where`` filter on a grained dimension compares its period, on every engine.
 
 ======  ==========  ======

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A federated query groups and counts distinct values as its source engine does.
 
 The combine step runs in DuckDB, over rows a leg returned from different

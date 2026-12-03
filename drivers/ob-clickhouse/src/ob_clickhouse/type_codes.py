@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 type objects — re-exported from ob-driver-core plus ClickHouse type mapping.
 
 clickhouse-connect returns column types as ``ClickHouseType`` objects whose

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Dremio as a sidecar that logs in to OrionBelt with a BI token.
 
 A team puts Dremio in front of OrionBelt for its BI tools, with OrionBelt

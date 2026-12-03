@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """What a post-planning pass may rebuild a measure's aggregate from.
 
 Most wrappers pass a measure's column through by name, but several re-project

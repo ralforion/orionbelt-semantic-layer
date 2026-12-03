@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Calendar-aligned relative filters and period literals, on every engine.
 
 The orders fall on the 15th of every month around the engine's own today, plus

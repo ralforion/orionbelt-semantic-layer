@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Drift guard: the osi-orionbelt package vendors a snapshot of the canonical
 OBML JSON schema so it can build and validate standalone (no repo-root
 dependency). This test fails if that snapshot drifts from the source of truth

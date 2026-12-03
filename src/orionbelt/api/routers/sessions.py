@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Session-scoped endpoints for model management, validation, and query.
 
 The heavy helper and core-logic functions live in ``orionbelt.api.services``;

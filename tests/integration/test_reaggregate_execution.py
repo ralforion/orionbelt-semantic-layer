@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics executed on DuckDB against answers worked out by hand.
 
 The rows are few enough to check on paper, and include a NULL country: a NULL

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Loading the Flight listener's TLS material.
 
 Every case here is a configuration mistake an operator can actually make,

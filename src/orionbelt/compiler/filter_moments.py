@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filter on a timestamp read in the query's zone, compared with the column as stored.
 
 The query reads a ``timestamp_tz`` column in its zone, so ``Ordered At >=

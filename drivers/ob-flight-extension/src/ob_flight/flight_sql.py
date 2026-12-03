@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Minimal Flight SQL protocol handling for DBeaver/JDBC compatibility.
 
 DBeaver's Arrow Flight SQL JDBC driver sends protobuf-encoded commands

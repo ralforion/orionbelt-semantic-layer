@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Splitting a simple-query message into statements.
 
 Every case here is one a real client sends, and the ones that matter are the

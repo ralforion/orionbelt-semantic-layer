@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OrionBelt compilation bridge — delegates to ob-driver-core."""
 
 from __future__ import annotations

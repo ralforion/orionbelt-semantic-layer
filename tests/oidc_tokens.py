@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A stand-in OIDC issuer for tests: key pairs, their JWK Set, and minted tokens."""
 
 from __future__ import annotations

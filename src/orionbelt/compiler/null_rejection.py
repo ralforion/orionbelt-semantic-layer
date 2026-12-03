@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Can a WHERE predicate hold for a row whose columns from some tables are all NULL?
 
 A query whose measures sit on the *one* side of a join (customers) but whose

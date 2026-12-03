@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A statement runs on the data source it is given, and is cached under it.
 
 Named data sources (``ob_flight.datasources``) let one process know two

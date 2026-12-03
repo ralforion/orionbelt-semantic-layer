@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tokens for BI tools: long-lived, revocable secrets a signed-in user creates.
 
 BI tools (Tableau, Power BI, DBeaver, ODBC and JDBC drivers) hold a static

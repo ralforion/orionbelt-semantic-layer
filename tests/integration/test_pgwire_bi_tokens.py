@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A BI token over the Postgres wire protocol, with psycopg (libpq).
 
 Over TLS the token is a cleartext password, with any user name. Without TLS

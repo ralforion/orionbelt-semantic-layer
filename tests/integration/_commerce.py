@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Shared helpers for vendor-execution integration tests.
 
 Every vendor's integration test runs the **same battery of queries** against

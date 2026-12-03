@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Asyncio Postgres wire server — Step 1.
 
 One task per connection; the lifecycle is:

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Does the outermost query only name tables its own FROM provides?
 
 The defect this catches produces *runnable-looking* SQL: an expression built

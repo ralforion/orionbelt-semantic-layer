@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Build the FOCUS FinOps showcase DuckDB file.
 
 Creates ``examples/finops.duckdb`` with four tables that mirror the datasets

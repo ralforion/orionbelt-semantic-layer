@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Reaggregate metrics with ``population: dimension`` (DuckDB, commerce).
 
 Stage 1 takes every client, not only the 471 of 500 with sales, and a client

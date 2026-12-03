@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tier 1 §3.3 — hand-authored reference SQL.
 
 Each entry in ``corpus.yaml`` that declares a ``handSql:`` block is run

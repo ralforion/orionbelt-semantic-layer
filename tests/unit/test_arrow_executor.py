@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for ``_arrow_to_rows`` — driver-agnostic.
 
 Fabricates the exact Arrow extension type ADBC postgres emits for

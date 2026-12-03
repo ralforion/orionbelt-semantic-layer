@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``percentile_cont`` and ``percentile_disc`` measures: model, compile, dialects.
 
 The answers themselves are asserted on all eight engines in

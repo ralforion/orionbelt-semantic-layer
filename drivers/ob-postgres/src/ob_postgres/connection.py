@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 Connection wrapping ``adbc_driver_postgresql.dbapi.Connection``."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Regression guards for OBML model <-> JSON-schema alignment.
 
 These pin the v2.9 schema fixes: top-level ``name`` is accepted, the vestigial

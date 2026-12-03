@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How authentication is set up: ``GET /v1/auth/status`` (admin).
 
 Everything an admin would otherwise piece together from settings and startup

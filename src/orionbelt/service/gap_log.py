@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """What a model could not answer: one record per refused query, for its author.
 
 ``GAP_LOG`` sets what is kept. ``names`` (the default) keeps each error's code,

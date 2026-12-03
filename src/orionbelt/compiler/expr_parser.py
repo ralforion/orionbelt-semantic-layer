@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Generic expression tokenizer and recursive descent parser.
 
 Handles two expression syntaxes:

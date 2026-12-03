@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for computed columns on ``DataObjectColumn``.
 
 A column with ``expression:`` is inlined wherever it's referenced — in

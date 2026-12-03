@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A count is never NULL, wherever it is joined back onto the query's rows.
 
 =========  ========  ========  =============  ======  ======

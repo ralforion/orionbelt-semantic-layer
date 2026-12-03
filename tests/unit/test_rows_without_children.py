@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A many-side WHERE keeps the parents without child rows it accepts.
 
 Customer measures with a WHERE on an Orders column are answered from the order

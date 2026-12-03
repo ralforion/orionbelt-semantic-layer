@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Regression tests for RequestBodyLimitMiddleware."""
 
 from __future__ import annotations

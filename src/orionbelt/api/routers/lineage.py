@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Lineage endpoints: what a dimension, measure, metric, rule or query is built from.
 
 Session-scoped under /sessions/{session_id}/models/{model_id}/{kind}/{name}/lineage

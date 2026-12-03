@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Session / model routing helpers for :class:`~ob_flight.server.OBFlightServer`.
 
 Extracted from ``server.py`` (Phase 5.5) as a pure code move. The helper

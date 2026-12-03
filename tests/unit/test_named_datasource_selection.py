@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A model picks the data source its queries run on: settings.defaultDataSource.
 
 Two DuckDB files, shop-eu and shop-us, stand in for two databases of one

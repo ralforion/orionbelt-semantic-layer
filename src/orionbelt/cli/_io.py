@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Input and output helpers for the ``obsl`` CLI: model / query / OSI files."""
 
 from __future__ import annotations

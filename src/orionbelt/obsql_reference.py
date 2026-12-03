@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBSQL reference text — served via the REST API reference endpoint.
 
 The reference is a single, agent-friendly markdown string covering the

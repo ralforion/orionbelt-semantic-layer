@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A date spine has every period from the first to the last, and no other.
 
 Every engine's spine runs here on DuckDB, as sqlglot reads it or with a macro per

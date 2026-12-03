@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Immutable SQL AST nodes. All SQL is generated from these — never string concatenation."""
 
 from __future__ import annotations

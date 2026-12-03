@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Stage 2: the full circle.
 
 Dremio → OBSL pgwire → (OBSL compiles to Dremio dialect) → ob_dremio

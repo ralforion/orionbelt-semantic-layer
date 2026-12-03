@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Exact statistics of integers and decimals on Dremio, Snowflake, PostgreSQL and MySQL.
 
 Dremio's variance and covariance and Snowflake's covariance, correlation and

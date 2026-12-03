@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Metric resolution extracted from ``QueryResolver``.
 
 Covers derived, window, cumulative, period-over-period, and reaggregate metrics plus the

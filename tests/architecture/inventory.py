@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Architecture inventory for ``src/orionbelt`` (Phase 0 guardrail).
 
 Plan §"Phase 0 - Baseline and guardrails" asks for an inventory that

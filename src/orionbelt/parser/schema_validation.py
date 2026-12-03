@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """JSON Schema validation for OBML models and query payloads.
 
 The JSON Schemas in ``schema/`` are the published, language-agnostic

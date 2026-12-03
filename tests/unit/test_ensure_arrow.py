@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``db_executor.ensure_arrow`` and the entry points that must call it.
 
 The executor's Arrow fetch runs only when pyarrow is already imported, and

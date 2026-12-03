@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """LIKE patterns mean the same on every engine: case folding and escapes.
 
 ``ilike`` / ``notilike``: each dialect renders its own form (``ILIKE``,

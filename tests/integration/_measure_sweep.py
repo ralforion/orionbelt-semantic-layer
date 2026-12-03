@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Shared measure/metric execution-sweep helpers.
 
 The sweep runs *one query per measure and per metric* of the commerce model and

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Hand-written replies for Postgres protocol-level probes (Step 3).
 
 Many Postgres clients and BI tools fire a flurry of trivial queries

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Star schema planner: single fact table with dimension joins → AST."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A ``population: dimension`` metric keeps the facts that belong to no member.
 
 Stage 1 lists every member of ``per`` (every region) and joins it to the facts.

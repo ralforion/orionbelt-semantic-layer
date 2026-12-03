@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Direct unit tests for the extracted API service layer (Phase 3).
 
 These exercise ``api/services/*`` without any ASGI / FastAPI setup — the

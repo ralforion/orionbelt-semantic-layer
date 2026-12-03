@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The OpenAPI document and Swagger UI (/docs) describe the auth that is on."""
 
 from __future__ import annotations

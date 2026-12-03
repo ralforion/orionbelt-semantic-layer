@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A derived metric reads its measures' variances and doubles as their own columns do.
 
 A metric's formula inlines its components' aggregates without their casts,

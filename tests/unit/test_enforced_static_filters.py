@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``enforce: always`` holds on every scan a query plans, not only the main one.
 
 Planning branches that scan rows of their own - the candidate sets of a

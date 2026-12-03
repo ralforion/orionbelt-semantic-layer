@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBSL ``ExecutionResult`` → Postgres wire type mapping.
 
 The executor reports column types as one of four coarse hints —

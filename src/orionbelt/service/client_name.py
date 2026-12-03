@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The name OBSL gives itself on the connections it opens to a data source.
 
 Each database shows it in its own query history: as the User-Agent on

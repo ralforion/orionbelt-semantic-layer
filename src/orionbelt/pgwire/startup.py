@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """FastAPI lifespan integration for the pgwire surface.
 
 Unlike the Flight server (which runs in a background thread because

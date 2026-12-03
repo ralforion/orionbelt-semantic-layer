@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Dimension-value search: the values a dimension holds, to ground a filter value.
 
 An agent writing ``Country = 'Germany'`` cannot know whether the column holds

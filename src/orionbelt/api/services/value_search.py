@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """REST adapter for the dimension-value search (``service/value_search.py``).
 
 Each query the search builds is compiled by the model store and executed

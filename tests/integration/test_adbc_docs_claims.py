@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every claim `docs/guide/adbc.md` makes, run against a real ADBC client.
 
 The page tells people what to type. A documented recipe that does not run is

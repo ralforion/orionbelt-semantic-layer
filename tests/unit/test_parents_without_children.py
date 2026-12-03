@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A parent measure keeps the parents without children, whatever else is selected.
 
 A query reading an order measure is based on the orders, and reaches the

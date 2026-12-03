@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Fixtures for the Tier 1 correctness suite.
 
 Tier 1 ratifies query results via *independent* computation paths (see

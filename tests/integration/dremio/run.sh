@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # End-to-end runner for the Dremio ↔ OBSL pgwire compat suite.
 #
 # Brings up both containers, waits for the Dremio REST API to respond,

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Authentication seam for the Postgres wire surface.
 
 pgwire defers to the shared auth subsystem (``orionbelt.auth``) so a single

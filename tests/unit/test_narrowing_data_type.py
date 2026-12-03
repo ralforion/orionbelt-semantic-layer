@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for the narrowing-dataType warning (#356 follow-up)."""
 
 from __future__ import annotations

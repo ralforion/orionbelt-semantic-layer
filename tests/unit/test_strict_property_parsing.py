@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Strict-parsing tests for OBML (v2.7.2+) — unknown YAML keys on any OBML
 object or QueryObject must be rejected with the ``UNKNOWN_PROPERTY`` error
 code instead of being silently dropped.

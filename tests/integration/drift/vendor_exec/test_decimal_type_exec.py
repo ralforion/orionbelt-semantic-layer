@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``decimal`` renders as a type every engine accepts, and keeps 0.1 + 0.2 exact.
 
 Where an abstract type becomes a SQL type of its own (a typed NULL pad, a

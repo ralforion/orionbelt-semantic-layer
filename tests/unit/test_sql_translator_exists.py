@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBSQL EXISTS / NOT EXISTS translation (v2.7.5, follow-up to #82 release).
 
 v2.7.0 added EXISTS / NONEXISTS to QueryObject. OBSQL (the BI-style SQL

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every shipped query payload must resolve against the bundled model.
 
 Two sources, same failure mode. The ``integrations/`` examples are what a user

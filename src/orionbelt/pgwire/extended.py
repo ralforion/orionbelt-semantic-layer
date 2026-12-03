@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Extended Postgres query protocol — Parse / Bind / Describe / Execute / Sync.
 
 The simple-query path (Step 1–3) compiles the whole reply on one round-

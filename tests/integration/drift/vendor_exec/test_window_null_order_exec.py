@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A window metric orders a NULL last, up or down, on every engine.
 
 =========  ========  =============  ======

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Vendor-execution fixtures (Phase A — local testcontainers).
 
 Spins up Postgres, MySQL, and ClickHouse containers once per session

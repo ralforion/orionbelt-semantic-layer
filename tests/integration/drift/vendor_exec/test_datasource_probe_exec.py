@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Online validation of computed columns and nested fields, run on each engine.
 
 The datasource probe builds its statements from the planners' own pieces, so

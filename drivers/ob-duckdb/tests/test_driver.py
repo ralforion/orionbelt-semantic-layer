@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Unit tests for the ob-duckdb DB-API 2.0 driver.
 
 Plain SQL tests run against DuckDB :memory: — no external services needed.

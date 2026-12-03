@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """REST scopes and session ownership with distinct users (PLAN_authentication.md 4a).
 
 OIDC is not wired yet (Phase 4b), so ``orionbelt.auth.authenticate`` is

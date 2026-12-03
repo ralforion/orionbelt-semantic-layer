@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Metamorphic / invariant tests for the compiler (Phase 7.2).
 
 These assert *relationships* that must hold across query transformations,

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Compare a catalog example's documented value with what an engine returned.
 
 Shared by the vendor-exec matrix and the Dremio suite, which reaches its engine

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Measures sourced from the *one* side of a forward many-to-one join.
 
 ``Sales`` joined to ``Products`` repeats each product row once per sale, so a

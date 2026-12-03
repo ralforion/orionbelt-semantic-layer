@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # One-command bring-up for the OrionBelt <-> Dremio semantic-sidecar demo.
 #
 #   demo/dremio/run-demo.sh             # build assets, up, wait, bootstrap

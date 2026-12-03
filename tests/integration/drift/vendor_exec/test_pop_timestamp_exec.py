@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Period-over-period over each type of time, by the day and longer, on every engine.
 
 The spine holds dates, so each row's period has to compare with one: BigQuery

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A metric reading a measure that declares a ``filterContext``.
 
 ``filterContext`` says which of the query's WHERE filters apply to a measure,

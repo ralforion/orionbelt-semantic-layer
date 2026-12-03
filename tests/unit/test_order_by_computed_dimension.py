@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """ORDER BY a computed dimension, in a query a wrapper puts inside a CTE (#358).
 
 A computed column's source is an expression, so the ordering key the resolver

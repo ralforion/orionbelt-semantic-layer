@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # Automated Docker image tests for OrionBelt API.
 # Usage: ./tests/docker/test_docker.sh [--no-build]
 #

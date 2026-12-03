@@ -1,0 +1,38 @@
+name: REUSE
+
+# Every file states its license and copyright (https://reuse.software): code
+# files in an SPDX header, everything else through REUSE.toml. reuse runs as a
+# pinned Python tool rather than through fsfe/reuse-action, whose Docker image
+# is built from a moving tag (fsfe/reuse:6) and whose owner is not on
+# scripts/check-action-pins.sh's list. The charset-normalizer extra gives reuse
+# the encoding detection it needs where libmagic is missing.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  reuse:
+    name: reuse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: reuse lint
+        run: uvx --from 'reuse[charset-normalizer]==6.2.0' reuse lint
+
+      # LICENSES/BUSL-1.1.txt and each driver package's LICENSE are copies of
+      # the root LICENSE, parameters included; a change to one is a change to all.
+      - name: LICENSE copies are identical
+        run: |
+          for f in LICENSES/BUSL-1.1.txt drivers/*/LICENSE; do
+            cmp -s LICENSE "$f" || { echo "::error file=$f::differs from LICENSE"; exit 1; }
+          done

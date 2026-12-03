@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A total computed apart beside a filter context's measure, on every engine.
 
 A total no window combines (a median, a distinct count), and every total

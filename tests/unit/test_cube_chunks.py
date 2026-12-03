@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A cube of more grouping sets than its engine takes, as a union of chunks of them.
 
 Snowflake takes 128 grouping sets in one ``GROUP BY`` (a cube of 7

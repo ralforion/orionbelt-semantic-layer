@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Cumulative metrics evaluated on rows the query had no data for.
 
 A pass that adds rows after the cumulative pass (``fill``'s empty periods,

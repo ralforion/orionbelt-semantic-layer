@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """SQL Abstract Syntax Tree for OrionBelt Semantic Layer."""
 
 from orionbelt.ast.builder import QueryBuilder

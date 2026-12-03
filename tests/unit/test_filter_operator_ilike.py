@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for the case-insensitive ``ilike`` / ``notilike`` filter operators.
 
 The per-dialect forms follow an executed probe (``scripts/probe_functions.py``,

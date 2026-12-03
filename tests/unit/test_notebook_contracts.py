@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Static contract checks for shipped notebooks + integration examples.
 
 v2.7.5 review surfaced ``examples/notebook_setup.py`` was still using

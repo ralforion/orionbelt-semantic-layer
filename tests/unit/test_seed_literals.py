@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every vendor's seed literal survives a round trip through its own escaping.
 
 The Databricks seed carried corrupted names for months: it doubled apostrophes

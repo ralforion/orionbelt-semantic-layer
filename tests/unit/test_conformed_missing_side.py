@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A conformed fact with no rows for an anchor row adds nothing, not NULL.
 
 ``SUM(orders.amount - returns.amount)`` reads two facts that only meet at

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The commerce demo carries synthetic business rules, and every one compiles."""
 
 from __future__ import annotations

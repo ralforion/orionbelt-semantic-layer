@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 type objects — re-exported from ob-driver-core plus Snowflake type mapping.
 
 snowflake-connector-python cursor.description returns integer type IDs as type_code.

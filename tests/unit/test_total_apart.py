@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A total or grain override no window combines is computed again, in a CTE of its own.
 
 A window over the grouped rows sums, counts, minimises and maximises per-group

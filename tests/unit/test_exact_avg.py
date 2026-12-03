@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Exact ``AVG`` over integer measures, where the engine can manage one.
 
 ``AVG`` is a floating-point aggregate on BigQuery, ClickHouse, Dremio and

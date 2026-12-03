@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Architecture dependency-direction gate (Phase 7.3).
 
 Enforces the layering of ``src/orionbelt``: a lower layer must not import a

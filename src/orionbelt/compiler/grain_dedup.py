@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Grain deduplication for measures sourced from the *one* side of a join.
 
 ``compiler/fanout.py`` catches row multiplication that happens when a join is

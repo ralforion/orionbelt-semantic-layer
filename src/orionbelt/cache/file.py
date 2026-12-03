@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """File-backed cache: DuckDB metadata + Arrow IPC result files.
 
 See ``design/PLAN_freshness_driven_cache.md`` §7, §12, §13 and

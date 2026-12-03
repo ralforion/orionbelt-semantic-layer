@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``aggregation: first`` / ``last`` compiled and run on each engine.
 
 The value at the least / greatest ``withinGroup`` key of each group. The

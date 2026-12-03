@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``not_in`` and ``in`` of a computed Boolean dimension, on every engine.
 
 Dremio writes ``NOT IN`` of a computed value as a ``CASE`` that leaves a NULL

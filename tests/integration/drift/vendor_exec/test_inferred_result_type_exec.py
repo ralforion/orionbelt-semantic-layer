@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A sum of an ``int`` column without ``resultType`` returns its exact total.
 
 The omitted ``resultType`` used to default to ``float``, so the sum was cast to

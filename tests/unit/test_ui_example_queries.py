@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The playground's "Example queries" dropdown, filled from a model's ``examples:``."""
 
 from __future__ import annotations

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 # Public release pipeline for OrionBelt Semantic Layer.
 #
 # Usage: ./scripts/release.sh [--yes|-y] [--post-merge] [--from N] [--only N[,M,...]] [VERSION]

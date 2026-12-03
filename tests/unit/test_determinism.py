@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for cache.determinism — non-deterministic SQL detection.
 
 The cache hashes on compiled SQL; same SQL must mean same result. SQL

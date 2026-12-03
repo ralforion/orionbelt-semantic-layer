@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """An integer ``SUM`` is exact on every dialect, including the two that wrap.
 
 ``SUM`` over a 64-bit column accumulates in 64 bits on ClickHouse and Dremio,

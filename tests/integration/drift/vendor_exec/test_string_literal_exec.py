@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A string literal survives the round trip, on every engine.
 
 ``compile_expr`` doubled the quote and left the backslash alone, which is the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The ob-dremio driver against a live Dremio, over ADBC Flight SQL.
 
 Track I-2 of ``design/PLAN_adbc.md``: Dremio is the pilot for OBSL as an

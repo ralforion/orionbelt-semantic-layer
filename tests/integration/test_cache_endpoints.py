@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """End-to-end cache-hit tests for shortcut /query/execute and oneshot batch.
 
 Mocks the warehouse execution path (``execute_sql``) so we can verify the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A cumulative metric orders a row without a date last, on every engine.
 
 =========  ========  =============  ======

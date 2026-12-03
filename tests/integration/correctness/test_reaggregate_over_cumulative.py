@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A reaggregate metric over a cumulative metric (DuckDB, commerce).
 
 Stage 1 is the cumulative metric planned as a query of its own at the query's

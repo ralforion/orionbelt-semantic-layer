@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Shared metadata-row extraction for OBSL surfaces.
 
 Both the Arrow Flight catalog and the Postgres-wire catalog expose

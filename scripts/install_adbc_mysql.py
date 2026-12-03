@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Install the ADBC MySQL driver for ``ob_mysql``, pinned and checksummed.
 
 The driver (ADBC Driver Foundry, Apache-2.0) is not on PyPI. ``dbc install

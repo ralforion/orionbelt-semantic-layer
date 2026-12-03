@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Surface the architecture inventory in CI logs.
 
 The inventory test (``test_inventory.py``) stashes its rendered report on

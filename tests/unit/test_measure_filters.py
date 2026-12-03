@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for filtered measures — CASE WHEN wrapping of measure aggregations."""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """An unnest reaches the SQL through the AST, not only the dialect method.
 
 ``Select.joins`` holds joins and unnests in one list, because the order between

@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Decide how much of CI a pull request needs, from the paths it changes.
 
 A full CI run costs about 80 runner minutes and 20 minutes of wall clock,

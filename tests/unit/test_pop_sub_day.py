@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Period-over-period by the hour, the minute and the second.
 
 The answers come from ``tests/integration/_pop_sub_day.py``, computed in

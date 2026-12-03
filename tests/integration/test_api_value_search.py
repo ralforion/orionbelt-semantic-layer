@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """POST /values and /sessions/{id}/models/{model}/values over the REST API.
 
 Each value query runs through the same compile and cached-execute path as

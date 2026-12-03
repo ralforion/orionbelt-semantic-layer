@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The result table is written once per run, not twice.
 
 ``execute_query`` used to return a bare DataFrame for the result table, and

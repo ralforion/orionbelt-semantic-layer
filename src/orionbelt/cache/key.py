@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Cache key construction.
 
 See ``design/PLAN_freshness_driven_cache.md`` §14. Keys are server-internal —

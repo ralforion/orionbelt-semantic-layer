@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for the ``exists`` / ``nonexists`` filter operators (v2.7.0).
 
 See ``design/PLAN_exists_operator.md`` for the surface and validation

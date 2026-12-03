@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Assert the Arrow type OBSL returns for each declared OBML type (II-6).
 
 ``scripts/probe_types.py`` measures all eight engines, but it calls

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Lineage of a model artefact or a query, down to the tables it reads.
 
 A lineage is a directed graph whose edges point from a source to what is built

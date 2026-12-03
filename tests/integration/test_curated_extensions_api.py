@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Adding measures and metrics on top of a curated model (CURATED_EXTENSIONS_ENABLED)."""
 
 from __future__ import annotations

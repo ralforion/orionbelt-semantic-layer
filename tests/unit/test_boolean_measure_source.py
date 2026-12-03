@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A boolean measure source becomes a number only where one is read.
 
 ClickHouse carries a type through MIN/MAX/any and its decimal conversion reads

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Shared authentication subsystem.
 
 One validator behind every surface (REST, Flight, pgwire) and consumer

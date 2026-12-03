@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Periods of a timestamp with a zone, read in the model's query zone, on every engine.
 
 The rows lie on both sides of midnight in Berlin and of the days its clocks

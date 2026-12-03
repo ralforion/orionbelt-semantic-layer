@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``extract('day_of_week', x)`` is ISO, Monday 1 to Sunday 7, on every engine.
 
 One date per weekday, 2026-08-10 (a Monday) to 2026-08-16 (a Sunday), read

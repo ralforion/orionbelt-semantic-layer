@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Running a federated query: legs on their data sources, then the DuckDB combine.
 
 The REST tests configure three DuckDB files as named data sources: ``shop``

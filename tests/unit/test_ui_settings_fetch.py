@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """UI ``_fetch_settings`` retry + no-silent-fallback (v2.7.6, issue #89).
 
 Pre-fix: a single transient ``/v1/settings`` failure cached ``{}`` and

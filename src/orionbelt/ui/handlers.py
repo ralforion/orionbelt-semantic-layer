@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Query / model handlers for the Gradio UI.
 
 These are the Gradio callback bodies: compile/execute/validate against the

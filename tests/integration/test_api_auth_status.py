@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """How authentication is set up: ``GET /v1/auth/status``, the startup lines, key ids.
 
 See design/PLAN_auth_phase6.md (A1-A4).

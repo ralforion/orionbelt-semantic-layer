@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for CASE / IN / BETWEEN / IS NULL / LIKE in computed-column
 expression parser (v2.7.3+, issue #77).
 

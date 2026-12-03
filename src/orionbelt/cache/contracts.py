@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Bridge between OBML ``RefreshPolicy`` (per dataObject) and TTL composition
 (per physical table). See ``design/PLAN_freshness_driven_cache.md`` §5.5.
 """

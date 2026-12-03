@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Role objects: one aliased copy of a data object per dimension role.
 
 A dimension that sets ``via`` and ``pathName`` reads its data object through one

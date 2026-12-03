@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """OBSL's one sign-in that gives a new BI token its warehouse sign-in.
 
 A data source that logs in as the user (``DB_<NAME>_AUTH=user``) needs the

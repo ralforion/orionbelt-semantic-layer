@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Auth configuration singleton + the shared ``authenticate()`` validator.
 
 Mirrors the ``api/deps.py`` singleton pattern: ``init_auth()`` is called at

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Surface-agnostic cache planning for query execution.
 
 Every query surface (REST, pgwire, Flight) must resolve the *same* result-cache

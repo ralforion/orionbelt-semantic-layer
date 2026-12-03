@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``current_timestamp()``, ``current_time()`` and ``current_date()`` read the
 clock in the model's ``queryTimezone`` on every engine.
 

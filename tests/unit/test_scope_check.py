@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The outer query names only tables its own FROM provides (#358).
 
 Syntax is not the only way a compiled statement can be wrong. An expression

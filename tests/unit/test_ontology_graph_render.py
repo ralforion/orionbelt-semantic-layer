@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The UI Ontology Graph is rendered *from the OBSL ontology*.
 
 `_generate_ontology_graph_html` exports the model to an RDF graph and maps its

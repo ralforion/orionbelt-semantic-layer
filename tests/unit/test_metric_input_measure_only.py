@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A cumulative or window metric over another metric names it as a metric.
 
 ``measure`` there takes a measure or a reaggregate metric. Any other metric was

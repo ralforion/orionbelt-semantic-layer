@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Drift guard: every OBML modeling field must appear in the RDF ontology.
 
 OBSL's RDF ontology (``ontology/obsl.ttl``) is the source of truth for the

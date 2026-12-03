@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """What the pgwire catalog connection is allowed to run.
 
 Statements that are not semantic queries - catalog probes, BI metadata

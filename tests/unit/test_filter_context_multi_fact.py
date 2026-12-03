@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A filterContext measure in a query that spans facts.
 
 A filterContext is a differently filtered scan of the measure's fact, which

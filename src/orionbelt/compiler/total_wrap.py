@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Wrapper CTE for total and grain-override measures.
 
 When a measure has ``total: true`` or a ``grain`` override, its value is

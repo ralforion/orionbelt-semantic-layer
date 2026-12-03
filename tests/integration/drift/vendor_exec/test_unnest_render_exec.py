@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every dialect's unnest rendering, executed against a real engine.
 
 The shapes are not variations on one another - a comma-lateral, an ``ARRAY

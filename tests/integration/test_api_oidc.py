@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """REST under AUTH_MODE=oidc, end to end with signed tokens (no IdP needed).
 
 The issuer's keys come from OIDC_JWKS_FILE, the air-gapped setting, so

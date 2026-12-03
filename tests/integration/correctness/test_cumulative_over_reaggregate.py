@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Cumulative metrics over a reaggregate metric (DuckDB, commerce).
 
 Running, grain-to-date and rolling windows over the reaggregate metric's

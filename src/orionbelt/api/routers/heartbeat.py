@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Heartbeat endpoint — POST /v1/heartbeat.
 
 See ``design/PLAN_freshness_driven_cache.md`` §9. ETL pings this endpoint

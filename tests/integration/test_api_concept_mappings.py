@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """External concept mapping discovery endpoints (PR 3 of the context/ontology plan).
 
 ``/concept-mappings`` lists and filters the model's links to external

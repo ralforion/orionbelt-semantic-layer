@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Adapters between internal error/warning shapes and API response shapes."""
 
 from __future__ import annotations

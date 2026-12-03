@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Tests for cache.key — deterministic key construction.
 
 v2 (2026-05): keys hash on compiled SQL strings, not QueryObject dicts.

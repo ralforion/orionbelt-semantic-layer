@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Fluent builder API for constructing SQL AST nodes."""
 
 from __future__ import annotations

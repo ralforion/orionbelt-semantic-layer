@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Rolling windows over a span of time (``windowSpan``), compiled and run on DuckDB.
 
 For each shown period, the metric is its measure over the source rows in the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A measure filter on another object, applied before deduplicating, on every engine.
 
 A customer's credit read through Orders repeats per order and is deduplicated

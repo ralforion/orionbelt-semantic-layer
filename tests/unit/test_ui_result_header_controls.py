@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """The Query Results headers: a cycling sort icon, and a filter icon with a ✕.
 
 The header JS reads two states the server writes after every run (the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """``fill: true`` on every engine: each period of the time dimension.
 
 =========  ========  =============  ======

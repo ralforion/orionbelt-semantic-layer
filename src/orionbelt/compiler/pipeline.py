@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Orchestrates the full compilation pipeline: Query → Resolution → Planning → AST → SQL."""
 
 from __future__ import annotations

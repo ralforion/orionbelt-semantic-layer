@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: RALFORION d.o.o.
+//
+// SPDX-License-Identifier: BUSL-1.1
+
 /**
  * Vercel AI SDK tools for the OrionBelt Semantic Layer REST API.
  *

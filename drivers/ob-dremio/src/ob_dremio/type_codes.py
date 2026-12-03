@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 type objects — re-exported from ob-driver-core plus Arrow type mapping.
 
 Dremio returns results via Arrow Flight — column types are ``pyarrow.DataType``

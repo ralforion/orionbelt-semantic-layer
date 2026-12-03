@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """End-to-end smoke tests for the Flight natural-SQL surface.
 
 Tests use the real OrionBelt parser/compiler/translator but mock the

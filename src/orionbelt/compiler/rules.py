@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Rule compiler: a business rule to the query that reports its findings.
 
 A rule is declarative; this turns it into an ordinary :class:`QueryObject`

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Walks over rule condition trees.
 
 The resolver needs to know what a rule reads (to check the references and

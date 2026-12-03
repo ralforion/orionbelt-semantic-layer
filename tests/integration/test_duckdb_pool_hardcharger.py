@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """A DuckDB source on real Hardcharger workers, through the real driver.
 
 Two workers from the pinned image, each with the init SQL that creates the

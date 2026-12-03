@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 Connection over the ADBC MySQL driver or PyMySQL."""
 
 from __future__ import annotations

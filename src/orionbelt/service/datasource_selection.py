@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Which data source a model's queries run on.
 
 A model names its source in ``settings.defaultDataSource``, and a data object

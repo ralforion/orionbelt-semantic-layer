@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """PEP 249 Connection wrapping ``google.cloud.bigquery.Client``."""
 
 from __future__ import annotations

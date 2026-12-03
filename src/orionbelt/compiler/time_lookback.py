@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Read a query's rows past its own time filter.
 
 A time filter on a cumulative or period-over-period query says which periods to

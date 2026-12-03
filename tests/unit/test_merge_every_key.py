@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
 """Every top-level key of an extend fragment or inheriting child is merged or refused.
 
 The merge used to read a fixed list of keys and drop the rest without a word.
