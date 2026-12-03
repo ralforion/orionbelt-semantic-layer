@@ -287,13 +287,37 @@ def raw_field_arrow_type(reference: str, model: Any) -> Any:
 _raw_field_arrow_type = raw_field_arrow_type
 
 
-def declared_result_schema(query: Any, model: Any) -> Any:
+def declared_result_schema(query: Any, model: Any, zone: str | None = None) -> Any:
     """The Arrow schema *model* declares for *query*, without touching a database.
 
     Reads ``result_type`` from each selected dimension / measure / metric,
     upgrading governed DECIMAL measures and metrics to an exact Arrow decimal
-    (issue #136).
+    (issue #136). With *zone*, the zone the query's SQL is in, a
+    ``timestamp_tz`` is declared in it (:func:`in_zone`).
     """
+    schema = _declared_result_schema(query, model)
+    return schema if zone is None else in_zone(schema, zone)
+
+
+def in_zone(schema: Any, zone: str) -> Any:
+    """*schema* with each timestamp that carries a zone declared in *zone*.
+
+    A query returns a ``timestamp_tz`` as the clock time in the zone written
+    into its SQL, so that zone is the one its values are labelled with, on
+    Flight as on REST; UTC labelled the clock time 00:30 in Berlin 00:30 UTC.
+    """
+    import pyarrow as pa
+
+    fields = [
+        pa.field(f.name, pa.timestamp(f.type.unit, tz=zone), f.nullable, f.metadata)
+        if pa.types.is_timestamp(f.type) and f.type.tz is not None
+        else f
+        for f in schema
+    ]
+    return pa.schema(fields, metadata=schema.metadata)
+
+
+def _declared_result_schema(query: Any, model: Any) -> Any:
     import pyarrow as pa
 
     fields: list[Any] = []
@@ -444,6 +468,7 @@ def reconcile_to_declared(
     """
     import pyarrow as pa
 
+    table = wall_clock_where_naive(table, declared)
     skipped: list[tuple[str, str]] = []
     fields: list[Any] = []
     changed = False
@@ -477,6 +502,31 @@ def reconcile_to_declared(
         # to per-column so a single bad column cannot drop every other
         # reconciliation on the result.
         return _reconcile_per_column(table, declared, skipped, str(exc))
+
+
+def wall_clock_where_naive(table: Any, declared: dict[str, Any]) -> Any:
+    """*table* with each column declared a ``timestamp`` read as its wall clock.
+
+    A ``timestamp`` is a wall clock and a ``timestamp_tz`` a moment. ClickHouse
+    has no ``DateTime`` without a zone, so a declared ``timestamp`` arrives
+    labelled with one; read as the moment it names, it is shown in the query's
+    zone and its clock moves (22:30 became 00:30 in Berlin). ``local_timestamp``
+    keeps the clock it shows, value by value, as Flight streams it.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    for i, field in enumerate(table.schema):
+        target = declared.get(field.name)
+        if (
+            target is not None
+            and pa.types.is_timestamp(target)
+            and target.tz is None
+            and pa.types.is_timestamp(field.type)
+            and field.type.tz is not None
+        ):
+            table = table.set_column(i, field.name, pc.local_timestamp(table.column(i)))
+    return table
 
 
 def _reconcile_per_column(
@@ -523,7 +573,9 @@ def reconciliation_possible(declared: dict[str, Any]) -> bool:
     Conservative in the useful direction: it says "possible" for any model that
     declares a boolean or a date, whether or not the engine got them wrong. The
     cost of a false positive is one decode; the cost of a false negative is a
-    wrong answer.
+    wrong answer. A declared ``timestamp`` is not among them: every surface
+    stores the wall clock :func:`wall_clock_where_naive` reads, and entries
+    written before it miss under the cache's ``KEY_VERSION`` 6.
     """
     import pyarrow as pa
 

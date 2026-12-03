@@ -260,11 +260,24 @@ class DatabricksDialect(Dialect):
         day = ", ".join(f"{part}({day_sql})" for part in ("year", "month", "day"))
         return f"make_timestamp({day}, 0, 0, 0, {self._quote_zone(zone)})"
 
+    def _render_date_trunc(self, unit: str, value: Expr) -> str:
+        """``DATE_TRUNC`` as a ``TIMESTAMP_NTZ``, the clock time a period starts at.
+
+        Databricks' ``DATE_TRUNC`` returns a ``TIMESTAMP``, an instant, even of a
+        ``TIMESTAMP_NTZ``: the clock time 00:00 in Berlin, which
+        :meth:`_render_in_timezone` reads a zoned column as, came back as the
+        instant 00:00 UTC. Cast back, the period is the clock time without a
+        zone, as DuckDB, PostgreSQL, MySQL, BigQuery and Dremio return it, and
+        each surface labels it with the query's zone.
+        """
+        return f"CAST(DATE_TRUNC('{unit}', {self.compile_expr(value)}) AS TIMESTAMP_NTZ)"
+
     def _render_week_start_sunday(self, value: Expr) -> str:
-        """Spark's ``dayofweek`` numbers Sunday as 1, so the offset is one less."""
+        """Spark's ``dayofweek`` numbers Sunday as 1, so the offset is one less.
+        From the day as a ``TIMESTAMP_NTZ`` (:meth:`_render_date_trunc`)."""
         rendered = self.compile_expr(value)
         return self._render_infix(
-            f"DATE_TRUNC('day', {rendered}) "
+            f"{self._render_date_trunc('day', value)} "
             f"- make_interval(0, 0, 0, dayofweek({rendered}) - 1, 0, 0, 0)"
         )
 

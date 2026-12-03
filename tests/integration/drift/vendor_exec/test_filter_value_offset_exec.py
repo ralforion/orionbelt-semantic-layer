@@ -395,14 +395,10 @@ def _shown(value: Any) -> str | None:
 
 
 @pytest.mark.parametrize("grain", ["hour", "minute", "second"])
-def test_a_time_of_day_is_one_row(
-    target: VendorTarget, grain: str, request: pytest.FixtureRequest
-) -> None:
+def test_a_time_of_day_is_one_row(target: VendorTarget, grain: str) -> None:
     """The hour the clocks go back over is one row, as midnight is one. Where it is
-    shown with an offset, the first of its two."""
-    if target.dialect == "databricks":
-        reason = "Databricks shows Berlin's clock time as a UTC time"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    shown with an offset, the first of its two. Databricks' period is the clock
+    time as a ``TIMESTAMP_NTZ``, which its ``DATE_TRUNC`` had made a UTC time."""
     floor = {
         "hour": lambda clock: clock.replace(minute=0, second=0),
         "minute": lambda clock: clock.replace(second=0),

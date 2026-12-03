@@ -523,6 +523,18 @@ class TestDatabricksDialect:
         assert dialect.quote_identifier("col") == "`col`"
         assert dialect.quote_identifier("has`tick") == "`has``tick`"
 
+    @pytest.mark.parametrize("grain", [TimeGrain.HOUR, TimeGrain.DAY, TimeGrain.MONTH])
+    def test_a_period_is_a_clock_time(self, dialect: DatabricksDialect, grain: TimeGrain) -> None:
+        """``DATE_TRUNC`` returns a ``TIMESTAMP``, an instant, even of the clock
+        time a zoned column is read as: cast back, it is that clock time."""
+        period = dialect.compile_expr(dialect.render_time_grain(col("at"), grain))
+        assert period == f"CAST(DATE_TRUNC('{grain.value}', `at`) AS TIMESTAMP_NTZ)"
+
+    def test_a_sunday_week_is_a_clock_time(self, dialect: DatabricksDialect) -> None:
+        dialect.week_start = WeekStart.SUNDAY
+        period = dialect.compile_expr(dialect.render_time_grain(col("at"), TimeGrain.WEEK))
+        assert "CAST(DATE_TRUNC('day', `at`) AS TIMESTAMP_NTZ) - make_interval(" in period
+
 
 class TestDremioDialect:
     @pytest.fixture

@@ -1,0 +1,373 @@
+"""REST, pgwire, Flight and the CLI answer a query in its zone alike, on every engine.
+
+One API process per engine serves all four, with the model's zone Berlin. Each
+answer is checked against what the rows say, computed here: a ``timestamp_tz``
+is the moment shown with Berlin's offset (REST, the CLI and Flight) or as its
+Berlin clock time (pgwire, which carries no offset); a ``timestamp`` written in
+Berlin is that clock time, labelled with Berlin's offset on REST and the CLI.
+
+Before, Flight labelled Berlin's clock time UTC on five engines and answered
+BigQuery with a status in place of the rows; Snowflake's REST and pgwire showed
+the moment in its session's zone; Databricks' periods were a UTC time.
+
+Two differences between engines stay out of the rows, as they are not the
+surfaces': the hour the clocks go back over (ClickHouse and Snowflake keep its
+two moments of the column apart, the others one clock time), and MySQL's and
+ClickHouse's day of a ``timestamp_tz``, which REST shows as a date.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from .conftest import VendorTarget
+from .test_pop_sub_day_exec import VENDORS
+from .test_reaggregate_exec import SCHEMAS, _create
+from .test_zoned_period_exec import MOMENT, UNZONED
+
+pytestmark = pytest.mark.docker
+
+BERLIN = ZoneInfo("Europe/Berlin")
+TABLE = "surfaces_agree"
+#: A column stored without a zone, as each engine spells one; the rest as MOMENT.
+NAIVE = {
+    "duckdb": "TIMESTAMP",
+    "postgres": "TIMESTAMP",
+    "databricks": "TIMESTAMP_NTZ",
+    "bigquery": "DATETIME",
+    "snowflake": "TIMESTAMP_NTZ",
+}
+#: (id, moment in UTC, amount): a winter time, the night the clocks go forward,
+#: and the first summer midnight. The naive column holds the same digits, as the
+#: clock time it was written at in Berlin.
+ROWS = [
+    ("a", "2024-01-31 23:30:00", 1),
+    ("b", "2024-03-31 00:30:00", 2),
+    ("c", "2024-03-31 01:30:00", 4),
+    ("d", "2024-03-31 22:30:00", 8),
+    ("e", "2024-04-15 10:00:00", 16),
+]
+#: Dimension -> (column, its OBML type, grain).
+DIMENSIONS = {
+    "At": ("At", "timestamp_tz", None),
+    "Hour": ("At", "timestamp_tz", "hour"),
+    "Day": ("At", "timestamp_tz", "day"),
+    "Wall": ("Wall", "timestamp", None),
+    "Wall Hour": ("Wall", "timestamp", "hour"),
+}
+#: The day of a ``timestamp_tz`` comes back a date there (see the module docstring).
+DAY_AS_DATE = ("mysql", "clickhouse")
+#: The surfaces the CLI is checked on: one process per query.
+CLI_DIMENSIONS = ("At", "Day")
+
+
+def _model(schema: str, dialect: str) -> str:
+    dims = "\n".join(
+        f"  {name}: {{dataObject: Events, column: {column}, resultType: {kind}"
+        + (f", timeGrain: {grain}" if grain else "")
+        + "}"
+        for name, (column, kind, grain) in DIMENSIONS.items()
+    )
+    return f"""version: 1.0
+name: surfaces
+settings:
+  defaultDialect: {dialect}
+  queryTimezone: Europe/Berlin
+  defaultTimezone: Europe/Berlin
+dataObjects:
+  Events:
+    code: {TABLE}
+    schema: '{schema}'
+    columns:
+      Event ID: {{code: id, abstractType: string, primaryKey: true}}
+      At: {{code: at_tz, abstractType: timestamp_tz}}
+      Wall: {{code: at_ntz, abstractType: timestamp}}
+      Amount: {{code: amount, abstractType: float}}
+dimensions:
+{dims}
+measures:
+  Revenue:
+    columns: [{{dataObject: Events, column: Amount}}]
+    aggregation: sum
+    resultType: float
+"""
+
+
+# -- what the rows say ----------------------------------------------------------
+
+
+def _expected(dimension: str) -> dict[datetime, float]:
+    """Each group, as the moment it starts at (zoned) or its clock time (naive)."""
+    column, kind, grain = DIMENSIONS[dimension]
+    groups: dict[datetime, float] = {}
+    for _, at, amount in ROWS:
+        stamp = datetime.fromisoformat(at)
+        clock = stamp.replace(tzinfo=UTC).astimezone(BERLIN).replace(tzinfo=None)
+        if column == "Wall":
+            clock = stamp
+        if grain == "hour":
+            clock = clock.replace(minute=0, second=0)
+        elif grain == "day":
+            clock = clock.replace(hour=0, minute=0, second=0)
+        key = clock.replace(tzinfo=BERLIN) if kind == "timestamp_tz" else clock
+        groups[key] = groups.get(key, 0.0) + amount
+    return groups
+
+
+def _as_shown(value: Any) -> datetime:
+    """A surface's value as a datetime: aware where it names an offset."""
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _with_offsets(rows: list[tuple[datetime, float]]) -> dict[tuple[datetime, str], float]:
+    """Moment and offset per group: the offset is what the surface labelled it."""
+    return {(value, str(value.utcoffset())): total for value, total in rows}
+
+
+def _check_zoned(rows: list[tuple[datetime, float]], dimension: str, surface: str) -> None:
+    want = _expected(dimension)
+    assert all(value.tzinfo is not None for value, _ in rows), (surface, rows)
+    assert _with_offsets(rows) == _with_offsets(list(want.items())), (surface, rows)
+
+
+def _check_clock(rows: list[tuple[datetime, float]], dimension: str, surface: str) -> None:
+    """As clock times in Berlin: pgwire's, and a naive column's anywhere."""
+    want = {
+        (value.replace(tzinfo=None) if value.tzinfo else value): total
+        for value, total in _expected(dimension).items()
+    }
+    got = {
+        (value.astimezone(BERLIN).replace(tzinfo=None) if value.tzinfo else value): total
+        for value, total in rows
+    }
+    assert got == want, (surface, rows)
+
+
+# -- the server -----------------------------------------------------------------
+
+
+def _port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+class Surfaces:
+    """One API process for an engine, with pgwire and Flight on."""
+
+    def __init__(self, target: VendorTarget, workdir: Path) -> None:
+        self.target = target
+        self.workdir = workdir
+        self.model_file = workdir / "surfaces.yaml"
+        self.rest_port, self.flight_port, self.pg_port = _port(), _port(), _port()
+        self.env = dict(os.environ, **target.connection_env)
+
+    def start(self, schema: str) -> Iterator[Surfaces]:
+        self.model_file.write_text(_model(schema, self.target.dialect))
+        if self.target.dialect == "snowflake":
+            self.env["SNOWFLAKE_SCHEMA"] = self.env.get("SNOWFLAKE_SCHEMA") or "PUBLIC"
+        self.env.update(
+            DB_VENDOR=self.target.dialect,
+            MODEL_FILES=str(self.model_file),
+            QUERY_EXECUTE="true",
+            FLIGHT_ENABLED="true",
+            FLIGHT_PORT=str(self.flight_port),
+            PGWIRE_ENABLED="true",
+            PGWIRE_HOST="127.0.0.1",
+            PGWIRE_PORT=str(self.pg_port),
+            API_SERVER_HOST="127.0.0.1",
+            API_SERVER_PORT=str(self.rest_port),
+            CACHE_BACKEND="noop",
+            AUTH_MODE="none",
+            # The server's own zone is none of the query's business.
+            TZ="America/New_York",
+        )
+        self.env.pop("DB_TIMEZONE", None)
+        log = (self.workdir / "api.log").open("w")
+        process = subprocess.Popen(
+            [sys.executable, "-c", "from orionbelt.api.app import main; main()"],
+            env=self.env,
+            cwd=self.workdir,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            for _ in range(240):
+                with contextlib.suppress(OSError):
+                    urllib.request.urlopen(f"http://127.0.0.1:{self.rest_port}/health", timeout=1)
+                    break
+                assert process.poll() is None, (self.workdir / "api.log").read_text()[-2000:]
+                time.sleep(0.5)
+            else:
+                raise AssertionError((self.workdir / "api.log").read_text()[-2000:])
+            yield self
+        finally:
+            process.terminate()
+            process.wait(30)
+            log.close()
+
+    def rest(self, dimension: str) -> list[tuple[Any, float]]:
+        models = urllib.request.urlopen(
+            f"http://127.0.0.1:{self.rest_port}/v1/sessions/surfaces/models"
+        )
+        model_id = json.load(models)[0]["model_id"]
+        body = {
+            "model_id": model_id,
+            "query": {"select": {"dimensions": [dimension], "measures": ["Revenue"]}},
+        }
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.rest_port}/v1/sessions/surfaces/query/execute",
+            json.dumps(body).encode(),
+            {"Content-Type": "application/json"},
+        )
+        try:
+            answer = json.load(urllib.request.urlopen(request, timeout=300))
+        except urllib.error.HTTPError as exc:
+            raise AssertionError(exc.read().decode()[:2000]) from None
+        return [(row[0], float(row[1])) for row in answer["rows"]]
+
+    def pgwire(self, dimension: str) -> list[tuple[Any, float]]:
+        psycopg = pytest.importorskip("psycopg")
+        dsn = f"host=127.0.0.1 port={self.pg_port} user=obsl dbname=surfaces"
+        with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cursor:
+            cursor.execute(f'SELECT "{dimension}", "Revenue" FROM model')
+            return [(row[0], float(row[1])) for row in cursor.fetchall()]
+
+    def flight(self, dimension: str) -> list[tuple[Any, float]]:
+        dbapi = pytest.importorskip("adbc_driver_flightsql.dbapi")
+        header = {"adbc.flight.sql.rpc.call_header.x-obsl-model": "surfaces"}
+        conn = dbapi.connect(f"grpc://127.0.0.1:{self.flight_port}", db_kwargs=header)
+        try:
+            cursor = conn.cursor()
+            cursor.execute(f'SELECT "{dimension}", "Revenue" FROM "surfaces".model')
+            table = cursor.fetch_arrow_table()
+        finally:
+            conn.close()
+        values, totals = (column.to_pylist() for column in table.columns)
+        return [(value, float(total)) for value, total in zip(values, totals, strict=True)]
+
+    def cli(self, dimension: str) -> list[tuple[Any, float]]:
+        query = self.workdir / "query.json"
+        query.write_text(
+            json.dumps({"select": {"dimensions": [dimension], "measures": ["Revenue"]}})
+        )
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from orionbelt.cli.main import app; app()",
+                "execute",
+                "-q",
+                str(query),
+                str(self.model_file),
+                "-d",
+                self.target.dialect,
+                "--format",
+                "json",
+            ],
+            env=self.env,
+            cwd=self.workdir,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert run.returncode == 0, run.stderr[-2000:] or run.stdout[-2000:]
+        rows = json.loads(run.stdout)["rows"]
+        return [
+            (row[0], float(row[1]))
+            if isinstance(row, list)
+            else (row[dimension], float(row["Revenue"]))
+            for row in rows
+        ]
+
+
+@pytest.fixture(scope="module", params=VENDORS)
+def surfaces(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Surfaces]:
+    target: VendorTarget = request.getfixturevalue(f"vendor_{request.param}")
+    workdir = tmp_path_factory.mktemp(f"surfaces_{target.dialect}")
+    zoned = "" if target.dialect in UNZONED else "+00:00"
+    columns = [
+        ("id", 0),
+        ("at_tz", MOMENT[target.dialect]),
+        ("at_ntz", NAIVE.get(target.dialect, MOMENT[target.dialect])),
+        ("amount", 1),
+    ]
+    rows = [(row_id, f"{at}{zoned}", at, amount) for row_id, at, amount in ROWS]
+    schema = SCHEMAS.get(target.dialect, "")
+    server = Surfaces(target, workdir)
+    if target.dialect == "duckdb":
+        # The engine's in-memory database is out of the server's reach: a file.
+        import duckdb
+
+        path = workdir / "surfaces.duckdb"
+        conn = duckdb.connect(str(path))
+
+        class File:
+            dialect = "duckdb"
+
+            @staticmethod
+            def execute(sql: str) -> list[dict[str, Any]]:
+                cursor = conn.execute(sql)
+                if not cursor.description:
+                    raise TypeError
+                names = [d[0] for d in cursor.description]
+                return [dict(zip(names, r, strict=True)) for r in cursor.fetchall()]
+
+        _create(File, TABLE, columns, rows)  # type: ignore[arg-type]
+        conn.close()
+        server.env["DUCKDB_DATABASE"] = str(path)
+        schema = ""
+    else:
+        _create(target, TABLE, columns, rows)
+    yield from server.start(schema)
+
+
+@pytest.mark.parametrize("dimension", list(DIMENSIONS))
+def test_every_surface_answers_alike(surfaces: Surfaces, dimension: str) -> None:
+    _, kind, _ = DIMENSIONS[dimension]
+    dialect = surfaces.target.dialect
+    answers = {
+        "rest": surfaces.rest(dimension),
+        "pgwire": surfaces.pgwire(dimension),
+        "flight": surfaces.flight(dimension),
+    }
+    if dimension in CLI_DIMENSIONS:
+        answers["cli"] = surfaces.cli(dimension)
+    for surface, raw in answers.items():
+        if surface in ("rest", "cli") and dimension == "Day" and dialect in DAY_AS_DATE:
+            shown_days = {str(value)[:10]: total for value, total in raw}
+            want_days = {
+                f"{value:%Y-%m-%d}": total for value, total in _expected(dimension).items()
+            }
+            assert shown_days == want_days, (surface, raw)
+            continue
+        rows = [(_as_shown(value), total) for value, total in raw]
+        if surface == "pgwire" or kind == "timestamp" and surface == "flight":
+            _check_clock(rows, dimension, surface)
+        elif kind == "timestamp":
+            # REST and the CLI label a clock time with the query's zone.
+            want = {
+                value.replace(tzinfo=BERLIN): total for value, total in _expected(dimension).items()
+            }
+            assert _with_offsets(rows) == _with_offsets(list(want.items())), (surface, raw)
+        else:
+            _check_zoned(rows, dimension, surface)
