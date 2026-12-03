@@ -770,13 +770,8 @@ def test_sorted_limited_and_alone(target: VendorTarget) -> None:
 
 
 @pytest.mark.parametrize("grain", ["day", "quarter"])
-def test_the_sql_shown_is_the_sql_run(
-    target: VendorTarget, grain: str, request: pytest.FixtureRequest
-) -> None:
+def test_the_sql_shown_is_the_sql_run(target: VendorTarget, grain: str) -> None:
     """A user who runs the SQL the API shows gets the rows OBSL returns."""
-    if target.dialect == "dremio":
-        reason = "the formatter writes CONVERT_TIMEZONE as AT_TIMEZONE, which Dremio has not"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     query = QueryObject.model_validate(
         {
             "select": {"dimensions": ["Period"], "measures": ["Revenue"]},
