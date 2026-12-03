@@ -234,17 +234,11 @@ def column(request: pytest.FixtureRequest) -> tuple[VendorTarget, tuple[str, str
 @pytest.mark.parametrize("grain", GRAINS)
 @pytest.mark.parametrize("by_region", [False, True], ids=["total", "by_region"])
 def test_every_period_is_compared(
-    column: tuple[VendorTarget, tuple[str, str]],
-    grain: str,
-    by_region: bool,
-    request: pytest.FixtureRequest,
+    column: tuple[VendorTarget, tuple[str, str]], grain: str, by_region: bool
 ) -> None:
+    """Dremio's year by region, whose two comparisons are of one offset, failed
+    with "Not a valid date value" where the period was a timestamp."""
     target, types = column
-    by_year = by_region and grain in ("year", "fiscal_year")
-    if target.dialect == "dremio" and types[0] == "timestamp" and by_year:
-        # The two offsets are one year each, and share the join.
-        reason = "Dremio fails two comparisons of one offset: 'Not a valid date value'"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     dimensions = ["Period", *(["Region"] if by_region else [])]
     select = {"dimensions": dimensions, "measures": ["Revenue", "Prior", "Change"]}
     rows = _run(target, types, grain, select=select)

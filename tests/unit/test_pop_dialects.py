@@ -216,7 +216,18 @@ def test_a_fiscal_spine_period_is_a_date_on_bigquery(grain: str) -> None:
     assert sql.startswith("CAST((DATE_TRUNC(") and sql.endswith(" AS DATE)")
 
 
-@pytest.mark.parametrize("dialect_name", sorted({*ALL_DIALECTS} - {"bigquery", "snowflake"}))
+@pytest.mark.parametrize("grain", DATE_GRAINS)
+def test_a_spine_period_is_a_date_on_dremio(grain: str) -> None:
+    """As the spine's dates are: joined as a timestamp, a year compared twice
+    with one offset failed with "Not a valid date value"."""
+    dialect = DialectRegistry.get("dremio")
+    truncated = dialect.render_date_trunc_sql("t.c", grain)
+    assert dialect.render_spine_period_sql("t.c", grain) == f"CAST({truncated} AS DATE)"
+
+
+@pytest.mark.parametrize(
+    "dialect_name", sorted({*ALL_DIALECTS} - {"bigquery", "snowflake", "dremio"})
+)
 @pytest.mark.parametrize("grain", DATE_GRAINS)
 def test_the_other_spine_periods_are_the_truncation(dialect_name: str, grain: str) -> None:
     dialect = DialectRegistry.get(dialect_name)

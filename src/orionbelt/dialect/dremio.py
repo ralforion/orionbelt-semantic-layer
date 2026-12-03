@@ -727,6 +727,16 @@ class DremioDialect(Dialect):
         # is always exactly 0 and never NULL-poisons the result).
         return f"{prev_sql} + 0 * COALESCE({current_sql}, 0)"
 
+    def render_spine_period_sql(self, column_sql: str, grain: str) -> str:
+        """A date, as the spine's are (:meth:`render_date_spine_cte_sql`).
+
+        Joined with them as the truncation of a timestamp, a period compared
+        once for each of two comparisons of one offset failed at run time with
+        "Not a valid date value 0.35...", a number read as a date (measured, a
+        year by region). A day or longer has no time to lose.
+        """
+        return f"CAST({self.render_date_trunc_sql(column_sql, grain)} AS DATE)"
+
     def render_date_spine_cte_sql(
         self, min_date: str, max_date: str, grain: str, offset: int, offset_grain: str
     ) -> str:
