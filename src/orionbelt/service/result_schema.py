@@ -387,6 +387,10 @@ def declared_arrow_types(model: Any, query: Any = None) -> dict[str, Any]:
             types[label] = decimal_type
     if query is not None:
         select = getattr(query, "select", None)
+        # A raw projection is its column, typed as its data object declares it,
+        # as Flight's schema types it (:func:`declared_result_schema`).
+        for entry in getattr(select, "fields", None) or []:
+            types[str(entry)] = raw_field_arrow_type(str(entry), model)
         for label, declared in dimension_labels(getattr(select, "dimensions", None), model):
             if label in model.dimensions:
                 continue  # a dimension's own name, already in the model map under it

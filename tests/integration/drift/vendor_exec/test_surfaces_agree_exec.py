@@ -72,8 +72,8 @@ DIMENSIONS = {
 }
 #: The day of a ``timestamp_tz`` comes back a date there (see the module docstring).
 DAY_AS_DATE = ("mysql", "clickhouse")
-#: The surfaces the CLI is checked on: one process per query.
-CLI_DIMENSIONS = ("At", "Day")
+#: The dimensions the CLI is checked on: one process per query.
+CLI_DIMENSIONS = ("At", "Day", "Wall")
 
 
 def _model(schema: str, dialect: str) -> str:
@@ -224,14 +224,15 @@ class Surfaces:
             log.close()
 
     def rest(self, dimension: str) -> list[tuple[Any, float]]:
+        rows = self.rest_rows({"select": {"dimensions": [dimension], "measures": ["Revenue"]}})
+        return [(row[0], float(row[1])) for row in rows]
+
+    def rest_rows(self, query: dict[str, Any]) -> list[list[Any]]:
         models = urllib.request.urlopen(
             f"http://127.0.0.1:{self.rest_port}/v1/sessions/surfaces/models"
         )
         model_id = json.load(models)[0]["model_id"]
-        body = {
-            "model_id": model_id,
-            "query": {"select": {"dimensions": [dimension], "measures": ["Revenue"]}},
-        }
+        body = {"model_id": model_id, "query": query}
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.rest_port}/v1/sessions/surfaces/query/execute",
             json.dumps(body).encode(),
@@ -241,7 +242,8 @@ class Surfaces:
             answer = json.load(urllib.request.urlopen(request, timeout=300))
         except urllib.error.HTTPError as exc:
             raise AssertionError(exc.read().decode()[:2000]) from None
-        return [(row[0], float(row[1])) for row in answer["rows"]]
+        rows: list[list[Any]] = answer["rows"]
+        return rows
 
     def pgwire(self, dimension: str) -> list[tuple[Any, float]]:
         psycopg = pytest.importorskip("psycopg")
@@ -251,23 +253,34 @@ class Surfaces:
             return [(row[0], float(row[1])) for row in cursor.fetchall()]
 
     def flight(self, dimension: str) -> list[tuple[Any, float]]:
+        table = self.flight_table(f'SELECT "{dimension}", "Revenue" FROM "surfaces".model')
+        values, totals = (column.to_pylist() for column in table.columns)
+        return [(value, float(total)) for value, total in zip(values, totals, strict=True)]
+
+    def flight_table(self, statement: str) -> Any:
+        """*statement*, OBSQL or OBML YAML, over Flight SQL."""
         dbapi = pytest.importorskip("adbc_driver_flightsql.dbapi")
         header = {"adbc.flight.sql.rpc.call_header.x-obsl-model": "surfaces"}
         conn = dbapi.connect(f"grpc://127.0.0.1:{self.flight_port}", db_kwargs=header)
         try:
             cursor = conn.cursor()
-            cursor.execute(f'SELECT "{dimension}", "Revenue" FROM "surfaces".model')
-            table = cursor.fetch_arrow_table()
+            cursor.execute(statement)
+            return cursor.fetch_arrow_table()
         finally:
             conn.close()
-        values, totals = (column.to_pylist() for column in table.columns)
-        return [(value, float(total)) for value, total in zip(values, totals, strict=True)]
 
     def cli(self, dimension: str) -> list[tuple[Any, float]]:
+        query = {"select": {"dimensions": [dimension], "measures": ["Revenue"]}}
+        return [
+            (row[0], float(row[1]))
+            if isinstance(row, list)
+            else (row[dimension], float(row["Revenue"]))
+            for row in self.cli_rows(query)
+        ]
+
+    def cli_rows(self, body: dict[str, Any]) -> list[Any]:
         query = self.workdir / "query.json"
-        query.write_text(
-            json.dumps({"select": {"dimensions": [dimension], "measures": ["Revenue"]}})
-        )
+        query.write_text(json.dumps(body))
         run = subprocess.run(
             [
                 sys.executable,
@@ -289,13 +302,8 @@ class Surfaces:
             timeout=300,
         )
         assert run.returncode == 0, run.stderr[-2000:] or run.stdout[-2000:]
-        rows = json.loads(run.stdout)["rows"]
-        return [
-            (row[0], float(row[1]))
-            if isinstance(row, list)
-            else (row[dimension], float(row["Revenue"]))
-            for row in rows
-        ]
+        rows: list[Any] = json.loads(run.stdout)["rows"]
+        return rows
 
 
 @pytest.fixture(scope="module", params=VENDORS)
@@ -371,3 +379,28 @@ def test_every_surface_answers_alike(surfaces: Surfaces, dimension: str) -> None
             assert _with_offsets(rows) == _with_offsets(list(want.items())), (surface, raw)
         else:
             _check_zoned(rows, dimension, surface)
+
+
+def test_a_raw_field_keeps_its_wall_clock(
+    surfaces: Surfaces, request: pytest.FixtureRequest
+) -> None:
+    """``select.fields`` reads the physical column, a ``timestamp`` written in
+    Berlin: its clock time, labelled with Berlin's offset, as the dimension's.
+    Raw mode is a QueryObject's, so REST's and the CLI's: pgwire and Flight take
+    OBSQL, and Flight's OBML only with dimensions or measures."""
+    if surfaces.target.dialect == "bigquery":
+        reason = "BigQuery takes no dot in a column's name, 'Events.Wall'"
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+    want = sorted(datetime.fromisoformat(at).replace(tzinfo=BERLIN) for _, at, _ in ROWS)
+    query = {"select": {"fields": ["Events.Wall"]}}
+    answers = {
+        "rest": [row[0] for row in surfaces.rest_rows(query)],
+        "cli": [
+            row[0] if isinstance(row, list) else row["Events.Wall"]
+            for row in surfaces.cli_rows(query)
+        ],
+    }
+    for surface, raw in answers.items():
+        shown = sorted(_as_shown(value) for value in raw)
+        assert shown == want, (surface, raw)
+        assert [v.utcoffset() for v in shown] == [v.utcoffset() for v in want], (surface, raw)

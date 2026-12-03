@@ -734,3 +734,29 @@ class TestInZone:
         assert out.field("at").type == pa.timestamp("us", tz="Europe/Berlin")
         assert out.field("wall").type == pa.timestamp("us")
         assert out.field("n").type == pa.int64()
+
+
+def test_a_raw_field_is_declared_as_its_column() -> None:
+    """``select.fields`` names physical columns: each is typed as its data object
+    declares it, so its wall clock is read as a dimension's is."""
+    from types import SimpleNamespace
+
+    from orionbelt.parser.loader import TrackedLoader
+    from orionbelt.parser.resolver import ReferenceResolver
+    from orionbelt.service.result_schema import declared_arrow_types
+
+    raw, source_map = TrackedLoader().load_string(
+        """
+version: 1.0
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event: {code: id, abstractType: string, primaryKey: true}
+      Wall: {code: at_ntz, abstractType: timestamp}
+"""
+    )
+    model, validation = ReferenceResolver().resolve(raw, source_map)
+    assert validation.valid, validation.errors
+    query = SimpleNamespace(select=SimpleNamespace(fields=["Events.Wall"], dimensions=[]))
+    assert declared_arrow_types(model, query)["Events.Wall"] == pa.timestamp("us")
