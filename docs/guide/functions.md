@@ -474,6 +474,12 @@ WHERE `Orders`.`ordered_at` >= TIMESTAMP(DATE_ADD(DATE_ADD(CURRENT_DATE('Europe/
 - **On a period** longer than a day (`Order Month: last 45 days`), each date
   moves to the start of the first period on or after it, as the period
   compares: the months that start in those 45 days.
+- **Where the clocks once went back from a date into the one before it**
+  (St. John's went from 00:01 back to 23:01 until 2010), the times that show a
+  date or later are not one range of moments: the clock shows the day before
+  again. A relative filter that reaches such a date keeps the clock form. In
+  St. John's, "last 7 days" compares the column as stored and "last 20 years"
+  does not.
 - **The bounds are expressions**, so the SQL is longer than a constant's. DuckDB
   and Postgres read a midnight shown twice as the second, so their form reads the
   date a second time with the offset a day earlier and takes the earlier answer.

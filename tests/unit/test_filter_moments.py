@@ -17,7 +17,7 @@ import duckdb
 import pytest
 
 from orionbelt.compiler import filters
-from orionbelt.compiler.filter_moments import _jump, _moments
+from orionbelt.compiler.filter_moments import _back_over_midnight, _jump, _moments
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
@@ -489,3 +489,52 @@ def test_each_engine_compares_the_column_as_stored(dialect: str) -> None:
         stamp = DialectRegistry.get(dialect).quote_identifier("stamp")
         assert f"{stamp} >= " in where_sql and f"{stamp} < " in where_sql, where_sql
         assert DATE_MOMENTS[dialect] in where_sql, where_sql
+
+
+@pytest.mark.parametrize(
+    ("zone", "last"),
+    [
+        ("America/St_Johns", "2010-11-07"),  # from 00:01 back to 23:01
+        ("Antarctica/Casey", "2010-03-05"),  # from 02:00 back to 23:00
+        ("America/Phoenix", "1944-10-01"),
+        ("America/Havana", None),  # back from 01:00 onto midnight: still the date
+        ("America/Santiago", None),  # back from midnight: never showed the date
+        ("Europe/Berlin", None),
+    ],
+)
+def test_the_last_date_the_clocks_went_back_from(zone: str, last: str | None) -> None:
+    got = _back_over_midnight(zone)
+    assert got == (None if last is None else datetime.fromisoformat(last).date())
+
+
+def test_a_relative_range_reaching_such_a_date_keeps_its_clock_form(
+    connection: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In St. John's on 2009-11-01 the clocks went from 00:01 back to 23:01: from
+    03:00Z they showed October 31 again, which no range from that day keeps."""
+    connection.execute(
+        "CREATE OR REPLACE TABLE events AS SELECT * FROM (VALUES "
+        "(1, TIMESTAMPTZ '2009-11-01 02:30:30+00'), (2, TIMESTAMPTZ '2009-11-01 03:00:00+00'), "
+        "(3, TIMESTAMPTZ '2009-11-01 04:00:00+00')) v(id, stamp)"
+    )
+    model = _model("America/St_Johns", "day")
+    today = datetime.now(ZoneInfo("America/St_Johns")).date()
+    since = {"unit": "day", "count": (today - datetime(2009, 11, 1).date()).days + 1}
+    for value, rewritten in ((since, False), ({"unit": "day", "count": 7}, True)):
+        where = [{"field": "At", "op": "relative", "value": value}]
+        moments, clocks = _both_forms(model, where, monkeypatch)
+        assert (moments != clocks) is rewritten, value
+    where = [{"field": "At", "op": "relative", "value": since}]
+    assert _ids(connection, _both_forms(model, where, monkeypatch)[0]) == [1, 3]
+
+
+def test_clickhouse_compares_a_column_stored_without_a_zone_as_its_moment() -> None:
+    """A ClickHouse ``DateTime64`` holds an instant whatever zone the model says it
+    was written in, as :meth:`render_moment` compares a value."""
+    model = _naive_model("Etc/GMT-5", "Europe/Berlin")
+    where = [{"field": "At", "op": "relative", "value": {"unit": "day", "count": 7}}]
+    body = {"select": {"fields": ["Events.Event"]}, "where": where}
+    sql = CompilationPipeline().compile(QueryObject.model_validate(body), model, "clickhouse").sql
+    where_sql = sql.split("WHERE", 1)[1]
+    assert '"stamp" >= toDateTime64(' in where_sql, where_sql
+    assert "Etc/GMT-5" not in where_sql, where_sql

@@ -14,7 +14,7 @@ SQL. The moment a date starts at is checked there at fixed dates instead.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -36,6 +36,8 @@ from .test_zoned_period_exec import MOMENT, UNZONED
 pytestmark = pytest.mark.docker
 
 ZONES = ["Europe/Berlin", "America/Santiago"]
+#: Where a column without a zone was written: none for a ``timestamp_tz``.
+STORED = [None, "UTC", "Etc/GMT-5"]
 FISCAL_START = 2
 #: A column stored without a zone, as each engine spells one; the rest as MOMENT.
 NAIVE = {
@@ -153,12 +155,13 @@ def _kept(
 # -- the model ------------------------------------------------------------------
 
 
-def _model(target: VendorTarget, zone: str, table: str, column: str) -> SemanticModel:
-    stored_in = ", defaultTimezone: UTC" if column == "timestamp" else ""
+def _model(target: VendorTarget, zone: str, table: str, stored_in: str | None) -> SemanticModel:
+    column = "timestamp_tz" if stored_in is None else "timestamp"
+    written = "" if stored_in is None else f", defaultTimezone: {stored_in}"
     raw, source_map = TrackedLoader().load_string(f"""
 version: "1.0"
 name: relative_moments
-settings: {{queryTimezone: {zone}, fiscalYearStartMonth: {FISCAL_START}{stored_in}}}
+settings: {{queryTimezone: {zone}, fiscalYearStartMonth: {FISCAL_START}{written}}}
 dataObjects:
   Events:
     code: {table}
@@ -188,22 +191,27 @@ def target(request: pytest.FixtureRequest) -> VendorTarget:
 
 
 @pytest.mark.parametrize("zone_name", ZONES)
-@pytest.mark.parametrize("column", ["timestamp_tz", "timestamp"])
+@pytest.mark.parametrize("stored_in", STORED, ids=["zoned", "utc", "gmt5"])
 def test_a_relative_filter_keeps_the_clocks_rows(
-    target: VendorTarget, zone_name: str, column: str
+    target: VendorTarget, zone_name: str, stored_in: str | None
 ) -> None:
+    """On a ``timestamp_tz`` column, and on a ``timestamp`` the model says was
+    written in UTC or five hours ahead of it: there its clock times are stored,
+    except on ClickHouse, whose ``DateTime64`` holds the moment whatever zone."""
     zone = ZoneInfo(zone_name)
     today = datetime.now(zone).date()
     rows = _rows(zone, today)
-    naive = column == "timestamp"
+    naive = stored_in is not None
     kind = NAIVE.get(target.dialect, MOMENT[target.dialect]) if naive else MOMENT[target.dialect]
     suffix = "" if naive or target.dialect in UNZONED else "+00:00"
-    table = f"relative_moments_{ZONES.index(zone_name)}_{int(naive)}"
+    written = ZoneInfo("UTC" if stored_in is None or target.dialect == "clickhouse" else stored_in)
+    table = f"relative_moments_{ZONES.index(zone_name)}_{STORED.index(stored_in)}"
     stamps = [
-        (f"r{i:03d}", f"{m.astimezone(UTC):%Y-%m-%d %H:%M:%S}{suffix}") for i, m in enumerate(rows)
+        (f"r{i:03d}", f"{m.astimezone(written):%Y-%m-%d %H:%M:%S}{suffix}")
+        for i, m in enumerate(rows)
     ]
     _create(target, table, [("id", 0), ("event_time", kind)], stamps)
-    model = _model(target, zone_name, table, column)
+    model = _model(target, zone_name, table, stored_in)
     for field, value in FILTERS:
         query = QueryObject.model_validate(
             {
@@ -243,7 +251,8 @@ DATE_LITERAL = {"clickhouse": "toDate('{}')"}
 @pytest.mark.parametrize(("zone_name", "day"), DATES)
 def test_the_moment_a_date_starts_at(target: VendorTarget, zone_name: str, day: str) -> None:
     """By the engine's own clock: the moment shows the date or later, a second
-    before it does not; and stored without a zone in UTC, it is that moment."""
+    before it does not; and stored without a zone in UTC, it is that moment
+    (on ClickHouse the moment itself, read in UTC here)."""
     dialect = DialectRegistry.get(target.dialect)
     literal = DATE_LITERAL.get(target.dialect, "DATE '{}'").format(day)
     moment = dialect._render_date_moment(literal, zone_name)
@@ -253,7 +262,10 @@ def test_the_moment_a_date_starts_at(target: VendorTarget, zone_name: str, day: 
         read = dialect.compile_expr(InTimeZone(expr=RawSQL(sql=f"({value})"), zone=zone_name))
         return TEXT[target.dialect].format(read)
 
-    in_utc = TEXT[target.dialect].format(dialect._render_date_moment_in(literal, zone_name, "UTC"))
+    stored = dialect._render_date_moment_in(literal, zone_name, "UTC")
+    if target.dialect == "clickhouse":
+        stored = f"toTimeZone({stored}, 'UTC')"
+    in_utc = TEXT[target.dialect].format(stored)
     (row,) = target.execute(f"SELECT {clock(moment)} AS c0, {clock(before)} AS c1, {in_utc} AS u")
     shown = {key.lower(): str(value)[:19] for key, value in row.items()}
     assert shown["c0"] >= f"{day} 00:00:00" > shown["c1"], shown

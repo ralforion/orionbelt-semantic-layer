@@ -1232,6 +1232,11 @@ class ClickHouseDialect(Dialect):
         they skip it, the first of two where they show it twice."""
         return f"toDateTime64({day_sql}, 6, {self._quote_zone(zone)})"
 
+    def _render_date_moment_in(self, day_sql: str, zone: str, stored_in: str) -> str:
+        """The moment, whatever zone the column was written in, as
+        :meth:`render_moment` compares one: it holds an instant too."""
+        return self._render_date_moment(day_sql, zone)
+
     def render_moment(self, moment: Moment) -> str:
         """The instant, whatever zone the column was written in: it holds one too
         (:meth:`_render_in_timezone`)."""
