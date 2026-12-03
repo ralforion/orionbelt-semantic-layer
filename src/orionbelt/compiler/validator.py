@@ -135,18 +135,15 @@ _JOIN_WORDS = frozenset(
     }
 )
 
-#: A string literal's tokens. Dremio reads one written on the next line as
-#: the same literal (``N'ab'`` then ``'cd'``), and only there.
+#: The tokens of Dremio's string literals: ``'ab'``, ``N'ab'``, ``X'ab'`` and
+#: ``U&'ab'``. Dremio reads one written on the next line as the same literal
+#: (``N'ab'`` then ``'cd'``), and only there.
 _STRINGS = frozenset(
     {
         TokenType.STRING,
         TokenType.NATIONAL_STRING,
         TokenType.HEX_STRING,
         TokenType.UNICODE_STRING,
-        TokenType.BIT_STRING,
-        TokenType.BYTE_STRING,
-        TokenType.RAW_STRING,
-        TokenType.NATIONAL_RAW_STRING,
     }
 )
 
