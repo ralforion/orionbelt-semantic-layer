@@ -45,6 +45,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     computed_measures,
+    dimension_value_type,
     make_column_expr,
     make_dimension_expr,
 )
@@ -764,8 +765,7 @@ class CFLPlanner:
                     leg_builder.select(AliasedExpr(expr=col, alias=dim.name))
                     projected.add(dim.name)
                 elif not union_by_name:
-                    model_dim = model.dimensions.get(dim.dimension)
-                    dim_type = model_dim.result_type.value if model_dim else None
+                    dim_type = dimension_value_type(model, dim)
                     col = Cast(Literal.null(), type_name=dim_type) if dim_type else Literal.null()
                     leg_builder.select(AliasedExpr(expr=col, alias=dim.name))
 
