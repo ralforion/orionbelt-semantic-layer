@@ -2,7 +2,7 @@ WITH "date_range" AS (
 SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
        MAX("__ob_pop_src"."__ob_bucket") AS max_date
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket"
+    SELECT CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) AS "__ob_bucket"
       FROM "orionbelt_1"."sales" AS "Sales"
       WHERE (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) < '2021-05-01') AND (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) >= '2021-03-01')
   ) AS "__ob_pop_src"
@@ -41,7 +41,7 @@ FROM (
 SELECT "date_spine".spine_date AS "Sales Month",
        CASE WHEN CAST(CASE WHEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
       WHERE (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) < '2021-05-01') AND (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) >= '2021-03-01')
@@ -53,7 +53,7 @@ UNION ALL
 SELECT (SELECT spine_date FROM "date_spine" WHERE 1 = 0) AS "Sales Month",
        CASE WHEN CAST(CASE WHEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
       WHERE (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) < '2021-05-01') AND (CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) >= '2021-03-01')
@@ -65,7 +65,7 @@ SELECT (SELECT spine_date FROM "date_spine" WHERE 1 = 0) AS "Sales Month",
 SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
        MAX("__ob_pop_src"."__ob_bucket") AS max_date
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket"
+    SELECT CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) AS "__ob_bucket"
       FROM "orionbelt_1"."sales" AS "Sales"
   ) AS "__ob_pop_src"
 ),
@@ -103,7 +103,7 @@ FROM (
 SELECT "date_spine_lookback".spine_date AS "Sales Month",
        CASE WHEN CAST(CASE WHEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
   ) AS "__ob_pop_src"
@@ -114,7 +114,7 @@ UNION ALL
 SELECT (SELECT spine_date FROM "date_spine_lookback" WHERE 1 = 0) AS "Sales Month",
        CASE WHEN CAST(CASE WHEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE) OR ABS(CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(38, 2))) >= 10000000000000000 THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0 THEN CAST(SUM("__ob_pop_src"."Sales__salesamount") AS DECIMAL(18, 2)) END AS "Total Sales"
   FROM (
-    SELECT DATE_TRUNC('month', "Sales"."salesdate") AS "__ob_bucket",
+    SELECT CAST(DATE_TRUNC('month', "Sales"."salesdate") AS DATE) AS "__ob_bucket",
            "Sales"."salesamount" AS "Sales__salesamount"
       FROM "orionbelt_1"."sales" AS "Sales"
   ) AS "__ob_pop_src"
