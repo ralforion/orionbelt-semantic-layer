@@ -376,16 +376,9 @@ def test_a_value_without_an_offset_is_a_clock_time(
 @pytest.mark.parametrize("extra", [(), ("All Time",)])
 @pytest.mark.parametrize(("op", "values"), CLOCK_FILTERS)
 def test_having_on_the_hour(
-    target: VendorTarget,
-    op: str,
-    values: list[str],
-    extra: tuple[str, ...],
-    request: pytest.FixtureRequest,
+    target: VendorTarget, op: str, values: list[str], extra: tuple[str, ...]
 ) -> None:
     """In the grouped query, and moved past a window."""
-    if target.dialect in ("mysql", "bigquery") and not extra:
-        reason = "HAVING takes a grouped column's name, not its expression"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     hours = _on_the_hour(values)
     rows = _run(
         target,
@@ -486,12 +479,9 @@ def test_raw_rows(target: VendorTarget, field: str, request: pytest.FixtureReque
 @pytest.mark.parametrize("extra", [(), ("All Time",)])
 @pytest.mark.parametrize("field", ["At", "Period"])
 def test_having_compares_the_time_shown(
-    target: VendorTarget, field: str, extra: tuple[str, ...], request: pytest.FixtureRequest
+    target: VendorTarget, field: str, extra: tuple[str, ...]
 ) -> None:
     """In the grouped query, and moved past a window."""
-    if target.dialect in ("mysql", "bigquery") and not extra:
-        reason = "HAVING takes a grouped column's name, not its expression"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     model = _model(target, "month")
     shown = _midnight("month") if field == "Period" else (lambda clock: clock)
     for op, values in (("=", [APRIL]), (">=", [APRIL]), ("<", [APRIL]), ("in", [APRIL])):
