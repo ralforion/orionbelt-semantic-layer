@@ -34,6 +34,12 @@ diagram, and Ace is the SPARQL tab's editor. Nothing else in the wheel is
 third-party: the JSON Schemas under `orionbelt/schema/` and the ontology under
 `ontology/` are OrionBelt's own work.
 
+One file of OrionBelt's own is not under the Business Source License either:
+`orionbelt/ui/favicon.png`, the OrionBelt logo. Like every RALFORION and
+OrionBelt logo it is not licensed; `LICENSES/LicenseRef-RALFORION-Logo.txt`,
+shipped with this file among the package's licence files, says what you may do
+with it.
+
 ## Python runtime dependencies
 
 Installed by every distribution path, and present in all three container

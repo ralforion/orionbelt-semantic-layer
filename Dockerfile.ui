@@ -20,6 +20,10 @@ RUN uv sync --no-dev --extra ui --no-install-project --frozen
 # under packages/ is not needed in this image.
 COPY src/ src/
 COPY schema/ schema/
+# The license files pyproject.toml lists: the build leaves out any it cannot
+# find, so the installed package would carry LICENSE alone.
+COPY THIRD_PARTY_NOTICES.md ./
+COPY LICENSES/LicenseRef-RALFORION-Logo.txt LICENSES/
 COPY examples/ examples/
 RUN uv sync --no-dev --extra ui --no-editable --frozen
 
