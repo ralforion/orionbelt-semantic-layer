@@ -695,6 +695,76 @@ def test_the_legs_of_two_facts_group_by_the_clock_time() -> None:
     assert outer.endswith('\nGROUP BY "Region", "Period", "Back"')
 
 
+@pytest.mark.parametrize("result_type", ["timestamp_tz", "string"])
+@pytest.mark.parametrize(
+    ("dialect", "pad"),
+    [
+        ("bigquery", "DATETIME"),
+        ("postgres", "TIMESTAMP"),
+        ("clickhouse", "Nullable(DateTime)"),
+        ("databricks", "TIMESTAMP_NTZ"),
+        ("mysql", "DATETIME"),
+        ("dremio", "TIMESTAMP"),
+    ],
+)
+def test_a_leg_pads_the_other_facts_period_as_a_clock_time(
+    dialect: str, pad: str, result_type: str
+) -> None:
+    """Read in the zone, a period is the clock time it starts at, whatever it
+    declares: BigQuery took no union of a ``TIMESTAMP`` NULL with a ``DATETIME``,
+    PostgreSQL none of a ``VARCHAR`` NULL with a ``timestamp``."""
+    model = _model(result_type=result_type)
+    sql = _sql(model, dialect, select=_select("Period", "Back", "Revenue", "Quantity"))
+    legs = sql.replace("`", '"').split("UNION ALL")
+    assert f'CAST(NULL AS {pad}) AS "Back"' in legs[0]
+    assert f'CAST(NULL AS {pad}) AS "Period"' in legs[1]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "pad"), [("bigquery", "DATETIME"), ("databricks", "TIMESTAMP_NTZ")]
+)
+def test_a_leg_pads_a_period_of_a_column_stored_without_a_zone_as_a_clock_time(
+    dialect: str, pad: str
+) -> None:
+    """Read in the zone it was written in, it is not converted, and is a clock
+    time as it is stored, whatever type its dimension declares."""
+    model = _model(column="timestamp", zone=None)
+    sql = _sql(model, dialect, select=_select("Period", "Back", "Revenue", "Quantity"))
+    assert f"CAST(NULL AS {pad}) AS `Back`" in sql.split("UNION ALL")[0]
+
+
+def test_a_leg_pads_a_time_without_a_grain_as_stored() -> None:
+    """Projected as stored, and read in the zone in the outer query."""
+    sql = _sql(_model(), "bigquery", select=_select("At", "Back", "Revenue", "Quantity"))
+    assert "CAST(NULL AS TIMESTAMP) AS `At`" in sql.split("UNION ALL")[1]
+
+
+@pytest.mark.parametrize(
+    ("expression", "pad"),
+    [
+        ("TIMESTAMP_SECONDS({Epoch})", "TIMESTAMP"),
+        ("TIMESTAMP(date_trunc(''day'', {At}), ''Europe/Berlin'')", "TIMESTAMP"),
+        ("COALESCE(TIMESTAMP_SECONDS({Epoch}), {At})", "TIMESTAMP"),
+        ("COALESCE({At}, {At})", "DATETIME"),
+        ("NULLIF({At}, {At})", "DATETIME"),
+        ("CASE WHEN {Epoch} > 1 THEN {At} END", "DATETIME"),
+        ("CASE WHEN {Epoch} > 1 THEN {At} ELSE NULL END", "DATETIME"),
+    ],
+)
+def test_a_leg_pads_a_computed_period_as_its_expression_returns(expression: str, pad: str) -> None:
+    """By what produces the result: a time read in the zone, or what passes one
+    on, is a clock time; any other function's result keeps the declared type,
+    a ``TIMESTAMP`` on BigQuery, though it reads a clock time."""
+    yaml_text = _yaml().replace(
+        "      Later: {expression: 'COALESCE({At}, {At})',",
+        f"      Epoch: {{code: epoch, abstractType: int}}\n"
+        f"      Later: {{expression: '{expression}',",
+    )
+    select = _select("Later", "Back", "Revenue", "Quantity")
+    sql = _sql(_loaded(yaml_text), "bigquery", select=select)
+    assert f"CAST(NULL AS {pad}) AS `Later`" in sql.split("UNION ALL")[1]
+
+
 def test_a_rollup_groups_by_the_clock_time() -> None:
     sql = _sql(_model(), select=_select("Period", "Revenue"), grouping="rollup")
     assert f"GROUP BY ROLLUP({PERIOD})" in sql
