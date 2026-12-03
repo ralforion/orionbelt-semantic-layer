@@ -320,24 +320,10 @@ def test_without_a_query_zone_a_period_is_the_model_zones(
     assert _revenue(target, model, ("Period", ">=", str(middle))) == since
 
 
-def _having_refused(dialect: str, grain: str, result_type: str) -> str | None:
-    """Why the engine refuses a ``having`` on the period in the grouped query, if it does:
-    it is written out again, and the engine does not see the grouped expression in it."""
-    if dialect in ("mysql", "bigquery"):
-        return "HAVING takes a grouped column's name, not its expression"
-    if dialect == "clickhouse" and grain == "day" and result_type in ("timestamp", "date"):
-        return "a day declared a date or timestamp is written in two ways"
-    return None
-
-
 @pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
 @pytest.mark.parametrize("grain", GRAINS)
-def test_having_on_a_period(
-    target: VendorTarget, grain: str, result_type: str, request: pytest.FixtureRequest
-) -> None:
+def test_having_on_a_period(target: VendorTarget, grain: str, result_type: str) -> None:
     """It compares what the rows are grouped by, and keeps the rows ``where`` would."""
-    if reason := _having_refused(target.dialect, grain, result_type):
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     model = _model(target, grain, result_type=result_type)
     sums = {period: revenue for period, revenue in _periods(grain).items() if period}
     middle = sorted(sums)[len(sums) // 2]
@@ -361,18 +347,9 @@ def test_having_on_a_period(
 @pytest.mark.parametrize("result_type", ["timestamp_tz", "timestamp", "date", "string"])
 @pytest.mark.parametrize("grain", ["day", "month", "quarter", "fiscal_quarter"])
 def test_having_beside_another_query(
-    target: VendorTarget,
-    grain: str,
-    result_type: str,
-    extra: str,
-    request: pytest.FixtureRequest,
+    target: VendorTarget, grain: str, result_type: str, extra: str
 ) -> None:
     """Moved past a window, it compares the period shown, which is in the zone already."""
-    reason = None
-    if extra in ("Running", "Scoped"):  # not moved
-        reason = _having_refused(target.dialect, grain, result_type)
-    if reason:
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     rows = _run(
         target,
         _model(target, grain, result_type=result_type),
@@ -430,11 +407,7 @@ def test_a_deduplicated_measure_by_the_period(
 
 
 @pytest.mark.parametrize("field", ["Hour", "At"])
-def test_having_on_the_time(
-    target: VendorTarget, field: str, request: pytest.FixtureRequest
-) -> None:
-    if reason := _having_refused(target.dialect, "hour", "timestamp_tz"):
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_having_on_the_time(target: VendorTarget, field: str) -> None:
     rows = _run(
         target,
         _model(target, "month"),
