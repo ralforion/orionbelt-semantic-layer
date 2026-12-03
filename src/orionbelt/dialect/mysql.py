@@ -670,6 +670,20 @@ class MySQLDialect(Dialect):
     def _render_moment_in(self, moment: Moment, zone: str) -> str:
         return self._converted_moment(moment, self._quote_zone(zone))
 
+    def _render_date_moment(self, day_sql: str, zone: str) -> str:
+        """In the session's zone, as a column that declares none is read: the
+        moment the clocks jump past a midnight they skip, the first of two they
+        show twice."""
+        return self._converted_date(day_sql, zone, "@@session.time_zone")
+
+    def _render_date_moment_in(self, day_sql: str, zone: str, stored_in: str) -> str:
+        """Straight to *stored_in*: through the session's zone, a time it shows
+        twice would be read as either."""
+        return self._converted_date(day_sql, zone, self._quote_zone(stored_in))
+
+    def _converted_date(self, day_sql: str, zone: str, target: str) -> str:
+        return f"CONVERT_TZ(CAST({day_sql} AS DATETIME), {self._quote_zone(zone)}, {target})"
+
     def _converted_moment(self, moment: Moment, target: str) -> str:
         """From its own offset: a string with one compares without it."""
         clock = self.quote_string_literal(self._moment_time(moment))

@@ -548,6 +548,15 @@ class DremioDialect(Dialect):
         source = self._quote_zone(moment.offset)
         return f"CONVERT_TIMEZONE({source}, {self._quote_zone(zone)}, {clock})"
 
+    def _render_date_moment(self, day_sql: str, zone: str) -> str:
+        """In UTC, the zone of every Dremio timestamp: the moment the clocks jump
+        past a midnight they skip, the first of two they show twice."""
+        return self._render_date_moment_in(day_sql, zone, "UTC")
+
+    def _render_date_moment_in(self, day_sql: str, zone: str, stored_in: str) -> str:
+        source, target = self._quote_zone(zone), self._quote_zone(stored_in)
+        return f"CONVERT_TIMEZONE({source}, {target}, CAST({day_sql} AS TIMESTAMP))"
+
     def _render_week_start_sunday(self, value: Expr) -> str:
         """Dremio's ``DAYOFWEEK`` numbers Sunday as 1, so the offset is one
         less, applied with the TIMESTAMPADD this dialect already uses for date

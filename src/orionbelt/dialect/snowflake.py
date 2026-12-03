@@ -343,10 +343,16 @@ class SnowflakeDialect(Dialect):
     def _render_moment_value(self, moment: Moment) -> str:
         return f"CAST({self._moment_text(moment)} AS TIMESTAMP_TZ)"
 
-    def _render_moment_in(self, moment: Moment, zone: str) -> str:
+    def _render_clock_in(self, value_sql: str, zone: str) -> str:
         """Without the offset, which the clock time it is compared with has not."""
-        value = self._render_moment_value(moment)
-        return f"CAST(CONVERT_TIMEZONE({self._quote_zone(zone)}, {value}) AS TIMESTAMP_NTZ)"
+        return f"CAST(CONVERT_TIMEZONE({self._quote_zone(zone)}, {value_sql}) AS TIMESTAMP_NTZ)"
+
+    def _render_date_moment(self, day_sql: str, zone: str) -> str:
+        """From the date's parts, as :meth:`render_period_offset` builds a
+        period's start: the moment the clocks jump past a midnight they skip,
+        the first of two they show twice."""
+        day = ", ".join(f"{part}({day_sql})" for part in ("YEAR", "MONTH", "DAY"))
+        return f"TIMESTAMP_TZ_FROM_PARTS({day}, 0, 0, 0, 0, {self._quote_zone(zone)})"
 
     def render_period_offset(self, node: PeriodOffset) -> str:
         """The clock time a period starts at, midnight or the hour's, as the zone's

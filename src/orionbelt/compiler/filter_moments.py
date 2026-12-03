@@ -18,6 +18,12 @@ A clock time maps to one moment, except around a clock change:
   Any other comparison with such a time keeps the clock form: no one range of
   moments is the times after 02:30, which come back to 02:00 once.
 
+A relative filter (``last 7 days``) is compared with moments too, but its dates
+are today's, which only the engine knows when it runs: the SQL computes the
+moment each starts at in the zone, the first one that shows the date's midnight
+or later (``Dialect.compile_relative_date_range``). On a period, each date is
+first moved to the start of the first period on or after it.
+
 The clock form stays, too:
 
 - for a column stored without a zone, in a zone whose clocks change (a naive
@@ -49,6 +55,7 @@ from orionbelt.ast.nodes import (
     InTimeZone,
     Literal,
     Moment,
+    RelativeDateRange,
     UnaryOp,
     WallClock,
 )
@@ -203,6 +210,14 @@ class _Subject:
                 return UnaryOp(op="NOT", operand=inside) if negated else inside
             case InList(expr=expr, values=values, negated=negated) if expr == self.col:
                 return self._any_of(values, negated)
+            case RelativeDateRange(column=column) if column == self.col:
+                return replace(
+                    node,
+                    column=self.stored,
+                    zone=self.zone.key,
+                    stored_in=self.stored_in,
+                    grain=None if self.grain is None else self.grain.value,
+                )
         return None
 
     def _compare(self, op: str, value: Expr) -> Expr | None:

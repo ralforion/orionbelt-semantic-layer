@@ -453,7 +453,35 @@ column. A period's bounds follow the model's `weekStart` and
 | A column stored without a zone (`timestamp`) whose `defaultTimezone` changes its clocks | the clock time, as before: its stored clock times skip an hour and repeat one, so no range of them is a range of moments. Stored in UTC, it is compared as stored |
 | A value finer than a microsecond (`00:00:00.000000001`), or a period past the year 9999 | the clock time, as before |
 | A list of more than 100 periods | the clock time, as before: each period is a range, and engines limit how many one condition holds |
-| A relative filter (`last 7 days`) | the clock time, as before: today is known when the query runs |
+| A relative filter (`last 7 days`, `this month`) | the moments its dates start at, computed by the warehouse when the query runs (see below) |
+
+#### Relative filters
+
+A relative filter's dates are today's, which only the warehouse knows when it
+runs the query. The SQL computes today in the query's zone, the dates the
+filter spans, and the moment each starts at there, and compares the column as
+stored. Last 7 days on BigQuery:
+
+```sql
+-- Ordered At: last 7 days, queryTimezone: Europe/Berlin
+WHERE `Orders`.`ordered_at` >= TIMESTAMP(DATE_ADD(DATE_ADD(CURRENT_DATE('Europe/Berlin'), INTERVAL 1 DAY), INTERVAL -7 DAY), 'Europe/Berlin')
+  AND `Orders`.`ordered_at` <  TIMESTAMP(DATE_ADD(CURRENT_DATE('Europe/Berlin'), INTERVAL 1 DAY), 'Europe/Berlin')
+```
+
+- **A date's moment** is the first moment the zone's clock shows its midnight
+  or later: where the clocks skip midnight (Santiago in September), the moment
+  they jump; where they show it twice (Havana in November), the first.
+- **On a period** longer than a day (`Order Month: last 45 days`), each date
+  moves to the start of the first period on or after it, as the period
+  compares: the months that start in those 45 days.
+- **The bounds are expressions**, so the SQL is longer than a constant's. DuckDB
+  and Postgres read a midnight shown twice as the second, so their form reads the
+  date a second time with the offset a day earlier and takes the earlier answer.
+
+Measured on a table of 300 days, last 7 days read 18 KB instead of 691 KB on
+BigQuery (partitioned by day), 168 rows instead of 1,920 on Dremio (an Iceberg
+table partitioned by day) and 3 of 84 granules on ClickHouse (sorted by the
+column); Postgres used the column's index instead of reading the table.
 
 ### Snowflake: every value has an offset of its own
 
