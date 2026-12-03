@@ -10,20 +10,27 @@ what ships inside the wheel, and what ships inside the container images.
 
 ## Bundled in the Python wheel
 
-One third-party file is copied into the package and published on PyPI as part
-of `orionbelt-semantic-layer`.
+Three third-party files are copied into the package and published on PyPI as
+part of `orionbelt-semantic-layer`, each with its licence text next to it.
 
 | Shipped as | Upstream | Version | Licence | Text |
 |---|---|---|---|---|
 | `orionbelt/ui/static/vis-network.min.js` | [vis-network](https://visjs.github.io/vis-network/) | 9.1.2 | Apache-2.0 OR MIT (redistributed under MIT) | `orionbelt/ui/static/vis-network.LICENSE.txt` |
 | `orionbelt/ui/static/mermaid.min.js` | [mermaid](https://mermaid.js.org/) | 11.17.2 | MIT | `orionbelt/ui/static/mermaid.LICENSE.txt` |
+| `orionbelt/ui/static/ace-sparql.min.js` | [Ace](https://ace.c9.io/) ([ace-builds](https://github.com/ajaxorg/ace-builds)) | 1.44.0 | BSD-3-Clause | `orionbelt/ui/static/ace.LICENSE.txt` |
 
 vis-network is dual licensed and may be distributed under either licence;
 OrionBelt redistributes it under the MIT License. The minified file carries a
 header naming both licences but **not** their text, which MIT requires to
-accompany redistribution — hence the adjacent `.LICENSE.txt`.
+accompany redistribution, hence the adjacent `.LICENSE.txt`.
 
-It powers the Ontology Graph tab in the Gradio UI. Nothing else in the wheel is
+`ace-sparql.min.js` joins Ace's editor, its SPARQL mode and two of its themes
+into one file, with a local fix to the SPARQL mode's keyword matching. The
+minified file carries no notice of its own; `ace.LICENSE.txt` holds Ace's
+copyright notice and licence and describes the fix.
+
+In the Gradio UI, vis-network draws the Ontology Graph tab, mermaid the ER
+diagram, and Ace is the SPARQL tab's editor. Nothing else in the wheel is
 third-party: the JSON Schemas under `orionbelt/schema/` and the ontology under
 `ontology/` are OrionBelt's own work.
 

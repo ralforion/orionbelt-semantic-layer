@@ -50,6 +50,10 @@ RUN mkdir -p /opt/adbc \
 # --- Runtime stage: minimal image ---
 FROM python:3.14-slim
 
+# Also set by docker-publish.yml; here for images built without it (the Cloud
+# Run deploy, local builds).
+LABEL org.opencontainers.image.licenses="BUSL-1.1"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
