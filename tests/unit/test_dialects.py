@@ -25,6 +25,7 @@ from orionbelt.ast.nodes import (
     RelativeDateRange,
     Select,
     Star,
+    UnaryOp,
     WindowFunction,
 )
 from orionbelt.dialect import DialectRegistry
@@ -549,6 +550,23 @@ class TestDremioDialect:
         )
         assert dialect.compile_expr(InList(expr=col("at"), values=values, negated=True)) == (
             """"at" NOT IN ('2024-03-01', '2023-12-01')"""
+        )
+
+    @pytest.mark.parametrize(
+        ("value", "sql"),
+        [
+            (UnaryOp(op="NOT", operand=col("a")), '(NOT "a")'),
+            (BinaryOp(left=col("a"), op="OR", right=col("b")), '("a" OR "b")'),
+        ],
+        ids=["not", "or"],
+    )
+    def test_not_in_tests_the_whole_value_for_null(
+        self, dialect: DremioDialect, value: Expr, sql: str
+    ) -> None:
+        """``NOT a IS NULL`` would be ``NOT (a IS NULL)``."""
+        values: list[Expr] = [Literal(value=False)]
+        assert dialect.compile_expr(InList(expr=value, values=values, negated=True)) == (
+            f"CASE WHEN {sql} IS NULL THEN NULL ELSE {sql} NOT IN (FALSE) END"
         )
 
     def test_a_decimal_cast_fails_past_its_type(self, dialect: DremioDialect) -> None:

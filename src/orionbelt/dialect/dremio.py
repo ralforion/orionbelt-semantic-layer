@@ -16,6 +16,7 @@ from orionbelt.ast.nodes import (
     Expr,
     FunctionCall,
     InList,
+    IsNull,
     Literal,
     Moment,
     OrderByItem,
@@ -533,8 +534,9 @@ class DremioDialect(Dialect):
         """
         if not node.negated or isinstance(node.expr, ColumnRef):
             return super()._compile_in_list(node, _parent_prec)
+        missing = self.compile_expr(IsNull(expr=node.expr))
         compared = super()._compile_in_list(node, 0)
-        return f"CASE WHEN {self.compile_expr(node.expr)} IS NULL THEN NULL ELSE {compared} END"
+        return f"CASE WHEN {missing} THEN NULL ELSE {compared} END"
 
     def _render_moment_value(self, moment: Moment) -> str:
         """In UTC, the zone of every Dremio timestamp, which keeps none of its own."""
