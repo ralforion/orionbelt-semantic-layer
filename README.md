@@ -791,6 +791,8 @@ Licensed under the [Business Source License 1.1](LICENSE) (SPDX: `BUSL-1.1`). Yo
 
 Third-party works redistributed by OrionBelt, and their terms, are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+Some parts are licensed for reuse in other work: the agent-framework integrations in [`integrations/`](integrations/), the [`examples/`](examples/) and the JSON Schemas in [`schema/`](schema/) under the [Apache License 2.0](LICENSES/Apache-2.0.txt), and the OBSL vocabulary in [`ontology/`](ontology/) under [CC BY 4.0](LICENSES/CC-BY-4.0.txt). The Apache Ossie converter in [`packages/osi-orionbelt`](packages/osi-orionbelt/) is Apache-2.0 as well. Each of these folders has its own LICENSE file.
+
 By contributing to this project, you agree to the [Contributor License Agreement](CLA.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute.
 
 The [licensing FAQ](https://ralforion.com/licensing.html) explains with examples what needs a commercial license, and the [trademark policy](https://ralforion.com/trademarks.html) how the OrionBelt and RALFORION names and logos may be used.

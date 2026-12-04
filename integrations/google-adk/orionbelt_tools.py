@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: RALFORION d.o.o.
 #
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: Apache-2.0
 
 """Google ADK tools for the OrionBelt Semantic Layer REST API.
 

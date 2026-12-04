@@ -26,7 +26,7 @@ COPY schema/ schema/
 # The license files pyproject.toml lists: the build leaves out any it cannot
 # find, so the installed package would carry LICENSE alone.
 COPY THIRD_PARTY_NOTICES.md ./
-COPY LICENSES/LicenseRef-RALFORION-Logo.txt LICENSES/
+COPY LICENSES/Apache-2.0.txt LICENSES/LicenseRef-RALFORION-Logo.txt LICENSES/
 RUN uv sync --no-dev --no-editable --extra flight --extra hardcharger --frozen
 
 # The ADBC MySQL driver ob_mysql reads through (not on PyPI; pinned and
@@ -39,7 +39,7 @@ FROM python:3.14-slim
 
 # Also set by docker-publish.yml; here for images built without it (the Cloud
 # Run deploy, local builds).
-LABEL org.opencontainers.image.licenses="BUSL-1.1"
+LABEL org.opencontainers.image.licenses="BUSL-1.1 AND Apache-2.0"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
