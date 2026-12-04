@@ -194,7 +194,7 @@ class ExecutionResult:
             return []
         from orionbelt.service.result_schema import reconcile_to_declared
 
-        table, skipped = reconcile_to_declared(self._arrow_table, declared)
+        table, skipped = reconcile_to_declared(self._arrow_table, declared, self.timezone)
         self._arrow_table = table
         self._arrow_schema = table.schema
         by_name = {c.name: c for c in self.columns}

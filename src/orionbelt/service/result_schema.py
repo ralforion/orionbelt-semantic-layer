@@ -460,7 +460,7 @@ def _recoverable(actual: Any, target: Any) -> bool:
 
 
 def reconcile_to_declared(
-    table: Any, declared: dict[str, Any]
+    table: Any, declared: dict[str, Any], zone: str | None = None
 ) -> tuple[Any, list[tuple[str, str]]]:
     """Cast *table*'s columns to the types *declared* names for them.
 
@@ -473,10 +473,17 @@ def reconcile_to_declared(
     model does not name, or one whose type differs in a way that is not an
     engine failing to express the declaration, is passed through untouched and
     unreported.
+
+    With *zone*, the zone the query's SQL wrote its clock times in, a
+    ``timestamp_tz`` that arrives as one is read as its moment there
+    (:func:`moments_where_zoned`), as Flight reads it. A cached table was
+    read so before it was stored.
     """
     import pyarrow as pa
 
     table = wall_clock_where_naive(midnight_where_a_date(table, declared), declared)
+    if zone is not None:
+        table = moments_where_zoned(table, declared, zone)
     skipped: list[tuple[str, str]] = []
     fields: list[Any] = []
     changed = False
@@ -553,6 +560,37 @@ def midnight_where_a_date(table: Any, declared: dict[str, Any]) -> Any:
         if target is not None and pa.types.is_timestamp(target) and pa.types.is_date(field.type):
             midnight = table.column(i).cast(pa.timestamp(target.unit))
             table = table.set_column(i, field.name, midnight)
+    return table
+
+
+def moments_where_zoned(table: Any, declared: dict[str, Any], zone: str | None = None) -> Any:
+    """*table* with each column declared a ``timestamp_tz`` that arrives as a
+    clock time, or as a date, read as the moment it is in *zone*, else in the
+    zone its declaration names.
+
+    A query's SQL writes a ``timestamp_tz`` as its clock time in the query's
+    zone, and most engines return that clock time without the zone. A time the
+    clocks show twice is the first of its moments, and a period start they
+    skip (Santiago's midnight on 2024-09-08) the moment they jump, 01:00-03:00.
+    Labelled as a clock time, that skipped 00:00 took the offset from before
+    the jump, -04:00: the same moment, named apart from Flight's, and a cached
+    result answered as whichever surface had written it.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    for i, field in enumerate(table.schema):
+        target = declared.get(field.name)
+        if target is None or not pa.types.is_timestamp(target) or target.tz is None:
+            continue
+        column = table.column(i)
+        if pa.types.is_date(column.type):
+            column = column.cast(pa.timestamp(target.unit))
+        if pa.types.is_timestamp(column.type) and column.type.tz is None:
+            moments = pc.assume_timezone(
+                column, zone or target.tz, ambiguous="earliest", nonexistent="latest"
+            )
+            table = table.set_column(i, field.name, moments)
     return table
 
 

@@ -14,6 +14,8 @@ contract.
 
 from __future__ import annotations
 
+import datetime
+
 import pyarrow as pa
 import pytest
 
@@ -770,10 +772,57 @@ dataObjects:
 def test_a_date_declared_a_timestamp_is_its_midnight(target: pa.DataType) -> None:
     """MySQL and ClickHouse return the day of a ``timestamp_tz`` as a date: as the
     clock time of its midnight, the query's zone labels it like any other."""
-    import datetime
-
     table = pa.table({"day": pa.array([datetime.date(2024, 4, 1)], type=pa.date32())})
     out, skipped = reconcile_to_declared(table, {"day": target})
     assert out.schema.field("day").type == pa.timestamp("us")
     assert out.column("day").to_pylist() == [datetime.datetime(2024, 4, 1)]
     assert skipped == []
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        pa.array([datetime.date(2024, 9, 8)], type=pa.date32()),
+        pa.array([datetime.datetime(2024, 9, 8)], type=pa.timestamp("us")),
+    ],
+    ids=["date", "clock"],
+)
+def test_a_skipped_period_start_is_the_moment_the_clocks_jump(start: pa.Array) -> None:
+    """Santiago's clocks skipped the midnight of 2024-09-08, from 00:00 to 01:00.
+    A day starting there starts when they jumped, 04:00 UTC, which REST shows
+    as 01:00-03:00, as Flight does; labelled as a clock time it was 00:00-04:00."""
+    from zoneinfo import ZoneInfo
+
+    from orionbelt.service.db_executor import ColumnMeta, ExecutionResult
+
+    santiago = ZoneInfo("America/Santiago")
+    table = pa.table({"Day": start})
+    declared = {"Day": pa.timestamp("us", tz="UTC")}
+    out, _ = reconcile_to_declared(table, declared, "America/Santiago")
+    assert out.schema.field("Day").type == pa.timestamp("us", tz="America/Santiago")
+    jumped = datetime.datetime(2024, 9, 8, 4, tzinfo=datetime.UTC)
+    assert out.column("Day").to_pylist() == [jumped]
+
+    result = ExecutionResult([ColumnMeta("Day", "datetime")], arrow_table=table, tz=santiago)
+    result.reconcile_to_declared(declared)
+    assert result.rows == [["2024-09-08T01:00:00-03:00"]]
+
+
+def test_a_clock_time_shown_twice_is_its_first_moment() -> None:
+    """Berlin's clocks showed 02:30 on 2024-10-27 twice: the first, +02:00, as Flight."""
+    table = pa.table({"Hour": pa.array([datetime.datetime(2024, 10, 27, 2, 30)])})
+    out, _ = reconcile_to_declared(table, {"Hour": pa.timestamp("us", tz="UTC")}, "Europe/Berlin")
+    first = datetime.datetime(2024, 10, 27, 0, 30, tzinfo=datetime.UTC)
+    # In UTC: Python compares two zones' times in a fold unequal.
+    in_utc = out.column("Hour").cast(pa.timestamp("us", tz="UTC"))
+    assert in_utc.to_pylist() == [first]
+
+
+def test_a_zone_leaves_a_wall_clock_its_clock() -> None:
+    """A ``timestamp`` is a wall clock: the query's zone does not make it a moment,
+    so a clock time the zone skipped keeps its digits."""
+    skipped = datetime.datetime(2024, 3, 31, 2, 30)
+    table = pa.table({"Wall": pa.array([skipped])})
+    out, _ = reconcile_to_declared(table, {"Wall": pa.timestamp("us")}, "Europe/Berlin")
+    assert out.schema.field("Wall").type == pa.timestamp("us")
+    assert out.column("Wall").to_pylist() == [skipped]

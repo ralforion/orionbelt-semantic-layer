@@ -1039,25 +1039,14 @@ def _moment_where_zoned(table: pa.Table, schema: pa.Schema) -> pa.Table:
     into its SQL, which the schema declares (:func:`semantic_result_schema`).
     Most engines return it without a zone, and a day of one as a date
     (MySQL, ClickHouse); a plain cast would read that clock time as UTC's, so
-    00:30 in Berlin streamed as 00:30 UTC. It is read in the declared zone
-    instead, as REST labels it: a time the clocks show twice as the first of
-    its moments, a period start they skip (Santiago's midnight) as the moment
-    they jump. A column that already names its moment is left to the cast,
-    which keeps the moment.
+    00:30 in Berlin streamed as 00:30 UTC. REST, pgwire and the CLI read it by
+    the same rule (:func:`~orionbelt.service.result_schema.moments_where_zoned`).
+    A column that already names its moment is left to the cast, which keeps
+    the moment.
     """
-    for i, field in enumerate(schema):
-        target = field.type
-        if not (pa.types.is_timestamp(target) and target.tz is not None):
-            continue
-        column = table.column(i)
-        if pa.types.is_date(column.type):
-            column = column.cast(pa.timestamp(target.unit))
-        if pa.types.is_timestamp(column.type) and column.type.tz is None:
-            moments = pc.assume_timezone(
-                column, target.tz, ambiguous="earliest", nonexistent="latest"
-            )
-            table = table.set_column(i, field.name, moments)
-    return table
+    from orionbelt.service.result_schema import moments_where_zoned
+
+    return moments_where_zoned(table, dict(zip(schema.names, schema.types, strict=True)))
 
 
 def _result_table(server: OBFlightServer, cursor: Any) -> pa.Table:
