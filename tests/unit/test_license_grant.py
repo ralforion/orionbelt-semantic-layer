@@ -36,3 +36,17 @@ def test_the_grant_gives_production_use_outside_a_commercial_offering(name: str)
     grant = _grant_lines((_REPO / name).read_text(encoding="utf-8"))
     assert grant[0] == "Additional Use Grant: You may make production use of the Licensed Work,"
     assert 'A "Commercial Offering" is a product or service' in grant
+    start = next(i for i, line in enumerate(grant) if line.startswith("(b)"))
+    end = next(i for i, line in enumerate(grant) if line.startswith("(c)"))
+    assert grant[start:end] == [
+        "(b) delivering what You create with the Licensed",
+        "Work, such as ontologies, semantic models,",
+        "queries, reports or data, when the Licensed",
+        "Work is not part of the delivery, the",
+        "recipients do not use it themselves, for",
+        "example by submitting requests or input for",
+        "it to process, and the delivery is not made",
+        "automatically by a product or service, such",
+        "as an application, a portal, an API or a",
+        "scheduled job;",
+    ]
