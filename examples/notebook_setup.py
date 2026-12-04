@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: RALFORION d.o.o.
 #
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: Apache-2.0
 
 """Quickstart notebook setup — hides infrastructure details from business users."""
 

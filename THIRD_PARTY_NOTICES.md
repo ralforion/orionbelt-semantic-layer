@@ -32,14 +32,21 @@ copyright notice and licence and describes the fix.
 
 In the Gradio UI, vis-network draws the Ontology Graph tab, mermaid the ER
 diagram, and Ace is the SPARQL tab's editor. Nothing else in the wheel is
-third-party: the JSON Schemas under `orionbelt/schema/` and the ontology under
-`ontology/` are OrionBelt's own work.
+third-party: the JSON Schemas under `orionbelt/schema/` are OrionBelt's own
+work.
 
-One file of OrionBelt's own is not under the Business Source License either:
-`orionbelt/ui/favicon.png`, the OrionBelt logo. Like every RALFORION and
-OrionBelt logo it is not licensed; `LICENSES/LicenseRef-RALFORION-Logo.txt`,
-shipped with this file among the package's licence files, says what you may do
-with it.
+Two parts of OrionBelt's own in the wheel are not under the Business Source
+License:
+
+- The JSON Schemas under `orionbelt/schema/` are under the Apache License 2.0,
+  so that other tools can validate OBML and queries with them;
+  `LICENSES/Apache-2.0.txt` is among the package's licence files. The images
+  carry them too, and the UI image also carries the examples, which are
+  Apache-2.0 as well.
+- `orionbelt/ui/favicon.png`, the OrionBelt logo. Like every RALFORION and
+  OrionBelt logo it is not licensed; `LICENSES/LicenseRef-RALFORION-Logo.txt`,
+  shipped with this file among the package's licence files, says what you may
+  do with it.
 
 ## Python runtime dependencies
 
