@@ -14,6 +14,7 @@ import asyncio
 import struct
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pytest
@@ -302,6 +303,26 @@ def test_a_utc_time_is_read_as_utc_s(repeated: str, read_in: timezone | None) ->
         assert moments[0].astimezone(UTC) == datetime(2024, 10, 27, 0, tzinfo=UTC) - timedelta(
             hours=2
         )
+
+
+def test_the_request_s_zone_decides_which_columns_are_utc_times() -> None:
+    """As the compiler decides: in Lord Howe Island's zone, which a request asks
+    for over the model's, hours are grouped by their clock time, and a clock
+    time there is read as one, not as a UTC time eleven hours off."""
+    lord_howe = "Australia/Lord_Howe"
+    query = _query("At", "Hour")
+    assert utc_time_labels(_model(), query, lord_howe) == {"At"}
+    declared = declared_arrow_types(_model(), query)
+    assert declared.utc_times(None) == {"At", "Hour"}
+    assert declared.utc_times(lord_howe) == {"At"}
+    assert declared_arrow_types(_model(), query, lord_howe).utc_times(None) == {"At"}
+    schema = declared_result_schema(_query("Hour"), _model(), lord_howe)
+    assert not any(f.metadata and b"obsl.utc_times" in f.metadata for f in schema)
+    hours = [datetime(2024, 10, 27, 11), datetime(2024, 10, 27, 12)]
+    table = pa.table({"Hour": pa.array(hours, pa.timestamp("us"))})
+    read, _ = reconcile_to_declared(table, declared, lord_howe)
+    shown = [m.astimezone(ZoneInfo(lord_howe)) for m in read.column("Hour").to_pylist()]
+    assert [m.replace(tzinfo=None) for m in shown] == hours
 
 
 def test_pgwire_sends_a_timestamptz_with_its_offset() -> None:

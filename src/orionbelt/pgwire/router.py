@@ -535,7 +535,7 @@ class SemanticRouter:
         # the artefact label (``Total Sales``), which a user alias
         # (``sum:Total Sales:ok``) would otherwise hide.
         _decorate_decimal_columns(result, target.model)
-        zoned = _decorate_utc_time_columns(result, utc_time_labels(target.model, query))
+        zoned = _decorate_utc_time_columns(result, utc_time_labels(target.model, query, str(tz)))
         result = _apply_user_aliases(sql, result)
 
         return _reported_zone(zoned, str(tz)) + _encode_result(result, result_formats)

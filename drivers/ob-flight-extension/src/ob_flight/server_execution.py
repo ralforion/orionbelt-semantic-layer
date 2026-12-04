@@ -27,7 +27,7 @@ from orionbelt.compiler.model_table import (
     table_perspective,
 )
 from orionbelt.service import gap_log, metrics
-from orionbelt.service.db_executor import arrow_type_to_hint, try_fetch_arrow
+from orionbelt.service.db_executor import arrow_type_to_hint, model_timezone, try_fetch_arrow
 from pyarrow import flight
 
 from ob_flight.converters import rows_to_batch, schema_from_description
@@ -416,14 +416,14 @@ def semantic_result_schema(
     call sites do not have to change. A ``timestamp_tz`` is declared in the zone
     the query is compiled in: the call's ``x-obsl-timezone``, else the model's.
     """
-    from orionbelt.service.db_executor import model_timezone
-    from orionbelt.service.result_schema import declared_result_schema, in_zone
+    from orionbelt.service.result_schema import declared_result_schema
 
     schema = declared_result_schema(query, model)
     if not any(pa.types.is_timestamp(f.type) and f.type.tz is not None for f in schema):
         return schema
+    # The zone it is compiled in also decides which columns are UTC times.
     zone = model_timezone(getattr(model, "settings", None), timezone_from_context(context))
-    return in_zone(schema, zone.key)
+    return declared_result_schema(query, model, zone.key)
 
 
 def prepare_sql(
@@ -638,6 +638,8 @@ def _federated(
         "query": query,
         "store": store,
         "model_id": model_id,
+        # The zone the call asks for, which it is compiled in.
+        "requested_zone": timezone_from_context(context),
     }
     schema_hint = server._semantic_result_schema(query, model, context)
     return compiled.sql, dialect, model, schema_hint, _MODE_SEMANTIC, {"federated": federated}
@@ -662,6 +664,7 @@ def execute_federated(
     from orionbelt.service.result_schema import declared_arrow_types
 
     model = federated["model"]
+    zone = model_timezone(getattr(model, "settings", None), federated["requested_zone"])
     ensure_arrow()
     try:
         result = run_federated(
@@ -671,7 +674,8 @@ def execute_federated(
             model_id=federated["model_id"],
             cache=server._cache,
             cache_config=server._cache_config,
-            declared_types=declared_arrow_types(model, federated["query"]),
+            # That zone decides which columns it returns as UTC times.
+            declared_types=declared_arrow_types(model, federated["query"], zone.key),
             query=federated["query"],
         )
     except ExecutionUnavailableError as exc:

@@ -37,6 +37,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -284,18 +285,24 @@ class Surfaces:
             process.wait(30)
             log.close()
 
-    def rest(self, dimension: str, model: str = "surfaces") -> list[tuple[Any, float]]:
+    def rest(
+        self, dimension: str, model: str = "surfaces", *, zone: str | None = None
+    ) -> list[tuple[Any, float]]:
         query = {"select": {"dimensions": [dimension], "measures": ["Revenue"]}}
-        return [(row[0], float(row[1])) for row in self.rest_rows(query, model)]
+        return [(row[0], float(row[1])) for row in self.rest_rows(query, model, zone=zone)]
 
-    def rest_rows(self, query: dict[str, Any], model: str = "surfaces") -> list[list[Any]]:
+    def rest_rows(
+        self, query: dict[str, Any], model: str = "surfaces", *, zone: str | None = None
+    ) -> list[list[Any]]:
+        """The rows over REST; with *zone*, the request's ``?timezone=``."""
         models = urllib.request.urlopen(
             f"http://127.0.0.1:{self.rest_port}/v1/sessions/{model}/models"
         )
         model_id = json.load(models)[0]["model_id"]
         body = {"model_id": model_id, "query": query}
+        asked = f"?timezone={urllib.parse.quote(zone)}" if zone else ""
         request = urllib.request.Request(
-            f"http://127.0.0.1:{self.rest_port}/v1/sessions/{model}/query/execute",
+            f"http://127.0.0.1:{self.rest_port}/v1/sessions/{model}/query/execute{asked}",
             json.dumps(body).encode(),
             {"Content-Type": "application/json"},
         )
@@ -307,25 +314,41 @@ class Surfaces:
         return rows
 
     def pgwire(
-        self, dimension: str, model: str = "surfaces", *, binary: bool = False
+        self,
+        dimension: str,
+        model: str = "surfaces",
+        *,
+        binary: bool = False,
+        zone: str | None = None,
     ) -> list[tuple[Any, float]]:
         """The rows over pgwire; *binary* in binary format, which psycopg asks for
-        in the extended protocol, as it does a prepared statement's."""
+        in the extended protocol, as it does a prepared statement's; with *zone*,
+        after ``SET TIME ZONE``."""
         psycopg = pytest.importorskip("psycopg")
         dsn = f"host=127.0.0.1 port={self.pg_port} user=obsl dbname={model}"
         with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cursor:
+            if zone:
+                cursor.execute(f"SET TIME ZONE '{zone}'")
             cursor.execute(f'SELECT "{dimension}", "Revenue" FROM model', binary=binary)
             return [(row[0], float(row[1])) for row in cursor.fetchall()]
 
-    def flight(self, dimension: str, model: str = "surfaces") -> list[tuple[Any, float]]:
-        table = self.flight_table(f'SELECT "{dimension}", "Revenue" FROM "{model}".model', model)
+    def flight(
+        self, dimension: str, model: str = "surfaces", *, zone: str | None = None
+    ) -> list[tuple[Any, float]]:
+        statement = f'SELECT "{dimension}", "Revenue" FROM "{model}".model'
+        table = self.flight_table(statement, model, zone=zone)
         values, totals = (column.to_pylist() for column in table.columns)
         return [(value, float(total)) for value, total in zip(values, totals, strict=True)]
 
-    def flight_table(self, statement: str, model: str = "surfaces") -> Any:
-        """*statement*, OBSQL or OBML YAML, over Flight SQL."""
+    def flight_table(
+        self, statement: str, model: str = "surfaces", *, zone: str | None = None
+    ) -> Any:
+        """*statement*, OBSQL or OBML YAML, over Flight SQL; with *zone*, the
+        call's ``x-obsl-timezone``."""
         dbapi = pytest.importorskip("adbc_driver_flightsql.dbapi")
         header = {"adbc.flight.sql.rpc.call_header.x-obsl-model": model}
+        if zone:
+            header["adbc.flight.sql.rpc.call_header.x-obsl-timezone"] = zone
         conn = dbapi.connect(f"grpc://127.0.0.1:{self.flight_port}", db_kwargs=header)
         try:
             cursor = conn.cursor()
@@ -334,16 +357,21 @@ class Surfaces:
         finally:
             conn.close()
 
-    def cli(self, dimension: str, model_file: Path | None = None) -> list[tuple[Any, float]]:
+    def cli(
+        self, dimension: str, model_file: Path | None = None, *, zone: str | None = None
+    ) -> list[tuple[Any, float]]:
         query = {"select": {"dimensions": [dimension], "measures": ["Revenue"]}}
         return [
             (row[0], float(row[1]))
             if isinstance(row, list)
             else (row[dimension], float(row["Revenue"]))
-            for row in self.cli_rows(query, model_file)
+            for row in self.cli_rows(query, model_file, zone=zone)
         ]
 
-    def cli_rows(self, body: dict[str, Any], model_file: Path | None = None) -> list[Any]:
+    def cli_rows(
+        self, body: dict[str, Any], model_file: Path | None = None, *, zone: str | None = None
+    ) -> list[Any]:
+        """The rows over the CLI; with *zone*, its ``--timezone``."""
         query = self.workdir / "query.json"
         query.write_text(json.dumps(body))
         run = subprocess.run(
@@ -359,6 +387,7 @@ class Surfaces:
                 self.target.dialect,
                 "--format",
                 "json",
+                *(["--timezone", zone] if zone else []),
             ],
             env=self.env,
             cwd=self.workdir,
@@ -504,3 +533,31 @@ def test_the_hour_the_clocks_go_back_over_kept_apart(surfaces: Surfaces, dimensi
         rows = [(_as_shown(value), total) for value, total in raw]
         assert all(value.tzinfo is not None for value, _ in rows), (surface, raw)
         assert _with_offsets(rows) == want, (surface, raw)
+
+
+def test_the_request_s_zone_decides_what_is_kept_apart(surfaces: Surfaces) -> None:
+    """A request in Lord Howe Island's zone on the model in Berlin's: hours there
+    are grouped by their clock time, as its clocks change by half an hour, and
+    every surface reads them as those clock times. Asked by the model's zone,
+    REST and pgwire read them as UTC times, eleven hours off."""
+    zone = "Australia/Lord_Howe"
+    answers = {
+        "rest": surfaces.rest("Hour", "apart", zone=zone),
+        "pgwire": surfaces.pgwire("Hour", "apart", zone=zone),
+        "pgwire binary": surfaces.pgwire("Hour", "apart", zone=zone, binary=True),
+        "flight": surfaces.flight("Hour", "apart", zone=zone),
+        "cli": surfaces.cli("Hour", surfaces.apart_file, zone=zone),
+    }
+    lord_howe = ZoneInfo(zone)
+    want: dict[datetime, float] = {}
+    for _, at, amount in ROWS:
+        moment = datetime.fromisoformat(at).replace(tzinfo=UTC).astimezone(lord_howe)
+        hour = moment.replace(minute=0, second=0, tzinfo=None)
+        want[hour] = want.get(hour, 0.0) + amount
+    for surface, raw in answers.items():
+        rows = [(_as_shown(value), total) for value, total in raw]
+        got = {
+            (value.astimezone(lord_howe).replace(tzinfo=None) if value.tzinfo else value): total
+            for value, total in rows
+        }
+        assert len(got) == len(rows) and got == want, (surface, raw)

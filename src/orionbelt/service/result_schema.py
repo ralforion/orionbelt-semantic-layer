@@ -298,19 +298,35 @@ UTC_TIMES = b"obsl.utc_times"
 
 class DeclaredTypes(dict[str, Any]):
     """Column label -> the Arrow type declared for it (:func:`declared_arrow_types`),
-    with the labels of the columns whose values arrive as UTC times where they
-    arrive without a zone (:func:`utc_time_labels`)."""
+    with the model and query it was declared for: which columns arrive as UTC
+    times depends on the zone the query is in (:meth:`utc_times`), the request's
+    *zone* where the reader is told none."""
 
     def __init__(
-        self, types: dict[str, Any] | None = None, utc_times: frozenset[str] = frozenset()
+        self,
+        types: dict[str, Any] | None = None,
+        model: Any = None,
+        query: Any = None,
+        zone: str | None = None,
     ) -> None:
         super().__init__(types or {})
-        self.utc_times = utc_times
+        self._model = model
+        self._query = query
+        self._zone = zone
+
+    def utc_times(self, zone: str | None) -> frozenset[str]:
+        """The columns whose values arrive as UTC times where they arrive without
+        a zone, the query in *zone*, else in the one it was declared for
+        (:func:`utc_time_labels`)."""
+        if self._model is None:
+            return frozenset()
+        return utc_time_labels(self._model, self._query, zone or self._zone)
 
 
-def utc_time_labels(model: Any, query: Any) -> frozenset[str]:
+def utc_time_labels(model: Any, query: Any, zone: str | None = None) -> frozenset[str]:
     """The columns of *query* that keep apart the two times the clocks show twice
-    (``repeatedDSTHour: separate``).
+    (``repeatedDSTHour: separate``), the query in *zone*, the request's, or else
+    the model's own: whether a period is kept apart depends on the zone it is in.
 
     The query groups each by the UTC time of its moment and shows it as that
     moment, where the engine has a type that holds one. MySQL and Dremio have
@@ -331,7 +347,7 @@ def utc_time_labels(model: Any, query: Any) -> frozenset[str]:
     settings = getattr(model, "settings", None)
     if not entries or getattr(settings, "repeated_dst_hour", None) != RepeatedDSTHour.SEPARATE:
         return frozenset()
-    zoned = in_query_zone(model)
+    zoned = in_query_zone(model, zone)
     labels: set[str] = set()
     for entry, (label, declared) in zip(entries, dimension_labels(entries, model), strict=True):
         if label is None or declared is None:
@@ -358,7 +374,7 @@ def declared_result_schema(query: Any, model: Any, zone: str | None = None) -> A
     import pyarrow as pa
 
     schema = _declared_result_schema(query, model)
-    utc_times = utc_time_labels(model, query)
+    utc_times = utc_time_labels(model, query, zone)
     if utc_times:
         fields = [
             f.with_metadata({**(f.metadata or {}), UTC_TIMES: b"true"})
@@ -431,7 +447,7 @@ def _declared_result_schema(query: Any, model: Any) -> Any:
     return pa.schema(fields)
 
 
-def declared_arrow_types(model: Any, query: Any = None) -> DeclaredTypes:
+def declared_arrow_types(model: Any, query: Any = None, zone: str | None = None) -> DeclaredTypes:
     """Column label -> the Arrow type declared for it.
 
     Keyed by name rather than built from a query, because the surfaces that
@@ -445,9 +461,11 @@ def declared_arrow_types(model: Any, query: Any = None) -> DeclaredTypes:
     mentions it and a coalesced date or boolean keeps whatever the engine
     returned - this reconciliation's own gap, reappearing for exactly the
     columns a query invents. The alias takes its type from its members, which
-    the model requires to agree.
+    the model requires to agree. *zone*, the request's, decides which columns
+    arrive as UTC times where the reader is told no zone (:meth:`DeclaredTypes.
+    utc_times`).
     """
-    types = DeclaredTypes(utc_times=utc_time_labels(model, query))
+    types = DeclaredTypes(model=model, query=query, zone=zone)
     for label, dim in model.dimensions.items():
         types[label] = dimension_arrow_type(dim, model)
     for label, measure in model.effective_measures.items():
@@ -549,7 +567,7 @@ def reconcile_to_declared(
     import pyarrow as pa
 
     table = wall_clock_where_naive(midnight_where_a_date(table, declared), declared)
-    utc_times: frozenset[str] = getattr(declared, "utc_times", frozenset())
+    utc_times = declared.utc_times(zone) if isinstance(declared, DeclaredTypes) else frozenset()
     if zone is not None or utc_times:
         table = moments_where_zoned(table, declared, zone, utc_times)
     skipped: list[tuple[str, str]] = []
