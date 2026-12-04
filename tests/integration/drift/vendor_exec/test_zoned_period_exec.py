@@ -773,6 +773,21 @@ def test_sorted_limited_and_alone(target: VendorTarget) -> None:
     )
 
 
+def test_sorted_by_the_time(target: VendorTarget) -> None:
+    """By the time itself, which Snowflake and ClickHouse group by its clock time:
+    they refused to sort by the column they no longer group by."""
+    model = _model(target, "month")
+    order = [{"field": "At", "direction": "desc", "nulls": "last"}]
+    rows = _run(
+        target, model, select={"dimensions": ["At"], "measures": ["Revenue"]}, order_by=order
+    )
+    moments = [datetime.fromisoformat(f"{t}+00:00") for _, _, t, _ in ROWS if t]
+    want = sorted({m.astimezone(BERLIN).replace(tzinfo=None) for m in moments}, reverse=True)
+    shown = [r["at"] for r in rows if r["at"] is not None]
+    got = [v.astimezone(BERLIN).replace(tzinfo=None) if v.tzinfo else v for v in shown]
+    assert got == want
+
+
 @pytest.mark.parametrize("grain", ["day", "quarter"])
 def test_the_sql_shown_is_the_sql_run(target: VendorTarget, grain: str) -> None:
     """A user who runs the SQL the API shows gets the rows OBSL returns."""
