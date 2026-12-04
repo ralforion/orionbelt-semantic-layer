@@ -394,15 +394,15 @@ Cube's SQL API is a structural advantage for BI-tool connectivity. OBSL's RDF/SP
 
 ## 9. Licensing vs. commercial story
 
-Both projects ship a free, self-hostable core and offer commercial extensions, but the split is different:
+Both projects can be self-hosted for free and sell something on top, but different things:
 
 | | OBSL | Cube |
 |---|---|---|
 | Core license | Source-available (BUSL-1.1) | Apache 2.0 |
 | Self-hostable | ✅ (one Python service) | ✅ (Cube Core: Node.js + optional Cube Store + optional Redis) |
-| Commercial offering | Embedded analytics license · commercial cloud offering · enterprise features · consulting + support | Cube Cloud — managed runtime, multi-cluster, advanced security, Studio IDE, paid |
+| Commercial offering | Commercial license for products and services for others · commercial cloud offering · consulting + support | Cube Cloud — managed runtime, multi-cluster, advanced security, Studio IDE, paid |
 | Operational footprint | Light: one process, in-memory sessions, optional file-backed result cache (DuckDB metadata + Arrow IPC) on local disk | Heavier: API server + Cube Store + Redis (optional) + scheduler + refresh workers in production |
-| Self-host parity | The free tier has full parity on the shipped v2.6 surface; enterprise tier adds enterprise-specific capabilities on top | Many advanced features (Studio, advanced workspaces, AI features) are Cube Cloud-only |
+| Self-host parity | Every feature ships under BUSL-1.1; the commercial license grants the right to use OBSL in products and services for others, never extra features | Many advanced features (Studio, advanced workspaces, AI features) are Cube Cloud-only |
 
 For a small embedded-analytics use case OBSL is operationally simpler. For high-throughput multi-tenant production with heavy caching across replicas, Cube's architecture is purpose-built and Cube Cloud provides the managed experience. OBSL's file cache based on freshness inheritance (v2.2.0) covers single-replica result-caching workloads — agents, dev/staging, modest production — without standing up Redis or a rollup store.
 

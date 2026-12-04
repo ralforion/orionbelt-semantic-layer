@@ -164,7 +164,7 @@ AtScale's conformed-dimensions-within-a-Cube + virtual cubes, and Cube's multi-f
 
 ## Where OBSL fits best
 
-- **Embedded analytics** in a SaaS product where consumers (apps, agents, BI tools) need a stable JSON Query API and you don't want to ship a DSL interpreter.
+- **Embedded analytics** in a SaaS product where consumers (apps, agents, BI tools) need a stable JSON Query API and you don't want to ship a DSL interpreter. In a commercial product for others, that takes a commercial license from RALFORION.
 - **Multi-tenant** semantic models with TTL-scoped sessions.
 - **LLM/agent integration** via MCP — a clean, schema-driven query surface beats teaching the agent a new language.
 - **Modern cloud warehouses** including ClickHouse, Databricks, Dremio, and DuckDB.
