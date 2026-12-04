@@ -11,7 +11,7 @@ A feature comparison between **OrionBelt Semantic Layer (OBSL)** and **AtScale**
 ## TL;DR
 
 - **AtScale wins on**: enterprise OLAP capabilities (true hierarchies, parent-child, ragged, time-intelligence), **native MDX support** for Excel pivot tables and SSAS-protocol clients (no other peer in this comparison set has this), **DAX support** for Power BI live connections, **autonomous aggregates** (machine-learned auto-rollups similar to Cube pre-aggregations but more automated), enterprise governance (RLS, perspectives, lineage), and broad legacy/cloud warehouse coverage.
-- **OBSL wins on**: being **source-available (BUSL-1.1) and self-hostable for production with no licensing tier** (AtScale offers a free Developer Community Edition for evaluation, but production multi-user deployments require an enterprise license), a **simple JSON Query API** consumable by any client, **first-class declarative metric types** for cumulative (with `partitionBy`), period-over-period, and **window** (rank / lag / lead / ntile / first_value / last_value, moving sum / avg / min / max / count over a row frame), **9 statistical aggregates** (CORR / COVAR_* / REGR_* / STDDEV_* / VAR_*), an **RDF/SPARQL graph view** of the model, **named secondary join paths**, **multi-rooted DAG topology with the CFL planner**, an **interactive ontology-graph playground**, **OSI v0.2 ↔ OBML format conversion**, and a much smaller operational footprint.
+- **OBSL wins on**: being **source-available (BUSL-1.1) and free to self-host in production for your own use, every feature included** (AtScale offers a free Developer Community Edition for evaluation, but production multi-user deployments require an enterprise license), a **simple JSON Query API** consumable by any client, **first-class declarative metric types** for cumulative (with `partitionBy`), period-over-period, and **window** (rank / lag / lead / ntile / first_value / last_value, moving sum / avg / min / max / count over a row frame), **9 statistical aggregates** (CORR / COVAR_* / REGR_* / STDDEV_* / VAR_*), an **RDF/SPARQL graph view** of the model, **named secondary join paths**, **multi-rooted DAG topology with the CFL planner**, an **interactive ontology-graph playground**, **OSI v0.2 ↔ OBML format conversion**, and a much smaller operational footprint.
 - **Different niches**: AtScale is "the enterprise OLAP semantic layer for Excel/PowerBI/Tableau shops that need MDX." OBSL is "the source-available, embeddable semantic compiler for apps, agents, and modern BI tools that speak Arrow Flight SQL or REST."
 
 AtScale is the only peer in this comparison set that natively speaks **MDX**, the OLAP wire protocol that Excel and SSAS clients use. That's a real moat for organizations standardized on Microsoft BI tooling. OBSL doesn't compete on that axis.
@@ -210,13 +210,13 @@ AtScale's MDX/DAX support is unique and a genuine advantage for Microsoft-stack 
 |---|---|---|
 | License | Source-available (BUSL-1.1) | Proprietary; **free Developer Community Edition** for non-production / individual use |
 | Self-hostable | ✅ (one Python service) | ✅ — Developer Edition is free to install; production deployment requires enterprise license |
-| Pricing | Free for self-hosted production under BUSL-1.1; commercial tiers available for embedded analytics, managed cloud, and enterprise features | **Developer Edition: free** (with feature/scale limits). Enterprise: typical six-figure annual licensing for production |
-| Commercial offering | Embedded analytics license · commercial cloud offering · enterprise features · consulting + support | Enterprise license — production deployments, autonomous aggregates at scale, enterprise governance, vendor support |
+| Pricing | Free under BUSL-1.1, in production too, for your own use; a commercial license for production use as part of a commercial product or service for others | **Developer Edition: free** (with feature/scale limits). Enterprise: typical six-figure annual licensing for production |
+| Commercial offering | Commercial license for products and services for others · commercial cloud offering · consulting + support | Enterprise license — production deployments, autonomous aggregates at scale, enterprise governance, vendor support |
 | Vendor lock-in | None (plain YAML, OSI-portable) | High — model lives in AtScale's proprietary format (mitigated for OSI-aware exports) |
 | Air-gapped deploy | ✅ supported | ✅ supported (enterprise) |
-| Self-host parity | The free tier has full parity on the shipped v2.6 surface; enterprise tier adds enterprise-specific capabilities on top | Full features in licensed enterprise tier; Developer Edition has feature/scale restrictions |
+| Self-host parity | Every feature ships under BUSL-1.1; the commercial license grants the right to use OBSL in products and services for others, never extra features | Full features in licensed enterprise tier; Developer Edition has feature/scale restrictions |
 
-The free **Developer Community Edition** lowers AtScale's barrier for evaluation, prototyping, and individual learning — you can model, run MDX queries from Excel, and explore AtScale without a contract. For production multi-user deployments, autonomous aggregates at scale, or enterprise governance/support, the licensed AtScale tier is required. For OBSL the free tier is fully production-grade for self-hosted use; commercial offerings (embedded analytics license, managed cloud, enterprise features, consulting + support) are available alongside if you want them, not as an upgrade gate for the free tier's capabilities.
+The free **Developer Community Edition** lowers AtScale's barrier for evaluation, prototyping, and individual learning — you can model, run MDX queries from Excel, and explore AtScale without a contract. For production multi-user deployments, autonomous aggregates at scale, or enterprise governance/support, the licensed AtScale tier is required. OBSL has no tiers: every feature ships under BUSL-1.1 and is free in production for your own use. A commercial license is needed only for production use as part of a commercial product or service for others, such as embedded analytics in a SaaS product; managed cloud and consulting + support are available alongside.
 
 ---
 
@@ -250,7 +250,7 @@ The free **Developer Community Edition** lowers AtScale's barrier for evaluation
 | MCP server (LLM/agent) | ✅ first-party | ✅ first-party (AtScale MCP Server) |
 | Built-in caching | ✅ file cache based on freshness inheritance (TTL derived from per-`dataObject` `refresh:` contracts; ETL heartbeat invalidation) | ✅ result cache + autonomous aggregates (warehouse-side) |
 | Visual model designer | ❌ | ✅ Design Center (polished) |
-| Source-available / self-host without license | ✅ | ❌ |
+| Source-available / self-host in production without a paid license, for your own use | ✅ | ❌ |
 
 ---
 
@@ -269,7 +269,7 @@ The free **Developer Community Edition** lowers AtScale's barrier for evaluation
 
 ### Pick **OBSL** when:
 
-- You need a **source-available, self-hostable, embeddable** semantic layer with **no production licensing tier** — OBML is plain YAML, the runtime is one Python service, and the same bits run in production as in development. AtScale's free Community Edition is great for evaluation, but production multi-user deployments still need an enterprise contract.
+- You need a **source-available, self-hostable, embeddable** semantic layer that is **free in production for your own use** — OBML is plain YAML, the runtime is one Python service, and the same bits run in production as in development. AtScale's free Community Edition is great for evaluation, but production multi-user deployments still need an enterprise contract.
 - Your consumers are **applications, agents, or LLMs** — a stable JSON/Arrow Flight SQL API beats requiring callers to know MDX/DAX.
 - You need **multi-rooted DAG modeling** for messy real-world warehouses with multiple fact tables and ambiguous join paths.
 - You want **first-class declarative cumulative and period-over-period metric types** rather than expressing them as MDX calculated members.

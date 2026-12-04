@@ -708,14 +708,13 @@ API_BASE_URL=http://remote-api:8080 orionbelt-ui           # point UI to a remot
 
 ## Commercial Offerings
 
-OrionBelt Semantic Layer is source-available under BUSL-1.1 until its Apache-2.0 conversion — the free distribution has full parity on the shipped v2.6 surface and is production-grade for self-hosted use. For teams that want production support, a managed runtime, or embedded analytics terms, RALFORION offers:
+OrionBelt Semantic Layer is source-available under BUSL-1.1, and each version converts to Apache-2.0 four years after its release. Every feature ships under it; there is no paid feature tier. You may use it for free, including in production and inside your company. RALFORION offers:
 
-- **Embedded analytics license** — relicensing terms for shipping OBSL inside a commercial product
-- **Commercial cloud offering** — managed OrionBelt runtime with SLAs
-- **Enterprise features** — capabilities tailored for enterprise deployments
-- **Consulting + support** — implementation, modeling, and production support
+- **Commercial license**: for production use as part of a commercial product or service for others, for example embedded analytics in a SaaS product, or a service that runs OBSL behind the scenes (see [License](#license))
+- **Commercial cloud offering**: a managed OrionBelt runtime with SLAs
+- **Consulting and support**: implementation, modeling and production support
 
-Contact [RALFORION d.o.o.](https://ralforion.com) for details.
+Contact [RALFORION d.o.o.](https://ralforion.com) for details, or licensing@ralforion.com for a commercial license.
 
 ---
 
@@ -788,7 +787,7 @@ Copyright © 2025-2026 [RALFORION d.o.o.](https://ralforion.com)
 
 OrionBelt® is a trademark registered in the European Union (EUTM 019338987), owned by Ralf Becher and RALFORION d.o.o.
 
-Licensed under the [Business Source License 1.1](LICENSE) (SPDX: `BUSL-1.1`). Each version converts to the Apache License 2.0 four years after its first public release; versions up to 3.2.0, released with a fixed Change Date, convert on 2030-03-16 at the latest.
+Licensed under the [Business Source License 1.1](LICENSE) (SPDX: `BUSL-1.1`). You may use it for free, including in production and inside your company. Using it in production as part of a commercial product or service for others, including running it behind the scenes, requires a commercial license from RALFORION. Deliverables you make with it stay free under the conditions in exception (b), including that no product or service delivers them automatically. Services that help a client run it themselves also stay free. Each version converts to the Apache License 2.0 four years after its first public release; versions up to 3.2.0, released with a fixed Change Date, convert on 2030-03-16 at the latest.
 
 Third-party works redistributed by OrionBelt, and their terms, are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
