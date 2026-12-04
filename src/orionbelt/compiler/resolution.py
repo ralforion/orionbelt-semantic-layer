@@ -334,12 +334,14 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     """The type of the value *dim* is projected as (:func:`make_dimension_expr`),
     for a NULL that stands in for it in another leg of a union.
 
-    The type the dimension declares, except a period whose column is a clock
-    time (:func:`_is_a_clock_time`) and which the dimension casts to no type of
-    its own: the period is the clock time it starts at, a ``timestamp``.
-    BigQuery takes no union of a ``TIMESTAMP`` NULL with a ``DATETIME`` period,
-    PostgreSQL none of a ``VARCHAR`` NULL with a ``timestamp``. A computed
-    column whose result is no clock time, ``TIMESTAMP_SECONDS({Epoch})`` or
+    The type the dimension declares, except where its column is a clock time
+    (:func:`_is_a_clock_time`) and the dimension casts it to no type of its own:
+    the time itself, or a period, the clock time it starts at, is a
+    ``timestamp`` then. BigQuery takes no union of a ``TIMESTAMP`` NULL with a
+    ``DATETIME`` period, PostgreSQL none of a ``VARCHAR`` NULL with a
+    ``timestamp``, and Databricks reads a ``TIMESTAMP_NTZ`` beside a
+    ``TIMESTAMP`` NULL as a moment in its session's zone. A computed column
+    whose result is no clock time, ``TIMESTAMP_SECONDS({Epoch})`` or
     ``TIMESTAMP(date_trunc('day', {At}), 'Europe/Berlin')`` declared
     ``timestamp_tz``, keeps the type it declares.
     """
@@ -347,8 +349,7 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     if declared is None:
         return None
     if (
-        dim.grain is not None
-        and declared.result_type not in CASTABLE_TEMPORAL_TYPES
+        (dim.grain is None or declared.result_type not in CASTABLE_TEMPORAL_TYPES)
         and declared.view in model.data_objects
         and declared.column in model.data_objects[declared.view].columns
         and _is_a_clock_time(make_column_expr(model, declared.view, declared.column))
@@ -357,8 +358,9 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     return declared.result_type.value
 
 
-#: The functions whose result is one of their arguments, by the argument positions
-#: that can be it (``None``: every one): a clock time when those are.
+#: The functions whose result is one of their arguments, or one truncated or moved
+#: on, by the argument positions that can be it (``None``: every one): a clock
+#: time when those are.
 _PASSING_ON: dict[str, tuple[int, ...] | None] = {
     "coalesce": None,
     "ifnull": None,
@@ -367,6 +369,7 @@ _PASSING_ON: dict[str, tuple[int, ...] | None] = {
     "least": None,
     "nullif": (0,),
     "date_trunc": (1,),
+    "date_add": (2,),
 }
 
 

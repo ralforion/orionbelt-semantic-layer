@@ -144,6 +144,7 @@ dimensions:
   Hour: {{dataObject: Events, column: At, resultType: timestamp_tz, timeGrain: hour}}
   Hour At: {{dataObject: Events, column: At, resultType: timestamp, timeGrain: hour}}
   Later: {{dataObject: Events, column: Later, resultType: timestamp_tz, timeGrain: {grain}}}
+  Later Time: {{dataObject: Events, column: Later, resultType: timestamp_tz}}
   Back: {{dataObject: Returns, column: Back, resultType: {result_type}, timeGrain: {grain}}}
 measures:
   Revenue:
@@ -675,6 +676,65 @@ def test_two_facts_beside_a_computed_time_read_in_no_zone(target: VendorTarget) 
     assert sum(_whole(r["quantity"]) for r in rows if r["back"] is not None) == sum(
         q for *_, q in RETURN_ROWS
     )
+
+
+#: Computed times moved on from the time read in the zone, so clock times there
+#: too, and the hours they show for a clock time.
+MOVED_ON = {
+    "date_add('minute', 0, {At})": lambda clock: clock,
+    "date_add('hour', 1, date_trunc('hour', {At}))": lambda clock: (
+        clock.replace(minute=0, second=0) + timedelta(hours=1)
+    ),
+}
+
+
+def _shown_clock(value: Any) -> datetime:
+    """A value as the clock time it shows in Berlin: one without a zone is one."""
+    if not isinstance(value, datetime):
+        value = datetime.fromisoformat(str(value))
+    return value.astimezone(BERLIN).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _beside_back(target: VendorTarget, model: SemanticModel, dimension: str, key: Any) -> None:
+    """*dimension* and the other fact's ``Back``: the other fact's leg pads each
+    with a NULL of the type the first projects it as. *key* is the value a row
+    of ``ROWS`` is in, by its clock time in Berlin."""
+    select = {"dimensions": [dimension, "Back"], "measures": ["Revenue", "Quantity"]}
+    rows = _run(target, model, select=select)
+    want: dict[Any, int] = defaultdict(int)
+    for _, _, moment, amount in ROWS:
+        if moment:
+            want[key(_clock(moment))] += amount
+    got: dict[Any, int] = defaultdict(int)
+    for r in rows:
+        if r[dimension.lower()] is not None:
+            got[_shown_clock(r[dimension.lower()]).replace(microsecond=0)] += _whole(r["revenue"])
+    assert dict(got) == dict(want)
+    assert sum(_whole(r["quantity"]) for r in rows if r["back"] is not None) == sum(
+        q for *_, q in RETURN_ROWS
+    )
+
+
+@pytest.mark.parametrize("later", list(MOVED_ON))
+@pytest.mark.parametrize("dimension", ["Later", "Later Time"])
+def test_two_facts_beside_a_time_moved_on(target: VendorTarget, later: str, dimension: str) -> None:
+    """``date_add`` of a time read in the zone is a clock time too, by the month
+    and without a grain: the other fact's leg pads it with a NULL ``timestamp``.
+    BigQuery refused a ``TIMESTAMP`` NULL beside its ``DATETIME``, and Databricks
+    read the clock time as a moment in UTC beside a ``TIMESTAMP`` NULL."""
+    model = _model(target, "month", later=later.replace("'", "''"))
+    shown = MOVED_ON[later]
+
+    def month(clock: datetime) -> datetime:
+        return datetime.combine(_floor(shown(clock).date(), "month"), datetime.min.time())
+
+    _beside_back(target, model, dimension, month if dimension == "Later" else shown)
+
+
+def test_two_facts_beside_the_time_itself(target: VendorTarget) -> None:
+    """The time itself is the clock time read in the zone as well, which the other
+    fact's leg pads with a NULL ``timestamp`` as it does a period."""
+    _beside_back(target, _model(target, "month"), "At", lambda clock: clock)
 
 
 #: A moment made of the time read in the zone: each engine's own function, whose

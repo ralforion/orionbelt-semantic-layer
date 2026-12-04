@@ -765,10 +765,13 @@ def test_a_leg_pads_a_period_of_a_column_stored_without_a_zone_as_a_clock_time(
     assert f"CAST(NULL AS {pad}) AS `Back`" in sql.split("UNION ALL")[0]
 
 
-def test_a_leg_pads_a_time_without_a_grain_as_stored() -> None:
-    """Projected as stored, and read in the zone in the outer query."""
+def test_a_leg_pads_a_time_without_a_grain_as_its_clock_time() -> None:
+    """The other fact's leg projects the time read in the zone, a ``DATETIME`` on
+    BigQuery, which refused a ``TIMESTAMP`` NULL beside it."""
     sql = _sql(_model(), "bigquery", select=_select("At", "Back", "Revenue", "Quantity"))
-    assert "CAST(NULL AS TIMESTAMP) AS `At`" in sql.split("UNION ALL")[1]
+    first, second = sql.split("UNION ALL")
+    assert "SELECT DATETIME(`Events`.`at`, 'Europe/Berlin') AS `At`" in first
+    assert "CAST(NULL AS DATETIME) AS `At`" in second
 
 
 @pytest.mark.parametrize(
@@ -781,12 +784,16 @@ def test_a_leg_pads_a_time_without_a_grain_as_stored() -> None:
         ("NULLIF({At}, {At})", "DATETIME"),
         ("CASE WHEN {Epoch} > 1 THEN {At} END", "DATETIME"),
         ("CASE WHEN {Epoch} > 1 THEN {At} ELSE NULL END", "DATETIME"),
+        ("date_add(''minute'', 30, {At})", "DATETIME"),
+        ("date_add(''day'', 1, date_trunc(''hour'', {At}))", "DATETIME"),
+        ("date_add(''day'', 1, TIMESTAMP_SECONDS({Epoch}))", "TIMESTAMP"),
     ],
 )
 def test_a_leg_pads_a_computed_period_as_its_expression_returns(expression: str, pad: str) -> None:
     """By what produces the result: a time read in the zone, or what passes one
-    on, is a clock time; any other function's result keeps the declared type,
-    a ``TIMESTAMP`` on BigQuery, though it reads a clock time."""
+    on, truncates or moves it on (``date_add``), is a clock time; any other
+    function's result keeps the declared type, a ``TIMESTAMP`` on BigQuery,
+    though it reads a clock time."""
     yaml_text = _yaml().replace(
         "      Later: {expression: 'COALESCE({At}, {At})',",
         f"      Epoch: {{code: epoch, abstractType: int}}\n"
