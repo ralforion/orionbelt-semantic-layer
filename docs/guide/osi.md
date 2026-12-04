@@ -21,7 +21,11 @@ What 0.3.0.dev0 changed, and how OBSL reads and writes it:
 
 | Ossie 0.3.0.dev0 | Import | Export |
 |---|---|---|
-| `expression: {sql: ...}`, the portable `OSSIE_SQL_2026` form, authoritative over an `OSSIE_SQL_2026` entry in `dialects` | Read as that form | `dialects` with `ANSI_SQL`, plus `OSSIE_SQL_2026` where the expression is in that language (fields too) |
+| `expression: {sql: ...}`, the portable `OSSIE_SQL_2026` form, authoritative over an `OSSIE_SQL_2026` entry in `nonportable_dialects` | Read as that form | `sql` where the expression is in that language (fields too), and `ANSI_SQL` under `nonportable_dialects` |
+| `nonportable_dialects`, the other dialects of an expression (was `dialects`, [apache/ossie#817](https://github.com/apache/ossie/pull/817)) | Read; `dialects` still read | Written; `dialects` never |
+| Relationship `cardinality`: `ManyToOne` (the default when absent), `OneToMany`, `OneToOne` ([apache/ossie#794](https://github.com/apache/ossie/pull/794)) | A join from the many side to the one side: `ManyToOne` is `many-to-one` from `from` to `to`, `OneToMany` is `many-to-one` from `to` back to `from`, `OneToOne` is `one-to-one`. See [Relationship cardinality](#relationship-cardinality) | `many-to-one` is `ManyToOne`, `one-to-one` is `OneToOne`. Ossie has no many-to-many: written without a cardinality, which other tools read as `ManyToOne`, with a warning; the `ORIONBELT` extension keeps it for the import |
+| `display_name` and `extended_metadata` (group labels, hidden, default aggregation, default time granularity, desired direction) on fields and metrics ([apache/ossie#287](https://github.com/apache/ossie/pull/287)) | Kept in the `OSI` extension: OBML has no display name, folder or hidden flag | Written back |
+| `AGG(source.measure)` in a dataset metric, over a source that is a relation with measures ([apache/ossie#726](https://github.com/apache/ossie/pull/726)) | Not imported, with a `LOSSY` warning: OBML reads a data object's source as a table | Written back on its dataset as it was |
 | Metrics declared on a dataset, naming its fields unqualified and its source columns as `source.column` | A measure like any other, its references qualified: `SUM(amount)` on `orders` is `SUM(orders.amount)`, `COUNT(*)` counts the dataset's primary key. A name another metric takes becomes `"orders total_revenue"`, with a warning. A `COUNT(*)` on a dataset without a single-column primary key is not imported; query the data object's own count, `"orders Count"` | Model-level metrics |
 | `AGG(dataset.metric)` in a model-level metric | Reads the measure the dataset metric became | Not written |
 | `nonportable_extensions`, data a JSON object (was `custom_extensions`, data a JSON string) | Read; `custom_extensions` still read | Written; data that is not a JSON object is wrapped as `{"value": ...}` with a warning |
@@ -29,6 +33,19 @@ What 0.3.0.dev0 changed, and how OBSL reads and writes it:
 A field computed by an expression (`amount_cents / 100.0`, a `CASE`) becomes an OBML computed column, `{amount_cents} / 100.0`, since OBML's `code` is a column name. Each column the expression reads is a sibling whose `code` is that column: a field that computes exactly that column, or else a column the import adds for it (with a warning; the export leaves it out unless the model uses it). A SQL `CAST(x AS DOUBLE)` becomes `cast(x, 'double')`. An expression OBML's grammar does not read (`EXTRACT(DAYOFWEEK FROM ...)`, a subquery) is kept as the column's `code` with a `LOSSY` warning, and a query reading that column fails. The export writes the field's SQL back as written, or, after the computed column was edited, the computed column with each sibling written as its column.
 
 A relationship from a dataset to itself (an employee's manager) has no OBML join, since OBML refuses a join cycle. It is left out with a `LOSSY` warning and written back on export. To query it, add a second data object over the same table and join to that.
+
+### Relationship cardinality
+
+A relationship's `cardinality` says which side is the one side: each row of the many side matches at most one row of the one side. Without it, `to` is the one side (`ManyToOne`). An OBML join goes from the many side to the one side, so `customers_to_visits` from `customers` to `visits`, declared `OneToMany`, becomes a join from `visits` to `customers`.
+
+The datasets' `primary_key` and `unique_keys` can only take a one side back, never add one:
+
+| Relationship | Imported as |
+|---|---|
+| `orders` to `customers`, no cardinality, `customer_id` is the key of `customers` | `many-to-one` from `orders` to `customers` |
+| The same, and `customers` declares no key | `many-to-one` from `orders` to `customers`, as declared |
+| The same, and `customer_id` is also the key of `orders` | `many-to-one` from `orders` to `customers`: only `OneToOne` makes a join `one-to-one` |
+| `orders` to `customers` on `region_id`, which is no key of `customers` (it declares `customer_id`) | `many-to-many`, with a warning: an order can match many customers, and taken as `many-to-one` a query could count it twice |
 
 **Breaking change vs. OBSL v2.5** — the previous release emitted OSI v0.1.1. Downstream consumers pinning to v0.1 will reject v2.6 output. The converter still **reads** v0.1.x inputs via the legacy shim `_normalize_legacy_v01()`, which promotes pre-v0.2 `custom_extensions` payloads (`obml_primary_key`, `obml_unique_keys`) into the v0.2 first-class fields before parsing.
 
@@ -61,7 +78,7 @@ The converter targets the OSI **core-spec** semantic model (datasets, fields, re
 
 ## What other OSI tools read
 
-Each exported measure or metric carries its expression in `ANSI_SQL` and, where it has a form in Apache Ossie's own expression language, also in `OSSIE_SQL_2026`. That form uses the language's functions where they differ from ANSI: `CONTAINS`, `STARTSWITH` and `ENDSWITH` instead of `LIKE ... ESCAPE`, native `ILIKE`, and a `CAST` for a timestamp literal. It is checked against `core-spec/expression_language.md` both as written (every function called is one the spec defines at the REQUIRED or RECOMMENDED level, every `CAST` type and typed literal is a listed one, no foreign operator such as `::`) and as parsed (no subquery or other construct the spec does not list); a measure using `MODE`, `ANY_VALUE` or `LISTAGG`, a pattern that needs `ESCAPE`, or an authored expression outside the subset keeps `ANSI_SQL` only.
+Each exported measure or metric carries its expression in `ANSI_SQL`, under `nonportable_dialects`, and, where it has a form in Apache Ossie's own expression language, also as `sql`, the `OSSIE_SQL_2026` form. That form uses the language's functions where they differ from ANSI: `CONTAINS`, `STARTSWITH` and `ENDSWITH` instead of `LIKE ... ESCAPE`, native `ILIKE`, and a `CAST` for a timestamp literal. It is checked against `core-spec/expression_language.md` both as written (every function called is one the spec defines at the REQUIRED or RECOMMENDED level, every `CAST` type and typed literal is a listed one, no foreign operator such as `::`) and as parsed (no subquery or other construct the spec does not list); a measure using `MODE`, `ANY_VALUE` or `LISTAGG`, a pattern that needs `ESCAPE`, or an authored expression outside the subset keeps `ANSI_SQL` only.
 
 Another OSI tool reads a metric's SQL expression, not OrionBelt's vendor extension, so the export writes expressions that compute what OrionBelt computes:
 

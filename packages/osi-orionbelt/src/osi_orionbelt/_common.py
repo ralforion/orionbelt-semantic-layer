@@ -72,6 +72,9 @@ _OSI_VENDOR_READ = ("OSI", "OBSL")
 # stashes). Any custom_extension from a vendor outside this set is third-party
 # and is carried through verbatim in both directions, never relabelled.
 _INTERNAL_VENDORS = frozenset({"ORIONBELT", "COMMON", "OSI", "OBSL"})
+# Presentation metadata of an Ossie field or metric (apache/ossie#287). OBML has
+# no slot for either, so the import keeps them under ``obml_presentation``.
+_PRESENTATION_KEYS = ("display_name", "extended_metadata")
 
 # ─── Type mapping ───────────────────────────────────────────────────────────
 

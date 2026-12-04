@@ -99,8 +99,10 @@ Some OBML constructs have no native OSI equivalent and are carried in vendor
 `custom_extensions` (`obml_*` payloads) so they round-trip without loss back to
 OBML, but are not interpreted by other OSI consumers:
 
-- **Many-to-many joins** - represented in OBML join cardinality; flagged on
-  export.
+- **Many-to-many joins** - Ossie's relationship `cardinality` has no
+  many-to-many value: the relationship is written without one, which other
+  tools read as `ManyToOne`, with a warning, and the join type rides in the
+  `ORIONBELT` extension.
 - **Named secondary join paths** - OBML's multiple join paths between the same
   pair of objects are an OBML-specific topology feature.
 - **OSI metrics with no OBML representation** - a metric whose only expression is
@@ -117,8 +119,15 @@ legacy normalization shim) 0.1.x documents are read. On import, a 0.3.0.dev0
 `expression.sql` is the `OSSIE_SQL_2026` form, metrics declared on a dataset
 become measures with qualified references, `AGG(dataset.metric)` reads the
 measure that metric became, and `nonportable_extensions` are read like
-`custom_extensions`. A relationship from a dataset to itself has no OBML join;
-it is preserved verbatim (with a `LOSSY:` warning) and written back on export.
+`custom_extensions`. An expression's other dialects are read from
+`nonportable_dialects` and, in documents written before that rename, from
+`dialects`; the export writes `sql` and `nonportable_dialects`. A relationship's
+`cardinality` places the OBML join: `OneToMany` joins from `to` back to `from`.
+A field's or metric's `display_name` and `extended_metadata` are kept and
+written back. A dataset metric that evaluates a measure of its source,
+`AGG(source.measure)`, is preserved verbatim with a `LOSSY:` warning. A
+relationship from a dataset to itself has no OBML join; it is preserved
+verbatim (with a `LOSSY:` warning) and written back on export.
 
 See [`osi_obml_mapping_analysis.md`](./osi_obml_mapping_analysis.md) for the
 full OBML <-> OSI core-spec mapping.

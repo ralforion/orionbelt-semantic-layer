@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from _ossie_expression import dialect_entries
+
 import osi_orionbelt.converter as conv
 
 
@@ -56,13 +58,13 @@ class TestOssieFirstRoundTrip:
         fields = _fields(back)
         assert set(fields) == {"id", "amount", "amount_with_tax"}
         calc = fields["amount_with_tax"]
-        assert calc["expression"]["dialects"][0]["expression"] == "amount * 1.1"
+        assert dialect_entries(calc["expression"])[0]["expression"] == "amount * 1.1"
         assert "description" not in calc
         assert "ai_context" not in calc
 
     def test_renamed_field_keeps_its_name_and_primary_key(self) -> None:
         back = conv.OBMLtoOSI(conv.OSItoOBML(_ossie()).convert()).convert()
-        assert _fields(back)["id"]["expression"]["dialects"][0]["expression"] == "order_id"
+        assert dialect_entries(_fields(back)["id"]["expression"])[0]["expression"] == "order_id"
         assert _dataset(back)["primary_key"] == ["id"]
 
     def test_primary_key_matches_the_field_name(self) -> None:
@@ -72,7 +74,9 @@ class TestOssieFirstRoundTrip:
     def test_metric_references_the_calculated_field(self) -> None:
         back = conv.OBMLtoOSI(conv.OSItoOBML(_ossie()).convert()).convert()
         metric = next(m for m in back["metrics"] if m["name"] == "taxed_revenue")
-        assert metric["expression"]["dialects"][0]["expression"] == ("SUM(orders.amount_with_tax)")
+        assert dialect_entries(metric["expression"])[0]["expression"] == (
+            "SUM(orders.amount_with_tax)"
+        )
 
     def test_no_column_name_stash(self) -> None:
         back = conv.OBMLtoOSI(conv.OSItoOBML(_ossie()).convert()).convert()
@@ -177,7 +181,7 @@ class TestLegacyStashesFollowTheRename:
         importer = conv.OSItoOBML(legacy)
         osi = conv.OBMLtoOSI(importer.convert()).convert()
         metric = next(m for m in osi["metrics"] if m["name"] == "m")
-        return metric["expression"]["dialects"][0]["expression"], importer.warnings
+        return dialect_entries(metric["expression"])[0]["expression"], importer.warnings
 
     def test_unique_keys_name_the_fields(self) -> None:
         obml = conv.OSItoOBML(_legacy_export()).convert()
@@ -224,7 +228,7 @@ class TestLegacyStashesFollowTheRename:
         dataset = osi["datasets"][0]
         assert dataset["unique_keys"] == [["Net Amount"], ["amount"]]
         metric = osi["metrics"][0]
-        assert metric["expression"]["dialects"][0]["expression"] == (
+        assert dialect_entries(metric["expression"])[0]["expression"] == (
             'SUM(Orders."Net Amount") - SUM(Orders.amount) OVER ()'
         )
 
@@ -305,7 +309,7 @@ class TestSavedByOlderVersion:
         model = osi
         assert model["datasets"][1]["unique_keys"] == [["Customer ID"]]
         metric = next(m for m in model["metrics"] if m["name"] == "m")
-        assert metric["expression"]["dialects"][0]["expression"] == (
+        assert dialect_entries(metric["expression"])[0]["expression"] == (
             'SUM("Orders"."Net Amount") OVER ()'
         )
         back = conv.OSItoOBML(osi).convert()
@@ -372,7 +376,9 @@ class TestRenamedFieldsDifferingOnlyByCase:
 
     @staticmethod
     def _sql(osi: dict[str, Any]) -> dict[str, str]:
-        return {m["name"]: m["expression"]["dialects"][0]["expression"] for m in osi["metrics"]}
+        return {
+            m["name"]: dialect_entries(m["expression"])[0]["expression"] for m in osi["metrics"]
+        }
 
     def test_import_of_an_older_export(self) -> None:
         osi = conv.OBMLtoOSI(conv.OSItoOBML(self._legacy()).convert()).convert()

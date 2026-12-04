@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from _ossie_expression import dialect_entries
+
 import osi_orionbelt.converter as conv
 
 
@@ -49,7 +51,7 @@ def _export(value: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
 def _expression(osi: dict[str, Any]) -> str:
     (metric,) = [m for m in osi["metrics"] if m["name"] == "Matching Amount"]
-    return str(metric["expression"]["dialects"][0]["expression"])
+    return str(dialect_entries(metric["expression"])[0]["expression"])
 
 
 def test_text_digits_are_written_into_the_expression() -> None:

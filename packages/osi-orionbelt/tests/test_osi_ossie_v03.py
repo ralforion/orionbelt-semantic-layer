@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
 
@@ -131,6 +132,58 @@ class TestSqlForm:
         assert amount["expression"] == "{amount_cents} / 100.0"
 
 
+class TestNonportableDialects:
+    """``expression.dialects`` is ``nonportable_dialects`` since apache/ossie#817."""
+
+    def _revenue(self, expression: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        return _convert(_shop(metrics=[{"name": "revenue", "expression": expression}]))
+
+    def test_a_metric_in_nonportable_dialects_only_is_a_measure(self) -> None:
+        obml, _ = self._revenue(
+            {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "SUM(orders.amount)"}]}
+        )
+        assert obml["measures"]["revenue"]["columns"] == [
+            {"dataObject": "orders", "column": "amount"}
+        ]
+
+    def test_the_key_before_the_rename_is_still_read(self) -> None:
+        obml, _ = self._revenue(
+            {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]}
+        )
+        assert "revenue" in obml["measures"]
+
+    def test_sql_wins_over_an_ossie_entry_in_the_list(self) -> None:
+        obml, _ = self._revenue(
+            {
+                "sql": "SUM(orders.amount)",
+                "nonportable_dialects": [
+                    {"dialect": "OSSIE_SQL_2026", "expression": "SUM(orders.order_id)"}
+                ],
+            }
+        )
+        assert obml["measures"]["revenue"]["columns"] == [
+            {"dataObject": "orders", "column": "amount"}
+        ]
+
+    def test_a_kept_metric_is_written_back_in_the_same_shape(self) -> None:
+        expression = {
+            "sql": "SUM(orders.amount) - orders.amount",
+            "nonportable_dialects": [{"dialect": "MDX", "expression": "[Measures].[Odd]"}],
+        }
+        obml, _ = self._revenue(copy.deepcopy(expression))
+        assert _unconverted(obml) == ["revenue"]
+        back = conv.OBMLtoOSI(obml).convert()
+        (revenue,) = [m for m in back["metrics"] if m["name"] == "revenue"]
+        assert revenue["expression"] == expression
+        assert conv.validate_osi(back).valid
+
+    def test_no_expression_is_written_with_the_old_key(self) -> None:
+        osi = conv.OBMLtoOSI(_convert(_load("retail_model.ossie.yaml"))[0]).convert()
+        owners = [f for ds in osi["datasets"] for f in ds["fields"]] + osi["metrics"]
+        assert all("dialects" not in owner["expression"] for owner in owners)
+        assert all(owner["expression"].get("sql") for owner in owners[:3])
+
+
 class TestDatasetScopedMetrics:
     def test_a_dataset_metric_reads_its_own_fields(self) -> None:
         obml, _ = _convert(_shop())
@@ -161,7 +214,7 @@ class TestDatasetScopedMetrics:
         back = conv.OBMLtoOSI(_convert(doc)[0]).convert()
         orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
         written = {m["name"]: m["expression"] for m in orders.get("metrics", [])}
-        assert written["order_count"]["dialects"][0]["expression"] == "COUNT(*)"
+        assert written["order_count"] == {"sql": "COUNT(*)"}
         assert "order_count" not in {m["name"] for m in back.get("metrics", [])}
         assert conv.validate_osi(back).valid
 
@@ -190,7 +243,7 @@ class TestDatasetScopedMetrics:
         back = conv.OBMLtoOSI(obml).convert()
         orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
         field = next(f for f in orders["fields"] if f["name"] == column)
-        assert field["expression"]["dialects"][0]["expression"] == '"Order Total"'
+        assert dialect_entries(field["expression"])[0]["expression"] == '"Order Total"'
 
     def test_a_synthesized_name_does_not_collide_by_case(self) -> None:
         # SOURCE_AMOUNT and source_amount are one bare identifier.
@@ -252,6 +305,33 @@ class TestDatasetScopedMetrics:
         formula = obml["metrics"]["revenue_per_customer"]["expression"]
         assert formula.startswith("{[total_revenue]} /")
 
+    def test_agg_of_a_source_measure_is_kept_not_read_as_a_column(self) -> None:
+        # apache/ossie#726: a source that is a measure relation lends its
+        # measures through AGG(source.<measure>). OBML reads a source as a table.
+        doc = _shop()
+        metric = {
+            "name": "revenue_per_order",
+            "expression": {"sql": "AGG(source.total_revenue) / COUNT(DISTINCT order_id)"},
+        }
+        doc["datasets"][0]["metrics"].append(metric)
+        obml, warnings = _convert(doc)
+        assert "revenue_per_order" not in obml.get("measures", {})
+        assert "revenue_per_order" not in obml.get("metrics", {})
+        # No field is made up for the measure, as if it were a column.
+        without = _convert(_shop())[0]
+        assert (
+            obml["dataObjects"]["orders"]["columns"] == without["dataObjects"]["orders"]["columns"]
+        )
+        assert any(
+            w.startswith("LOSSY:")
+            and "evaluates measure 'total_revenue' of its dataset's source" in w
+            for w in warnings
+        )
+        back = conv.OBMLtoOSI(obml).convert()
+        orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
+        assert metric in orders["metrics"]
+        assert conv.validate_osi(back).valid
+
     def test_agg_as_the_whole_expression(self) -> None:
         doc = _shop(
             metrics=[{"name": "revenue_again", "expression": {"sql": "AGG(orders.total_revenue)"}}]
@@ -307,11 +387,60 @@ class TestExport:
         osi = conv.OBMLtoOSI(_convert(_shop())[0]).convert()
         orders = next(ds for ds in osi["datasets"] if ds["name"] == "orders")
         amount = next(f for f in orders["fields"] if f["name"] == "amount")
-        tags = {d["dialect"]: d["expression"] for d in amount["expression"]["dialects"]}
-        assert tags == {
-            "ANSI_SQL": "amount_cents / 100.0",
-            "OSSIE_SQL_2026": "amount_cents / 100.0",
+        assert amount["expression"] == {
+            "sql": "amount_cents / 100.0",
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount_cents / 100.0"}],
         }
+
+
+class TestPresentationMetadata:
+    """``display_name`` and ``extended_metadata`` (apache/ossie#287) round-trip.
+
+    OBML has no slot for either, so the import keeps them and the export writes
+    them back.
+    """
+
+    _FIELD = {
+        "display_name": "Amount (EUR)",
+        "extended_metadata": {
+            "default_aggregation": "sum",
+            "group_labels": ["Money"],
+            "hidden": False,
+        },
+    }
+    _METRIC = {
+        "display_name": "Revenue",
+        "extended_metadata": {"desired_direction": "higher_is_better", "hidden": True},
+    }
+
+    def _round_trip(self) -> dict[str, Any]:
+        doc = _shop(
+            metrics=[
+                {"name": "revenue", "expression": {"sql": "SUM(orders.amount)"}, **self._METRIC}
+            ]
+        )
+        doc["datasets"][0]["fields"][2].update(self._FIELD)
+        assert conv.validate_osi(doc).valid
+        return conv.OBMLtoOSI(_convert(doc)[0]).convert()
+
+    def test_a_field_keeps_them(self) -> None:
+        back = self._round_trip()
+        orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
+        amount = next(f for f in orders["fields"] if f["name"] == "amount")
+        assert {key: amount[key] for key in self._FIELD} == self._FIELD
+        assert "ai_context" not in amount
+        assert conv.validate_osi(back).valid
+
+    def test_a_metric_keeps_them(self) -> None:
+        back = self._round_trip()
+        revenue = next(m for m in back["metrics"] if m["name"] == "revenue")
+        assert {key: revenue[key] for key in self._METRIC} == self._METRIC
+
+    def test_a_model_without_them_is_written_without_them(self) -> None:
+        osi = conv.OBMLtoOSI(_convert(_shop())[0]).convert()
+        text = json.dumps(osi)
+        assert "display_name" not in text
+        assert "extended_metadata" not in text
 
 
 class TestQuotedFieldIdentifiers:
@@ -323,7 +452,7 @@ class TestQuotedFieldIdentifiers:
         back = conv.OBMLtoOSI(obml).convert()
         orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
         total = next(f for f in orders["fields"] if f["name"] == "total")
-        assert total["expression"]["dialects"][0]["expression"] == '"Order Total"'
+        assert dialect_entries(total["expression"])[0]["expression"] == '"Order Total"'
 
     def test_an_edited_code_wins_over_the_saved_sql(self) -> None:
         doc = _shop()
@@ -333,7 +462,7 @@ class TestQuotedFieldIdentifiers:
         back = conv.OBMLtoOSI(obml).convert()
         orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
         total = next(f for f in orders["fields"] if f["name"] == "total")
-        assert total["expression"]["dialects"][0]["expression"] == '"new_total"'
+        assert dialect_entries(total["expression"])[0]["expression"] == '"new_total"'
         again, _ = _convert(back)
         assert again["dataObjects"]["orders"]["columns"]["total"]["code"] == "new_total"
 
@@ -352,7 +481,7 @@ class TestQuotedFieldIdentifiers:
             back = conv.OBMLtoOSI(obml).convert()
             orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
             total = next(f for f in orders["fields"] if f["name"] == "total")
-            assert total["expression"]["dialects"][0]["expression"] == written
+            assert dialect_entries(total["expression"])[0]["expression"] == written
             again, _ = _convert(back)
             assert again["dataObjects"]["orders"]["columns"]["total"]["code"] == edited
 
@@ -487,6 +616,20 @@ class TestComplianceModels:
         assert "CAST(" in obml["metrics"]["revenue_per_customer"]["expression"]
         # Rejected by the spec when a query names them, so not loaded as queryable.
         assert {"amount_less_order", "running_revenue", "row_count"} <= set(_unconverted(obml))
+
+    def test_retail_one_to_many_joins_visits_to_customers(self) -> None:
+        # customers_to_visits is declared from customers, as OneToMany.
+        obml, _ = _convert(_load("retail_model.ossie.yaml"))
+        objects = obml["dataObjects"]
+        assert "joins" not in objects["customers"]
+        assert objects["visits"]["joins"] == [
+            {
+                "joinType": "many-to-one",
+                "joinTo": "customers",
+                "columnsFrom": ["customer_id"],
+                "columnsTo": ["customer_id"],
+            }
+        ]
 
     def test_scott_measures(self) -> None:
         obml, _ = _convert(_load("scott_model.ossie.yaml"))

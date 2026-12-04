@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
 
@@ -99,7 +100,7 @@ class TestOBMLtoOSICumulative:
         assert m is not None
 
         # Has an approximate SQL expression
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = dialect_entries(m["expression"])[0]["expression"]
         assert "OVER" in expr
         assert "UNBOUNDED PRECEDING" in expr
 
@@ -125,7 +126,7 @@ class TestOBMLtoOSICumulative:
         m = self._find_metric(osi, "MTD Revenue")
         assert m is not None
 
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = dialect_entries(m["expression"])[0]["expression"]
         assert "PARTITION BY" in expr
         assert "month" in expr
 
@@ -140,7 +141,7 @@ class TestOBMLtoOSICumulative:
         osi, _ = self._convert()
         m = self._find_metric(osi, "Derived Metric")
         assert m is not None
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = dialect_entries(m["expression"])[0]["expression"]
         # Should contain the expanded SQL, not OBML refs
         assert "{[" not in expr
 

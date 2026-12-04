@@ -17,11 +17,12 @@
 """The Apache Ossie ``0.3.0.dev0`` document shape, at the converter's boundary.
 
 Spec ``0.3.0.dev0`` (apache/ossie#691 and the changes before it) differs from
-``0.2.0.dev0`` in three ways the converter meets:
+``0.2.0.dev0`` in four ways the converter meets:
 
 - an expression may be written as ``expression: {sql: ...}``, the portable
   ``OSSIE_SQL_2026`` form, authoritative over an ``OSSIE_SQL_2026`` entry in
-  ``dialects``, which became optional;
+  the list of other dialects, which became optional;
+- that list, ``dialects``, was renamed ``nonportable_dialects`` (apache/ossie#817);
 - a dataset may declare its own ``metrics``, whose expressions name the
   dataset's fields unqualified (and its source columns as ``source.column``);
 - ``custom_extensions`` (``data`` a JSON string) became ``nonportable_extensions``
@@ -30,8 +31,8 @@ Spec ``0.3.0.dev0`` (apache/ossie#691 and the changes before it) differs from
 :func:`to_internal` rewrites a document into the shape the rest of the import
 reads, so a ``0.2.0.dev0`` document and a ``0.3.0.dev0`` one take the same path.
 It goes by shape, not by the declared version, so a document mixing the two is
-read too. :func:`to_v03` turns the export's extensions into the ``0.3.0.dev0``
-form.
+read too. :func:`to_v03` writes the export's expressions and extensions in the
+``0.3.0.dev0`` form.
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ _SOURCE_QUALIFIER = "source"
 # Set by the import on each lifted metric: ``{"dataset": ..., "metric": ...}``,
 # the metric as its dataset declared it.
 SCOPE_KEY = "_ossie_scope"
+# Set by the import on a lifted metric OBML cannot read: why, for the warning.
+UNREADABLE_KEY = "_ossie_unreadable"
 
 
 def to_internal(doc: dict[str, Any], warn: Callable[[str], None]) -> dict[str, Any]:
@@ -79,7 +82,9 @@ def to_internal(doc: dict[str, Any], warn: Callable[[str], None]) -> dict[str, A
 
 
 def to_v03(doc: dict[str, Any], warn: Callable[[str], None]) -> dict[str, Any]:
-    """Rewrite the export's ``custom_extensions`` as ``nonportable_extensions``, in place."""
+    """Write the export's expressions and extensions in the ``0.3.0.dev0`` form, in place."""
+    for owner in _expression_owners(doc):
+        _expression_to_v03(owner)
     for owner in _extension_owners(doc):
         entries = owner.pop("custom_extensions", None)
         if not entries:
@@ -104,6 +109,44 @@ def _models(doc: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _list(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _expression_owners(doc: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    for ds in _list(doc.get("datasets")):
+        yield from _list(ds.get("fields"))
+        yield from _list(ds.get("metrics"))
+    yield from _list(doc.get("metrics"))
+
+
+def _expression_to_v03(owner: dict[str, Any]) -> None:
+    """``expression.dialects`` -> ``sql`` and ``nonportable_dialects``.
+
+    The first ``OSSIE_SQL_2026`` entry becomes ``sql``, the portable form; the
+    other entries keep their order under ``nonportable_dialects``.
+    """
+    expression = owner.get("expression")
+    if not isinstance(expression, dict) or "dialects" not in expression:
+        return
+    entries = expression.pop("dialects")
+    if not isinstance(entries, list):  # kept verbatim from a malformed document
+        expression["nonportable_dialects"] = entries
+        return
+    sql = expression.pop("sql", None)
+    others: list[Any] = []
+    for entry in entries:
+        if (
+            sql is None
+            and isinstance(entry, dict)
+            and entry.get("dialect") == _OSSIE_SQL
+            and isinstance(entry.get("expression"), str)
+        ):
+            sql = entry["expression"]
+        else:
+            others.append(entry)
+    rewritten: dict[str, Any] = {} if sql is None else {"sql": sql}
+    if others:
+        rewritten["nonportable_dialects"] = others
+    owner["expression"] = {**rewritten, **expression}
 
 
 def _extension_owners(doc: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -149,18 +192,23 @@ def _as_object(data: Any, vendor: Any, warn: Callable[[str], None]) -> dict[str,
 
 
 def _expression_to_internal(owner: dict[str, Any]) -> None:
-    """``expression.sql`` -> the ``OSSIE_SQL_2026`` entry of ``expression.dialects``."""
+    """``expression.sql`` and ``nonportable_dialects`` -> ``expression.dialects``.
+
+    ``sql`` becomes the ``OSSIE_SQL_2026`` entry, first. A document written
+    before apache/ossie#817 still names the list ``dialects``, so both are read.
+    """
     expression = owner.get("expression")
-    if not isinstance(expression, dict) or "sql" not in expression:
+    if not isinstance(expression, dict) or not {"sql", "nonportable_dialects"} & set(expression):
         return
-    sql = expression.pop("sql")
-    dialects = [
-        d
-        for d in _list(expression.get("dialects"))
-        if d.get("dialect") != _OSSIE_SQL  # ``sql`` is authoritative over it
-    ]
-    if isinstance(sql, str) and sql:
-        dialects.insert(0, {"dialect": _OSSIE_SQL, "expression": sql})
+    dialects = _list(expression.get("dialects")) + _list(
+        expression.pop("nonportable_dialects", None)
+    )
+    if "sql" in expression:
+        sql = expression.pop("sql")
+        # ``sql`` is authoritative over an ``OSSIE_SQL_2026`` entry in the list.
+        dialects = [d for d in dialects if d.get("dialect") != _OSSIE_SQL]
+        if isinstance(sql, str) and sql:
+            dialects.insert(0, {"dialect": _OSSIE_SQL, "expression": sql})
     expression["dialects"] = dialects
 
 
@@ -173,7 +221,8 @@ def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) ->
     OBML has one namespace for measures, so a name another metric already takes
     becomes ``"<dataset> <metric>"``, with a warning. Each lifted metric keeps
     where it was declared (:data:`SCOPE_KEY`), so one the import cannot convert
-    is written back on its dataset.
+    is written back on its dataset. One that evaluates a measure of its source
+    is marked :data:`UNREADABLE_KEY` and left as written.
     """
     own = _list(model.get("metrics"))
     # Lifted first: a model-scoped metric over ``AGG(dataset.metric)`` reuses the
@@ -203,7 +252,14 @@ def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) ->
                 )
             taken.add(lifted["name"])
             expression = lifted.get("expression")
-            if isinstance(expression, dict):
+            measure = _source_measure(expression)
+            if measure is not None:
+                lifted[UNREADABLE_KEY] = (
+                    f"it evaluates measure '{measure}' of its dataset's source with "
+                    f"AGG(source.{measure}); OBML reads a data object's source as a table, "
+                    f"not as a relation with measures"
+                )
+            elif isinstance(expression, dict):
                 dialects = [
                     _qualified(d, ds_name, pk, name, sources, warn)
                     for d in _list(expression.get("dialects"))
@@ -224,6 +280,33 @@ def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) ->
                 ]
     if model_metrics:
         model["metrics"] = model_metrics + own
+
+
+def _source_measure(expression: Any) -> str | None:
+    """The source measure a dataset-scoped metric evaluates, ``AGG(source.<measure>)``.
+
+    A dataset whose source is a measure relation may evaluate the source's
+    measures this way (apache/ossie#726). A measure is not a column: read as one,
+    or summed again, it gives other numbers, so the metric is not converted.
+    """
+    if not isinstance(expression, dict):
+        return None
+    for dialect in _list(expression.get("dialects")):
+        tag = str(dialect.get("dialect", ""))
+        text = dialect.get("expression")
+        if tag not in _OSI_DIALECT_TO_SQLGLOT or not isinstance(text, str):
+            continue
+        if "agg" not in text.lower():
+            continue
+        try:
+            tree = parse_sql(text, _OSI_DIALECT_TO_SQLGLOT[tag])
+        except Exception:  # noqa: BLE001 - unparseable text: the import preserves the metric
+            continue
+        for node in tree.walk():
+            ref = _agg_argument(node)
+            if isinstance(ref, exp.Column) and ref.table.lower() == _SOURCE_QUALIFIER:
+                return str(ref.name)
+    return None
 
 
 def _unique_name(name: str, ds_name: str, taken: set[Any]) -> str:

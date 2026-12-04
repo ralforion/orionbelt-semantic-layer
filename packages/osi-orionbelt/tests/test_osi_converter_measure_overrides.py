@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from _ossie_expression import dialect_entries
+
 import osi_orionbelt.converter as conv
 
 _BASE_OBML: dict[str, Any] = {
@@ -264,7 +266,7 @@ class TestMeasureAggregationRoundtrip:
         osi = conv.OBMLtoOSI(obml).convert()
         metrics = {m["name"]: m for m in self._osi_metrics(osi)}
         assert "Total Revenue" in metrics
-        expr = metrics["Total Revenue"]["expression"]["dialects"][0]["expression"]
+        expr = dialect_entries(metrics["Total Revenue"]["expression"])[0]["expression"]
         assert expr == 'MEASURE("Total Revenue")'
 
     def test_obml_to_osi_stashes_aggregation_marker(self):
