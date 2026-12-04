@@ -436,15 +436,22 @@ def test_clickhouse_groups_a_time_by_its_clock_time() -> None:
 
 
 @pytest.mark.parametrize(
-    ("dialect", "fraction", "shown"),
+    ("dialect", "shown"),
     [
-        ("snowflake", f"DATE_PART(NANOSECOND, {CLOCK})", "TIMESTAMP_TZ_FROM_PARTS({}, {}, '{}')"),
-        ("clickhouse", f"toMicrosecond({CH_CLOCK})", "makeDateTime64({}, {}, 6, '{}')"),
+        (
+            "snowflake",
+            f"TIMESTAMP_TZ_FROM_PARTS({{}}, DATE_PART(NANOSECOND, {CLOCK}), '{ZONE}')",
+        ),
+        (
+            "clickhouse",
+            f"toTimeZone(addSeconds({CH_CLOCK}, -timeZoneOffset(makeDateTime64({{}}, 0, 0,"
+            f" '{ZONE}'))), '{ZONE}')",
+        ),
     ],
 )
-def test_a_time_is_grouped_by_its_clock_time(dialect: str, fraction: str, shown: str) -> None:
+def test_a_time_is_grouped_by_its_clock_time(dialect: str, shown: str) -> None:
     """The column itself as an hour is: each time in the hour the clocks go back
-    over is one row, shown as its first moment, with its fraction of a second.
+    over is one row, shown as its first moment, with every digit of its second.
     Snowflake and ClickHouse kept its two moments apart."""
     sql = _sql(_model(), dialect, select=_select("At", "Revenue"))
     clock = CLOCK if dialect == "snowflake" else CH_CLOCK
@@ -452,7 +459,7 @@ def test_a_time_is_grouped_by_its_clock_time(dialect: str, fraction: str, shown:
     if dialect == "clickhouse":
         names = ["toYear", "toMonth", "toDayOfMonth", "toHour", "toMinute", "toSecond"]
     parts = ", ".join(f"{name}({clock})" for name in names)
-    assert f"SELECT {shown.format(parts, fraction, ZONE)} AS " in sql
+    assert f"SELECT {shown.format(parts)} AS " in sql
     assert sql.endswith(f"\nGROUP BY {clock}")
 
 

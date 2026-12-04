@@ -1202,13 +1202,22 @@ class ClickHouseDialect(Dialect):
     def render_period_offset(self, node: PeriodOffset) -> str:
         """The clock time a period starts at, or the time itself, as the moment it
         is in the zone: where the clocks go back over it, the first of the two.
+
+        The time itself keeps every digit of its second, as many as its type has
+        (a ``DateTime64(9)``'s nanoseconds): its clock time, labelled UTC, moved
+        back by the offset of that time's first moment, which is found to the
+        second. Built from its parts to the microsecond, two times a tenth of a
+        microsecond apart were two rows shown alike.
         """
         assert node.zone is not None, "only in a zone (shows_period_offset)"
         period = self.compile_expr(node.expr)
+        zone = self._quote_zone(node.zone)
         parts = ("toYear", "toMonth", "toDayOfMonth", "toHour", "toMinute", "toSecond")
         time = ", ".join(f"{part}({period})" for part in parts)
-        fraction = f"toMicrosecond({period})" if node.fraction else "0"
-        return f"makeDateTime64({time}, {fraction}, 6, {self._quote_zone(node.zone)})"
+        if not node.fraction:
+            return f"makeDateTime64({time}, 0, 6, {zone})"
+        first = f"makeDateTime64({time}, 0, 0, {zone})"
+        return f"toTimeZone(addSeconds({period}, -timeZoneOffset({first})), {zone})"
 
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
         """Each value compared on its own where one is a moment's clock time: a

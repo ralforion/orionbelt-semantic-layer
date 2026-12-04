@@ -1009,6 +1009,33 @@ def test_the_hour_the_clocks_go_back_over_is_one_row(moments: VendorTarget, sess
     assert {r["hour"] and r["hour"].isoformat(): _whole(r["revenue"]) for r in rows} == want
 
 
+#: Two times a tenth of a microsecond apart, in a ``DateTime64(9)``.
+NANO_ROWS = [
+    ("n1", "north", "2024-04-15 10:00:00.123456100", 1),
+    ("n2", "north", "2024-04-15 10:00:00.123456900", 2),
+]
+
+
+def test_the_time_itself_keeps_every_digit_of_its_second(vendor_clickhouse: VendorTarget) -> None:
+    """Two times a tenth of a microsecond apart are two rows, shown apart, alone and
+    beside a second fact, whose legs are combined by the time shown. Cut to the
+    microsecond, they were shown alike, and beside a second fact added up."""
+    table = f"{TABLE}_nanos"
+    columns = [("id", 0), ("region", 0), ("event_time", "Nullable(DateTime64(9))"), ("amount", 1)]
+    for name in (table, f"{table}_returns"):
+        _create(vendor_clickhouse, name, columns, NANO_ROWS)
+    _create(vendor_clickhouse, f"{table}_regions", [("region", 0)], [("north",)])
+    model = _model(vendor_clickhouse, "month", table=table)
+    want = {"2024-04-15 12:00:00.123456100": 1, "2024-04-15 12:00:00.123456900": 2}
+    for measures in (["Revenue"], ["Revenue", "Quantity"]):
+        query = QueryObject.model_validate({"select": {"dimensions": ["At"], "measures": measures}})
+        sql = CompilationPipeline().compile(query, model, "clickhouse").sql
+        shown = f'SELECT toString("At") AS at, "Revenue" AS revenue FROM ({sql})'
+        rows = [r for r in vendor_clickhouse.execute(shown) if r["at"] is not None]
+        assert {r["at"]: _whole(r["revenue"]) for r in rows} == want, measures
+        assert len(rows) == len(want), measures
+
+
 @pytest.mark.parametrize("session", ["UTC"], indirect=True)
 def test_a_naive_column_declared_with_a_zone(vendor_snowflake: VendorTarget, session: str) -> None:
     """Snowflake reads a time without a zone in its session's, here UTC, the zone

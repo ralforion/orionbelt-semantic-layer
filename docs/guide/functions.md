@@ -553,7 +553,9 @@ it, so `2024-10-27 02:30:00` finds both 02:30s. An hour, a minute, a second or
 the column itself, without a grain, is grouped by that clock time and shown as
 the moment it is in Berlin, with `makeDateTime64(..., 'Europe/Berlin')`: the hour
 the clocks go back over is one row, and so is each time in it, with the first of
-its two offsets. A day and longer is a date, as before.
+its two offsets. The column itself keeps every digit of its second, as many as its
+type has: its clock time is moved back by that first offset, which
+`makeDateTime64` finds to the second. A day and longer is a date, as before.
 
 Today's date is counted in the query's zone too: `current_date()` and every
 [`relative` filter](query-language.md#range-operators) ("the last 7
