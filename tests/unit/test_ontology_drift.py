@@ -101,6 +101,8 @@ _EXCLUDED_FIELDS = frozenset(
         "queryTimezone",
         "expression_mode",
         "expressionMode",
+        "repeated_dst_hour",
+        "repeatedDSTHour",
         "settings",
         # ModelFilter (static where injected at compile time, not a
         # modeling concept the ontology surfaces)

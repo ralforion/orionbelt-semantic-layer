@@ -291,15 +291,76 @@ def raw_field_arrow_type(reference: str, model: Any) -> Any:
 _raw_field_arrow_type = raw_field_arrow_type
 
 
+#: Field metadata marking a column a query returns as the UTC time of each
+#: moment where it returns no zone (:func:`utc_time_labels`).
+UTC_TIMES = b"obsl.utc_times"
+
+
+class DeclaredTypes(dict[str, Any]):
+    """Column label -> the Arrow type declared for it (:func:`declared_arrow_types`),
+    with the labels of the columns whose values arrive as UTC times where they
+    arrive without a zone (:func:`utc_time_labels`)."""
+
+    def __init__(
+        self, types: dict[str, Any] | None = None, utc_times: frozenset[str] = frozenset()
+    ) -> None:
+        super().__init__(types or {})
+        self.utc_times = utc_times
+
+
+def utc_time_labels(model: Any, query: Any) -> frozenset[str]:
+    """The columns of *query* that keep apart the two times the clocks show twice
+    (``repeatedDSTHour: separate``).
+
+    The query groups each by the UTC time of its moment and shows it as that
+    moment, where the engine has a type that holds one. MySQL and Dremio have
+    none, and BigQuery groups a value only as it is selected, so there the column
+    is the UTC time itself, without a zone: it is read as UTC's, never as a clock
+    time in the query's zone.
+    """
+    from orionbelt.compiler.resolution import in_query_zone, keeps_times_apart
+    from orionbelt.models.query import DimensionRef
+    from orionbelt.models.semantic import RepeatedDSTHour
+
+    select = getattr(query, "select", None)
+    entries = getattr(select, "dimensions", None) or []
+    settings = getattr(model, "settings", None)
+    if not entries or getattr(settings, "repeated_dst_hour", None) != RepeatedDSTHour.SEPARATE:
+        return frozenset()
+    zoned = in_query_zone(model)
+    labels: set[str] = set()
+    for entry, (label, declared) in zip(entries, dimension_labels(entries, model), strict=True):
+        if label is None or declared is None:
+            continue
+        grain = getattr(declared, "time_grain", None)
+        if isinstance(entry, str):
+            grain = DimensionRef.parse(entry).grain or grain
+        if keeps_times_apart(zoned, declared, grain):
+            labels.add(label)
+    return frozenset(labels)
+
+
 def declared_result_schema(query: Any, model: Any, zone: str | None = None) -> Any:
     """The Arrow schema *model* declares for *query*, without touching a database.
 
     Reads ``result_type`` from each selected dimension / measure / metric,
     upgrading governed DECIMAL measures and metrics to an exact Arrow decimal
     (issue #136). With *zone*, the zone the query's SQL is in, a
-    ``timestamp_tz`` is declared in it (:func:`in_zone`).
+    ``timestamp_tz`` is declared in it (:func:`in_zone`). A column the query
+    returns as UTC times where it returns no zone carries :data:`UTC_TIMES`.
     """
+    import pyarrow as pa
+
     schema = _declared_result_schema(query, model)
+    utc_times = utc_time_labels(model, query)
+    if utc_times:
+        fields = [
+            f.with_metadata({**(f.metadata or {}), UTC_TIMES: b"true"})
+            if f.name in utc_times
+            else f
+            for f in schema
+        ]
+        schema = pa.schema(fields, metadata=schema.metadata)
     return schema if zone is None else in_zone(schema, zone)
 
 
@@ -364,7 +425,7 @@ def _declared_result_schema(query: Any, model: Any) -> Any:
     return pa.schema(fields)
 
 
-def declared_arrow_types(model: Any, query: Any = None) -> dict[str, Any]:
+def declared_arrow_types(model: Any, query: Any = None) -> DeclaredTypes:
     """Column label -> the Arrow type declared for it.
 
     Keyed by name rather than built from a query, because the surfaces that
@@ -380,7 +441,7 @@ def declared_arrow_types(model: Any, query: Any = None) -> dict[str, Any]:
     columns a query invents. The alias takes its type from its members, which
     the model requires to agree.
     """
-    types: dict[str, Any] = {}
+    types = DeclaredTypes(utc_times=utc_time_labels(model, query))
     for label, dim in model.dimensions.items():
         types[label] = dimension_arrow_type(dim, model)
     for label, measure in model.effective_measures.items():
@@ -482,8 +543,9 @@ def reconcile_to_declared(
     import pyarrow as pa
 
     table = wall_clock_where_naive(midnight_where_a_date(table, declared), declared)
-    if zone is not None:
-        table = moments_where_zoned(table, declared, zone)
+    utc_times: frozenset[str] = getattr(declared, "utc_times", frozenset())
+    if zone is not None or utc_times:
+        table = moments_where_zoned(table, declared, zone, utc_times)
     skipped: list[tuple[str, str]] = []
     fields: list[Any] = []
     changed = False
@@ -563,10 +625,17 @@ def midnight_where_a_date(table: Any, declared: dict[str, Any]) -> Any:
     return table
 
 
-def moments_where_zoned(table: Any, declared: dict[str, Any], zone: str | None = None) -> Any:
+def moments_where_zoned(
+    table: Any,
+    declared: dict[str, Any],
+    zone: str | None = None,
+    utc_times: frozenset[str] = frozenset(),
+) -> Any:
     """*table* with each column declared a ``timestamp_tz`` that arrives as a
     clock time, or as a date, read as the moment it is in *zone*, else in the
-    zone its declaration names.
+    zone its declaration names. A column of *utc_times* arrives as the UTC time
+    of each moment (:func:`utc_time_labels`), which is read as UTC's: no clock
+    shows one time twice there.
 
     A query's SQL writes a ``timestamp_tz`` as its clock time in the query's
     zone, and most engines return that clock time without the zone. A time the
@@ -587,8 +656,9 @@ def moments_where_zoned(table: Any, declared: dict[str, Any], zone: str | None =
         if pa.types.is_date(column.type):
             column = column.cast(pa.timestamp(target.unit))
         if pa.types.is_timestamp(column.type) and column.type.tz is None:
+            read_in = "UTC" if field.name in utc_times else zone or target.tz
             moments = pc.assume_timezone(
-                column, zone or target.tz, ambiguous="earliest", nonexistent="latest"
+                column, read_in, ambiguous="earliest", nonexistent="latest"
             )
             table = table.set_column(i, field.name, moments)
     return table

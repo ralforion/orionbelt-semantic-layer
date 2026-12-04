@@ -24,6 +24,7 @@ from orionbelt.ast.nodes import (
     OrderByItem,
     Select,
     Unnest,
+    UtcMoment,
     WindowFunction,
 )
 from orionbelt.dialect.base import (
@@ -666,6 +667,16 @@ class MySQLDialect(Dialect):
         rendered = self.compile_expr(value)
         source = self._quote_zone(from_zone) if from_zone is not None else "@@session.time_zone"
         return f"CONVERT_TZ({rendered}, {source}, {self._quote_zone(zone)})"
+
+    def minus_offset(self, value: str, utc: str, clock: str) -> str:
+        """MySQL: ``TIMESTAMPDIFF`` counts the offset's seconds."""
+        return f"({value} - INTERVAL TIMESTAMPDIFF(SECOND, {utc}, {clock}) SECOND)"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """MySQL has no type that holds an offset or a zone: the UTC time itself,
+        which the result reads as UTC's (:func:`~orionbelt.service.result_schema.
+        utc_moment_labels`) and shows in the query's zone."""
+        return self.compile_expr(node.expr)
 
     def _render_moment_value(self, moment: Moment) -> str:
         """In the session's zone, as a column that declares none is read."""

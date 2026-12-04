@@ -21,6 +21,10 @@ a date there, is its midnight in Berlin on every surface.
 
 A second model reads the rows in Santiago, whose clocks skipped the midnight of
 2024-09-08: that day starts when they jumped, 01:00-03:00, on every surface.
+
+A third keeps the two times Berlin's clocks show twice apart (``repeatedDSTHour:
+separate``): each is a row of its own, the time and its hour, with its own offset,
+on every surface, pgwire's a ``timestamptz`` in Berlin.
 """
 
 from __future__ import annotations
@@ -87,7 +91,13 @@ DIMENSIONS = {
 CLI_DIMENSIONS = ("At", "Day", "Wall")
 
 
-def _model(schema: str, dialect: str, name: str = "surfaces", zone: str = "Europe/Berlin") -> str:
+def _model(
+    schema: str,
+    dialect: str,
+    name: str = "surfaces",
+    zone: str = "Europe/Berlin",
+    repeated: str = "merge",
+) -> str:
     dims = "\n".join(
         f"  {name}: {{dataObject: Events, column: {column}, resultType: {kind}"
         + (f", timeGrain: {grain}" if grain else "")
@@ -100,6 +110,7 @@ settings:
   defaultDialect: {dialect}
   queryTimezone: {zone}
   defaultTimezone: Europe/Berlin
+  repeatedDSTHour: {repeated}
 dataObjects:
   Events:
     code: {TABLE}
@@ -142,6 +153,23 @@ def _expected(dimension: str, zone: ZoneInfo = BERLIN) -> dict[datetime, float]:
         key = moment if kind == "timestamp_tz" else clock
         groups[key] = groups.get(key, 0.0) + amount
     return groups
+
+
+def _apart(dimension: str) -> list[tuple[datetime, float]]:
+    """Each group of a model that keeps the repeated hour apart: the moment, or
+    the start of its hour in its own offset, shown in Berlin.
+
+    Keyed by the moment in UTC: Python finds a time in a fold equal to its twin.
+    """
+    _, _, grain = DIMENSIONS[dimension]
+    groups: dict[datetime, float] = {}
+    for _, at, amount in ROWS:
+        moment = datetime.fromisoformat(at).replace(tzinfo=UTC).astimezone(BERLIN)
+        if grain == "hour":
+            moment = moment.replace(minute=0, second=0)
+        key = moment.astimezone(UTC)
+        groups[key] = groups.get(key, 0.0) + amount
+    return [(moment.astimezone(BERLIN), total) for moment, total in groups.items()]
 
 
 def _as_shown(value: Any) -> datetime:
@@ -202,6 +230,7 @@ class Surfaces:
         self.workdir = workdir
         self.model_file = workdir / "surfaces.yaml"
         self.santiago_file = workdir / "santiago.yaml"
+        self.apart_file = workdir / "apart.yaml"
         self.rest_port, self.flight_port, self.pg_port = _port(), _port(), _port()
         self.env = dict(os.environ, **target.connection_env)
 
@@ -210,11 +239,14 @@ class Surfaces:
         self.santiago_file.write_text(
             _model(schema, self.target.dialect, "santiago", "America/Santiago")
         )
+        self.apart_file.write_text(
+            _model(schema, self.target.dialect, "apart", repeated="separate")
+        )
         if self.target.dialect == "snowflake":
             self.env["SNOWFLAKE_SCHEMA"] = self.env.get("SNOWFLAKE_SCHEMA") or "PUBLIC"
         self.env.update(
             DB_VENDOR=self.target.dialect,
-            MODEL_FILES=f"{self.model_file},{self.santiago_file}",
+            MODEL_FILES=f"{self.model_file},{self.santiago_file},{self.apart_file}",
             QUERY_EXECUTE="true",
             FLIGHT_ENABLED="true",
             FLIGHT_PORT=str(self.flight_port),
@@ -446,3 +478,24 @@ def test_a_skipped_midnight_starts_its_day_when_the_clocks_jump(surfaces: Surfac
             _check_clock(rows, "Day", surface, SANTIAGO)
         else:
             _check_zoned(rows, "Day", surface, SANTIAGO)
+
+
+@pytest.mark.parametrize("dimension", ["At", "Hour"])
+def test_the_hour_the_clocks_go_back_over_kept_apart(surfaces: Surfaces, dimension: str) -> None:
+    """With ``repeatedDSTHour: separate``, the two 02:30s of the night Berlin's
+    clocks go back are two rows, ``02:30+02:00`` and ``02:30+01:00``, and so are
+    their hours, on every surface: pgwire sends them as ``timestamptz`` and names
+    Berlin the session's zone, and MySQL, Dremio and BigQuery return their UTC
+    times, which each surface reads as UTC's."""
+    answers = {
+        "rest": surfaces.rest(dimension, "apart"),
+        "pgwire": surfaces.pgwire(dimension, "apart"),
+        "flight": surfaces.flight(dimension, "apart"),
+    }
+    if dimension in CLI_DIMENSIONS:
+        answers["cli"] = surfaces.cli(dimension, surfaces.apart_file)
+    want = _with_offsets(_apart(dimension))
+    for surface, raw in answers.items():
+        rows = [(_as_shown(value), total) for value, total in raw]
+        assert all(value.tzinfo is not None for value, _ in rows), (surface, raw)
+        assert _with_offsets(rows) == want, (surface, raw)

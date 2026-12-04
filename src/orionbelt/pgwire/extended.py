@@ -171,6 +171,9 @@ class PortalReply:
     data_rows: tuple[bytes, ...] = ()
     command_complete: bytes = b""
     error: bytes = b""
+    #: ``ParameterStatus`` frames sent before the rows: the session's zone, which
+    #: the client shows a ``timestamptz`` in.
+    parameter_status: bytes = b""
 
     @property
     def is_error(self) -> bool:
@@ -397,7 +400,7 @@ class ExtendedSession:
         if not portal.reply.row_description:
             return protocol.build_no_data()
         _mark_described(portal.statement, portal.reply.row_description)
-        return portal.reply.row_description
+        return portal.reply.parameter_status + portal.reply.row_description
 
     async def _describe_parameterised(self, stmt: PreparedStatement) -> PortalReply | None:
         """RowDescription for a parameterised statement, before any Bind.
@@ -462,7 +465,7 @@ class ExtendedSession:
         # cached RowDescription so the driver isn't surprised by a
         # DataRow without a preceding metadata frame ("Received resultset
         # tuples, but no field structure for them").
-        body = b""
+        body = portal.reply.parameter_status
         if not portal.described and portal.reply.row_description:
             body += portal.reply.row_description
         body += b"".join(portal.reply.data_rows)
@@ -1143,6 +1146,8 @@ def _split_simple_reply(raw: bytes) -> PortalReply:
             reply.command_complete = frame
         elif tag == b"E":
             reply.error = frame
+        elif tag == b"S":
+            reply.parameter_status += frame
         else:
             logger.debug("pgwire extended: unrecognised tag %r in cached reply", tag)
         offset = end

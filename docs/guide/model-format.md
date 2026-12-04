@@ -2033,6 +2033,7 @@ settings:
 | `defaultLocale` | string | — | BCP-47 locale tag (e.g. `en-US`, `de-DE`). Default locale for result value formatting (thousand/decimal separators) on `/v1/query/execute?format_values=true`. Resolution order at request time: explicit `?locale=` → `settings.defaultLocale` → `DEFAULT_LOCALE` env. |
 | `expressionMode` | `permissive` \| `portable` | `permissive` | How function calls in expressions are held to the catalog. See [The escape hatch](functions.md#the-escape-hatch). |
 | `queryTimezone` | string | `defaultTimezone`, else `UTC` | IANA zone (e.g. `Europe/Zagreb`) that timestamp columns are read in, so which day or week a row falls in is the model's decision rather than the warehouse session's. Today's date, for `current_date()` and `relative` filters, is counted in it too, and so is the clock of `current_timestamp()` and `current_time()`. A request can ask for another zone. See below. |
+| `repeatedDSTHour` | `merge` \| `separate` | `merge` | How a `timestamp_tz` is grouped in the hour the clocks go back over, without a grain or by the hour, minute or second: one row per clock time, or one per moment. See [The hour the clocks go back over](#the-hour-the-clocks-go-back-over). |
 | `weekStart` | `monday` \| `sunday` | `monday` | Which day a week begins on, for `date_trunc('week', …)` and the boundaries `date_diff('week', …)` counts. ISO 8601 by default; `sunday` for a US retail calendar. Week *numbering* from `extract('week', …)` stays ISO either way — see below. |
 | `fiscalYearStartMonth` | integer 1-12 | `1` | The month the fiscal year starts in, for the `fiscal_quarter` and `fiscal_year` grains. See [Fiscal Year](#fiscal-year). |
 
@@ -2061,6 +2062,34 @@ Berlin:
 
 A `timestamp` (without a zone) is its clock time on all four, labeled with the
 zone's offset on REST and the CLI.
+
+### The hour the clocks go back over
+
+In the night Berlin's clocks go back, they show each time from 02:00 to 02:59
+twice: 02:30 at 00:30 and again at 01:30 UTC. `repeatedDSTHour` says how a
+`timestamp_tz` is grouped then, without a grain or by the hour, minute or second:
+
+| `repeatedDSTHour` | The time itself, two rows at 02:30 | By the hour |
+|---|---|---|
+| `merge` (default) | one row, `02:30+02:00`, the first of the two offsets | one row, `02:00+02:00` |
+| `separate` | two rows, `02:30+02:00` and `02:30+01:00` | two rows, `02:00+02:00` and `02:00+01:00` |
+
+A day and longer is one period either way. A `timestamp` column holds no offset,
+so its two 02:30s are one value in both. A computed column is told apart where it
+is a column with a zone or chooses one of several (`COALESCE`, `CASE`, `GREATEST`,
+`LEAST`, `NULLIF`); any other expression is grouped by its clock time.
+
+With `separate`:
+
+| What | How |
+|---|---|
+| A filter value with an offset, `Hour = '2024-10-27T02:00:00+01:00'` | One of the two hours, in `where` and in `having` |
+| A value without one, `Hour = '2024-10-27 02:00:00'` | Both, as with `merge` |
+| Period-over-period by an hour, a minute or a second | The period that long before: an hour before the second 02:00 is the first |
+| Period-over-period by a day or longer | The same clock time, at the same offset where that day has it, else at its other one. A clock time the clocks skip that day has no prior period |
+| Cumulative metrics | A running total and a rolling window step through the periods in order; a week or quarter to date counts the weeks and quarters of the query's zone |
+| Postgres wire | The column is a `timestamptz`, and the connection is told the query's zone as its `TimeZone`: `psql` shows `02:00:00+02` and `02:00:00+01`. A BI tool may show a `timestamptz` in the computer's zone instead |
+| MySQL, Dremio, BigQuery | The SQL returns the UTC time of each moment, which every surface reads as UTC's and shows in the query's zone. MySQL and Dremio have no type that holds a moment, and BigQuery groups a value only as it is selected |
 
 A `timestamp` column (without a zone) was written in the model's
 `defaultTimezone`. It is converted from there into the query's zone, and left

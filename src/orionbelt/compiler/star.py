@@ -26,6 +26,7 @@ from orionbelt.compiler.nested import emit_join_step
 from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
+    apart_period,
     make_dimension_expr,
     make_filter_subject_expr,
 )
@@ -93,7 +94,7 @@ def grouped_by_name(
             declared.time_grain,
         ):
             continue
-        grouped = make_filter_subject_expr(model, declared)
+        grouped = apart_period(model, declared) or make_filter_subject_expr(model, declared)
         if dialect.names_grouped_in_having(grouped):
             named.append((grouped, ColumnRef(name=dim.name)))
 

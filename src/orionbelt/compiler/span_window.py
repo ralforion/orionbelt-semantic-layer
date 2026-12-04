@@ -61,6 +61,9 @@ from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedMeasure,
     ResolvedQuery,
+    clock_of_utc,
+    keeps_times_apart,
+    query_timezone,
 )
 from orionbelt.compiler.time_lookback import (
     lookback_query,
@@ -102,6 +105,10 @@ class SpanRows:
     outer query rebuilds it."""
     keyed: bool
     """Add an always-true equality for an engine refusing a range-only join."""
+    clock_zone: str | None = None
+    """The zone the rows' times are read in, where they are UTC times (the model
+    keeps the two times the clocks show twice apart) and the periods are not:
+    a day ends at midnight on the clock."""
 
 
 def span_select(rows: SpanRows, keys: str, names: list[str], time_name: str, name: str) -> Select:
@@ -133,6 +140,8 @@ def span_select(rows: SpanRows, keys: str, names: list[str], time_name: str, nam
         ],
     )
     time: Expr = row(rows.time)
+    if rows.clock_zone is not None:
+        time = clock_of_utc(time, rows.clock_zone)
     on: Expr = BinaryOp(
         left=BinaryOp(left=time, op=">=", right=start),
         op="AND",
@@ -347,6 +356,9 @@ def _span_value(
         for c in ast.columns
         if isinstance(c, AliasedExpr) and c.alias == m.cumulative_measure
     )
+    declared = model.dimensions[time_dim.dimension]
+    zone = query_timezone(model)
+    rows_apart = keeps_times_apart(model, declared, row_grain)
     span_rows = SpanRows(
         source=renamed[rows_source.source],
         alias=rows_alias,
@@ -356,6 +368,7 @@ def _span_value(
         span=span,
         aggregate=aggregate,
         keyed=not dialect.capabilities.supports_range_only_outer_join,
+        clock_zone=zone if rows_apart and not keeps_times_apart(model, declared, period) else None,
     )
     resolved.span_rows[m.name] = span_rows
     name = f"span_value_{index}"

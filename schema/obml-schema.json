@@ -1946,6 +1946,15 @@
           "type": "string",
           "description": "IANA zone the model's timestamps are bucketed and reported in (e.g. Europe/Zagreb). A timestamp column is converted to it in the generated SQL, so which day or week a row falls in is the model's decision rather than the warehouse session's. Unset, it is defaultTimezone, else UTC; a request's own zone (?timezone=, --timezone, SET TIME ZONE, x-obsl-timezone) wins over it. A naive timestamp column is first read as defaultTimezone, which is what that setting states it means; a timestamp_tz column already carries a zone and needs no such hint. Date and time columns are never converted."
         },
+        "repeatedDSTHour": {
+          "type": "string",
+          "enum": [
+            "merge",
+            "separate"
+          ],
+          "description": "How a timestamp_tz is grouped in the hour the clocks go back over, without a grain or by the hour, minute or second. 'merge' (default): by its clock time in the query zone, one row per time, labelled with the first of its two offsets. 'separate': by the moment, two rows, one per offset (02:30+02:00 and 02:30+01:00 in Berlin); period-over-period by those periods steps by their length, and by a day or longer to the same clock time with the same offset. A day and longer is one period either way, and a timestamp without a zone holds no offset to tell its two times apart.",
+          "default": "merge"
+        },
         "weekStart": {
           "type": "string",
           "enum": [

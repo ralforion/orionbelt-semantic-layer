@@ -35,6 +35,7 @@ from orionbelt.ast.nodes import (
     Moment,
     MomentClock,
     NestedField,
+    OffsetShift,
     OrderByItem,
     PeriodOffset,
     RandomFraction,
@@ -47,6 +48,8 @@ from orionbelt.ast.nodes import (
     UnaryOp,
     UnionAll,
     Unnest,
+    UtcMoment,
+    UtcPeriod,
     WallClock,
     WindowFunction,
 )
@@ -2284,6 +2287,27 @@ class Dialect(ABC):
         in SQL."""
         raise NotImplementedError
 
+    def render_utc_period(self, node: UtcPeriod) -> str:
+        """The UTC time a time is, or its period starts at (:class:`UtcPeriod`): the
+        start of its clock time's period, moved back by its offset."""
+        utc = self.compile_expr(node.utc)
+        if node.grain is None:
+            return utc
+        start = self.render_time_grain(node.clock, TimeGrain(node.grain))
+        return self.minus_offset(self.compile_expr(start), utc, self.compile_expr(node.clock))
+
+    def minus_offset(self, value: str, utc: str, clock: str) -> str:
+        """*value*, a clock time, moved back by the offset *clock* is ahead of
+        *utc*, the same time read in UTC. The two share their fraction of a
+        second, so the offset is whole seconds. DuckDB and Postgres subtract the
+        interval between them."""
+        return f"({value} - ({clock} - {utc}))"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """A UTC time as the moment it is (:class:`UtcMoment`): DuckDB and Postgres
+        read it in UTC, a ``timestamptz``."""
+        return f"({self.compile_expr(node.expr)} AT TIME ZONE 'UTC')"
+
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
         """``x IN (...)``, or ``NOT IN``."""
         vals = ", ".join(self.compile_expr(v) for v in node.values)
@@ -2838,7 +2862,9 @@ class Dialect(ABC):
         if node.grouping == "cube" and limit is not None and 2 ** len(node.group_by) > limit:
             return self._compile_in_chunks(node, limit)
         shown = [c.expr for c in node.columns if isinstance(c, AliasedExpr)]
-        if node.grouping is None and any(isinstance(expr, PeriodOffset) for expr in shown):
+        if node.grouping is None and any(
+            isinstance(expr, (PeriodOffset, UtcMoment)) for expr in shown
+        ):
             # Grouped by the clock time of a period that is shown with its
             # offset. ``GROUP BY ALL`` takes a column as it is shown: it would
             # group by the offset's calendar functions, and refuse a ``HAVING``
@@ -3279,6 +3305,14 @@ class Dialect(ABC):
                 return self.render_moment_clock(expr)
             case PeriodOffset():
                 return self.render_period_offset(expr)
+            case UtcPeriod():
+                return self.render_utc_period(expr)
+            case OffsetShift(value=value, utc=utc, clock=clock):
+                return self.minus_offset(
+                    self.compile_expr(value), self.compile_expr(utc), self.compile_expr(clock)
+                )
+            case UtcMoment():
+                return self.render_utc_moment(expr)
             case RegexMatch(column=column, pattern=pattern, negated=negated):
                 return self.compile_regex_match(column, pattern, negated=negated)
             case LikeMatch(column=column, pattern=pattern, negated=negated, case_insensitive=ci):

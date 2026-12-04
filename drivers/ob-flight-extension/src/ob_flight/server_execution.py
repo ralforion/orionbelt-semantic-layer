@@ -1042,11 +1042,14 @@ def _moment_where_zoned(table: pa.Table, schema: pa.Schema) -> pa.Table:
     00:30 in Berlin streamed as 00:30 UTC. REST, pgwire and the CLI read it by
     the same rule (:func:`~orionbelt.service.result_schema.moments_where_zoned`).
     A column that already names its moment is left to the cast, which keeps
-    the moment.
+    the moment; one the schema marks :data:`~orionbelt.service.result_schema.
+    UTC_TIMES` arrives as UTC times where it arrives without a zone.
     """
-    from orionbelt.service.result_schema import moments_where_zoned
+    from orionbelt.service.result_schema import UTC_TIMES, moments_where_zoned
 
-    return moments_where_zoned(table, dict(zip(schema.names, schema.types, strict=True)))
+    utc_times = frozenset(f.name for f in schema if (f.metadata or {}).get(UTC_TIMES))
+    declared = dict(zip(schema.names, schema.types, strict=True))
+    return moments_where_zoned(table, declared, utc_times=utc_times)
 
 
 def _result_table(server: OBFlightServer, cursor: Any) -> pa.Table:

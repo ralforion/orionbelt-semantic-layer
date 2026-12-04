@@ -19,6 +19,7 @@ from orionbelt.ast.nodes import (
     Moment,
     OrderByItem,
     RawSQL,
+    UtcMoment,
 )
 from orionbelt.dialect.base import (
     AmbiguousTableReferenceError,
@@ -392,6 +393,18 @@ class BigQueryDialect(Dialect):
         if from_zone is not None:
             rendered = f"TIMESTAMP({rendered}, {self._quote_zone(from_zone)})"
         return f"DATETIME({rendered}, {self._quote_zone(zone)})"
+
+    def minus_offset(self, value: str, utc: str, clock: str) -> str:
+        """BigQuery: ``DATETIME_DIFF`` counts the offset's seconds."""
+        return f"DATETIME_SUB({value}, INTERVAL DATETIME_DIFF({clock}, {utc}, SECOND) SECOND)"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """The UTC time itself, which the result reads as UTC's
+        (:func:`~orionbelt.service.result_schema.utc_moment_labels`) and shows in
+        the query's zone. BigQuery groups a selected value only as it is written:
+        ``TIMESTAMP(x)`` over a query grouped by ``x`` is "neither grouped nor
+        aggregated"."""
+        return self.compile_expr(node.expr)
 
     def _render_moment_value(self, moment: Moment) -> str:
         return f"CAST({self._moment_text(moment)} AS TIMESTAMP)"

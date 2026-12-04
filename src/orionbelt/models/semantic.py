@@ -443,6 +443,22 @@ class WeekStart(StrEnum):
     SUNDAY = "sunday"
 
 
+class RepeatedDSTHour(StrEnum):
+    """How the hour the clocks go back over is grouped, at the hour and finer.
+
+    In that hour a zone's clocks show each time twice: Berlin's show 02:30 at
+    00:30 and at 01:30 UTC. ``merge``, the default, groups a time by the clock
+    time it shows, so each is one row, labelled with its first offset, as the
+    day it is in is one day. ``separate`` groups it by the moment it is, so each
+    is two rows, ``02:30+02:00`` and ``02:30+01:00``. Only a ``timestamp_tz``
+    can be told apart: a ``timestamp`` holds no offset, so its two 02:30s are
+    one value either way.
+    """
+
+    MERGE = "merge"
+    SEPARATE = "separate"
+
+
 class NumClass(StrEnum):
     CATEGORICAL = "categorical"
     ADDITIVE = "additive"
@@ -1958,6 +1974,19 @@ class ModelSettings(BaseModel):
             "read as ``defaultTimezone``, which is what that setting states it "
             "means; a column that already carries a zone needs no such hint. Date "
             "and time columns are never converted: a date has no instant to convert."
+        ),
+    )
+    repeated_dst_hour: RepeatedDSTHour = Field(
+        RepeatedDSTHour.MERGE,
+        alias="repeatedDSTHour",
+        description=(
+            "How a timestamp_tz is grouped in the hour the clocks go back over, "
+            "without a grain or by the hour, minute or second. 'merge' (default): "
+            "by the clock time in the query zone, one row per time, with its first "
+            "offset. 'separate': by the moment, two rows, one per offset "
+            "(02:30+02:00 and 02:30+01:00 in Berlin). A day and longer is one "
+            "period either way, and a timestamp without a zone has no two moments "
+            "to tell apart."
         ),
     )
     week_start: WeekStart = Field(
