@@ -411,6 +411,44 @@ class PeriodOffset:
 
 
 @dataclass(frozen=True)
+class UtcPeriod:
+    """The UTC time a time with a zone is, or the one its period at *grain* (an
+    hour, a minute or a second) starts at, where the model keeps the two times its
+    zone's clocks show twice apart (``repeatedDSTHour: separate``).
+
+    *utc* is the time read in UTC and *clock* the same time read in the query's
+    zone, both clock times (:class:`WallClock`). A period starts at its clock
+    time's truncation moved back by the time's own offset, *clock* less *utc*: the
+    hour the clocks go back over is two hours. The query groups, compares and
+    steps by this UTC time, which no clock change touches; only the final columns
+    show it in the query's zone (:class:`UtcMoment`).
+    """
+
+    utc: Expr
+    clock: Expr
+    grain: str | None = None
+
+
+@dataclass(frozen=True)
+class OffsetShift:
+    """*value*, a clock time, moved back by the offset *clock* is ahead of *utc*,
+    the same time read in UTC: the UTC time of *value* at that offset."""
+
+    value: Expr
+    utc: Expr
+    clock: Expr
+
+
+@dataclass(frozen=True)
+class UtcMoment:
+    """*expr*, a UTC time (:class:`UtcPeriod`), as the moment it is, shown in
+    *zone* where the engine has a type that holds one. Put on the final columns."""
+
+    expr: Expr
+    zone: str
+
+
+@dataclass(frozen=True)
 class RelativeDateRange:
     """Relative date range predicate on a column (half-open interval)."""
 
@@ -482,6 +520,9 @@ Expr = (
     | Moment
     | MomentClock
     | PeriodOffset
+    | UtcPeriod
+    | OffsetShift
+    | UtcMoment
     | WindowFunction
     | NestedField
 )

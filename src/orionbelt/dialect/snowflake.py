@@ -18,6 +18,7 @@ from orionbelt.ast.nodes import (
     RawSQL,
     UnionAll,
     Unnest,
+    UtcMoment,
 )
 from orionbelt.dialect.base import (
     Dialect,
@@ -376,6 +377,19 @@ class SnowflakeDialect(Dialect):
         fraction = f"DATE_PART(NANOSECOND, {rendered})" if node.fraction else "0"
         parts = ", ".join([*day, *time, fraction, self._quote_zone(node.zone)])
         return f"TIMESTAMP_TZ_FROM_PARTS({parts})"
+
+    def minus_offset(self, value: str, utc: str, clock: str) -> str:
+        """Snowflake: ``DATEDIFF`` counts the offset's seconds."""
+        return f"DATEADD(SECOND, -DATEDIFF(SECOND, {utc}, {clock}), {value})"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """A ``TIMESTAMP_TZ`` built from the UTC time's parts in UTC, which has one
+        moment for each, then read in the zone, which keeps each one's offset."""
+        rendered = self.compile_expr(node.expr)
+        parts = [f"{part}({rendered})" for part in ("YEAR", "MONTH", "DAY", "HOUR", "MINUTE")]
+        parts += [f"SECOND({rendered})", f"DATE_PART(NANOSECOND, {rendered})", "'UTC'"]
+        moment = f"TIMESTAMP_TZ_FROM_PARTS({', '.join(parts)})"
+        return f"CONVERT_TIMEZONE({self._quote_zone(node.zone)}, {moment})"
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
         """Snowflake's ``DATE_TRUNC('week', …)`` follows the WEEK_START session

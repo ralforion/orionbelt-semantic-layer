@@ -51,6 +51,7 @@ from sqlglot import TokenType, exp
 from sqlglot.dialects.postgres import Postgres
 
 from orionbelt.pgwire import protocol
+from orionbelt.pgwire.session import connection_settings
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +172,9 @@ class PortalReply:
     data_rows: tuple[bytes, ...] = ()
     command_complete: bytes = b""
     error: bytes = b""
+    #: ``ParameterStatus`` frames sent before the rows: the session's zone, which
+    #: the client shows a ``timestamptz`` in.
+    parameter_status: bytes = b""
 
     @property
     def is_error(self) -> bool:
@@ -215,6 +219,21 @@ class ExtendedSession:
         self._database = database
         self._statements: dict[str, PreparedStatement] = {}
         self._portals: dict[str, Portal] = {}
+
+    async def _run(self, sql: str, **options: object) -> PortalReply:
+        """Run *sql* for a reply this session sends later, or never.
+
+        A ``TimeZone`` the reply names is the client's when the reply is sent
+        (:func:`_status_to_send`), not when it is run: a statement run at Parse
+        and again at a binary Bind would otherwise send it with neither.
+        """
+        settings = connection_settings()
+        reported = settings.reported_timezone
+        try:
+            raw = await self._handler(sql, self._database, **options)
+        finally:
+            settings.reported_timezone = reported
+        return _split_simple_reply(raw)
 
     # ------------------------------------------------------------------
     # Phase 1: Parse
@@ -271,8 +290,7 @@ class ExtendedSession:
             return
         if not _is_preexec_safe(stmt.sql):
             return
-        raw = await self._handler(stmt.sql, self._database)
-        stmt.preexec_reply = _split_simple_reply(raw)
+        stmt.preexec_reply = await self._run(stmt.sql)
 
     # ------------------------------------------------------------------
     # Phase 2: Bind  (eagerly runs the query — see module docstring)
@@ -331,10 +349,7 @@ class ExtendedSession:
         if stmt.preexec_reply is not None and substituted == stmt.sql and wants_default_formats:
             reply = stmt.preexec_reply
         else:
-            raw = await self._handler(
-                substituted, self._database, result_formats=msg.result_formats
-            )
-            reply = _split_simple_reply(raw)
+            reply = await self._run(substituted, result_formats=msg.result_formats)
         portal = Portal(name=msg.portal_name, statement=stmt, reply=reply)
         portal.stale_description = stmt.row_description_sent and _result_type_changed(
             stmt, reply, msg.result_formats
@@ -397,7 +412,7 @@ class ExtendedSession:
         if not portal.reply.row_description:
             return protocol.build_no_data()
         _mark_described(portal.statement, portal.reply.row_description)
-        return portal.reply.row_description
+        return _status_to_send(portal.reply.parameter_status) + portal.reply.row_description
 
     async def _describe_parameterised(self, stmt: PreparedStatement) -> PortalReply | None:
         """RowDescription for a parameterised statement, before any Bind.
@@ -427,7 +442,7 @@ class ExtendedSession:
         for sql in candidates:
             if sql is None:
                 continue
-            reply = _split_simple_reply(await self._handler(sql, self._database))
+            reply = await self._run(sql)
             if not reply.is_error:
                 stmt.describe_reply = reply
                 return reply
@@ -462,7 +477,7 @@ class ExtendedSession:
         # cached RowDescription so the driver isn't surprised by a
         # DataRow without a preceding metadata frame ("Received resultset
         # tuples, but no field structure for them").
-        body = b""
+        body = _status_to_send(portal.reply.parameter_status)
         if not portal.described and portal.reply.row_description:
             body += portal.reply.row_description
         body += b"".join(portal.reply.data_rows)
@@ -1109,6 +1124,26 @@ def _map_placeholders(sql: str, render: Callable[[int], str]) -> str:
     return "".join(out)
 
 
+def _status_to_send(frames: bytes) -> bytes:
+    """The ``ParameterStatus`` *frames* of a reply that tell the client what it
+    was not told yet, the ``TimeZone`` of each now told."""
+    settings = connection_settings()
+    sent = b""
+    offset = 0
+    while offset < len(frames):
+        (length,) = struct.unpack("!I", frames[offset + 1 : offset + 5])
+        frame = frames[offset : offset + 1 + length]
+        offset += 1 + length
+        name, value, _ = frame[5:].split(b"\0", 2)
+        if name == b"TimeZone":
+            zone = value.decode("utf-8")
+            if zone == settings.reported_timezone:
+                continue
+            settings.reported_timezone = zone
+        sent += frame
+    return sent
+
+
 def _split_simple_reply(raw: bytes) -> PortalReply:
     """Split a router reply into its constituent frames.
 
@@ -1143,6 +1178,8 @@ def _split_simple_reply(raw: bytes) -> PortalReply:
             reply.command_complete = frame
         elif tag == b"E":
             reply.error = frame
+        elif tag == b"S":
+            reply.parameter_status += frame
         else:
             logger.debug("pgwire extended: unrecognised tag %r in cached reply", tag)
         offset = end

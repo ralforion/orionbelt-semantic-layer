@@ -27,6 +27,7 @@ from orionbelt.ast.nodes import (
     Literal,
     Moment,
     MomentClock,
+    OffsetShift,
     OrderByItem,
     PeriodOffset,
     RawSQL,
@@ -34,6 +35,8 @@ from orionbelt.ast.nodes import (
     Star,
     SubqueryExpr,
     UnaryOp,
+    UtcMoment,
+    UtcPeriod,
     WallClock,
     WindowFunction,
 )
@@ -122,6 +125,17 @@ class ASTVisitor:
         return node
 
     def visit_periodoffset(self, node: PeriodOffset) -> Any:
+        return replace(node, expr=self.visit(node.expr))
+
+    def visit_utcperiod(self, node: UtcPeriod) -> Any:
+        return replace(node, utc=self.visit(node.utc), clock=self.visit(node.clock))
+
+    def visit_offsetshift(self, node: OffsetShift) -> Any:
+        return OffsetShift(
+            value=self.visit(node.value), utc=self.visit(node.utc), clock=self.visit(node.clock)
+        )
+
+    def visit_utcmoment(self, node: UtcMoment) -> Any:
         return replace(node, expr=self.visit(node.expr))
 
     def visit_binaryop(self, node: BinaryOp) -> Any:

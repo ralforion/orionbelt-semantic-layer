@@ -181,6 +181,7 @@ def _offsets_read(
     grouped: bool,
     shown_in: str | None = None,
     dates: bool = False,
+    utc: Expr | None = None,
 ) -> Expr | None:
     """*predicate* on *col*, with each value that names an offset read as its moment.
 
@@ -192,7 +193,9 @@ def _offsets_read(
     Of a *temporal* subject: a value of any other column is the text it is. One
     that is *shown_in* a zone, a measure over such a column, is a clock time there.
     Its values are compared as they are where they are *dates*, which have no
-    offset to drop.
+    offset to drop. Of a clock time read from the *utc* time a query groups by,
+    such a value is compared with that UTC time: it names one of the two times
+    the clocks show twice.
     """
     zoned: list[InTimeZone] = []
     clocks: list[WallClock] = []
@@ -210,7 +213,10 @@ def _offsets_read(
     shown_in = shown_in or _zone_shown(col)
     subject = col.expr if isinstance(col, WallClock) else col
     read: Callable[[Expr], Expr | None]
-    if shown_in is not None:
+    if utc is not None:
+        read = partial(_clock_of, zone="UTC", naive=False)
+        subject = utc
+    elif shown_in is not None:
         read = partial(_clock_of, zone=shown_in, naive=False)
         subject = col if dates else WallClock(expr=col, zone=shown_in)
     elif isinstance(subject, InTimeZone) and not grouped:
@@ -310,6 +316,8 @@ def build_filter_expr(
     grouped: bool = False,
     shown_in: str | None = None,
     dates: bool = False,
+    utc: Expr | None = None,
+    apart: bool = False,
 ) -> Expr | None:
     """Build a filter expression from operator and value.
 
@@ -318,7 +326,10 @@ def build_filter_expr(
     the month the model's fiscal year starts in. *grouped* where the filter
     compares what the rows are grouped by, as ``having`` does, *shown_in* the
     zone the clock times of a measure are in (:func:`measure_zone`), and *dates*
-    where its values are dates.
+    where its values are dates. Where the model keeps the two times the clocks
+    show twice apart, *utc* is the UTC time a ``having`` filter's subject, its
+    clock time, is of (:class:`~orionbelt.ast.nodes.UtcPeriod`), and *apart*
+    says so of a ``where`` filter's period.
 
     A filter on a timestamp column read in the query's zone, or on a period of
     one, compares the column as stored with the moments its values are there
@@ -338,6 +349,8 @@ def build_filter_expr(
         dates=dates,
         week_start=week_start,
         fiscal_start=fiscal_start,
+        utc=utc,
+        apart=apart,
     )
 
 
@@ -351,6 +364,8 @@ def _values_read(
     fiscal_start: int,
     shown_in: str | None = None,
     dates: bool = False,
+    utc: Expr | None = None,
+    apart: bool = False,
 ) -> Expr | None:
     """*predicate* on *col*, compared as moments where the column is read in a
     zone and not grouped (:func:`as_moments`), the values that name an offset
@@ -362,9 +377,16 @@ def _values_read(
             offset_moment=_moment_of,
             week_start=week_start,
             fiscal_start=fiscal_start,
+            apart=apart,
         )
     return _offsets_read(
-        predicate, col, temporal=temporal, grouped=grouped, shown_in=shown_in, dates=dates
+        predicate,
+        col,
+        temporal=temporal,
+        grouped=grouped,
+        shown_in=shown_in,
+        dates=dates,
+        utc=utc,
     )
 
 

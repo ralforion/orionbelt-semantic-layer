@@ -21,7 +21,7 @@ from __future__ import annotations
 import contextlib
 import math
 import struct
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from datetime import time as dt_time
 from decimal import Decimal, InvalidOperation
 from typing import Final
@@ -52,6 +52,8 @@ def oid_for_type_hint(type_hint: str) -> int:
         return OID_NUMERIC
     if type_hint == "datetime":
         return OID_TIMESTAMP
+    if type_hint == "timestamptz":
+        return OID_TIMESTAMPTZ
     if type_hint == "binary":
         return OID_BYTEA
     if type_hint == "text_array":
@@ -113,7 +115,7 @@ def can_encode_binary_value(value: object, type_hint: str) -> bool:
 
     if value is None:
         return True
-    if type_hint == "datetime":
+    if type_hint in ("datetime", "timestamptz"):
         if isinstance(value, (datetime, date)):
             return True
         if isinstance(value, str):
@@ -129,7 +131,7 @@ def can_encode_binary_value(value: object, type_hint: str) -> bool:
 
 
 _BINARY_HINTS: Final[frozenset[str]] = frozenset(
-    {"string", "number", "decimal", "datetime", "boolean", "binary", "text_array"}
+    {"string", "number", "decimal", "datetime", "timestamptz", "boolean", "binary", "text_array"}
 )
 
 
@@ -174,6 +176,11 @@ def encode_value(
 
     if type_hint == "text_array" and isinstance(value, (list, tuple)):
         return _encode_text_array(value)
+
+    if type_hint == "timestamptz":
+        moment = _moment(value)
+        if moment is not None:
+            return moment.isoformat(sep=" ")
 
     if isinstance(value, bool):
         return "t" if value else "f"
@@ -241,6 +248,8 @@ def _encode_binary(value: object, type_hint: str, scale: int | None) -> bytes | 
         return _encode_numeric_binary(_encode_decimal_text(value, scale))
     if type_hint == "datetime":
         return _encode_timestamp_binary(value)
+    if type_hint == "timestamptz":
+        return _encode_timestamptz_binary(value)
     if type_hint == "boolean":
         return b"\x01" if value else b"\x00"
     if type_hint == "binary" and isinstance(value, (bytes, bytearray, memoryview)):
@@ -347,6 +356,33 @@ def _encode_timestamp_binary(value: object) -> bytes | None:
     else:
         return None
     delta = moment - _PG_EPOCH
+    micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+    return struct.pack("!q", micros)
+
+
+def _moment(value: object) -> datetime | None:
+    """*value*, a ``timestamptz`` column's, as the moment it names: an aware
+    ``datetime``, or its ISO text with an offset (``Z`` for UTC)."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value
+    return None
+
+
+_PG_EPOCH_UTC = datetime(2000, 1, 1, tzinfo=UTC)
+
+
+def _encode_timestamptz_binary(value: object) -> bytes | None:
+    """Postgres TIMESTAMPTZ binary format: int64 microseconds since 2000-01-01
+    UTC, the moment, which the client shows in the zone the server reports."""
+    moment = _moment(value)
+    if moment is None:
+        return None
+    delta = moment - _PG_EPOCH_UTC
     micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
     return struct.pack("!q", micros)
 

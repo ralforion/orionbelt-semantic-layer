@@ -13,7 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from orionbelt.models.query import QueryFilterItem, QueryObject
-from orionbelt.models.semantic import ExpressionMode, WeekStart
+from orionbelt.models.semantic import ExpressionMode, RepeatedDSTHour, WeekStart
 
 
 class StructuredWarning(BaseModel):
@@ -611,6 +611,14 @@ class ModelSettingsInfo(BaseModel):
         description=(
             "IANA zone the model's queries read and report timestamps in, written into "
             "the SQL; a request's ?timezone= wins over it"
+        ),
+    )
+    repeated_dst_hour: str | None = Field(
+        default=RepeatedDSTHour.MERGE.value,
+        alias="repeatedDSTHour",
+        description=(
+            "How a timestamp_tz is grouped in the hour the clocks go back over: 'merge', "
+            "one row per clock time, or 'separate', one per moment"
         ),
     )
     week_start: str | None = Field(

@@ -400,6 +400,7 @@ def _parse_settings(
     fiscal_year_start_month = raw.get("fiscalYearStartMonth")
     query_timezone = raw.get("queryTimezone")
     expression_mode = raw.get("expressionMode")
+    repeated_dst_hour = raw.get("repeatedDSTHour")
     # Presence, not truthiness: ``weekStart: ""`` and ``defaultTimezone: ""``
     # are wrong values, and testing them for truth dropped the whole block and
     # let them validate as though the model had said nothing.
@@ -416,6 +417,7 @@ def _parse_settings(
             "fiscalYearStartMonth",
             "queryTimezone",
             "expressionMode",
+            "repeatedDSTHour",
         )
     ):
         return None
@@ -438,6 +440,9 @@ def _parse_settings(
     # wrong value rather than an unset one and has to reach Pydantic.
     if "expressionMode" in raw:
         settings["expression_mode"] = expression_mode
+    # And for the repeated hour: a non-nullable enum too.
+    if "repeatedDSTHour" in raw:
+        settings["repeated_dst_hour"] = repeated_dst_hour
     # And for the fiscal year: an explicit null is a wrong month, not January.
     if "fiscalYearStartMonth" in raw:
         settings["fiscal_year_start_month"] = fiscal_year_start_month

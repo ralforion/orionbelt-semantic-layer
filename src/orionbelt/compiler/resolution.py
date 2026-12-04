@@ -27,6 +27,7 @@ from orionbelt.ast.nodes import (
     OrderByItem,
     Select,
     UnaryOp,
+    UtcPeriod,
     WallClock,
 )
 from orionbelt.compiler import (
@@ -90,10 +91,12 @@ from orionbelt.models.semantic import (
     ModelSettings,
     PeriodOverPeriodComparison,
     ReaggregateAggType,
+    RepeatedDSTHour,
     SemanticModel,
     TimeGrain,
     WindowFunctionKind,
     WindowSpan,
+    changes_offset_within,
     grain_derives,
     held_grain_cost,
     query_zone,
@@ -313,6 +316,8 @@ def make_dimension_expr(
     if dialect is None:
         return col
     declared = model.dimensions.get(dim.dimension)
+    if told_apart(model, dim):
+        return utc_period(col, query_timezone(model) or "UTC", dim.grain)
     wall_clock = declared is not None and period_is_wall_clock(model, declared)
     if not dim.grain:
         # The time itself is grouped by its clock time too, where the engine
@@ -346,6 +351,8 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     declared = model.dimensions.get(dim.dimension)
     if declared is None:
         return None
+    if told_apart(model, dim):
+        return DataType.TIMESTAMP.value  # the UTC time (:class:`UtcPeriod`)
     if (
         dim.grain is not None
         and declared.result_type not in CASTABLE_TEMPORAL_TYPES
@@ -561,6 +568,153 @@ def period_is_wall_clock(model: SemanticModel, dim: Dimension) -> bool:
     return dim.result_type not in CASTABLE_TEMPORAL_TYPES and has_a_zone(
         model, dim.view, dim.column
     )
+
+
+#: The functions that choose one of their arguments, by the argument positions
+#: that can be it (``None``: every one), whatever zone those are read in.
+_CHOOSING: dict[str, tuple[int, ...] | None] = {
+    name: positions for name, positions in _PASSING_ON.items() if name != "date_trunc"
+}
+
+
+def keeps_times_apart(model: SemanticModel, dim: Dimension, grain: TimeGrain | None) -> bool:
+    """Whether *dim* at *grain* tells apart the two times the clocks show twice.
+
+    Where the model says so (``repeatedDSTHour: separate``) and a query zone is
+    set, of a ``timestamp_tz`` without a grain or by the hour, a minute or a
+    second, whose column is stored with a zone or chooses between such columns
+    (``COALESCE``, ``CASE``, ``GREATEST`` ...): those are the moments they were.
+    Another expression's result is a clock time in the query's zone already, its
+    two 02:30s one value, so it is grouped by its clock time as in ``merge``. So
+    is a period in a zone that changes its offset within one
+    (:func:`~orionbelt.models.semantic.changes_offset_within`): its UTC start
+    would be no time of its own.
+    """
+    settings = model.settings
+    if (
+        settings is None
+        or settings.repeated_dst_hour is not RepeatedDSTHour.SEPARATE
+        or settings.query_timezone is None
+        or (grain is not None and grain not in SUB_DAY_GRAINS)
+        or (grain is not None and changes_offset_within(settings.query_timezone, grain))
+        or not period_is_wall_clock(model, dim)
+    ):
+        return False
+    return _told_apart(make_column_expr(model, dim.view, dim.column))
+
+
+def _told_apart(expr: Expr) -> bool:
+    """Whether *expr*'s result is one of the moments its columns stored with a zone
+    hold (:func:`keeps_times_apart`)."""
+    match expr:
+        case InTimeZone(from_zone=None):
+            return True
+        case FunctionCall(name=name, args=args) if name.lower() in _CHOOSING:
+            positions = _CHOOSING[name.lower()]
+            results = args if positions is None else [args[i] for i in positions if i < len(args)]
+            return _all_told_apart(results)
+        case CaseExpr(when_clauses=whens, else_clause=otherwise):
+            return _all_told_apart([*(then for _, then in whens), otherwise])
+    return False
+
+
+def _all_told_apart(results: Sequence[Expr | None]) -> bool:
+    values = [r for r in results if r is not None and not _is_null(r)]
+    return bool(values) and all(_told_apart(r) for r in values)
+
+
+#: The choosing functions that choose by NULL alone, which no zone changes.
+_BY_NULL = frozenset({"coalesce", "ifnull", "nvl"})
+
+
+def utc_period(col: Expr, zone: str, grain: TimeGrain | None) -> UtcPeriod:
+    """*col*, a time read in *zone*, as the UTC time it is, or the one its period
+    at *grain* starts at (:class:`UtcPeriod`): the column it results in is read in
+    UTC instead (:func:`_read_in_utc`), and in *zone* for the clock time a period
+    is truncated by."""
+    return UtcPeriod(
+        utc=WallClock(expr=_read_in_utc(col), zone="UTC"),
+        clock=WallClock(expr=col, zone=zone),
+        grain=grain.value if grain is not None else None,
+    )
+
+
+def _read_in_utc(expr: Expr) -> Expr:
+    """*expr*, which keeps the two times apart (:func:`_told_apart`), as the time it
+    results in read in UTC.
+
+    Only what it can result in is read in UTC. What it chooses by still reads its
+    times in the query's zone, so the setting changes how a time is grouped,
+    never which time it is: a ``CASE`` keeps its conditions as written (the hour
+    of ``{At}`` is its hour in the query's zone), and ``GREATEST``, ``LEAST`` and
+    ``NULLIF`` choose as they did, the UTC time then being the chosen argument's.
+    """
+    match expr:
+        case InTimeZone(from_zone=None):
+            return replace(expr, zone="UTC")
+        case FunctionCall(name=name, args=args) if name.lower() in _BY_NULL:
+            return replace(expr, args=[_read_in_utc(arg) for arg in args])
+        case FunctionCall(name=name, args=args) if name.lower() in _CHOOSING:
+            positions = _CHOOSING[name.lower()] or range(len(args))
+            chosen = [args[i] for i in positions if i < len(args) and not _is_null(args[i])]
+            return CaseExpr(
+                when_clauses=[
+                    (BinaryOp(left=expr, op="=", right=arg), _read_in_utc(arg)) for arg in chosen
+                ]
+            )
+        case CaseExpr(when_clauses=whens, else_clause=otherwise):
+            return CaseExpr(
+                when_clauses=[(when, _read_in_utc(then)) for when, then in whens],
+                else_clause=None if otherwise is None else _read_in_utc(otherwise),
+            )
+    return expr  # a NULL among the results
+
+
+def clock_of_utc(value: Expr, zone: str) -> Expr:
+    """*value*, a UTC time (:class:`UtcPeriod`), as the clock time it is in *zone*:
+    what a value without an offset, or a calendar period, is compared with."""
+    return WallClock(expr=InTimeZone(expr=value, zone=zone, from_zone="UTC"), zone=zone)
+
+
+def told_apart(model: SemanticModel, dim: ResolvedDimension) -> bool:
+    """Whether the query groups *dim* by the UTC time of each of its times
+    (:func:`keeps_times_apart`), with the other members of its coalesce group."""
+    declared = model.dimensions.get(dim.dimension)
+    return (
+        declared is not None
+        and not dim.by_clock_time
+        and keeps_times_apart(model, declared, dim.grain)
+    )
+
+
+def coalesce_keeps_times_apart(model: SemanticModel, members: Sequence[str]) -> bool:
+    """Whether every one of *members*, the dimensions a coalesce group selects
+    (``At`` or ``At:hour``), keeps the two times apart (:func:`keeps_times_apart`).
+
+    The group does only together: one grouped by its clock time would put clock
+    times beside UTC times in the one column, and 03:00 in Berlin beside 01:00
+    UTC is two rows of the same hour.
+    """
+    for member in members:
+        try:
+            ref = DimensionRef.parse(member)
+        except ValueError:  # an unknown grain, which the query is refused for
+            return False
+        declared = model.dimensions.get(ref.name)
+        if declared is None or not keeps_times_apart(
+            model, declared, ref.grain or declared.time_grain
+        ):
+            return False
+    return True
+
+
+def apart_period(model: SemanticModel, dim: Dimension) -> UtcPeriod | None:
+    """What *dim* is grouped by at its own grain, where it keeps the times the
+    clocks show twice apart (:func:`keeps_times_apart`): the UTC time of each."""
+    zone = query_timezone(model)
+    if zone is None or not keeps_times_apart(model, dim, dim.time_grain):
+        return None
+    return utc_period(make_column_expr(model, dim.view, dim.column), zone, dim.time_grain)
 
 
 def effective_anchor(
@@ -1115,6 +1269,9 @@ class ResolvedDimension:
     dimension: str = ""
     """The model dimension; ``name`` is its column's, which differs for the
     second grain of a dimension the query selects twice (``Date:month``)."""
+    by_clock_time: bool = False
+    """A member of a coalesce group another member of which is grouped by its
+    clock time (:func:`coalesce_keeps_times_apart`): so is this one."""
 
     def __post_init__(self) -> None:
         if not self.dimension:
@@ -2258,12 +2415,18 @@ class QueryResolver:
 
         # Resolve each member with the alias tag; verify type compatibility.
         member_types: set[str] = set()
+        members: list[ResolvedDimension] = []
         for member in coalesce.coalesce:
             resolved = self._append_resolved_dimension(ctx, member, coalesce_alias=alias)
             if resolved:
+                members.append(resolved)
                 dim_def = ctx.model.dimensions.get(member)
                 if dim_def:
                     member_types.add(dim_def.result_type.value)
+        if not all(told_apart(ctx.model, resolved) for resolved in members):
+            # Together or not at all (coalesce_keeps_times_apart).
+            for resolved in members:
+                resolved.by_clock_time = True
         if len(member_types) > 1:
             ctx.errors.append(
                 SemanticError(

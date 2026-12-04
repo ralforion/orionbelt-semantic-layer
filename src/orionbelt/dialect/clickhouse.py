@@ -29,6 +29,7 @@ from orionbelt.ast.nodes import (
     Select,
     UnaryOp,
     Unnest,
+    UtcMoment,
     WindowFunction,
 )
 from orionbelt.dialect.base import (
@@ -1218,6 +1219,14 @@ class ClickHouseDialect(Dialect):
             return f"makeDateTime64({time}, 0, 6, {zone})"
         first = f"makeDateTime64({time}, 0, 0, {zone})"
         return f"toTimeZone(addSeconds({period}, -timeZoneOffset({first})), {zone})"
+
+    def minus_offset(self, value: str, utc: str, clock: str) -> str:
+        """ClickHouse: ``dateDiff`` counts the offset's seconds."""
+        return f"addSeconds({value}, -dateDiff('second', {utc}, {clock}))"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """The UTC time, labelled UTC, read in the zone: the moment it is."""
+        return f"toTimeZone({self.compile_expr(node.expr)}, {self._quote_zone(node.zone)})"
 
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
         """Each value compared on its own where one is a moment's clock time: a

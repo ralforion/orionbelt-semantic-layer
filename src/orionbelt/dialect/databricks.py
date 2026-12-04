@@ -8,7 +8,16 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from orionbelt.ast.nodes import Cast, Expr, FunctionCall, Literal, Moment, OrderByItem, Unnest
+from orionbelt.ast.nodes import (
+    Cast,
+    Expr,
+    FunctionCall,
+    Literal,
+    Moment,
+    OrderByItem,
+    Unnest,
+    UtcMoment,
+)
 from orionbelt.dialect.base import (
     CrossColumnOrderNotSupportedError,
     Dialect,
@@ -248,6 +257,19 @@ class DatabricksDialect(Dialect):
         if from_zone is not None:
             return f"convert_timezone({self._quote_zone(from_zone)}, {target}, {rendered})"
         return f"convert_timezone('UTC', {target}, {self._utc_wall_clock(rendered)})"
+
+    def minus_offset(self, value: str, utc: str, clock: str) -> str:
+        """Databricks: ``timestampdiff`` counts the offset's seconds."""
+        return f"timestampadd(SECOND, -timestampdiff(SECOND, {utc}, {clock}), {value})"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """A ``TIMESTAMP`` of the UTC time's microseconds since the epoch, which no
+        session's zone reads: :meth:`_render_in_timezone` the other way round."""
+        rendered = self.compile_expr(node.expr)
+        return (
+            "timestamp_micros(timestampdiff(MICROSECOND, "
+            f"TIMESTAMP_NTZ'1970-01-01 00:00:00', {rendered}))"
+        )
 
     def _render_moment_value(self, moment: Moment) -> str:
         return f"CAST({self._moment_text(moment)} AS TIMESTAMP)"

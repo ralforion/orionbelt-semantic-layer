@@ -45,6 +45,7 @@ from orionbelt.ast.nodes import (
     From,
     FunctionCall,
     Literal,
+    OffsetShift,
     RawSQL,
     Select,
 )
@@ -62,8 +63,12 @@ from orionbelt.compiler.resolution import (
     ResolvedDimension,
     ResolvedMeasure,
     ResolvedQuery,
+    clock_of_utc,
+    keeps_times_apart,
     make_column_expr,
     make_dimension_expr,
+    query_timezone,
+    utc_period,
 )
 from orionbelt.compiler.time_lookback import time_filters
 from orionbelt.compiler.type_resolver import (
@@ -598,12 +603,57 @@ def _offset(measure: ResolvedMeasure) -> tuple[int, str]:
     return measure.pop_offset, calendar_unit(unit.value)
 
 
-def _prior_period_sql(period: str, measure: ResolvedMeasure, dialect: Dialect) -> str:
+def _prior_period_sql(
+    period: ColumnRef, measure: ResolvedMeasure, dialect: Dialect, model: SemanticModel
+) -> str:
     """The period *measure* compares the one in the column *period* with."""
     count, unit = _offset(measure)
+    zone = _apart_zone(model, measure)
+    if zone is not None and unit not in _SUB_DAY_UNITS:
+        return dialect.compile_expr(_same_clock_time(period, unit, count, zone))
+    period_sql = dialect.compile_expr(period)
     if measure.pop_grain in SUB_DAY_GRAINS:
-        return dialect.timestamp_add_sql(period, unit, count)
-    return dialect.date_add_sql(period, unit, count)
+        return dialect.timestamp_add_sql(period_sql, unit, count)
+    return dialect.date_add_sql(period_sql, unit, count)
+
+
+_SUB_DAY_UNITS = frozenset(grain.value for grain in SUB_DAY_GRAINS)
+
+
+def _apart_zone(model: SemanticModel, measure: ResolvedMeasure) -> str | None:
+    """The query's zone, where *measure*'s periods keep the two times the clocks
+    show twice apart: they are UTC times then (:func:`_bucket_sql`)."""
+    dim = model.dimensions.get(measure.pop_time_dimension or "")
+    zone = query_timezone(model)
+    grain = measure.pop_grain
+    if dim is None or zone is None or grain is None or not keeps_times_apart(model, dim, grain):
+        return None
+    return zone
+
+
+def _same_clock_time(period: Expr, unit: str, count: int, zone: str) -> Expr:
+    """The UTC time of the period *count* *unit* (a day or longer) from *period*,
+    a UTC time: the same clock time in *zone*, as a calendar steps, at the offset
+    *period* has where that clock time has it, else at its other one.
+
+    Moved by the offset of *period*, the clock time is the right one unless the
+    zone changed its offset in between; moved by the offset that has then, it
+    is. A clock time the clocks skip on that day is none, and so no prior
+    period: as where the rows are grouped by the clock time. The hour the clocks
+    go back over a week later compares with the one at the same offset.
+    """
+    shown = clock_of_utc(period, zone)
+    target = FunctionCall(
+        name="date_add", args=[Literal.string(unit), Literal.number(count), shown]
+    )
+    first = OffsetShift(value=target, utc=period, clock=shown)
+    second = OffsetShift(value=target, utc=first, clock=clock_of_utc(first, zone))
+    return CaseExpr(
+        when_clauses=[
+            (BinaryOp(left=clock_of_utc(first, zone), op="=", right=target), first),
+            (BinaryOp(left=clock_of_utc(second, zone), op="=", right=target), second),
+        ]
+    )
 
 
 def _reject_multi_fact(resolved: ResolvedQuery, pop_measures: list[ResolvedMeasure]) -> None:
@@ -756,6 +806,13 @@ def _bucket_sql(
     A day or longer is compared with the spine's dates; an hour or finer is the
     spine's own period (:func:`_build_period_spine_sql`).
     """
+    zone = query_timezone(model)
+    declared = model.dimensions.get(time_dim.dimension)
+    if zone and declared and keeps_times_apart(model, declared, TimeGrain(grain)):
+        # The UTC time each period starts at: the hour the clocks go back over
+        # is two periods (:class:`~orionbelt.ast.nodes.UtcPeriod`).
+        column_expr = make_column_expr(model, time_dim.object_name, time_dim.column_name)
+        return dialect.compile_expr(utc_period(column_expr, zone, TimeGrain(grain)))
     column = _time_column_sql(time_dim, model, dialect)
     if TimeGrain(grain) in SUB_DAY_GRAINS:
         return dialect.render_date_trunc_sql(column, grain)
@@ -994,12 +1051,13 @@ def _build_period_spine_sql(
     bucket_q = dialect.quote_identifier(_BUCKET_COLUMN)
     periods_q = dialect.quote_identifier(_PERIODS_ALIAS)
     period = f"{periods_q}.{bucket_q}"
+    prior_of = ColumnRef(name=_BUCKET_COLUMN, table=_PERIODS_ALIAS)
     periods = (
         f"SELECT DISTINCT {bucket_ref} AS {bucket_q}\n{source}\n WHERE {bucket_ref} IS NOT NULL"
     )
     return (
         f"SELECT {period} AS spine_date,\n"
-        f"       {_prior_period_sql(period, measure, dialect)} AS spine_date_prev\n"
+        f"       {_prior_period_sql(prior_of, measure, dialect, model)} AS spine_date_prev\n"
         f"  FROM (\n{indent(periods, '    ')}\n  ) AS {periods_q}"
     )
 
@@ -1432,7 +1490,9 @@ def _build_pop_compare_sql(
             )
         else:
             alias = f"pop_prev_{len(alias_by_key)}"
-            prev_date = _prior_period_sql(f"{base_cte}.{time_q}", m, dialect)
+            prev_date = _prior_period_sql(
+                ColumnRef(name=pop_time_dim or "", table=shown.base), m, dialect, model
+            )
             prior_date_of[alias] = prev_date
             join_clauses.append(
                 f"  LEFT JOIN {dated_prior} AS {alias}\n"

@@ -392,10 +392,13 @@ def resolve_filter(
     """
     from orionbelt.compiler.resolution import (
         ResolvedFilter,
+        apart_period,
+        clock_of_utc,
         make_filter_column_expr,
         make_filter_subject_expr,
         measure_holds_dates,
         measure_zone,
+        query_timezone,
     )
 
     filter_path = "having" if is_having else "where"
@@ -404,6 +407,8 @@ def resolve_filter(
     col_expr: Expr
     subject_object: str | None = None
     subject_column = ""
+    utc: Expr | None = None
+    apart = False
     # A date-bearing field reads a period literal ('2025-Q1') as its bounds.
     date_bearing = False
     shown_in: str | None = None
@@ -422,6 +427,12 @@ def resolve_filter(
         col_expr = make_filter_subject_expr(ctx.model, dim)
         subject_object, subject_column = obj_name, col_name
         date_bearing = dimension_is_date_bearing(dim)
+        utc = apart_period(ctx.model, dim)
+        if utc is not None and is_having:
+            # What the rows are grouped by is the UTC time: a value without an
+            # offset is compared with its clock time, one with an offset with it.
+            col_expr = clock_of_utc(utc, query_timezone(ctx.model) or "UTC")
+        apart = utc is not None and dim.time_grain is not None
 
     # 2. HAVING: try measure or metric name
     elif is_having and (qf.field in ctx.model.effective_measures or qf.field in ctx.model.metrics):
@@ -523,6 +534,8 @@ def resolve_filter(
             grouped=is_having,
             shown_in=shown_in,
             dates=dates,
+            utc=utc if is_having else None,
+            apart=apart and not is_having,
         )
 
     if filter_expr is None:
