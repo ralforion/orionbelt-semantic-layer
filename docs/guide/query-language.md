@@ -872,7 +872,10 @@ where:
 A value without an offset is always Berlin's date and time. The two differ in the
 night the clocks go back, when Berlin has 02:30 twice: `Ordered At =
 2024-10-27T00:30:00Z` finds the first, and `Ordered At = 2024-10-27 02:30:00` finds
-both.
+both. Where the model keeps those two apart (`repeatedDSTHour: separate`), a value
+with an offset names one of them on an hour, a minute or a second too, in `where`
+and in `having`: `Order Hour = 2024-10-27T02:00:00+01:00` is the second hour that
+starts at 02:00. See [The hour the clocks go back over](model-format.md#the-hour-the-clocks-go-back-over).
 
 !!! note "Limits"
     - This holds for a column that is read in a zone: every `timestamp_tz`, and a

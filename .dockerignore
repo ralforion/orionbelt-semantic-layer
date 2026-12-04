@@ -31,8 +31,8 @@ deploy/
 mkdocs.yml
 CLAUDE.md
 # LICENSE, THIRD_PARTY_NOTICES.md and LICENSES/ are NOT excluded: pyproject's
-# license-files lists LICENSE, THIRD_PARTY_NOTICES.md and
-# LICENSES/LicenseRef-RALFORION-Logo.txt, and a build without one of them
+# license-files lists LICENSE, THIRD_PARTY_NOTICES.md, LICENSES/Apache-2.0.txt
+# and LICENSES/LicenseRef-RALFORION-Logo.txt, and a build without one of them
 # leaves it out of dist-info/licenses/ silently, since hatchling does not fail
 # on a missing licence file. The Dockerfiles copy them before building.
 .mcpregistry_github_token

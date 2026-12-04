@@ -30,6 +30,22 @@ precedence = "closest"
 SPDX-FileCopyrightText = "RALFORION d.o.o."
 SPDX-License-Identifier = "Apache-2.0"
 
+# Parts licensed for reuse in other work: the agent-framework integrations, the
+# examples and the JSON Schemas under Apache-2.0, the OBSL vocabulary under
+# CC-BY-4.0. Each folder carries its own LICENSE, and their code files state
+# Apache-2.0 in their headers.
+[[annotations]]
+path = ["integrations/**", "examples/**", "schema/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "RALFORION d.o.o."
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "ontology/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "RALFORION d.o.o."
+SPDX-License-Identifier = "CC-BY-4.0"
+
 # Third-party files bundled in the wheel (see THIRD_PARTY_NOTICES.md).
 [[annotations]]
 path = ["src/orionbelt/ui/static/ace-sparql.min.js", "src/orionbelt/ui/static/ace.LICENSE.txt"]

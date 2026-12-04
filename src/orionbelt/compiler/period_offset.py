@@ -13,6 +13,11 @@ hours there. On both, each time in that hour was two rows of the column itself.
 The query therefore computes, compares and groups the clock time a period starts
 at, or the time itself (:class:`~orionbelt.ast.nodes.WallClock`), and only its
 final columns turn that into the timestamp with a zone the model declares.
+
+Where the model keeps those two times apart (``repeatedDSTHour: separate``), the
+query groups by the UTC time instead (:class:`~orionbelt.ast.nodes.UtcPeriod`),
+on every engine, and its final columns show it as the moment it is
+(:class:`~orionbelt.ast.nodes.UtcMoment`).
 """
 
 from __future__ import annotations
@@ -20,8 +25,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from orionbelt.ast.nodes import AliasedExpr, Expr, PeriodOffset, Select
-from orionbelt.compiler.resolution import period_is_wall_clock, query_timezone
+from orionbelt.ast.nodes import AliasedExpr, Expr, PeriodOffset, Select, UtcMoment
+from orionbelt.compiler.resolution import period_is_wall_clock, query_timezone, told_apart
 from orionbelt.models.semantic import SUB_DAY_GRAINS, TimeGrain
 
 if TYPE_CHECKING:
@@ -38,6 +43,9 @@ def with_period_offsets(
     The rows are grouped by the time without an offset, and sort as it does.
     """
     zone = query_timezone(model)
+    apart = {
+        dim.coalesce_alias or dim.name for dim in resolved.dimensions if told_apart(model, dim)
+    }
     periods: dict[str, TimeGrain | None] = {
         dim.coalesce_alias or dim.name: dim.grain
         for dim in resolved.dimensions
@@ -45,10 +53,13 @@ def with_period_offsets(
         and dialect.shows_period_offset(dim.grain, zone)
         and period_is_wall_clock(model, model.dimensions[dim.dimension])
     }
-    if not periods:
+    if not periods and not apart:
         return ast
 
     def restored(column: Expr) -> Expr:
+        if isinstance(column, AliasedExpr) and column.alias in apart:
+            assert zone is not None, "kept apart only in a query zone"
+            return replace(column, expr=UtcMoment(expr=column.expr, zone=zone))
         if isinstance(column, AliasedExpr) and column.alias in periods:
             grain = periods[column.alias]
             offset = PeriodOffset(

@@ -196,6 +196,14 @@ RESET timezone;                        -- the model's zone again; SET TIME ZONE 
 | `SET TIME ZONE '+02:00'`, `SET TIME ZONE -7` | Refused: an offset says nothing about the clock changes | Name the zone: `'Europe/Berlin'` |
 | `SET LOCAL TIME ZONE ...` | No effect: it lasts for a transaction, which OBSL does not keep | Use `SET TIME ZONE` |
 
+A `timestamp_tz` column is sent as its clock time in that zone, a `timestamp`.
+Where the model keeps the two times the clocks show twice apart
+(`repeatedDSTHour: separate`), a column that tells them apart is a `timestamptz`
+instead, and the connection is told the query's zone as its `TimeZone`, so
+`psql` shows `2024-10-27 02:00:00+02` and `2024-10-27 02:00:00+01`. A BI tool may
+show a `timestamptz` in the computer's zone. See
+[The hour the clocks go back over](model-format.md#the-hour-the-clocks-go-back-over).
+
 ### Several models in one connection
 
 Load several models with `MODEL_FILES=commerce.yaml,support.yaml`. You can

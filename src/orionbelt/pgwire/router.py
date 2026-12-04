@@ -88,6 +88,7 @@ from orionbelt.service.model_store import ModelStore
 from orionbelt.service.result_schema import (
     declared_arrow_types,
     reconcile_to_declared,
+    utc_time_labels,
 )
 from orionbelt.service.session_manager import SessionManager
 from orionbelt.service.user_login import DataSourceSignInError
@@ -534,9 +535,10 @@ class SemanticRouter:
         # the artefact label (``Total Sales``), which a user alias
         # (``sum:Total Sales:ok``) would otherwise hide.
         _decorate_decimal_columns(result, target.model)
+        zoned = _decorate_utc_time_columns(result, utc_time_labels(target.model, query, str(tz)))
         result = _apply_user_aliases(sql, result)
 
-        return _encode_result(result, result_formats)
+        return _reported_zone(zoned, str(tz)) + _encode_result(result, result_formats)
 
     # ------------------------------------------------------------------
     # Resolution
@@ -1498,6 +1500,30 @@ def _decorate_decimal_columns(result: ExecutionResult, model: SemanticModel) -> 
             continue
         col.type_hint = "decimal"
         col.precision, col.scale = parsed
+
+
+def _decorate_utc_time_columns(result: ExecutionResult, labels: frozenset[str]) -> bool:
+    """Send the columns that keep apart the two times the clocks show twice
+    (:func:`~orionbelt.service.result_schema.utc_time_labels`) as ``timestamptz``:
+    a ``timestamp`` showed both as one clock time. Whether there is one."""
+    zoned = False
+    for col in result.columns:
+        if col.name in labels and col.type_hint == "datetime":
+            col.type_hint = "timestamptz"
+            zoned = True
+    return zoned
+
+
+def _reported_zone(zoned: bool, zone: str) -> bytes:
+    """``ParameterStatus`` naming *zone*, the query's, as the session's, where a
+    ``timestamptz`` column is sent and the client was told another: it shows the
+    moments in that zone, with their offsets there. Postgres reports the zone
+    when it changes, and a client reads it as it arrives."""
+    settings = connection_settings()
+    if not zoned or settings.reported_timezone == zone:
+        return b""
+    settings.reported_timezone = zone
+    return protocol.build_parameter_status("TimeZone", zone)
 
 
 def _encode_result(

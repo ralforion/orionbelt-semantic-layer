@@ -42,6 +42,7 @@ from orionbelt.ast.nodes import (
     Expr,
     From,
     FunctionCall,
+    InTimeZone,
     IsNull,
     Join,
     JoinType,
@@ -59,7 +60,10 @@ from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedMeasure,
     ResolvedQuery,
+    clock_of_utc,
     has_a_zone,
+    keeps_times_apart,
+    query_timezone,
 )
 from orionbelt.compiler.span_window import span_value_ctes
 from orionbelt.compiler.time_lookback import lookback_query, null_safe_eq, time_filters
@@ -122,10 +126,14 @@ def _ours(m: ResolvedMeasure) -> bool:
 def _on_the_clock(time: Expr, time_dim_name: str, model: SemanticModel | None) -> Expr:
     """*time*, the time dimension's column, as what its truncation reads: of a
     timestamp with a zone the clock time, so that a month to date reaches across
-    the day the clocks change."""
+    the day the clocks change. Where the dimension keeps the two times the clocks
+    show twice apart, its column is their UTC time, read in the query's zone."""
     dim = model.dimensions.get(time_dim_name) if model is not None else None
     if model is None or dim is None or not has_a_zone(model, dim.view, dim.column):
         return time
+    zone = query_timezone(model)
+    if zone is not None and keeps_times_apart(model, dim, dim.time_grain):
+        return clock_of_utc(time, zone)
     return WallClock(expr=time)
 
 
@@ -704,6 +712,14 @@ def _as_of_ctes(
             if time_dim.grain in _COARSER_THAN_A_DAY:
                 as_of = Cast(
                     expr=dialect.render_time_grain(as_of, time_dim.grain), type_name="date"
+                )
+            declared = model.dimensions.get(time_dim.dimension)
+            zone = query_timezone(model)
+            if zone and declared and keeps_times_apart(model, declared, time_dim.grain):
+                # The periods are UTC times, which the date's midnight is one of.
+                midnight = Cast(expr=as_of, type_name="timestamp", obml_type=True)
+                as_of = WallClock(
+                    expr=InTimeZone(expr=midnight, zone="UTC", from_zone=zone), zone="UTC"
                 )
         else:
             point_name = f"cumulative_as_of_point{suffix}"

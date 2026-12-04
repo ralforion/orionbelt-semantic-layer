@@ -32,11 +32,14 @@ from orionbelt.ast.nodes import (
     IsNull,
     LikeMatch,
     NestedField,
+    OffsetShift,
     OrderByItem,
     PeriodOffset,
     RegexMatch,
     RelativeDateRange,
     UnaryOp,
+    UtcMoment,
+    UtcPeriod,
     WallClock,
     WindowFunction,
 )
@@ -110,8 +113,14 @@ def map_nodes(expr: Expr, fn: Callable[[Expr], Expr | None]) -> Expr:
             )
         case InTimeZone(expr=inner, zone=zone, from_zone=from_zone):
             return InTimeZone(expr=map_nodes(inner, fn), zone=zone, from_zone=from_zone)
-        case WallClock(expr=inner) | PeriodOffset(expr=inner):
+        case WallClock(expr=inner) | PeriodOffset(expr=inner) | UtcMoment(expr=inner):
             return replace(expr, expr=map_nodes(inner, fn))
+        case UtcPeriod(utc=utc, clock=clock):
+            return replace(expr, utc=map_nodes(utc, fn), clock=map_nodes(clock, fn))
+        case OffsetShift(value=value, utc=utc, clock=clock):
+            return OffsetShift(
+                value=map_nodes(value, fn), utc=map_nodes(utc, fn), clock=map_nodes(clock, fn)
+            )
         case RegexMatch(column=column, pattern=pattern, negated=negated):
             return RegexMatch(
                 column=map_nodes(column, fn),

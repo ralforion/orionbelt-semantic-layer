@@ -26,6 +26,7 @@ from orionbelt.ast.nodes import (
     OrderByItem,
     Select,
     Unnest,
+    UtcMoment,
 )
 from orionbelt.dialect.base import (
     Dialect,
@@ -522,6 +523,16 @@ class DremioDialect(Dialect):
                 f"{self._quote_zone(zone)}, {rendered})"
             )
         return f"CONVERT_TIMEZONE({self._quote_zone(zone)}, {rendered})"
+
+    def minus_offset(self, value: str, utc: str, clock: str) -> str:
+        """Dremio: ``TIMESTAMPDIFF`` counts the offset's seconds."""
+        return f"TIMESTAMPADD(SECOND, -TIMESTAMPDIFF(SECOND, {utc}, {clock}), {value})"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """Dremio's ``TIMESTAMP`` holds no zone: the UTC time itself, which the
+        result reads as UTC's (:func:`~orionbelt.service.result_schema.
+        utc_moment_labels`) and shows in the query's zone."""
+        return self.compile_expr(node.expr)
 
     #: Probed: a fraction of more digits is "Invalid millis for timestamp value".
     _MOMENT_DIGITS = 3

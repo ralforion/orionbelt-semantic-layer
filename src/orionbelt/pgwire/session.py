@@ -20,10 +20,13 @@ class ConnectionSettings:
     """The settings a connection changed with ``SET``.
 
     ``timezone`` is the zone ``SET TIME ZONE`` named, which the connection's
-    queries are compiled in; ``None`` for the model's own.
+    queries are compiled in; ``None`` for the model's own. ``reported_timezone``
+    is the zone the client was last told is the session's (``TimeZone``), in
+    which it shows a ``timestamptz``.
     """
 
     timezone: str | None = None
+    reported_timezone: str = "UTC"
 
 
 _settings: ContextVar[ConnectionSettings | None] = ContextVar(

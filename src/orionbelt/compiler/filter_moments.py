@@ -83,6 +83,13 @@ from orionbelt.models.semantic import (
 #: The periods a date cast turns into the day they are in.
 _SHORTER_THAN_A_DAY = frozenset({TimeGrain.HOUR, TimeGrain.MINUTE, TimeGrain.SECOND})
 
+#: The length of an hour, a minute and a second, which no clock change alters.
+_STEPS = {
+    TimeGrain.HOUR: timedelta(hours=1),
+    TimeGrain.MINUTE: timedelta(minutes=1),
+    TimeGrain.SECOND: timedelta(seconds=1),
+}
+
 #: ``=`` and its negations, as a filter spells them.
 _EQUALITY = frozenset({"=", "!=", "<>"})
 
@@ -113,12 +120,15 @@ def as_moments(
     offset_moment: Callable[[Expr], Moment | None],
     week_start: WeekStart,
     fiscal_start: int,
+    apart: bool = False,
 ) -> Expr | None:
     """*predicate* on *col*, each comparison it can be written as moments so written.
 
     *col* is a timestamp column read in the query's zone, or a period of one;
     any other subject is left as it is. *offset_moment* reads a value that names
-    its offset (``2024-03-31T22:00:00Z``) as its moment.
+    its offset (``2024-03-31T22:00:00Z``) as its moment. *apart* where the period
+    keeps the two times the clocks show twice apart (``repeatedDSTHour:
+    separate``): a value naming its offset is the start of one period then.
     """
     if predicate is None:
         return None
@@ -139,6 +149,7 @@ def as_moments(
         dates=period is not None and period[2],
         week_start=week_start,
         fiscal_start=fiscal_start,
+        apart=apart,
     )
     return map_nodes(predicate, subject.compared)
 
@@ -187,8 +198,10 @@ class _Subject:
         dates: bool,
         week_start: WeekStart,
         fiscal_start: int,
+        apart: bool = False,
     ) -> None:
         self.col = col
+        self.apart = apart
         self.stored = stored
         self.zone = zone
         self.stored_in = stored_in
@@ -250,6 +263,8 @@ class _Subject:
         exact = self._exact(value)
         if self.grain is None and exact is not None:
             return BinaryOp(left=self.stored, op=op, right=exact)
+        if self.apart and exact is not None:
+            return self._compare_apart(op, exact)
         clock = self._clock(value)
         if clock is None:
             return None
@@ -299,6 +314,38 @@ class _Subject:
                 return inside
             return UnaryOp(op="NOT", operand=inside)
         return None
+
+    def _compare_apart(self, op: str, exact: Moment) -> Expr | None:
+        """``period op value`` of a period that keeps the repeated hour apart and a
+        value that names its offset: the period that moment is in, started in the
+        offset it has, is one of the two the clocks show at that time.
+        ``02:00+01:00`` is the second hour of the night they go back, not both."""
+        if _FINER.search(exact.clock):
+            return None
+        named = datetime.fromisoformat(f"{exact.clock}{exact.offset}")
+        clock = named.astimezone(self.zone).replace(tzinfo=None)
+        start = named - (clock - self._period_start(clock))
+        assert self.grain in _STEPS, "kept apart only by the hour, minute or second"
+        following = start + _STEPS[self.grain]
+        ceiling = named if start == named else following
+        bounds = {
+            ">=": (ceiling, None),
+            ">": (following, None),
+            "<": (None, ceiling),
+            "<=": (None, following),
+        }
+        if op in bounds:
+            low, high = bounds[op]
+            return self._within(low, high)
+        if op in _EQUALITY and start == named:
+            inside = self._within(start, following)
+            return inside if op == "=" else UnaryOp(op="NOT", operand=inside)
+        return None
+
+    def _within(self, low: datetime | None, high: datetime | None) -> Expr:
+        """The column's times from the moment *low* until *high*."""
+        parts = [self._cmp(op, m) for m, op in ((low, ">="), (high, "<")) if m is not None]
+        return parts[0] if len(parts) == 1 else BinaryOp(left=parts[0], op="AND", right=parts[1])
 
     def _any_of(self, values: list[Expr], negated: bool) -> Expr | None:
         """``IN`` as moments, the values that cannot be beside them as they were.

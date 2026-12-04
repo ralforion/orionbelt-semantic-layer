@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: RALFORION d.o.o.
 #
-# SPDX-License-Identifier: BUSL-1.1
+# SPDX-License-Identifier: Apache-2.0
 
 """Run the TPC-DS OBSL query sweep against DuckDB or ClickHouse and diff vs reference SQL.
 
