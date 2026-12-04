@@ -2273,10 +2273,10 @@ class Dialect(ABC):
         """The clock time of *value* (:class:`WallClock`), in SQL."""
         raise NotImplementedError
 
-    def shows_period_offset(self, grain: TimeGrain, zone: str | None) -> bool:
-        """Whether a period at *grain* is shown as the moment its clock time is in
-        *zone*, the query's (:class:`PeriodOffset`), where it is a clock time inside
-        the query."""
+    def shows_period_offset(self, grain: TimeGrain | None, zone: str | None) -> bool:
+        """Whether a period at *grain*, or the time itself without one, is shown as
+        the moment its clock time is in *zone*, the query's (:class:`PeriodOffset`),
+        where it is a clock time inside the query."""
         return self.offset_is_the_values_own
 
     def render_period_offset(self, node: PeriodOffset) -> str:

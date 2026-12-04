@@ -14,11 +14,10 @@ Before, Flight labelled Berlin's clock time UTC on five engines and answered
 BigQuery with a status in place of the rows; Snowflake's REST and pgwire showed
 the moment in its session's zone; Databricks' periods were a UTC time.
 
-One difference between engines stays out of the rows, as it is not the
-surfaces': the hour the clocks go back over (ClickHouse and Snowflake keep its
-two moments of the column apart, the others one clock time). MySQL's and
-ClickHouse's day of a ``timestamp_tz``, a date there, is its midnight in Berlin
-on every surface.
+The hour the clocks go back over shows each of its times once, the column's as
+its hour's, with the first of its two offsets: ClickHouse and Snowflake kept the
+column's two moments apart. MySQL's and ClickHouse's day of a ``timestamp_tz``,
+a date there, is its midnight in Berlin on every surface.
 
 A second model reads the rows in Santiago, whose clocks skipped the midnight of
 2024-09-08: that day starts when they jumped, 01:00-03:00, on every surface.
@@ -62,9 +61,10 @@ NAIVE = {
     "snowflake": "TIMESTAMP_NTZ",
 }
 #: (id, moment in UTC, amount): a winter time, the night the clocks go forward,
-#: the first summer midnight, and a time on the day Santiago's clocks skip
-#: midnight. The naive column holds the same digits, as the clock time it was
-#: written at in Berlin.
+#: the first summer midnight, a time on the day Santiago's clocks skip midnight,
+#: and the two moments Berlin's clocks show 02:30 at in the night they go back.
+#: The naive column holds the same digits, as the clock time it was written at in
+#: Berlin.
 ROWS = [
     ("a", "2024-01-31 23:30:00", 1),
     ("b", "2024-03-31 00:30:00", 2),
@@ -72,6 +72,8 @@ ROWS = [
     ("d", "2024-03-31 22:30:00", 8),
     ("e", "2024-04-15 10:00:00", 16),
     ("f", "2024-09-08 05:00:00", 32),
+    ("g", "2024-10-27 00:30:00", 64),
+    ("h", "2024-10-27 01:30:00", 128),
 ]
 #: Dimension -> (column, its OBML type, grain).
 DIMENSIONS = {
@@ -150,8 +152,13 @@ def _as_shown(value: Any) -> datetime:
 
 
 def _with_offsets(rows: list[tuple[datetime, float]]) -> dict[tuple[datetime, str], float]:
-    """Moment and offset per group: the offset is what the surface labelled it."""
-    return {(value, str(value.utcoffset())): total for value, total in rows}
+    """Moment and offset per group: the offset is what the surface labelled it.
+
+    The moment in UTC: Python finds no two zones' times in a fold equal.
+    """
+    shown = {(value.astimezone(UTC), str(value.utcoffset())): total for value, total in rows}
+    assert len(shown) == len(rows), rows
+    return shown
 
 
 def _check_zoned(
@@ -174,6 +181,7 @@ def _check_clock(
         (value.astimezone(zone).replace(tzinfo=None) if value.tzinfo else value): total
         for value, total in rows
     }
+    assert len(got) == len(rows), (surface, rows)
     assert got == want, (surface, rows)
 
 

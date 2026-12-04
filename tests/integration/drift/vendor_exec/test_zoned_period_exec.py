@@ -773,6 +773,21 @@ def test_sorted_limited_and_alone(target: VendorTarget) -> None:
     )
 
 
+def test_sorted_by_the_time(target: VendorTarget) -> None:
+    """By the time itself, which Snowflake and ClickHouse group by its clock time:
+    they refused to sort by the column they no longer group by."""
+    model = _model(target, "month")
+    order = [{"field": "At", "direction": "desc", "nulls": "last"}]
+    rows = _run(
+        target, model, select={"dimensions": ["At"], "measures": ["Revenue"]}, order_by=order
+    )
+    moments = [datetime.fromisoformat(f"{t}+00:00") for _, _, t, _ in ROWS if t]
+    want = sorted({m.astimezone(BERLIN).replace(tzinfo=None) for m in moments}, reverse=True)
+    shown = [r["at"] for r in rows if r["at"] is not None]
+    got = [v.astimezone(BERLIN).replace(tzinfo=None) if v.tzinfo else v for v in shown]
+    assert got == want
+
+
 @pytest.mark.parametrize("grain", ["day", "quarter"])
 def test_the_sql_shown_is_the_sql_run(target: VendorTarget, grain: str) -> None:
     """A user who runs the SQL the API shows gets the rows OBSL returns."""
@@ -1007,6 +1022,33 @@ def test_the_hour_the_clocks_go_back_over_is_one_row(moments: VendorTarget, sess
         hour = moment and _clock(moment).replace(minute=0, fold=0, tzinfo=BERLIN)
         want[hour and hour.isoformat()] += amount
     assert {r["hour"] and r["hour"].isoformat(): _whole(r["revenue"]) for r in rows} == want
+
+
+#: Two times a tenth of a microsecond apart, in a ``DateTime64(9)``.
+NANO_ROWS = [
+    ("n1", "north", "2024-04-15 10:00:00.123456100", 1),
+    ("n2", "north", "2024-04-15 10:00:00.123456900", 2),
+]
+
+
+def test_the_time_itself_keeps_every_digit_of_its_second(vendor_clickhouse: VendorTarget) -> None:
+    """Two times a tenth of a microsecond apart are two rows, shown apart, alone and
+    beside a second fact, whose legs are combined by the time shown. Cut to the
+    microsecond, they were shown alike, and beside a second fact added up."""
+    table = f"{TABLE}_nanos"
+    columns = [("id", 0), ("region", 0), ("event_time", "Nullable(DateTime64(9))"), ("amount", 1)]
+    for name in (table, f"{table}_returns"):
+        _create(vendor_clickhouse, name, columns, NANO_ROWS)
+    _create(vendor_clickhouse, f"{table}_regions", [("region", 0)], [("north",)])
+    model = _model(vendor_clickhouse, "month", table=table)
+    want = {"2024-04-15 12:00:00.123456100": 1, "2024-04-15 12:00:00.123456900": 2}
+    for measures in (["Revenue"], ["Revenue", "Quantity"]):
+        query = QueryObject.model_validate({"select": {"dimensions": ["At"], "measures": measures}})
+        sql = CompilationPipeline().compile(query, model, "clickhouse").sql
+        shown = f'SELECT toString("At") AS at, "Revenue" AS revenue FROM ({sql})'
+        rows = [r for r in vendor_clickhouse.execute(shown) if r["at"] is not None]
+        assert {r["at"]: _whole(r["revenue"]) for r in rows} == want, measures
+        assert len(rows) == len(want), measures
 
 
 @pytest.mark.parametrize("session", ["UTC"], indirect=True)

@@ -547,7 +547,7 @@ def resolve_order_by_field(
     select_count: int,
 ) -> Expr | None:
     """Resolve an order-by field to its expression."""
-    from orionbelt.compiler.resolution import make_column_expr
+    from orionbelt.compiler.resolution import make_column_expr, period_is_wall_clock
 
     # Coalesce alias: outer SELECT exposes it as a bare alias column,
     # so a table-less ColumnRef is the right form for both star and CFL.
@@ -559,6 +559,12 @@ def resolve_order_by_field(
             # A dimension at a time grain sorts by its own column, the date
             # truncated, not by the date column, which a second grain of it
             # reads too (``Order Date:year`` beside ``Order Date``).
+            return ColumnRef(name=dim.name)
+        declared = ctx.model.dimensions.get(dim.dimension)
+        if dim.name == field_name and declared and period_is_wall_clock(ctx.model, declared):
+            # A time with a zone sorts by its own column too: Snowflake and
+            # ClickHouse group it by its clock time in the query's zone, and its
+            # stored moment, which they refused to sort by, is no grouped value.
             return ColumnRef(name=dim.name)
         if dim.name == field_name:
             # Use make_column_expr so computed columns (which have empty

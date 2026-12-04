@@ -519,7 +519,9 @@ GROUP BY q
 
 An hour, a minute or a second is shown the same way, with its time of day. In the
 night the clocks go back, Berlin's 02:00 is one row, shown as `02:00 +02:00`, the
-first of its two offsets.
+first of its two offsets. So is the column itself, without a grain, with its
+fraction of a second: the two moments Berlin's clocks show 02:30 at are one row,
+`02:30 +02:00`, as on the other engines.
 
 This holds for a column declared `timestamp_tz`. Declare a `TIMESTAMP_TZ` column so:
 declared `timestamp`, it is read as a clock time without a zone, and a dimension
@@ -547,10 +549,13 @@ Adding zero microseconds makes a `DateTime` a `DateTime64`, which holds the
 clock times of 1969 that the first hours of 1970 are west of UTC.
 
 A value without an offset compared with that clock time is read in UTC beside
-it, so `2024-10-27 02:30:00` finds both 02:30s. An hour, a minute or a second is grouped by that clock time
-and shown as the moment it is in Berlin, with `makeDateTime64(..., 'Europe/Berlin')`:
-the hour the clocks go back over is one row, with the first of its two offsets. A
-day and longer is a date, as before.
+it, so `2024-10-27 02:30:00` finds both 02:30s. An hour, a minute, a second or
+the column itself, without a grain, is grouped by that clock time and shown as
+the moment it is in Berlin, with `makeDateTime64(..., 'Europe/Berlin')`: the hour
+the clocks go back over is one row, and so is each time in it, with the first of
+its two offsets. The column itself keeps every digit of its second, as many as its
+type has: its clock time is moved back by that first offset, which
+`makeDateTime64` finds to the second. A day and longer is a date, as before.
 
 Today's date is counted in the query's zone too: `current_date()` and every
 [`relative` filter](query-language.md#range-operators) ("the last 7

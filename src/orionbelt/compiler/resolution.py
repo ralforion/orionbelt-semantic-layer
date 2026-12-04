@@ -310,10 +310,19 @@ def make_dimension_expr(
     col = (
         column if column is not None else make_column_expr(model, dim.object_name, dim.column_name)
     )
-    if not dim.grain or dialect is None:
+    if dialect is None:
         return col
     declared = model.dimensions.get(dim.dimension)
-    if declared is not None and period_is_wall_clock(model, declared):
+    wall_clock = declared is not None and period_is_wall_clock(model, declared)
+    if not dim.grain:
+        # The time itself is grouped by its clock time too, where the engine
+        # shows it with its offset: the hour the clocks go back over shows each
+        # of its times once, as it shows itself once.
+        zone = query_timezone(model)
+        if wall_clock and dialect.shows_period_offset(None, zone):
+            return WallClock(expr=col, zone=zone)
+        return col
+    if wall_clock:
         col = WallClock(expr=col, zone=query_timezone(model))
     col = dialect.render_time_grain(col, dim.grain)
     if declared is None or declared.result_type not in CASTABLE_TEMPORAL_TYPES:

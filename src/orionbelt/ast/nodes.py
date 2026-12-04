@@ -400,11 +400,14 @@ class PeriodOffset:
     one offset then, and a query inside compares clock times. In the session's
     zone where *zone* is unset. *time_of_day* where the period is an hour, a
     minute or a second, which starts at that time and not at midnight.
+    *fraction* where it is the time itself, a column shown without a grain,
+    which keeps its fraction of a second.
     """
 
     expr: Expr
     zone: str | None = None
     time_of_day: bool = False
+    fraction: bool = False
 
 
 @dataclass(frozen=True)
