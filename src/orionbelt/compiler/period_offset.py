@@ -9,9 +9,10 @@ and grouped as a moment: January 1 at ``+01:00`` and at ``+02:00`` are two
 values, so a year over Berlin's timestamps came back as two rows, and a filter
 on it read its date in the session's zone and dropped one of them. ClickHouse's
 time read in a zone is a moment too, so the hour the clocks go back over was two
-hours there. The query therefore computes, compares and groups the clock time a
-period starts at (:class:`~orionbelt.ast.nodes.WallClock`), and only its final
-columns turn that into the timestamp with a zone the model declares.
+hours there. On both, each time in that hour was two rows of the column itself.
+The query therefore computes, compares and groups the clock time a period starts
+at, or the time itself (:class:`~orionbelt.ast.nodes.WallClock`), and only its
+final columns turn that into the timestamp with a zone the model declares.
 """
 
 from __future__ import annotations
@@ -37,10 +38,10 @@ def with_period_offsets(
     The rows are grouped by the time without an offset, and sort as it does.
     """
     zone = query_timezone(model)
-    periods: dict[str, TimeGrain] = {
+    periods: dict[str, TimeGrain | None] = {
         dim.coalesce_alias or dim.name: dim.grain
         for dim in resolved.dimensions
-        if dim.grain is not None
+        if dim.dimension in model.dimensions
         and dialect.shows_period_offset(dim.grain, zone)
         and period_is_wall_clock(model, model.dimensions[dim.dimension])
     }
@@ -49,8 +50,13 @@ def with_period_offsets(
 
     def restored(column: Expr) -> Expr:
         if isinstance(column, AliasedExpr) and column.alias in periods:
-            time_of_day = periods[column.alias] in SUB_DAY_GRAINS
-            offset = PeriodOffset(expr=column.expr, zone=zone, time_of_day=time_of_day)
+            grain = periods[column.alias]
+            offset = PeriodOffset(
+                expr=column.expr,
+                zone=zone,
+                time_of_day=grain is None or grain in SUB_DAY_GRAINS,
+                fraction=grain is None,
+            )
             return replace(column, expr=offset)
         return column
 

@@ -359,8 +359,8 @@ class SnowflakeDialect(Dialect):
         return f"TIMESTAMP_TZ_FROM_PARTS({day}, 0, 0, 0, 0, {self._quote_zone(zone)})"
 
     def render_period_offset(self, node: PeriodOffset) -> str:
-        """The clock time a period starts at, midnight or the hour's, as the zone's
-        clock has it.
+        """The clock time a period starts at, midnight or the hour's, or the time
+        itself, as the zone's clock has it.
 
         Its offset is that time's, so every row of a period has the same. Where
         the clocks skip it, it is the moment they go forward; where they go back
@@ -373,7 +373,8 @@ class SnowflakeDialect(Dialect):
         time = ["0", "0", "0"]
         if node.time_of_day:
             time = [f"{part}({rendered})" for part in ("HOUR", "MINUTE", "SECOND")]
-        parts = ", ".join([*day, *time, "0", self._quote_zone(node.zone)])
+        fraction = f"DATE_PART(NANOSECOND, {rendered})" if node.fraction else "0"
+        parts = ", ".join([*day, *time, fraction, self._quote_zone(node.zone)])
         return f"TIMESTAMP_TZ_FROM_PARTS({parts})"
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:

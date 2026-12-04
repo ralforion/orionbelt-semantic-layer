@@ -1193,20 +1193,22 @@ class ClickHouseDialect(Dialect):
             return rendered
         return self._clock_in_utc(widened, f"toTimeZone({rendered}, {self._quote_zone(zone)})")
 
-    def shows_period_offset(self, grain: TimeGrain, zone: str | None) -> bool:
-        """An hour, a minute or a second in a zone: a longer period is a ``Date32``,
-        and without a zone an hour is the moment it is (:meth:`render_wall_clock`)."""
-        return zone is not None and grain in SUB_DAY_GRAINS
+    def shows_period_offset(self, grain: TimeGrain | None, zone: str | None) -> bool:
+        """An hour, a minute, a second or the time itself in a zone: a longer period
+        is a ``Date32``, and without a zone a time is the moment it is
+        (:meth:`render_wall_clock`)."""
+        return zone is not None and (grain is None or grain in SUB_DAY_GRAINS)
 
     def render_period_offset(self, node: PeriodOffset) -> str:
-        """The clock time a period starts at, as the moment it is in the zone:
-        where the clocks go back over it, the first of the two.
+        """The clock time a period starts at, or the time itself, as the moment it
+        is in the zone: where the clocks go back over it, the first of the two.
         """
         assert node.zone is not None, "only in a zone (shows_period_offset)"
         period = self.compile_expr(node.expr)
         parts = ("toYear", "toMonth", "toDayOfMonth", "toHour", "toMinute", "toSecond")
         time = ", ".join(f"{part}({period})" for part in parts)
-        return f"makeDateTime64({time}, 0, 6, {self._quote_zone(node.zone)})"
+        fraction = f"toMicrosecond({period})" if node.fraction else "0"
+        return f"makeDateTime64({time}, {fraction}, 6, {self._quote_zone(node.zone)})"
 
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
         """Each value compared on its own where one is a moment's clock time: a
