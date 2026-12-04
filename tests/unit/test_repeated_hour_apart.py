@@ -10,6 +10,7 @@ here, what the compiler writes and how a result is read.
 
 from __future__ import annotations
 
+import asyncio
 import struct
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
@@ -19,11 +20,16 @@ import pytest
 
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.models.query import QueryObject
-from orionbelt.models.semantic import RepeatedDSTHour, SemanticModel
+from orionbelt.models.semantic import (
+    RepeatedDSTHour,
+    SemanticModel,
+    TimeGrain,
+    changes_offset_within,
+)
 from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
 from orionbelt.pgwire import protocol
-from orionbelt.pgwire.extended import _split_simple_reply
+from orionbelt.pgwire.extended import ExtendedSession, _split_simple_reply
 from orionbelt.pgwire.router import _reported_zone
 from orionbelt.pgwire.session import begin_connection
 from orionbelt.pgwire.types import OID_TIMESTAMPTZ, encode_value, oid_for_type_hint
@@ -47,12 +53,14 @@ DIALECTS = [
 ]
 
 
-def _model(repeated: str | None = "separate", column: str = "timestamp_tz") -> SemanticModel:
+def _model(
+    repeated: str | None = "separate", column: str = "timestamp_tz", zone: str = ZONE
+) -> SemanticModel:
     setting = f", repeatedDSTHour: {repeated}" if repeated else ""
     raw, source_map = TrackedLoader().load_string(f"""
 version: "1.0"
 name: apart
-settings: {{queryTimezone: {ZONE}{setting}}}
+settings: {{queryTimezone: {zone}{setting}}}
 dataObjects:
   Events:
     code: events
@@ -62,6 +70,10 @@ dataObjects:
       Later: {{code: later, abstractType: {column}}}
       Either: {{expression: 'COALESCE({{At}}, {{Later}})', abstractType: {column}}}
       Later On: {{expression: "date_add('minute', 30, {{At}})", abstractType: {column}}}
+      Early:
+        expression: "CASE WHEN extract('hour', {{At}}) < 2 THEN {{At}} ELSE {{Later}} END"
+        abstractType: {column}
+      Last: {{expression: 'GREATEST({{At}}, {{Later}})', abstractType: {column}}}
       Amount: {{code: amount, abstractType: float}}
 dimensions:
   At: {{dataObject: Events, column: At, resultType: {column}}}
@@ -69,6 +81,8 @@ dimensions:
   Day: {{dataObject: Events, column: At, resultType: {column}, timeGrain: day}}
   Either: {{dataObject: Events, column: Either, resultType: {column}, timeGrain: hour}}
   Later On: {{dataObject: Events, column: Later On, resultType: {column}, timeGrain: hour}}
+  Early: {{dataObject: Events, column: Early, resultType: {column}}}
+  Last: {{dataObject: Events, column: Last, resultType: {column}}}
 measures:
   Revenue:
     {{columns: [{{dataObject: Events, column: Amount}}], aggregation: sum, resultType: float}}
@@ -94,6 +108,8 @@ def _by(dimension: str, **rest: Any) -> dict[str, Any]:
 
 CLOCK = f"""("Events"."at" AT TIME ZONE '{ZONE}')"""
 UTC_TIME = """("Events"."at" AT TIME ZONE 'UTC')"""
+LATER_CLOCK = f"""("Events"."later" AT TIME ZONE '{ZONE}')"""
+LATER_UTC = """("Events"."later" AT TIME ZONE 'UTC')"""
 HOUR = f"(DATE_TRUNC('hour', {CLOCK}) - ({CLOCK} - {UTC_TIME}))"
 
 
@@ -163,6 +179,65 @@ def test_what_tells_the_two_times_apart(dimension: str, apart: bool) -> None:
     was, and another expression's result is a clock time already."""
     sql = _sql(_model(), **_by(dimension))
     assert ("AT TIME ZONE 'UTC'" in sql) is apart
+
+
+def _grouped_by(dimension: str) -> str:
+    return _sql(_model(), **_by(dimension)).split("\nGROUP BY ")[1]
+
+
+def test_a_case_chooses_by_the_clock_time() -> None:
+    """Only the time a ``CASE`` results in is read in UTC: its conditions read
+    their times in the query's zone, as written, so that the setting never
+    changes which time it chooses. The hour of 02:30+02:00 is 2, not 0."""
+    assert _grouped_by("Early") == (
+        f"CASE WHEN EXTRACT(HOUR FROM {CLOCK}) < 2 THEN {UTC_TIME} ELSE {LATER_UTC} END"
+    )
+
+
+def test_greatest_chooses_by_the_clock_time() -> None:
+    """``GREATEST`` compares the clock times, as it does in ``merge``; the UTC time
+    is then the chosen one's."""
+    grouped = _grouped_by("Last")
+    chosen = f"= {CLOCK} THEN {UTC_TIME} WHEN CASE WHEN"
+    assert grouped.startswith("CASE WHEN CASE WHEN") and chosen in grouped
+    assert grouped.endswith(f"= {LATER_CLOCK} THEN {LATER_UTC} END")
+
+
+def test_a_coalesce_group_keeps_the_times_apart_only_together() -> None:
+    """A member grouped by its clock time would put clock times beside UTC times
+    in the one column: then every member is grouped by its clock time."""
+    mixed = {"coalesce": ["Hour", "Later On"], "as": "When"}
+    sql = _sql(_model(), select={"dimensions": [mixed], "measures": ["Revenue"]})
+    assert "AT TIME ZONE 'UTC'" not in sql
+    query = QueryObject.model_validate({"select": {"dimensions": [mixed]}})
+    assert utc_time_labels(_model(), query) == frozenset()
+    both = {"coalesce": ["Hour", "Either"], "as": "When"}
+    sql = _sql(_model(), select={"dimensions": [both], "measures": ["Revenue"]})
+    assert "AT TIME ZONE 'UTC'" in sql
+    query = QueryObject.model_validate({"select": {"dimensions": [both]}})
+    assert utc_time_labels(_model(), query) == {"When"}
+
+
+@pytest.mark.parametrize(
+    ("zone", "off_the_hour"),
+    [
+        ("Europe/Berlin", False),
+        ("Asia/Kolkata", False),  # +05:30, never changed since 1970
+        ("Australia/Adelaide", False),  # +09:30 and +10:30, at 02:00 and 03:00
+        ("Australia/Lord_Howe", True),  # back from 02:00 to 01:30
+        ("Pacific/Chatham", True),  # back from 03:45 to 02:45
+    ],
+)
+def test_hours_are_kept_apart_where_the_zone_changes_on_the_hour(
+    zone: str, off_the_hour: bool
+) -> None:
+    """Where a zone changes its offset within an hour, the hour is grouped by its
+    clock time: its UTC start would be none of its times, on the Chatham Islands
+    the start of another hour. Its times and minutes are kept apart."""
+    assert changes_offset_within(zone, TimeGrain.HOUR) is off_the_hour
+    assert not changes_offset_within(zone, TimeGrain.MINUTE)
+    hours = {"At"} if off_the_hour else {"At", "Hour"}
+    assert utc_time_labels(_model(zone=zone), _query("At", "Hour")) == hours
 
 
 def test_a_timestamp_without_a_zone_is_one_value() -> None:
@@ -246,3 +321,24 @@ def test_pgwire_tells_the_client_the_zone_once() -> None:
     assert _reported_zone(True, ZONE) == b""
     reply = _split_simple_reply(status + protocol.build_command_complete("SELECT 0"))
     assert reply.parameter_status == status
+
+
+def test_pgwire_tells_the_zone_with_the_rows_it_sends() -> None:
+    """A statement run at Parse and again at a binary Bind: the zone goes with the
+    reply sent, once, not with the one run first and never sent."""
+    begin_connection()
+
+    async def handler(_sql: str, _database: str, **_options: object) -> bytes:
+        return _reported_zone(True, ZONE) + protocol.build_command_complete("SELECT 0")
+
+    session = ExtendedSession(handler=handler, database="")
+    parse = protocol.ParseMessage(statement_name="", query="SELECT 1", param_oids=())
+    asyncio.run(session.parse(parse))
+    bind = protocol.BindMessage(
+        portal_name="", statement_name="", param_formats=(), param_values=(), result_formats=(1,)
+    )
+    asyncio.run(session.bind(bind))
+    status = protocol.build_parameter_status("TimeZone", ZONE)
+    execute = protocol.ExecuteMessage(portal_name="", max_rows=0)
+    assert session.execute(execute).startswith(status)
+    assert status not in session.execute(execute)

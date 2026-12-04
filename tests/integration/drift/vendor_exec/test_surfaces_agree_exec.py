@@ -306,11 +306,15 @@ class Surfaces:
         rows: list[list[Any]] = answer["rows"]
         return rows
 
-    def pgwire(self, dimension: str, model: str = "surfaces") -> list[tuple[Any, float]]:
+    def pgwire(
+        self, dimension: str, model: str = "surfaces", *, binary: bool = False
+    ) -> list[tuple[Any, float]]:
+        """The rows over pgwire; *binary* in binary format, which psycopg asks for
+        in the extended protocol, as it does a prepared statement's."""
         psycopg = pytest.importorskip("psycopg")
         dsn = f"host=127.0.0.1 port={self.pg_port} user=obsl dbname={model}"
         with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cursor:
-            cursor.execute(f'SELECT "{dimension}", "Revenue" FROM model')
+            cursor.execute(f'SELECT "{dimension}", "Revenue" FROM model', binary=binary)
             return [(row[0], float(row[1])) for row in cursor.fetchall()]
 
     def flight(self, dimension: str, model: str = "surfaces") -> list[tuple[Any, float]]:
@@ -485,11 +489,12 @@ def test_the_hour_the_clocks_go_back_over_kept_apart(surfaces: Surfaces, dimensi
     """With ``repeatedDSTHour: separate``, the two 02:30s of the night Berlin's
     clocks go back are two rows, ``02:30+02:00`` and ``02:30+01:00``, and so are
     their hours, on every surface: pgwire sends them as ``timestamptz`` and names
-    Berlin the session's zone, and MySQL, Dremio and BigQuery return their UTC
-    times, which each surface reads as UTC's."""
+    Berlin the session's zone, in text and in binary format, and MySQL, Dremio and
+    BigQuery return their UTC times, which each surface reads as UTC's."""
     answers = {
         "rest": surfaces.rest(dimension, "apart"),
         "pgwire": surfaces.pgwire(dimension, "apart"),
+        "pgwire binary": surfaces.pgwire(dimension, "apart", binary=True),
         "flight": surfaces.flight(dimension, "apart"),
     }
     if dimension in CLI_DIMENSIONS:

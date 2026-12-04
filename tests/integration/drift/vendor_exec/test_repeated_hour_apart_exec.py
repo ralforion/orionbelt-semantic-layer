@@ -60,6 +60,14 @@ RETURNS = [
     ("q1", "north", "2024-10-27 00:30:00", 1),
     ("q2", "south", "2024-10-27 01:30:00", 2),
 ]
+#: Lord Howe Island's clocks go back from 02:00+11:00 to 01:30+10:30 at 15:00 UTC.
+LORD_HOWE_ROWS = [
+    ("l1", "north", "2024-04-06 14:15:00", 1),  # 01:15+11:00
+    ("l2", "north", "2024-04-06 14:45:00", 2),  # 01:45+11:00
+    ("l3", "north", "2024-04-06 15:15:00", 4),  # 01:45+10:30
+    ("l4", "north", "2024-04-06 15:45:00", 8),  # 02:15+10:30
+]
+LORD_HOWE = ZoneInfo("Australia/Lord_Howe")
 GRAINS = {"At": None, "Hour": "hour", "Minute": "minute"}
 STEPS = {"Prior Hour": ("hour", 1), "Prior Day": ("day", 1), "Prior Week": ("week", 1)}
 
@@ -103,6 +111,8 @@ dataObjects:
       Event ID: {{code: id, abstractType: string, primaryKey: true}}
       Event Region: {{code: region, abstractType: string}}
       At: {{code: event_time, abstractType: timestamp_tz}}
+      Early: {{expression: "CASE WHEN extract('hour', {{At}}) < 2 THEN {{At}} END",
+        abstractType: timestamp_tz}}
       Amount: {{code: amount, abstractType: float}}
     joins:
       - {{joinType: many-to-one, joinTo: Regions, columnsFrom: [Event Region], columnsTo: [Region]}}
@@ -113,6 +123,7 @@ dataObjects:
       Return ID: {{code: id, abstractType: string, primaryKey: true}}
       Return Region: {{code: region, abstractType: string}}
       Back: {{code: event_time, abstractType: timestamp_tz}}
+      Back Clock: {{expression: "date_trunc('minute', {{Back}})", abstractType: timestamp_tz}}
       Quantity: {{code: amount, abstractType: float}}
     joins:
       - joinType: many-to-one
@@ -123,6 +134,9 @@ dimensions:
   Region: {{dataObject: Regions, column: Region, resultType: string}}
 {dims}
   Back Hour: {{dataObject: Returns, column: Back, resultType: timestamp_tz, timeGrain: hour}}
+  Early Hour: {{dataObject: Events, column: Early, resultType: timestamp_tz, timeGrain: hour}}
+  Back Clock Hour:
+    {{dataObject: Returns, column: Back Clock, resultType: timestamp_tz, timeGrain: hour}}
 measures:
   Revenue:
     {{columns: [{{dataObject: Events, column: Amount}}], aggregation: sum, resultType: float}}
@@ -135,8 +149,38 @@ metrics:
 """
 
 
-def _model(target: VendorTarget) -> SemanticModel:
-    raw, source_map = TrackedLoader().load_string(_yaml(target))
+def _lord_howe_yaml(target: VendorTarget) -> str:
+    """A model in Lord Howe Island's zone, which goes back by half an hour."""
+    dims = "\n".join(
+        f"  {name}: {{dataObject: Events, column: At, resultType: timestamp_tz"
+        + (f", timeGrain: {grain}" if grain else "")
+        + "}"
+        for name, grain in GRAINS.items()
+    )
+    return f"""
+version: "1.0"
+name: lord_howe
+settings:
+  queryTimezone: Australia/Lord_Howe
+  repeatedDSTHour: separate
+dataObjects:
+  Events:
+    code: {TABLE}_lord_howe
+    schema: '{SCHEMAS.get(target.dialect, "")}'
+    columns:
+      Event ID: {{code: id, abstractType: string, primaryKey: true}}
+      At: {{code: event_time, abstractType: timestamp_tz}}
+      Amount: {{code: amount, abstractType: float}}
+dimensions:
+{dims}
+measures:
+  Revenue:
+    {{columns: [{{dataObject: Events, column: Amount}}], aggregation: sum, resultType: float}}
+"""
+
+
+def _model(target: VendorTarget, yaml: str | None = None) -> SemanticModel:
+    raw, source_map = TrackedLoader().load_string(yaml or _yaml(target))
     model, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
     return model
@@ -150,12 +194,19 @@ def target(request: pytest.FixtureRequest) -> VendorTarget:
     for name, rows in ((TABLE, ROWS), (f"{TABLE}_returns", RETURNS)):
         _create(vendor, name, columns, [(i, r, f"{t}{suffix}", a) for i, r, t, a in rows])
     _create(vendor, f"{TABLE}_regions", [("region", 0)], [("north",), ("south",)])
+    lord_howe = [(i, t, a) for i, _, t, a in LORD_HOWE_ROWS]
+    _create(
+        vendor,
+        f"{TABLE}_lord_howe",
+        [("id", 0), ("event_time", MOMENT[vendor.dialect]), ("amount", 1)],
+        [(i, f"{t}{suffix}", a) for i, t, a in lord_howe],
+    )
     return vendor
 
 
-def _run(target: VendorTarget, **body: Any) -> list[dict[str, Any]]:
+def _run(target: VendorTarget, yaml: str | None = None, **body: Any) -> list[dict[str, Any]]:
     query = QueryObject.model_validate(body)
-    sql = CompilationPipeline().compile(query, _model(target), target.dialect).sql
+    sql = CompilationPipeline().compile(query, _model(target, yaml), target.dialect).sql
     return [{str(k).lower(): v for k, v in row.items()} for row in target.execute(sql)]
 
 
@@ -164,6 +215,13 @@ def _moment(value: Any) -> datetime:
     if not isinstance(value, datetime):
         value = datetime.fromisoformat(str(value))
     return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _clock(value: Any, zone: ZoneInfo = BERLIN) -> datetime:
+    """A value as the clock time it shows in *zone*: one without a zone is one."""
+    if not isinstance(value, datetime):
+        value = datetime.fromisoformat(str(value))
+    return value.astimezone(zone).replace(tzinfo=None) if value.tzinfo else value
 
 
 def _number(value: Any) -> float | None:
@@ -309,3 +367,62 @@ def test_a_federated_leg(target: VendorTarget, monkeypatch: pytest.MonkeyPatch) 
     for _, region, at, amount in ROWS:
         want[(region, _start(datetime.fromisoformat(at).replace(tzinfo=UTC), "hour"))] += amount
     assert got == dict(want)
+
+
+def test_a_case_chooses_by_the_clock_time(target: VendorTarget) -> None:
+    """``CASE WHEN extract('hour', {At}) < 2 THEN {At} END`` reads the hour of
+    ``{At}`` in Berlin as written: only 01:30+02:00 is before 02:00 there, though
+    02:30+02:00 is at 00:30 UTC. The time it chooses is kept apart."""
+    rows = _run(target, select={"dimensions": ["Early Hour"], "measures": ["Revenue"]})
+    got = {
+        None if r["early hour"] is None else _moment(r["early hour"]): _number(r["revenue"])
+        for r in rows
+    }
+    early = datetime(2024, 10, 26, 23, tzinfo=UTC)  # 01:00+02:00
+    assert got == {early: 1.0, None: float(sum(amount for *_, amount in ROWS) - 1)}
+
+
+def test_a_coalesced_hour_grouped_by_its_clock_time(target: VendorTarget) -> None:
+    """Coalesced with an hour that is grouped by its clock time, ``Hour`` is too:
+    each fact's rows in Berlin's 02:00 are one row, not 02:00 and 00:00 UTC."""
+    when = {"coalesce": ["Hour", "Back Clock Hour"], "as": "When"}
+    rows = _run(target, select={"dimensions": [when], "measures": ["Revenue", "Quantity"]})
+    got = {_clock(r["when"]): (_number(r["revenue"]), _number(r["quantity"])) for r in rows}
+
+    def by_hour(facts: list[tuple[str, str, str, int]]) -> dict[datetime, float]:
+        sums: dict[datetime, float] = defaultdict(float)
+        for _, _, at, amount in facts:
+            moment = datetime.fromisoformat(at).replace(tzinfo=UTC)
+            sums[_clock(moment).replace(minute=0)] += amount
+        return sums
+
+    revenue, quantity = by_hour(ROWS), by_hour(RETURNS)
+    assert got == {h: (revenue.get(h), quantity.get(h)) for h in {*revenue, *quantity}}
+
+
+def test_an_hour_the_clocks_go_back_half_an_hour_over(target: VendorTarget) -> None:
+    """Lord Howe Island's second 01:00 hour starts at 01:30, at a time the clocks
+    show at the first; its hours are grouped by their clock time, so ``where`` and
+    ``having`` keep the same rows. Its minutes are kept apart."""
+    yaml = _lord_howe_yaml(target)
+    rows = _run(target, yaml, select={"dimensions": ["Hour"], "measures": ["Revenue"]})
+    got = {_clock(r["hour"], LORD_HOWE): _number(r["revenue"]) for r in rows}
+    assert got == {datetime(2024, 4, 7, 1): 7.0, datetime(2024, 4, 7, 2): 8.0}
+    rows = _run(target, yaml, select={"dimensions": ["Minute"], "measures": ["Revenue"]})
+    got_minutes = {_moment(r["minute"]): _number(r["revenue"]) for r in rows}
+    assert got_minutes == {
+        datetime.fromisoformat(at).replace(second=0, tzinfo=UTC): float(amount)
+        for _, _, at, amount in LORD_HOWE_ROWS
+    }
+    for field, value, kept in (
+        ("Hour", "2024-04-07 01:00:00", 7),
+        ("Minute", "2024-04-07T01:45:00+10:30", 4),
+        ("Minute", "2024-04-07 01:45:00", 6),
+    ):
+        condition = [{"field": field, "op": "=", "value": value}]
+        where = _run(target, yaml, select={"measures": ["Revenue"]}, where=condition)
+        assert _number(where[0]["revenue"]) == kept, (field, value)
+        having = _run(
+            target, yaml, select={"dimensions": [field], "measures": ["Revenue"]}, having=condition
+        )
+        assert sum(_number(r["revenue"]) or 0 for r in having) == kept, (field, value)

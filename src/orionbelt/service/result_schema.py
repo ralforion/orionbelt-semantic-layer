@@ -318,7 +318,11 @@ def utc_time_labels(model: Any, query: Any) -> frozenset[str]:
     is the UTC time itself, without a zone: it is read as UTC's, never as a clock
     time in the query's zone.
     """
-    from orionbelt.compiler.resolution import in_query_zone, keeps_times_apart
+    from orionbelt.compiler.resolution import (
+        coalesce_keeps_times_apart,
+        in_query_zone,
+        keeps_times_apart,
+    )
     from orionbelt.models.query import DimensionRef
     from orionbelt.models.semantic import RepeatedDSTHour
 
@@ -332,9 +336,11 @@ def utc_time_labels(model: Any, query: Any) -> frozenset[str]:
     for entry, (label, declared) in zip(entries, dimension_labels(entries, model), strict=True):
         if label is None or declared is None:
             continue
-        grain = getattr(declared, "time_grain", None)
-        if isinstance(entry, str):
-            grain = DimensionRef.parse(entry).grain or grain
+        if not isinstance(entry, str):
+            if coalesce_keeps_times_apart(zoned, entry.coalesce):
+                labels.add(label)
+            continue
+        grain = DimensionRef.parse(entry).grain or getattr(declared, "time_grain", None)
         if keeps_times_apart(zoned, declared, grain):
             labels.add(label)
     return frozenset(labels)

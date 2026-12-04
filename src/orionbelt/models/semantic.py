@@ -11,11 +11,12 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from functools import cache
 from typing import Any
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, available_timezones
 
 from pydantic import (
     BaseModel,
@@ -2116,6 +2117,47 @@ def is_fixed_offset(zone: str) -> bool:
     """Whether *zone*'s clocks never change: UTC, or an ``Etc/`` offset such as
     ``Etc/GMT-2``. Read in it, no two moments show the same clock time."""
     return zone in _UTC_NAMES or zone.startswith("Etc/")
+
+
+@cache
+def changes_offset_within(zone: str, grain: TimeGrain) -> bool:
+    """Whether *zone* changes its offset, from 1970 to 2100, within a period at
+    *grain*, an hour, a minute or a second: by part of one, or at a clock time
+    that does not start one.
+
+    Lord Howe Island's clocks go back from 02:00 to 01:30, so its second 01:00
+    hour starts at 01:30; the Chatham Islands' go back from 03:45 to 02:45. Such
+    a period starts at a time the zone does not have with the period's offset,
+    and its start moved back by that offset is no time of its own: on the
+    Chatham Islands it is the start of the 03:00 hour before. Every zone changes
+    its offset at a whole second. The time zone database is accurate from 1970,
+    and before it most zones' first offsets were their cities' own.
+    """
+    step = timedelta(seconds=GRAIN_SECONDS[grain])
+    if step <= timedelta(seconds=1):
+        return False
+    tz = ZoneInfo(zone)
+    day = timedelta(days=1)
+    moment = datetime(1970, 1, 1, tzinfo=UTC)
+    offset = moment.astimezone(tz).utcoffset()
+    while moment.year < 2100:
+        following = moment + day
+        changed = following.astimezone(tz).utcoffset()
+        if changed != offset:
+            earlier, later = int(moment.timestamp()), int(following.timestamp())
+            while later - earlier > 1:  # the second it changed at
+                middle = (earlier + later) // 2
+                if datetime.fromtimestamp(middle, tz).utcoffset() == offset:
+                    earlier = middle
+                else:
+                    later = middle
+            assert offset is not None and changed is not None
+            clock = datetime.fromtimestamp(later, tz).replace(tzinfo=None)
+            if (changed - offset) % step or (clock - datetime(1970, 1, 1)) % step:
+                return True
+            offset = changed
+        moment = following
+    return False
 
 
 @cache

@@ -2075,9 +2075,16 @@ twice: 02:30 at 00:30 and again at 01:30 UTC. `repeatedDSTHour` says how a
 | `separate` | two rows, `02:30+02:00` and `02:30+01:00` | two rows, `02:00+02:00` and `02:00+01:00` |
 
 A day and longer is one period either way. A `timestamp` column holds no offset,
-so its two 02:30s are one value in both. A computed column is told apart where it
-is a column with a zone or chooses one of several (`COALESCE`, `CASE`, `GREATEST`,
-`LEAST`, `NULLIF`); any other expression is grouped by its clock time.
+so its two 02:30s are one value in both.
+
+Some times are grouped by their clock time with `separate` too:
+
+| What | Grouped by | Why |
+|---|---|---|
+| A computed column that is a column with a zone, or chooses one of several (`COALESCE`, `CASE`, `GREATEST`, `LEAST`, `NULLIF`) | Each moment, as above. The choice is made on the clock times in the query's zone, as written: `CASE WHEN extract('hour', {At}) < 2 THEN {At} END` reads the hour in Berlin | The setting changes how a time is grouped, never which time is chosen |
+| Any other computed column, `date_add('minute', 30, {At})` | Its clock time | Its result is a clock time already, its two 02:30s one value |
+| A coalesced dimension (`coalesce: [...]`) where one member is grouped by its clock time | Every member's clock time | Clock times beside moments in one column would be two rows of the same hour |
+| Hours in a zone that changed its offset within an hour since 1970: Lord Howe Island goes back from 02:00 to 01:30, the Chatham Islands from 03:45 to 02:45, and about 40 zones in all, Newfoundland and Tehran among them | Their clock time. Their times, minutes and seconds are still kept apart | Such an hour starts at a time the zone does not have with its offset: Lord Howe Island's second 01:00 hour starts at 01:30 |
 
 With `separate`:
 

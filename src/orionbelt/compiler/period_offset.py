@@ -26,7 +26,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import AliasedExpr, Expr, PeriodOffset, Select, UtcMoment
-from orionbelt.compiler.resolution import keeps_times_apart, period_is_wall_clock, query_timezone
+from orionbelt.compiler.resolution import period_is_wall_clock, query_timezone, told_apart
 from orionbelt.models.semantic import SUB_DAY_GRAINS, TimeGrain
 
 if TYPE_CHECKING:
@@ -44,10 +44,7 @@ def with_period_offsets(
     """
     zone = query_timezone(model)
     apart = {
-        dim.coalesce_alias or dim.name
-        for dim in resolved.dimensions
-        if dim.dimension in model.dimensions
-        and keeps_times_apart(model, model.dimensions[dim.dimension], dim.grain)
+        dim.coalesce_alias or dim.name for dim in resolved.dimensions if told_apart(model, dim)
     }
     periods: dict[str, TimeGrain | None] = {
         dim.coalesce_alias or dim.name: dim.grain
