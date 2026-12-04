@@ -46,7 +46,7 @@ def test_the_grant_gives_production_use_outside_a_commercial_offering(name: str)
         "recipients do not use it themselves, for",
         "example by submitting requests or input for",
         "it to process, and the delivery is not made",
-        "automatically by a product or service, such",
-        "as an application, a portal, an API or a",
-        "scheduled job;",
+        "as part of an ongoing service, such as a",
+        "subscription, data feed or API, that runs",
+        "the Licensed Work to produce it;",
     ]
