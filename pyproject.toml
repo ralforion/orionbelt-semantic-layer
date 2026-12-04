@@ -52,7 +52,9 @@ dependencies = [
     "ruamel.yaml>=0.19,<1.0",
     "networkx>=3.6,<4.0",
     "structlog>=25.1,<27.0",
-    "opentelemetry-api>=1.39,<2.0",
+    # <1.46: fastapi 0.165's telemetry calls opentelemetry's get_logger with
+    # arguments 1.46.0 no longer takes, and answers every request with a 500.
+    "opentelemetry-api>=1.39,<1.46",
     "httpx>=0.28,<1.0",
     # AUTH_MODE=oidc: verifies access tokens against the IdP's published keys
     # (RS256 / PS256 / ES256 / EdDSA). [crypto] pulls in cryptography.

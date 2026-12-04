@@ -2739,7 +2739,7 @@ requires-dist = [
     { name = "ob-mysql", marker = "extra == 'flight'", editable = "drivers/ob-mysql" },
     { name = "ob-postgres", marker = "extra == 'flight'", editable = "drivers/ob-postgres" },
     { name = "ob-snowflake", marker = "extra == 'flight'", editable = "drivers/ob-snowflake" },
-    { name = "opentelemetry-api", specifier = ">=1.39,<2.0" },
+    { name = "opentelemetry-api", specifier = ">=1.39,<1.46" },
     { name = "osi-orionbelt", marker = "extra == 'flight'", editable = "packages/osi-orionbelt" },
     { name = "osi-orionbelt", marker = "extra == 'flight-duckdb-only'", editable = "packages/osi-orionbelt" },
     { name = "osi-orionbelt", marker = "extra == 'osi'", editable = "packages/osi-orionbelt" },
