@@ -574,9 +574,12 @@ def period_is_wall_clock(model: SemanticModel, dim: Dimension) -> bool:
 
 
 #: The functions that choose one of their arguments, by the argument positions
-#: that can be it (``None``: every one), whatever zone those are read in.
+#: that can be it (``None``: every one), whatever zone those are read in. Not
+#: those that truncate one or move it on: their result is none of the moments.
 _CHOOSING: dict[str, tuple[int, ...] | None] = {
-    name: positions for name, positions in _PASSING_ON.items() if name != "date_trunc"
+    name: positions
+    for name, positions in _PASSING_ON.items()
+    if name not in ("date_trunc", "date_add")
 }
 
 
