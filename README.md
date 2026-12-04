@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/ralforion/orionbelt-semantic-layer/main/docs/assets/ORIONBELT_Logo.png" alt="OrionBelt Semantic Layer logo" width="320">
 </p>
 
-<h1 align="center">OrionBelt&reg; Semantic and Context Layer, Rule Engine, and Semantic Sidecar</h1>
+<h1 align="center">OrionBelt Semantic and Context Layer, Rule Engine, and Semantic Sidecar</h1>
 
 <p align="center"><strong>Define shared metrics or model a set of questions in YAML. Let agents and BI tools query through one semantic compiler.</strong></p>
 
@@ -786,7 +786,7 @@ nothing about whether that action belongs in this repo at all.
 
 Copyright © 2025-2026 [RALFORION d.o.o.](https://ralforion.com)
 
-OrionBelt® is a registered trademark of RALFORION d.o.o.
+OrionBelt® is a trademark registered in the European Union (EUTM 019338987), owned by Ralf Becher and RALFORION d.o.o.
 
 Licensed under the [Business Source License 1.1](LICENSE) (SPDX: `BUSL-1.1`). Each version converts to the Apache License 2.0 four years after its first public release; versions up to 3.2.0, released with a fixed Change Date, convert on 2030-03-16 at the latest.
 
