@@ -12,6 +12,7 @@ import copy
 from typing import Any
 
 import pytest
+from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
 from osi_orionbelt._ossie_sql import _FUNCTIONS, ossie_sql, subset_violations
@@ -68,7 +69,7 @@ _OBML: dict[str, Any] = {
 def _dialects() -> dict[str, dict[str, str]]:
     osi = conv.OBMLtoOSI(copy.deepcopy(_OBML), "sales").convert()
     return {
-        m["name"]: {d["dialect"]: d["expression"] for d in m["expression"]["dialects"]}
+        m["name"]: {d["dialect"]: d["expression"] for d in dialect_entries(m["expression"])}
         for m in osi["metrics"]
     }
 
@@ -135,7 +136,9 @@ class TestAnsiOnly:
         }
         obml["metrics"] = {}
         osi = conv.OBMLtoOSI(obml, "sales").convert()
-        assert [d["dialect"] for d in osi["metrics"][0]["expression"]["dialects"]] == ["ANSI_SQL"]
+        assert [d["dialect"] for d in dialect_entries(osi["metrics"][0]["expression"])] == [
+            "ANSI_SQL"
+        ]
 
 
 def _hello_world(metric_sql: str) -> dict[str, Any]:
@@ -175,12 +178,8 @@ class TestRoundTrip:
         # ROUND is REQUIRED by the spec; dropping the tag would retag it again.
         doc = _hello_world("ROUND(SUM(sales.amount), 2)")
         back = conv.OBMLtoOSI(conv.OSItoOBML(doc).convert()).convert()
-        dialects = {
-            d["dialect"]: d["expression"]
-            for d in next(m for m in back["metrics"] if m["name"] == "total_amount")["expression"][
-                "dialects"
-            ]
-        }
+        metric = next(m for m in back["metrics"] if m["name"] == "total_amount")
+        dialects = {d["dialect"]: d["expression"] for d in dialect_entries(metric["expression"])}
         assert subset_violations(dialects["OSSIE_SQL_2026"]) == []
         assert "ROUND(" in dialects["OSSIE_SQL_2026"]
 
@@ -197,7 +196,7 @@ class TestRoundTrip:
     def test_imported_function_aliases_keep_the_tag(self, written: str, exported: str) -> None:
         back = conv.OBMLtoOSI(conv.OSItoOBML(_hello_world(written)).convert()).convert()
         metric = next(m for m in back["metrics"] if m["name"] == "total_amount")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in dialect_entries(metric["expression"])}
         assert dialects["OSSIE_SQL_2026"] == exported
 
     @pytest.mark.parametrize(
@@ -224,7 +223,7 @@ class TestRoundTrip:
         assert obml in formulas and "STARTSWITH(" not in formulas
         back = conv.OBMLtoOSI(imported).convert()
         metric = next(m for m in back["metrics"] if m["name"] == "total_amount")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in dialect_entries(metric["expression"])}
         assert dialects["OSSIE_SQL_2026"] == exported
 
     @pytest.mark.parametrize(
@@ -242,7 +241,7 @@ class TestRoundTrip:
         doc = _hello_world("SUM(sales.amount)")
         back = conv.OBMLtoOSI(conv.OSItoOBML(doc).convert()).convert()
         dialects = {
-            d["dialect"]: d["expression"] for d in back["metrics"][0]["expression"]["dialects"]
+            d["dialect"]: d["expression"] for d in dialect_entries(back["metrics"][0]["expression"])
         }
         assert dialects["OSSIE_SQL_2026"] == "SUM(sales.amount)"
 

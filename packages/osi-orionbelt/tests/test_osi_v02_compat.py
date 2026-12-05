@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
 
@@ -171,7 +172,7 @@ class TestEmittedVersion:
         # Dialects live on each expression, the schema-valid home.
         osi = conv.OBMLtoOSI(_OBML_WITH_PK_AND_LABEL).convert()
         for metric in osi.get("metrics", []):
-            tags = [d["dialect"] for d in metric["expression"]["dialects"]]
+            tags = [d["dialect"] for d in dialect_entries(metric["expression"])]
             assert "ANSI_SQL" in tags
 
     def test_vendor_tagged_per_entity_not_root(self) -> None:

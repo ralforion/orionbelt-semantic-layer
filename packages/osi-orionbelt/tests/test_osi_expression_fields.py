@@ -29,6 +29,7 @@ import json
 from typing import Any
 
 import pytest
+from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
 
@@ -62,7 +63,7 @@ def _columns(doc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
 def _export(obml: dict[str, Any]) -> dict[str, str]:
     back = conv.OBMLtoOSI(obml).convert()
     orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
-    return {f["name"]: f["expression"]["dialects"][0]["expression"] for f in orders["fields"]}
+    return {f["name"]: dialect_entries(f["expression"])[0]["expression"] for f in orders["fields"]}
 
 
 def _is_added(column: dict[str, Any]) -> bool:

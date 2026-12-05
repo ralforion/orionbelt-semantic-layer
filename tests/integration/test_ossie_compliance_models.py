@@ -498,7 +498,9 @@ def test_the_ansi_export_runs_on_duckdb() -> None:
     osi = osi_orionbelt.OBMLtoOSI(osi_orionbelt.OSItoOBML(doc).convert()).convert()
     ansi = {
         m["name"]: next(
-            d["expression"] for d in m["expression"]["dialects"] if d["dialect"] == "ANSI_SQL"
+            d["expression"]
+            for d in m["expression"]["nonportable_dialects"]
+            if d["dialect"] == "ANSI_SQL"
         )
         for m in osi["metrics"]
     }

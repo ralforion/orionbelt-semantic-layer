@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from _ossie_expression import dialect_entries
+
 import osi_orionbelt.converter as conv
 
 _OBML_V26: dict[str, Any] = {
@@ -162,7 +164,7 @@ class TestObmlToOsiV26:
     def test_corr_measure_emits_two_columns(self) -> None:
         # Find Revenue Spend Corr in OSI metrics
         m = _osi_metric(self.osi, "Revenue Spend Corr")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = dialect_entries(m["expression"])[0]["expression"]
         # CORR(orders.amount, orders.spend) — column order preserved
         assert expr.upper().startswith("CORR(")
         assert "AMOUNT" in expr.upper()
@@ -179,7 +181,7 @@ class TestObmlToOsiV26:
         ``CORR(orders.amount)``.
         """
         m = _osi_metric(self.osi, "Corr Doubled")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = dialect_entries(m["expression"])[0]["expression"]
         # Both columns from the referenced measure must appear,
         # in declaration order, inside the derived expression.
         assert "CORR(" in expr.upper()

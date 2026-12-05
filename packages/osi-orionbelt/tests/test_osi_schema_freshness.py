@@ -102,19 +102,24 @@ class TestVendoredSchemaContract:
         assert "sql" in defs["Expression"]["properties"]
         assert "metrics" in defs["Dataset"]["properties"]
 
-    def test_relationship_still_has_no_cardinality(self) -> None:
-        # If upstream ever adds a cardinality field, cardinality inference from
-        # unique_keys should defer to it - this test flags that change.
-        props = set(_defs(_load_schema())["Relationship"]["properties"])
-        assert props == {
-            "name",
-            "from",
-            "to",
-            "from_columns",
-            "to_columns",
-            "ai_context",
-            "nonportable_extensions",
-        }
+    def test_relationship_declares_cardinality(self) -> None:
+        # The import maps each value to an OBML join (apache/ossie#794); a new
+        # one has to be mapped too.
+        defs = _defs(_load_schema())
+        assert defs["Relationship"]["properties"]["cardinality"] == {"$ref": "#/$defs/Cardinality"}
+        assert set(defs["Cardinality"]["enum"]) == {"ManyToOne", "OneToMany", "OneToOne"}
+
+    def test_expression_names_other_dialects_nonportable(self) -> None:
+        # apache/ossie#817 renamed ``dialects``; the export writes the new key.
+        props = _defs(_load_schema())["Expression"]["properties"]
+        assert "nonportable_dialects" in props
+        assert "dialects" not in props
+
+    def test_field_and_metric_carry_presentation_metadata(self) -> None:
+        # Kept by the import and written back by the export (apache/ossie#287).
+        defs = _defs(_load_schema())
+        for owner in ("Field", "Metric"):
+            assert {"display_name", "extended_metadata"} <= set(defs[owner]["properties"])
 
 
 class TestDriftDiff:
@@ -129,9 +134,9 @@ class TestDriftDiff:
         mod = _drift_module()
         base = _load_schema()
         mutated = json.loads(json.dumps(base))
-        _defs(mutated)["Relationship"]["properties"]["cardinality"] = {"type": "string"}
+        _defs(mutated)["Relationship"]["properties"]["join_kind"] = {"type": "string"}
         lines = mod.diff(base, mutated)
-        assert any("cardinality" in line and "property added upstream" in line for line in lines)
+        assert any("join_kind" in line and "property added upstream" in line for line in lines)
 
     def test_version_flip_is_reported(self) -> None:
         # A .dev0 -> released 0.2.0 flip is drift even if $defs are identical.

@@ -19,6 +19,7 @@ from osi_orionbelt._common import (
     _INTERNAL_VENDORS,
     _OSI_VENDOR_READ,
     _OSI_VERSION,
+    _PRESENTATION_KEYS,
     _VENDOR_OBML,
     OBML_ABSTRACT_TO_OSI_DATATYPE,
     OBML_TO_OSI_TYPE,
@@ -93,6 +94,9 @@ def _referenced_columns(obml: dict[str, Any]) -> set[tuple[str, str]]:
 
 
 _QUALIFIED_PARTS = re.compile(r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}")
+# OBML join type -> Ossie relationship cardinality (apache/ossie#794). An OBML
+# join goes from ``from`` to ``to``; Ossie has no many-to-many.
+_JOIN_TYPE_TO_CARDINALITY = {"many-to-one": "ManyToOne", "one-to-one": "OneToOne"}
 
 
 def _stash_concept_links(
@@ -671,6 +675,8 @@ class OBMLtoOSI:
                 field["label"] = ext_label_data["obml_field_label"]
                 break
 
+        self._restore_presentation(col_obj, field)
+
         # Restore ai_context from customExtensions (OSI vendor) if present. The
         # import's own ``obml_*`` stashes ride in the same vendor and are not
         # context: ``obml_field_label`` used to land in ``ai_context``.
@@ -849,6 +855,22 @@ class OBMLtoOSI:
             "from_columns": from_cols,
             "to_columns": to_cols,
         }
+        join_type = join.get("joinType", "many-to-one")
+        cardinality = _JOIN_TYPE_TO_CARDINALITY.get(join_type)
+        if cardinality:
+            rel["cardinality"] = cardinality
+        else:
+            # Ossie has no many-to-many cardinality, and a relationship without
+            # one reads as ManyToOne. The join type rides in the extension.
+            rel["custom_extensions"] = [
+                {"vendor_name": _VENDOR_OBML, "data": json.dumps({"obml_join_type": join_type})}
+            ]
+            self.warnings.append(
+                f"Join from '{_obml_from_name}' to '{join_to_display}' is {join_type}, which "
+                f"Ossie has no cardinality for; relationship '{rel_name}' is written without "
+                f"one, so other tools read it as ManyToOne. The join type is kept in the "
+                f"{_VENDOR_OBML} extension for the reverse conversion."
+            )
 
         # Preserve secondary join info in ai_context
         if join.get("secondary"):
@@ -1103,6 +1125,14 @@ class OBMLtoOSI:
         self._carry_concept_links_to_osi_metric(obml_obj, osi_metric)
         self._carry_foreign_to_osi_metric(obml_obj, osi_metric)
         self._emit_osi_metric_datatype(obml_obj, osi_metric)
+        self._restore_presentation(obml_obj, osi_metric)
+
+    @classmethod
+    def _restore_presentation(cls, obml_obj: dict, target: dict) -> None:
+        """Write back the display name and extended metadata the import kept."""
+        shown = cls._import_saved(obml_obj).get("obml_presentation")
+        if isinstance(shown, dict):
+            target.update({key: shown[key] for key in _PRESENTATION_KEYS if shown.get(key)})
 
     @classmethod
     def _saved_ai_context(cls, obml_obj: dict) -> dict[str, Any]:

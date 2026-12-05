@@ -18,6 +18,7 @@ import json
 from typing import Any
 
 import pytest
+from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
 
@@ -50,7 +51,7 @@ class TestMetricRoundTripCodeVsName:
         # Ossie resolves ``<dataset>.<field>``: the dataset and field are named
         # after the OBML data object and column, not their physical codes.
         osi = conv.OBMLtoOSI(self._OBML).convert()
-        sql = osi["metrics"][0]["expression"]["dialects"][0]["expression"]
+        sql = dialect_entries(osi["metrics"][0]["expression"])[0]["expression"]
         assert sql == "SUM(Orders.Amount)"
 
     def test_measure_survives_round_trip(self) -> None:

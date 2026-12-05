@@ -23,6 +23,7 @@ from osi_orionbelt._common import (
     _OBML_VENDOR_READ,
     _OSI_DIALECT_TO_SQLGLOT,
     _OSI_VERSION,
+    _PRESENTATION_KEYS,
     _SQL_PARSEABLE_DIALECTS,
     _VENDOR_OSI,
     OSI_DATATYPE_TO_OBML_ABSTRACT,
@@ -48,7 +49,7 @@ from osi_orionbelt._field_names import (
     rename_metric,
 )
 from osi_orionbelt._ossie_parse import parse_sql
-from osi_orionbelt._ossie_v03 import SCOPE_KEY, to_internal
+from osi_orionbelt._ossie_v03 import SCOPE_KEY, UNREADABLE_KEY, to_internal
 from osi_orionbelt._portable import matching_names
 
 # sqlglot aggregate ``sql_name()`` -> OBML aggregation, for the aggregates OBML
@@ -141,6 +142,15 @@ def _keep_ai_context(target: dict[str, Any], ai_context: dict[str, Any]) -> None
     if ai_context:
         target.setdefault("customExtensions", []).append(
             {"vendor": _VENDOR_OSI, "data": json.dumps({"obml_ai_context": ai_context})}
+        )
+
+
+def _keep_presentation(target: dict[str, Any], owner: dict[str, Any]) -> None:
+    """Keep an Ossie field's or metric's display name and extended metadata on *target*."""
+    shown = {key: owner[key] for key in _PRESENTATION_KEYS if owner.get(key)}
+    if shown:
+        target.setdefault("customExtensions", []).append(
+            {"vendor": _VENDOR_OSI, "data": json.dumps({"obml_presentation": shown})}
         )
 
 
@@ -439,19 +449,20 @@ class OSItoOBML:
         datasets = model.get("datasets", [])
         relationships = self._joinable_relationships(model.get("relationships", []))
 
-        # Build lookup: dataset_name → dataset. Stashed on self so relationship
-        # cardinality inference can reach each dataset's primary_key/unique_keys.
+        # Build lookup: dataset_name → dataset. Stashed on self so a relationship's
+        # cardinality can be checked against each dataset's primary_key/unique_keys.
         ds_map = {ds["name"]: ds for ds in datasets}
         self._datasets_by_name = ds_map
 
-        # Build relationship index: from_dataset → [relationship, ...]
-        rel_by_from: dict[str, list] = {}
+        # The OBML joins, by the data object each belongs to (see ``_join_for``).
+        joins_by_object: dict[str, list[dict[str, Any]]] = {}
         for rel in relationships:
-            rel_by_from.setdefault(rel["from"], []).append(rel)
+            owner, join = self._join_for(rel)
+            joins_by_object.setdefault(owner, []).append(join)
 
         data_objects: dict[str, Any] = {}
         for ds in datasets:
-            do_name, do_obj = self._convert_dataset(ds, rel_by_from)
+            do_name, do_obj = self._convert_dataset(ds, joins_by_object)
             data_objects[do_name] = do_obj
 
         obml["dataObjects"] = data_objects
@@ -667,7 +678,9 @@ class OSItoOBML:
         else:
             return self.default_database, self.default_schema, parts[0]
 
-    def _convert_dataset(self, ds: dict, rel_by_from: dict) -> tuple[str, dict]:
+    def _convert_dataset(
+        self, ds: dict, joins_by_object: dict[str, list[dict[str, Any]]]
+    ) -> tuple[str, dict]:
         """Convert an OSI dataset to an OBML dataObject.
 
         Uses the exact OSI dataset name as the OBML data object key.
@@ -719,12 +732,8 @@ class OSItoOBML:
             self.warnings.append(f"Dataset '{name}' has no fields; adding placeholder column.")
             do["columns"] = {f"{name}_id": {"code": f"{table}_id", "abstractType": "string"}}
 
-        # ── Joins (from relationships where this dataset is on 'from' side) ──
-        joins = []
-        for rel in rel_by_from.get(name, []):
-            join_obj = self._convert_relationship_to_join(rel)
-            joins.append(join_obj)
-
+        # ── Joins (from relationships where this dataset is a many side) ──
+        joins = list(joins_by_object.get(name, []))
         if joins:
             do["joins"] = joins
 
@@ -985,6 +994,9 @@ class OSItoOBML:
                 }
             )
 
+        # OBML has no display name, folder or hidden flag; kept for the export.
+        _keep_presentation(col, field)
+
         # Preserve third-party vendor extensions verbatim
         self._carry_foreign_extensions(field.get("custom_extensions"), col)
 
@@ -1073,19 +1085,20 @@ class OSItoOBML:
 
         return "string"
 
-    # OSI relationship 'type' → OBML joinType. The OSI logical schema has no
-    # cardinality field (additionalProperties: false), so this is only reached
-    # for a non-conforming input that carries one; it maps to the three OBML
-    # cardinalities only (OBML has no one-to-many - a one-to-many A→B is a
-    # many-to-one B→A). An explicit one-to-many therefore falls through to
-    # key-based inference rather than producing invalid OBML.
-    _REL_TYPE_MAP: dict[str, str] = {
-        "many_to_one": "many-to-one",
-        "many-to-one": "many-to-one",
-        "one_to_one": "one-to-one",
-        "one-to-one": "one-to-one",
-        "many_to_many": "many-to-many",
-        "many-to-many": "many-to-many",
+    # The sides of a relationship a cardinality declares unique, its "one" sides,
+    # stated from ``from`` to ``to`` (apache/ossie#794). Absent means ManyToOne.
+    _ONE_SIDES: dict[str, frozenset[str]] = {
+        "ManyToOne": frozenset({"to"}),
+        "OneToMany": frozenset({"from"}),
+        "OneToOne": frozenset({"from", "to"}),
+    }
+    # The same by OBML join type: what the export keeps for a many-to-many join,
+    # which Ossie has no cardinality for, and the ``type`` (``many_to_one``, ...)
+    # some documents written before ``cardinality`` existed carry.
+    _JOIN_TYPE_ONE_SIDES: dict[str, frozenset[str]] = {
+        "many-to-one": frozenset({"to"}),
+        "one-to-one": frozenset({"from", "to"}),
+        "many-to-many": frozenset(),
     }
 
     @staticmethod
@@ -1114,52 +1127,60 @@ class OSItoOBML:
         colset = {str(c).lower() for c in cols}
         return "unique" if any(colset >= k for k in keys) else "not_unique"
 
-    def _infer_join_type(self, rel: dict) -> str:
-        """Infer the OBML join cardinality for an OSI relationship from the
-        datasets' declared keys, comparing ``to_columns`` against the ``to``
-        dataset's keys and ``from_columns`` against the ``from`` dataset's."""
-        # Honor an explicit (non-conforming) type when it maps to a valid OBML
-        # cardinality; otherwise infer from keys.
-        rel_type = rel.get("type", "")
-        if rel_type:
-            mapped = self._REL_TYPE_MAP.get(rel_type.lower())
-            if mapped:
-                return mapped
+    def _declared_one_sides(self, rel: dict) -> frozenset[str]:
+        """The sides *rel* declares unique: its ``cardinality``, else ManyToOne.
 
-        ds = getattr(self, "_datasets_by_name", {})
-        to_u = self._side_uniqueness(rel.get("to_columns", []), ds.get(rel.get("to")))
-        from_u = self._side_uniqueness(rel.get("from_columns", []), ds.get(rel.get("from")))
+        Without a ``cardinality``, the join type an OBML export kept for a
+        many-to-many join, or a ``type`` from before ``cardinality`` existed,
+        is read first.
+        """
+        cardinality = rel.get("cardinality")
+        if isinstance(cardinality, str) and cardinality in self._ONE_SIDES:
+            return self._ONE_SIDES[cardinality]
+        kept = self._extract_obml_extras(rel).get("obml_join_type")
+        for value in (kept, rel.get("type")):
+            if isinstance(value, str):
+                sides = self._JOIN_TYPE_ONE_SIDES.get(value.lower().replace("_", "-"))
+                if sides is not None:
+                    return sides
+        return self._ONE_SIDES["ManyToOne"]
 
-        if to_u == "unique":
-            # Target row is unique per FK. If the source is also unique, it is a
-            # true one-to-one; otherwise the standard many-to-one.
-            return "one-to-one" if from_u == "unique" else "many-to-one"
-        if to_u == "not_unique":
-            # The target has keys but the FK doesn't reference a unique one, so a
-            # source row can match many target rows -> fan-out.
-            return "many-to-many"
-        # to_u == "unknown": the target declares no keys, so cardinality can't be
-        # proven. OSI's own schema describes ``from`` as "the many side" and
-        # ``to`` as "the one side", so default to that declared direction.
-        self.warnings.append(
-            f"Relationship '{rel.get('name', '?')}': no primary_key/unique_keys on "
-            f"'{rel.get('to')}' to infer cardinality; defaulting to many-to-one."
-        )
-        return "many-to-one"
+    def _join_for(self, rel: dict) -> tuple[str, dict[str, Any]]:
+        """An Ossie relationship as an OBML join, with the data object it belongs to.
 
-    def _convert_relationship_to_join(self, rel: dict) -> dict:
-        """Convert an OSI relationship to an OBML join.
-
-        Uses exact OSI names for joinTo and column references. The OSI schema has
-        no cardinality field, so the join cardinality is inferred from the
-        datasets' primary_key / unique_keys (see ``_infer_join_type``)."""
-        join: dict[str, Any] = {
-            "joinType": self._infer_join_type(rel),
-            "joinTo": rel["to"],
-            "columnsFrom": list(rel["from_columns"]),
-            "columnsTo": list(rel["to_columns"]),
+        An OBML join goes from a many side to a one side. The sides the
+        relationship declares unique (:meth:`_declared_one_sides`) stand unless
+        the datasets' keys prove one wrong: join columns that cover none of the
+        keys a dataset declares can match many of its rows, so that side is not
+        taken as unique, with a warning. Taken as unique, it could count a row
+        twice. With only ``from`` unique, the join goes from ``to`` back to
+        ``from``; with neither, it is many-to-many.
+        """
+        one = set(self._declared_one_sides(rel))
+        disproved = [
+            side
+            for side in sorted(one)
+            if self._side_uniqueness(
+                rel.get(f"{side}_columns", []), self._datasets_by_name.get(rel.get(side))
+            )
+            == "not_unique"
+        ]
+        one.difference_update(disproved)
+        near, far = ("to", "from") if one == {"from"} else ("from", "to")
+        join_type = "one-to-one" if len(one) == 2 else "many-to-one" if one else "many-to-many"
+        for side in disproved:
+            self.warnings.append(
+                f"Relationship '{rel.get('name', '?')}' declares '{rel.get(side)}' a one side, "
+                f"but its {side}_columns {list(rel.get(f'{side}_columns', []))} cover none of "
+                f"the keys '{rel.get(side)}' declares, so they can match many of its rows; "
+                f"imported as {join_type} from '{rel.get(near)}' to '{rel.get(far)}'."
+            )
+        return str(rel[near]), {
+            "joinType": join_type,
+            "joinTo": rel[far],
+            "columnsFrom": list(rel[f"{near}_columns"]),
+            "columnsTo": list(rel[f"{far}_columns"]),
         }
-        return join
 
     def _extract_dimensions(self, datasets: list) -> dict:
         """One dimension per OSI field, a join key too.
@@ -1508,6 +1529,12 @@ class OSItoOBML:
                 measures[name] = delegated
                 continue
 
+            # A dataset-scoped metric the boundary found OBML cannot read.
+            unreadable = m.get(UNREADABLE_KEY)
+            if isinstance(unreadable, str):
+                self._preserve_unconverted_metric(m, unreadable)
+                continue
+
             # Prefer ANSI_SQL, but also read OSSIE_SQL_2026 and SNOWFLAKE /
             # DATABRICKS expressions - their aggregations are syntactically
             # ANSI-compatible. Non-SQL dialects (MDX/TABLEAU/MAQL/...) are not
@@ -1627,6 +1654,7 @@ class OSItoOBML:
                     _keep_ai_context(target, ai_context)
                 # External concept links, whichever OBML entity the metric became.
                 _restore_concept_links(self._extract_obml_extras(m), target)
+                _keep_presentation(target, m)
                 # Apache Ossie v0.2+ metric `datatype` -> OBML exact `dataType`
                 # (its natural home; `Decimal` -> decimal(p, s)). Don't override a
                 # dataType already restored from an OBML-origin extension, and

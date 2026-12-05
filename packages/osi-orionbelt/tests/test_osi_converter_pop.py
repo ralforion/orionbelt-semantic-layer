@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from _ossie_expression import dialect_entries
+
 import osi_orionbelt.converter as conv
 
 # ---------------------------------------------------------------------------
@@ -169,7 +171,7 @@ class TestOBMLtoOSIPoP:
         """Derived metrics are not affected by PoP handling."""
         osi, _ = self._convert()
         m = next(m for m in osi["metrics"] if m["name"] == "Derived Metric")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = dialect_entries(m["expression"])[0]["expression"]
         assert "{[" not in expr
 
 

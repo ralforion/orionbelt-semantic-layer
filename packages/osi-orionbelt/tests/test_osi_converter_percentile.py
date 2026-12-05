@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from _ossie_expression import dialect_entries
+
 import osi_orionbelt.converter as conv
 
 _OBML: dict[str, Any] = {
@@ -58,7 +60,7 @@ _OBML: dict[str, Any] = {
 
 def _expression(osi: dict[str, Any], name: str) -> str:
     metric = next(m for m in osi["metrics"] if m["name"] == name)
-    return str(metric["expression"]["dialects"][0]["expression"])
+    return str(dialect_entries(metric["expression"])[0]["expression"])
 
 
 def test_exported_as_the_ordered_set_aggregate() -> None:

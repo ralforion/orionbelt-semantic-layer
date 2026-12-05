@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
 
@@ -289,7 +290,7 @@ class TestNoSilentLoss:
         assert restored is not None
         # Verbatim: expression dialect + description survive the round trip.
         assert restored["description"] == "from cube"
-        assert restored["expression"]["dialects"][0]["dialect"] == "MDX"
+        assert dialect_entries(restored["expression"])[0]["dialect"] == "MDX"
 
     def test_mixed_model_keeps_convertible_and_preserves_rest(self) -> None:
         osi = _osi_model(
@@ -323,7 +324,7 @@ class TestRestoredMetricMetadata:
         osi_again = conv.OBMLtoOSI(obml, "sales").convert()
 
         restored = next(m for m in osi_again["metrics"] if m["name"] == "Cube Metric")
-        assert [d["dialect"] for d in restored["expression"]["dialects"]] == ["MDX"]
+        assert [d["dialect"] for d in dialect_entries(restored["expression"])] == ["MDX"]
         assert any(e["vendor_name"] == "GOODDATA" for e in restored["nonportable_extensions"])
 
     def test_no_root_dialects_or_vendors_emitted(self) -> None:
@@ -367,7 +368,7 @@ class TestStaleStashNameCollision:
         # Exactly one "Revenue" — no duplicate that would fail validation.
         assert len(revenue) == 1
         # The queryable (converted) one wins: it has a real SQL expression.
-        assert revenue[0]["expression"]["dialects"][0]["dialect"] == "ANSI_SQL"
+        assert dialect_entries(revenue[0]["expression"])[0]["dialect"] == "ANSI_SQL"
         # And the drop is reported.
         assert any("Revenue" in w and "dropped on export" in w for w in converter.warnings)
 

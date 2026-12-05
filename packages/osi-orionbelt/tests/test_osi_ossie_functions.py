@@ -28,6 +28,7 @@ import copy
 from typing import Any
 
 import pytest
+from _ossie_expression import dialect_entries
 from sqlglot import expressions as exp
 
 import osi_orionbelt.converter as conv
@@ -219,7 +220,7 @@ class TestExport:
         imported, _warnings = _convert(_doc(sql))
         osi = conv.OBMLtoOSI(copy.deepcopy(imported)).convert()
         metric = next(m for m in osi["metrics"] if m["name"] == "m")
-        forms = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        forms = {d["dialect"]: d["expression"] for d in dialect_entries(metric["expression"])}
         if dialect == "OSSIE_SQL_2026" and "DAYOFWEEKISO" in sql:
             # The language has no ISO day of the week (its DAYOFWEEK does not
             # say which day is 1), so no Ossie form is claimed.
@@ -241,7 +242,7 @@ class TestExport:
         assert not any("LOSSY" in w for w in warnings)
         osi = conv.OBMLtoOSI(copy.deepcopy(imported)).convert()
         metric = next(m for m in osi["metrics"] if m["name"] == "m")
-        ossie = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}[
+        ossie = {d["dialect"]: d["expression"] for d in dialect_entries(metric["expression"])}[
             "OSSIE_SQL_2026"
         ]
         assert ossie == (
@@ -254,7 +255,9 @@ class TestExport:
         assert not any("LOSSY" in w for w in warnings)
         osi = conv.OBMLtoOSI(copy.deepcopy(imported)).convert()
         metric = next(m for m in osi["metrics"] if m["name"] == name)
-        return imported, {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        return imported, {
+            d["dialect"]: d["expression"] for d in dialect_entries(metric["expression"])
+        }
 
     def test_a_formula_over_measures_uses_the_language_s_names(self) -> None:
         # YEAR over an aggregate is in the metric's formula, not a measure.
@@ -300,7 +303,7 @@ class TestExport:
         }
         osi = conv.OBMLtoOSI(copy.deepcopy(imported)).convert()
         metric = next(m for m in osi["metrics"] if m["name"] == "m")
-        forms = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        forms = {d["dialect"]: d["expression"] for d in dialect_entries(metric["expression"])}
         assert forms["ANSI_SQL"] == (
             "SUM(extract(YEAR FROM orders.opened) + position('a' IN orders.status))"
         )

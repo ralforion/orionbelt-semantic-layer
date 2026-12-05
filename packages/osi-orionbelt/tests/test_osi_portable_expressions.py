@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 import sqlglot
+from _ossie_expression import dialect_entries
 from sqlglot import expressions as exp
 
 import osi_orionbelt.converter as conv
@@ -178,7 +179,9 @@ def _export(obml: dict[str, Any] = _MODEL) -> tuple[dict[str, Any], list[str]]:
 
 
 def _sql(osi: dict[str, Any]) -> dict[str, str]:
-    return {m["name"]: m["expression"]["dialects"][0]["expression"] for m in osi.get("metrics", [])}
+    return {
+        m["name"]: dialect_entries(m["expression"])[0]["expression"] for m in osi.get("metrics", [])
+    }
 
 
 class TestReferencesResolve:
@@ -332,7 +335,7 @@ class TestSemanticsSpelledOut:
         obml["measures"] = {"Delegated": {"aggregation": "measure"}}
         obml["metrics"] = {}
         osi, _ = _export(obml)
-        dialect = osi["metrics"][0]["expression"]["dialects"][0]
+        dialect = dialect_entries(osi["metrics"][0]["expression"])[0]
         assert dialect == {"dialect": "DATABRICKS", "expression": 'MEASURE("Delegated")'}
 
 
@@ -365,7 +368,7 @@ class TestExportedSqlRuns:
         """The dataset as a subquery projecting each field from its expression."""
         ds = next(d for d in osi["datasets"] if d["name"] == name)
         fields = ", ".join(
-            f"{f['expression']['dialects'][0]['expression']} AS {sql_ident(f['name'])}"
+            f"{dialect_entries(f['expression'])[0]['expression']} AS {sql_ident(f['name'])}"
             for f in ds["fields"]
         )
         return f"(SELECT {fields} FROM {table}) AS {sql_ident(name)}"
@@ -652,7 +655,7 @@ def _run_on_duckdb(osi: dict[str, Any]) -> dict[str, Any]:
     con.execute("INSERT INTO fct VALUES (1, 10), (2, 20)")
     ds = osi["datasets"][0]
     fields = ", ".join(
-        f"{f['expression']['dialects'][0]['expression']} AS {sql_ident(f['name'])}"
+        f"{dialect_entries(f['expression'])[0]['expression']} AS {sql_ident(f['name'])}"
         for f in ds["fields"]
     )
     source = f"(SELECT {fields} FROM fct) AS {sql_ident(ds['name'])}"
