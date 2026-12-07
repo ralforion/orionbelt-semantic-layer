@@ -295,7 +295,8 @@ that cannot be joined, is refused with `INCOMPATIBLE_COMBINATION`).
 Without `columns:` it compiles to `MEASURE("<measure_label>")`. A
 measure with `aggregation: measure` must NOT specify `expression:`,
 `filters:`, `total: true` or `defaultValue` — the engine owns
-resolution. A period-over-period metric over it is refused. Snowflake
+resolution. A period-over-period metric over it or beside it in a query,
+and a cumulative `windowSpan` over it, are refused. Snowflake
 Semantic Views use a separate `SEMANTIC_VIEW(...)` construct and are
 out of scope.
 

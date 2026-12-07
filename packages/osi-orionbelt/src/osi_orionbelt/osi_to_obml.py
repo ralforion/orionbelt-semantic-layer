@@ -145,6 +145,25 @@ def _keep_ai_context(target: dict[str, Any], ai_context: dict[str, Any]) -> None
         )
 
 
+def _keep_dataset_metric_name(target: dict[str, Any], osi_metric: dict) -> None:
+    """Save the name of a source measure's dataset metric that the import renamed.
+
+    The export writes an ``aggregation: measure`` measure over a column back as
+    a metric of its dataset, under the dataset's own name for it, which another
+    metric may name in ``AGG(dataset.metric)``.
+    """
+    scope = osi_metric.get(SCOPE_KEY)
+    declared = scope.get("metric") if isinstance(scope, dict) else None
+    original = declared.get("name") if isinstance(declared, dict) else None
+    if not isinstance(original, str) or original == osi_metric.get("name"):
+        return
+    if str(target.get("aggregation", "")).lower() != "measure" or not target.get("columns"):
+        return
+    target.setdefault("customExtensions", []).append(
+        {"vendor": _VENDOR_OSI, "data": json.dumps({"obml_dataset_metric_name": original})}
+    )
+
+
 def _keep_presentation(target: dict[str, Any], owner: dict[str, Any]) -> None:
     """Keep an Ossie field's or metric's display name and extended metadata on *target*."""
     shown = {key: owner[key] for key in _PRESENTATION_KEYS if owner.get(key)}
@@ -1691,6 +1710,7 @@ class OSItoOBML:
                 # External concept links, whichever OBML entity the metric became.
                 _restore_concept_links(self._extract_obml_extras(m), target)
                 _keep_presentation(target, m)
+                _keep_dataset_metric_name(target, m)
                 # Apache Ossie v0.2+ metric `datatype` -> OBML exact `dataType`
                 # (its natural home; `Decimal` -> decimal(p, s)). Don't override a
                 # dataType already restored from an OBML-origin extension, and

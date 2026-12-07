@@ -302,12 +302,22 @@ measures:
     resultType: timestamp
   Returned: {aggregation: sum, columns: [{dataObject: Returns, column: Qty}]}
   Units: {aggregation: sum, columns: [{dataObject: Lines, column: Units}]}
+  Orders: {aggregation: count, columns: [{dataObject: Sales, column: Customer Id}]}
 metrics:
   Double Revenue: {expression: "{[Revenue]} * 2"}
   Running Revenue: {type: cumulative, measure: Revenue, timeDimension: Order Month}
   Revenue MoM:
     type: period_over_period
     expression: "{[Revenue]}"
+    periodOverPeriod:
+      timeDimension: Order Month
+      grain: month
+      offset: -1
+      offsetGrain: month
+      comparison: difference
+  Orders MoM:
+    type: period_over_period
+    expression: "{[Orders]}"
     periodOverPeriod:
       timeDimension: Order Month
       grain: month
@@ -393,6 +403,31 @@ def test_period_over_period_over_the_measure_is_refused(
     errors = _resolution_error(metric_view_model, ["Order Month"], ["Revenue MoM"])
     assert "INVALID_METRIC" in errors, errors
     assert "MEASURE()" in errors, errors
+
+
+def test_period_over_period_beside_the_measure_is_refused(
+    metric_view_model: SemanticModel,
+) -> None:
+    """The PoP wrapper aggregates every measure of the query over its spine rows,
+    the ones it does not compare too."""
+    errors = _resolution_error(metric_view_model, ["Order Month"], ["Revenue", "Orders MoM"])
+    assert "INVALID_METRIC" in errors, errors
+    assert "measure 'Revenue'" in errors, errors
+
+
+def test_window_span_over_the_measure_does_not_load() -> None:
+    """A span aggregates the rows in each window; a metric view's measure has none."""
+    yaml = _METRIC_VIEW_COLUMNS_MODEL.replace(
+        "metrics:\n",
+        "metrics:\n  Revenue 90d:\n    type: cumulative\n    measure: Revenue\n"
+        "    timeDimension: Order Month\n    windowSpan: {count: 90, unit: day}\n",
+        1,
+    )
+    raw, source_map = TrackedLoader().load_string(yaml)
+    _, result = ReferenceResolver().resolve(raw, source_map)
+    found = [e for e in result.errors if e.code == "WINDOW_SPAN_NOT_SUPPORTED"]
+    assert found, [f"{e.code}: {e.message}" for e in result.errors]
+    assert found[0].path == "metrics.Revenue 90d.windowSpan"
 
 
 @pytest.mark.parametrize("dialect", ["snowflake", "duckdb", "postgres"])

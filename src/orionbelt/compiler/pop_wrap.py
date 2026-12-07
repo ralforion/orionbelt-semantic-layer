@@ -55,7 +55,7 @@ from orionbelt.compiler.filters import build_exists_filter_expr
 from orionbelt.compiler.grain_dedup import GrainDedupUnsupportedError, dedup_identity
 from orionbelt.compiler.graph import JoinStep, joined_beneath
 from orionbelt.compiler.having_hoist import windowed_aliases
-from orionbelt.compiler.metric_expansion import expand_metric_expression, metric_leaf_components
+from orionbelt.compiler.metric_expansion import expand_metric_expression
 from orionbelt.compiler.outer_order_by import outer_order_by
 from orionbelt.compiler.resolution import (
     ChildlessLeg,
@@ -715,41 +715,41 @@ def _reject_multi_fact(resolved: ResolvedQuery, pop_measures: list[ResolvedMeasu
 def _reject_engine_evaluated(
     resolved: ResolvedQuery, pop_measures: list[ResolvedMeasure], model: SemanticModel
 ) -> None:
-    """Refuse a period-over-period metric over a measure the engine evaluates.
+    """Refuse period-over-period metrics in a query with a measure the engine evaluates.
 
-    ``pop_base`` aggregates each measure over the rows of a derived table, which
+    ``pop_base`` aggregates every measure of the query, the compared ones and
+    those selected beside them, over the rows of a derived table, which
     :func:`_source_tree_sql` selects around the date spine. ``MEASURE()``
     evaluates a metric view's measure over the view itself, so over that table
     the engine has no measure to evaluate.
     """
-    for pop in pop_measures:
-        names = [leaf.name for leaf in metric_leaf_components(pop, resolved.metric_components)]
-        if pop.pop_base_measure:
-            names.append(pop.pop_base_measure)
-        for name in names:
-            measure = model.effective_measures.get(name)
-            if measure is None or measure.aggregation != AggregationType.MEASURE:
-                continue
-            raise ResolutionError(
-                [
-                    SemanticError(
-                        code="INVALID_METRIC",
-                        message=(
-                            f"Period-over-period metric '{pop.name}' compares measure "
-                            f"'{name}', which the engine evaluates as MEASURE() over its "
-                            f"metric view. The comparison aggregates its measures over rows "
-                            f"it selects around a date spine, where there is no metric view "
-                            f"to evaluate it over."
-                        ),
-                        path="metrics",
-                        hint=(
-                            f"Query '{name}' by the time dimension and compare the periods, "
-                            f"or define the comparison in the metric view."
-                        ),
-                        context={"metric": pop.name, "measure": name},
-                    )
-                ]
-            )
+    names = [m.name for m in resolved.measures]
+    names += list(resolved.metric_components)
+    names += [m.pop_base_measure for m in pop_measures if m.pop_base_measure]
+    for name in dict.fromkeys(names):
+        measure = model.effective_measures.get(name)
+        if measure is None or measure.aggregation != AggregationType.MEASURE:
+            continue
+        pop = pop_measures[0].name
+        raise ResolutionError(
+            [
+                SemanticError(
+                    code="INVALID_METRIC",
+                    message=(
+                        f"Period-over-period metric '{pop}' aggregates the query's measures "
+                        f"over rows it selects around a date spine, and measure '{name}' is "
+                        f"evaluated by the engine as MEASURE() over its metric view, which "
+                        f"those rows are not."
+                    ),
+                    path="metrics",
+                    hint=(
+                        f"Query '{name}' apart from '{pop}', by the time dimension, or "
+                        f"define the comparison in the metric view."
+                    ),
+                    context={"metric": pop, "measure": name},
+                )
+            ]
+        )
 
 
 def _time_column_sql(time_dim: ResolvedDimension, model: SemanticModel, dialect: Dialect) -> str:

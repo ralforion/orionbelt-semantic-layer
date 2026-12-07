@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from _ossie_expression import dialect_entries
 
 import osi_orionbelt.converter as conv
@@ -330,6 +331,28 @@ class TestMeasureAggregationRoundtrip:
             == (obml["dataObjects"]["MetricView"]["columns"]["Revenue"])
         )
         assert set(result["dimensions"]) == {"Region"}
+
+    @pytest.mark.parametrize(
+        "option",
+        [{"grain": {"mode": "FIXED"}}, {"filterContext": {"mode": "FIXED"}}],
+        ids=["grain", "filterContext"],
+    )
+    def test_a_query_dependent_measure_column_is_left_out(self, option: dict[str, Any]):
+        # AGG(source.<column>) is evaluated in the consuming query's context:
+        # a grand total or a fixed filter context would silently become a
+        # per-group value.
+        obml = self._column_obml()
+        obml["measures"]["Total Revenue"].update(option)
+        exporter = conv.OBMLtoOSI(obml)
+        osi = exporter.convert()
+        (dataset,) = osi["datasets"]
+        assert "metrics" not in dataset
+        assert any(
+            "'Total Revenue' is not exported" in w and next(iter(option)) in w
+            for w in exporter.warnings
+        )
+        result = conv.OSItoOBML(osi).convert()
+        assert result["measures"]["Total Revenue"] == obml["measures"]["Total Revenue"]
 
 
 class TestAnchorRoundtrip:

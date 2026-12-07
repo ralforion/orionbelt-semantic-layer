@@ -1004,7 +1004,7 @@ FROM `main`.`gold`.`sales_mv` AS `Sales`
 GROUP BY ALL
 ```
 
-Dimensions of tables the view joins to, derived metrics over the measure, and cumulative, window and reaggregate metrics all work: each evaluates `MEASURE()` over the view itself.
+Dimensions of tables the view joins to, derived metrics over the measure, and cumulative (without `windowSpan`), window and reaggregate metrics all work: each evaluates `MEASURE()` over the view itself.
 
 | Rule | Why | What to do instead |
 |---|---|---|
@@ -1012,7 +1012,8 @@ Dimensions of tables the view joins to, derived metrics over the measure, and cu
 | `columns` names at most one column, a stored one of a data object that is not nested (`INVALID_MEASURE_COLUMN`) | The column is the metric view's measure column, and a computed or nested column is not one | Name the measure column of the view |
 | Without `columns`, it compiles to `MEASURE(<measure name>)` with no data object | The engine then finds the measure by the OBML name | Add `columns` so OBML knows which view the query reads from |
 | The query has to read from the metric view. A query whose measures span facts that cannot be joined, or whose rows come from another data object, is refused (`INCOMPATIBLE_COMBINATION`) | `MEASURE()` is only valid over the view itself | Query it with dimensions the view reaches, without measures of other data objects |
-| A period-over-period metric over it is refused (`INVALID_METRIC`) | The comparison aggregates rows it selects around a date spine, where there is no metric view | Query it by the time dimension, or define the comparison in the metric view |
+| A period-over-period metric over it, or in the same query as it, is refused (`INVALID_METRIC`) | The comparison aggregates every measure of the query over rows it selects around a date spine, where there is no metric view | Query it by the time dimension, apart from the comparison, or define the comparison in the metric view |
+| A cumulative metric over it with `windowSpan` does not load (`WINDOW_SPAN_NOT_SUPPORTED`) | A span aggregates the rows in each window, and the view's measure has none to read | Use `window: N`, which combines the values per period |
 | No `expression`, `filters`, `total` or `defaultValue` | The engine reads no row values, so there is nothing for them to act on | Define them in the metric view |
 
 A timestamp measure is converted to the model's `queryTimezone` like any other.

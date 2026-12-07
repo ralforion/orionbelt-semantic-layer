@@ -49,6 +49,7 @@ from osi_orionbelt._portable import (
     decimal_filter_value,
     needs_quoting,
     ossie_ident,
+    query_dependent,
     sql_ident,
 )
 
@@ -1274,8 +1275,18 @@ class OBMLtoOSI:
                 f"its column '{do_name}.{col_name}' is not a stored column of the metric view",
             )
             return
+        # ``AGG(source.<column>)`` evaluates the measure in the consuming
+        # query's own context, which a grain or filter context changes.
+        reason = query_dependent(name, measure)
+        if reason is not None:
+            self._leave_out("measures", name, measure, reason)
+            return
+        # A dataset metric the import renamed (OBML has one namespace for
+        # measures) goes back under its own name, which other metrics may use.
+        saved = self._import_saved(measure).get("obml_dataset_metric_name")
+        osi_name = saved if isinstance(saved, str) and saved else name
         result = self._osi_metric(
-            name, measure, f"AGG(source.{ossie_ident(code)})", dialect="OSSIE_SQL_2026"
+            osi_name, measure, f"AGG(source.{ossie_ident(code)})", dialect="OSSIE_SQL_2026"
         )
         result["ai_context"] = {
             "synonyms": [name] + [s for s in measure.get("synonyms", []) if s != name]

@@ -1311,6 +1311,29 @@ class ReferenceResolver:
                                 else None,
                             )
                         )
+                    elif (
+                        "windowSpan" in raw_metric
+                        and ref_measure in measures
+                        and measures[ref_measure].aggregation == AggregationType.MEASURE
+                    ):
+                        # A span aggregates the rows in each window; the engine
+                        # evaluates a metric view's measure over the view only.
+                        errors.append(
+                            SemanticError(
+                                code="WINDOW_SPAN_NOT_SUPPORTED",
+                                message=(
+                                    f"Cumulative metric '{name}' has a windowSpan over "
+                                    f"'{ref_measure}', which the engine evaluates as MEASURE() "
+                                    "over its metric view: a span aggregates the rows in each "
+                                    "window, which the view's measure has none of; use "
+                                    "window: N"
+                                ),
+                                path=f"metrics.{name}.windowSpan",
+                                span=source_map.get(f"metrics.{name}.windowSpan")
+                                if source_map
+                                else None,
+                            )
+                        )
 
                     # Validate timeDimension references a known dimension
                     cum_time_dim = raw_metric.get("timeDimension", "")

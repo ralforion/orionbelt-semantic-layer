@@ -399,6 +399,39 @@ class TestDatasetScopedMetrics:
             == obml["dataObjects"]["orders"]["columns"]["total_revenue"]
         )
 
+    def test_a_renamed_source_measure_goes_back_under_its_own_name(self) -> None:
+        # Both datasets name a metric `revenue`; OBML's one namespace makes the
+        # second "customers revenue". A model metric kept as written still
+        # names it AGG(customers.revenue), so the export has to write it back
+        # as `revenue` on its dataset, round trip after round trip.
+        doc = _shop()
+        doc["datasets"][0]["metrics"].append(
+            {"name": "revenue", "expression": {"sql": "AGG(source.total_revenue)"}}
+        )
+        doc["datasets"][1]["metrics"] = [
+            {"name": "revenue", "expression": {"sql": "AGG(source.lifetime_revenue)"}}
+        ]
+        model_metric = {
+            "name": "revenue_share",
+            "expression": {"sql": "AGG(orders.revenue) / AGG(customers.revenue)"},
+        }
+        doc["metrics"] = [model_metric]
+        obml, _ = _convert(doc)
+        assert obml["measures"]["customers revenue"]["columns"] == [
+            {"dataObject": "customers", "column": "lifetime_revenue"}
+        ]
+        assert "revenue_share" in _unconverted(obml)
+        for _ in range(2):
+            back = conv.OBMLtoOSI(obml).convert()
+            assert conv.validate_osi(back).valid
+            for ds_name, column in (("orders", "total_revenue"), ("customers", "lifetime_revenue")):
+                dataset = next(ds for ds in back["datasets"] if ds["name"] == ds_name)
+                (metric,) = [m for m in dataset["metrics"] if m["name"] == "revenue"]
+                assert metric["expression"]["sql"] == f"AGG(source.{column})"
+            assert any(m["name"] == "revenue_share" for m in back["metrics"])
+            obml, _ = _convert(back)
+            assert set(obml["measures"]) >= {"revenue", "customers revenue"}
+
     def test_agg_as_the_whole_expression(self) -> None:
         doc = _shop(
             metrics=[{"name": "revenue_again", "expression": {"sql": "AGG(orders.total_revenue)"}}]
