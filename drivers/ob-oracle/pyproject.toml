@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ob-oracle"
+version = "3.3.0"
+description = "OrionBelt Semantic Layer driver for Oracle Database (DB-API 2.0)"
+license = "BUSL-1.1"
+license-files = ["LICENSE"]
+readme = "README.md"
+authors = [{ name = "Ralf Becher", email = "info@orionbelt.ai" }]
+keywords = ["oracle", "semantic-layer", "obml", "db-api", "orionbelt"]
+requires-python = ">=3.12"
+dependencies = [
+    "ob-driver-core>=3.0.0",
+    # 26.0.1 fixed Arrow fetches that misread a value repeated from the row
+    # before (python-oracledb issues 605 and 606); fetch_decimals is 3.4.0.
+    "oracledb>=26.0.1",
+    "pyarrow>=16.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "mypy>=1.10",
+    "ruff>=0.4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ob_oracle"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN"]
+ignore = [
+    # PEP 249 is an untyped boundary by specification: ``execute()`` takes
+    # whatever the caller passes, and every cursor wraps a native object no
+    # vendor annotates. ``Any`` there is the honest signature, not a missing one.
+    "ANN401",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# A test reads better with its patches nested, and its return type says nothing
+# a reader needs.
+"tests/**" = ["ANN001", "ANN201", "SIM117"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src/ob_oracle"]
+
+# Untyped upstream - pyarrow ships no py.typed marker.
+[[tool.mypy.overrides]]
+module = ["pyarrow.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = ["integration: requires live DB + OB API"]
+addopts = "-m 'not integration'"
