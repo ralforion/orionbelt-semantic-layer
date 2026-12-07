@@ -29,6 +29,7 @@ from orionbelt.ast.nodes import (
     InTimeZone,
     Literal,
     OrderByItem,
+    UnaryOp,
     Unnest,
     UtcMoment,
 )
@@ -605,6 +606,35 @@ class TestCatalog:
         assert "TO_CHAR(4.6, 'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')" in sql
         assert "VARCHAR2" not in sql
 
+    @pytest.mark.parametrize(
+        "argument",
+        [
+            BinaryOp(left=ColumnRef(name="v"), op="+", right=Literal.number(0)),
+            FunctionCall(name="abs", args=[ColumnRef(name="v")]),
+            UnaryOp(op="-", operand=ColumnRef(name="v", abstract_type="decimal")),
+            FunctionCall(name="SUM", args=[ColumnRef(name="v")]),
+            CaseExpr(
+                when_clauses=[
+                    (Literal.boolean(True), FunctionCall(name="abs", args=[ColumnRef(name="v")]))
+                ]
+            ),
+        ],
+    )
+    def test_a_numeric_expression_to_number_is_text_with_a_point(self, argument: Expr) -> None:
+        """Arithmetic, a function or an aggregate of a number, a ``CASE`` of one:
+        not only a literal, a column or a cast."""
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[argument]))
+        assert "'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')" in sql, sql
+
+    def test_a_date_plus_days_is_not_a_number(self) -> None:
+        day = ColumnRef(name="d", abstract_type="date")
+        sql = ORACLE.compile_expr(
+            FunctionCall(
+                name="to_number", args=[BinaryOp(left=day, op="+", right=Literal.number(1))]
+            )
+        )
+        assert "'TM9'" not in sql
+
     def test_to_number_reads_the_point_whatever_the_sessions_decimal_character(self) -> None:
         """Under ``NLS_NUMERIC_CHARACTERS = ',.'`` the cast read ``'4.6'`` as no number."""
         assert "REPLACE(TRIM(" in _call("to_number('4.6')")
@@ -640,7 +670,6 @@ class TestCatalog:
             ([Literal.number(2)], "2"),
             ([], "0"),
             ([Literal.number(-38)], "-38"),
-            ([ColumnRef(name="n")], '"n"'),
         ],
     )
     def test_round_writes_its_places(self, args: list[Expr], places: str) -> None:
@@ -650,6 +679,14 @@ class TestCatalog:
         call = FunctionCall(name="round", args=[ColumnRef(name="x"), *args])
         assert ORACLE.compile_expr(call) == (
             f'CASE WHEN ABS("x") >= 1E126D THEN "x" ELSE ROUND("x", {places}) END'
+        )
+
+    def test_round_to_a_computed_place_answers_null_for_null(self) -> None:
+        """A double past 1e126 was returned as it is even where the place is NULL."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), ColumnRef(name="n")])
+        assert ORACLE.compile_expr(call) == (
+            'CASE WHEN "n" IS NULL THEN NULL WHEN ABS("x") >= 1E126D THEN "x" '
+            'ELSE ROUND("x", "n") END'
         )
 
     def test_round_to_a_place_past_any_number_is_in_doubles(self) -> None:

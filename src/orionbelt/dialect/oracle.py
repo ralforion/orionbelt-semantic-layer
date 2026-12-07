@@ -29,6 +29,7 @@ from decimal import Decimal
 
 from orionbelt.ast.nodes import (
     Between,
+    BinaryOp,
     CaseExpr,
     Cast,
     ColumnRef,
@@ -42,6 +43,7 @@ from orionbelt.ast.nodes import (
     NestedField,
     OffsetShift,
     PeriodOffset,
+    UnaryOp,
     Unnest,
     UtcMoment,
     UtcPeriod,
@@ -52,10 +54,12 @@ from orionbelt.dialect.base import (
     Dialect,
     DialectCapabilities,
     UnsupportedNestedAccessError,
+    _cast_target_of,
 )
 from orionbelt.dialect.registry import DialectRegistry
+from orionbelt.models.functions import lookup_function
 from orionbelt.models.semantic import TimeGrain
-from orionbelt.models.types import SimpleType
+from orionbelt.models.types import DecimalType, SimpleType
 
 #: ``TRUNC`` format per grain. ``IW`` is the ISO week, Monday first; ``D`` and
 #: ``DAY`` would follow ``NLS_TERRITORY``, so they are never used.
@@ -95,6 +99,31 @@ _SPREADS = frozenset({"STDDEV", "STDDEV_SAMP", "STDDEV_POP", "VARIANCE", "VAR_SA
 #: The abstract column types and the SQL types that are numbers.
 _NUMERIC_TYPES = frozenset({"int", "float", "decimal"})
 _NUMERIC_SQL_TYPES = ("NUMBER", "DECIMAL", "BINARY_DOUBLE", "INTEGER", "FLOAT")
+
+#: Aggregates that always return a number, the catalog's result types that are
+#: numbers, and OBML's numeric type names.
+_NUMERIC_AGGREGATES = frozenset(
+    {
+        "SUM",
+        "AVG",
+        "COUNT",
+        "STDDEV",
+        "STDDEV_SAMP",
+        "STDDEV_POP",
+        "VARIANCE",
+        "VAR_SAMP",
+        "VAR_POP",
+        "MEDIAN",
+        "PERCENTILE_CONT",
+        "CORR",
+        "COVAR_SAMP",
+        "COVAR_POP",
+        "REGR_SLOPE",
+        "REGR_INTERCEPT",
+    }
+)
+_NUMERIC_RESULTS = frozenset({"int", "float", "numeric"})
+_NUMERIC_OBML_TYPES = frozenset({"double", "integer", "bigint"})
 
 #: ``TO_CHAR``'s language argument for a point as the decimal character.
 _POINT_AS_DECIMAL = "'NLS_NUMERIC_CHARACTERS = ''.,'''"
@@ -651,7 +680,9 @@ class OracleDialect(Dialect):
 
     def _is_numeric(self, expr: Expr) -> bool:
         """Whether *expr* is known to be a number: a numeric literal, a column
-        declared one, or a cast to one."""
+        declared one, a cast to one, arithmetic (``value + 0``, not a date's), a
+        function or aggregate that returns one (``abs``, ``SUM``), or one of its
+        arguments that is (``coalesce``, ``MAX``, a ``CASE``)."""
         match expr:
             case Literal(value=v):
                 return isinstance(v, int | float | Decimal) and not isinstance(v, bool)
@@ -659,7 +690,41 @@ class OracleDialect(Dialect):
                 return kind in _NUMERIC_TYPES
             case Cast(type_name=type_name):
                 return self._resolve_type_name(type_name).upper().startswith(_NUMERIC_SQL_TYPES)
+            case BinaryOp(left=left, op=op, right=right):
+                if op.strip() in ("*", "/"):
+                    return True
+                operands = (left, right)
+                return (
+                    op.strip() in ("+", "-")
+                    and not any(map(self._is_temporal, operands))
+                    and any(map(self._is_numeric, operands))
+                )
+            case UnaryOp(op=op, operand=operand):
+                return op.strip() == "-" and self._is_numeric(operand)
+            case CaseExpr(when_clauses=whens, else_clause=otherwise):
+                results = [then for _, then in whens]
+                return any(map(self._is_numeric, [*results, *([otherwise] if otherwise else [])]))
+            case FunctionCall(name=name, args=args) | WindowFunction(func_name=name, args=args):
+                return self._returns_number(name, args)
         return False
+
+    def _returns_number(self, name: str, args: list[Expr]) -> bool:
+        """Whether a call of *name* on *args* returns a number."""
+        if name.upper() in _NUMERIC_AGGREGATES:
+            return True
+        if name.lower() in _PASSING_FUNCTIONS:
+            return any(map(self._is_numeric, args))
+        spec = lookup_function(name)
+        if spec is None:
+            return False
+        if spec.name == "cast":
+            target = _cast_target_of(args[1]) if len(args) > 1 else None
+            return isinstance(target, DecimalType) or (
+                isinstance(target, SimpleType) and target.name in _NUMERIC_OBML_TYPES
+            )
+        if spec.result_type == "argument":
+            return any(map(self._is_numeric, args))
+        return spec.result_type in _NUMERIC_RESULTS
 
     def _render_safe_number_cast(self, trimmed: str) -> str:
         """``CAST ... DEFAULT NULL ON CONVERSION ERROR``, Oracle's safe cast, of the
@@ -721,13 +786,26 @@ class OracleDialect(Dialect):
         coarsest, and a ``NUMBER``'s rounding keeps its type. A place coarser
         than any ``NUMBER`` (more than 125 left of the point) is rounded in
         doubles, where a ``NUMBER`` is 0 anyway: 5e200 to 1e201 is 1e201.
+
+        Outside ``NUMBER``'s range a double is not rounded as the others round
+        it: one of 1e126 or more at a computed place, or at one between 1e110
+        and 1e125, is returned as it is (1.25e200 at a computed -200 stays
+        1.25e200), and one below 1e-130 converts to 0 (1.25e-200 at 200 places
+        is 0, not 1e-200). Rounding those in doubles would take a branch whose
+        type, ``BINARY_DOUBLE``, Oracle gives the whole expression, and every
+        ``NUMBER`` result would lose its digits past the 17th.
         """
         value = self.compile_expr(args[0])
         digits = self._round_digits(args)
         if digits is not None and -digits > _NUMBER_EXPONENTS:
             return self._round_in_doubles(value, -digits)
         places = self.compile_expr(args[1]) if len(args) > 1 else "0"
-        return f"CASE WHEN ABS({value}) >= 1E126D THEN {value} ELSE ROUND({value}, {places}) END"
+        # A computed count of places may be NULL, which ROUND answers with NULL.
+        unknown = f"WHEN {places} IS NULL THEN NULL " if digits is None else ""
+        return (
+            f"CASE {unknown}WHEN ABS({value}) >= 1E126D THEN {value} "
+            f"ELSE ROUND({value}, {places}) END"
+        )
 
     def _round_in_doubles(self, value: str, exponent: int) -> str:
         """*value* rounded half away from zero to a multiple of 10^*exponent*, in
