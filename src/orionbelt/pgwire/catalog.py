@@ -1028,52 +1028,102 @@ def _postgres_column_names(names: list[str], sql: str) -> list[str]:
     ``DatabaseMetaData.getColumns()`` selects ``current_database()`` in a
     subquery and reads ``current_database``, and failed on every call.
 
-    Only a function *sql* projects without an alias, in any of its SELECTs, is
-    renamed. A name alone cannot tell: a measure may be named ``SUM(Revenue)``,
-    and an alias may look like a call. A name the query gives a column itself,
-    as a column or an alias, is kept, and so is a cast (Postgres names it after
-    its argument). *sql* is parsed only where a name looks like a call.
+    A column is renamed only where it *is* such a call (:func:`_output_calls`).
+    A name alone cannot tell, nor can the functions a query calls somewhere: a
+    measure named ``SUM(Revenue)`` read through ``m.*`` beside ``SUM(1) OVER
+    ()`` is a column. *sql* is parsed only where a name looks like a call, and
+    a query it cannot follow keeps DuckDB's names.
     """
 
     if not any(_FUNCTION_COLUMN.match(name) for name in names):
         return names
-    functions, named = _projected_functions(sql)
-    return [_postgres_column_name(name, functions, named) for name in names]
-
-
-def _projected_functions(sql: str) -> tuple[frozenset[str], frozenset[str]]:
-    """The functions *sql* projects without an alias, in any SELECT, and the
-    names it gives columns itself; nothing where it does not parse."""
-
     try:
         tree = sqlglot.parse_one(sql, read="postgres")
     except sqlglot.errors.SqlglotError:
-        return frozenset(), frozenset()
-    functions: set[str] = set()
-    named: set[str] = set()
-    for select in tree.find_all(exp.Select):
-        for projection in select.expressions:
-            if isinstance(projection, exp.Alias | exp.Column):
-                named.add(projection.alias_or_name)
-                continue
-            node = projection.this if isinstance(projection, exp.Window) else projection
-            if isinstance(node, exp.Dot):
-                node = node.expression
-            if isinstance(node, exp.Func) and not isinstance(node, exp.Cast):
-                name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
-                functions.add(name.lower())
-    return frozenset(functions), frozenset(named)
+        return names
+    calls = _output_calls(tree, len(names), _ctes(tree)) if isinstance(tree, exp.Select) else None
+    if calls is None:
+        return names
+    return [_postgres_column_name(name, call) for name, call in zip(names, calls, strict=True)]
 
 
-def _postgres_column_name(name: str, functions: frozenset[str], named: frozenset[str]) -> str:
-    """*name*, or the function it calls where that is one *functions* holds."""
+def _ctes(tree: exp.Expression) -> dict[str, exp.Expression]:
+    """The query's common table expressions, by name."""
+    return {cte.alias_or_name: cte.this for cte in tree.find_all(exp.CTE)}
+
+
+def _output_calls(
+    select: exp.Select, width: int, ctes: dict[str, exp.Expression]
+) -> list[str | None] | None:
+    """For each of the *width* output columns of *select*, the function it is
+    an unaliased call of, else None; None where the shape cannot be followed.
+
+    A wildcard takes what the other projections leave of *width*. Over a
+    subquery, or a CTE, that is the only source, it is that query's output;
+    over a table, its columns, which are never calls.
+    """
+
+    stars = [p for p in select.expressions if _is_star(p)]
+    others = len(select.expressions) - len(stars)
+    if len(stars) > 1 or (not stars and others != width) or others > width:
+        return None
+    calls: list[str | None] = []
+    for projection in select.expressions:
+        if not _is_star(projection):
+            calls.append(_unaliased_call(projection))
+            continue
+        star_width = width - others
+        source = _only_source(select, ctes)
+        if source is None:
+            calls.extend([None] * star_width)
+            continue
+        inner = _output_calls(source, star_width, ctes)
+        if inner is None:
+            return None
+        calls.extend(inner)
+    return calls
+
+
+def _is_star(projection: exp.Expression) -> bool:
+    return isinstance(projection, exp.Star) or (
+        isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star)
+    )
+
+
+def _only_source(select: exp.Select, ctes: dict[str, exp.Expression]) -> exp.Select | None:
+    """The query *select* reads from, where that is its only source and a
+    query (a subquery or a CTE); else None, a table's columns."""
+
+    from_ = select.args.get("from_")  # sqlglot 30's key for FROM
+    if from_ is None or select.args.get("joins"):
+        return None
+    source = from_.this
+    if isinstance(source, exp.Subquery):
+        source = source.this
+    elif isinstance(source, exp.Table) and not source.db:
+        source = ctes.get(source.name)
+    return source if isinstance(source, exp.Select) else None
+
+
+def _unaliased_call(projection: exp.Expression) -> str | None:
+    """The function *projection* calls without an alias, else None."""
+
+    node = projection.this if isinstance(projection, exp.Window) else projection
+    if isinstance(node, exp.Dot):
+        node = node.expression
+    if not isinstance(node, exp.Func) or isinstance(node, exp.Cast):
+        return None
+    return (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).lower()
+
+
+def _postgres_column_name(name: str, call: str | None) -> str:
+    """*name*, or *call* where DuckDB named the column for that call."""
 
     match = _FUNCTION_COLUMN.match(name)
-    if match is None or name in named:
+    if call is None or match is None:
         return name
     function = match.group(1).lower()
-    function = _DUCKDB_FUNCTION_NAMES.get(function, function)
-    return function if function in functions else name
+    return call if _DUCKDB_FUNCTION_NAMES.get(function, function) == call else name
 
 
 def _rewrite_for_duckdb(sql: str) -> str:

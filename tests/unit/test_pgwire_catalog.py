@@ -992,15 +992,35 @@ class TestCatalogIsolation:
             ["sum", "SUM(Revenue)"],
         ),
         ("SELECT current_database( FROM", ["current_database()"], ["current_database()"]),
+        # A column read through a table's wildcard beside a call of the same name.
+        (
+            "SELECT m.*, SUM(1) OVER () FROM commerce.model m WHERE 1=0",
+            ["Region", "SUM(Revenue)", "sum(1) OVER ()"],
+            ["Region", "SUM(Revenue)", "sum"],
+        ),
+        # An unaliased call in a CTE the query does not read.
+        (
+            "WITH x AS (SELECT sum(1)) SELECT * FROM commerce.model WHERE 1=0",
+            ["SUM(Revenue)"],
+            ["SUM(Revenue)"],
+        ),
+        # A CTE the wildcard does read.
+        (
+            "WITH c AS (SELECT current_database()) SELECT * FROM c",
+            ["current_database()"],
+            ["current_database"],
+        ),
+        # Two wildcards: which column is which cannot be followed.
+        ("SELECT *, * FROM (SELECT current_database()) c", ["current_database()"] * 2, None),
     ],
 )
 def test_only_an_unaliased_function_call_is_named_as_postgres_names_it(
-    sql: str, duckdb_names: list[str], postgres_names: list[str]
+    sql: str, duckdb_names: list[str], postgres_names: list[str] | None
 ) -> None:
     """Postgres names an unaliased function call after the function, DuckDB by
     its text, which pgjdbc 42.7.5's getColumns() could not find. A name alone
     cannot tell a call from a column named like one, so the query decides."""
-    assert _postgres_column_names(duckdb_names, sql) == postgres_names
+    assert _postgres_column_names(duckdb_names, sql) == (postgres_names or duckdb_names)
 
 
 def test_a_measure_named_like_a_call_keeps_its_name_in_a_probe() -> None:
@@ -1011,6 +1031,9 @@ def test_a_measure_named_like_a_call_keeps_its_name_in_a_probe() -> None:
     emu = CatalogEmulator()
     emu.refresh(manager)
 
-    result = emu.execute('SELECT * FROM "commerce"."model" WHERE 1=0')
-
-    assert "SUM(Revenue)" in [column.name for column in result.columns]
+    for probe in (
+        'SELECT * FROM "commerce"."model" WHERE 1=0',
+        'SELECT m.*, SUM(1) OVER () FROM "commerce"."model" m WHERE 1=0',
+    ):
+        names = [column.name for column in emu.execute(probe).columns]
+        assert "SUM(Revenue)" in names, (probe, names)
