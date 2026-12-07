@@ -1381,6 +1381,10 @@ def _build_table_ddl(
     return f'CREATE TABLE "{CATALOG_SCHEMA}"."{qschema}"."{table}" ({", ".join(columns)})'
 
 
+#: The type the catalog gives a decimal whose width the model does not declare.
+UNDECLARED_DECIMAL = _DATATYPE_TO_DUCKDB[DataType.DECIMAL]
+
+
 def model_column_types(model: SemanticModel) -> dict[str, str]:
     """Each column of the model's ``model`` table, and the SQL type the catalog
     gives it (DuckDB's spelling): what ``information_schema.columns`` and

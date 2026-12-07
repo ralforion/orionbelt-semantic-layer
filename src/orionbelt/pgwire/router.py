@@ -63,16 +63,19 @@ from orionbelt.dialect.registry import UnsupportedDialectError
 from orionbelt.models.semantic import SemanticModel
 from orionbelt.pgwire import protocol
 from orionbelt.pgwire.canned import match_canned
-from orionbelt.pgwire.catalog import CATALOG_SCHEMA, CatalogEmulator, model_column_types
+from orionbelt.pgwire.catalog import (
+    CATALOG_SCHEMA,
+    UNDECLARED_DECIMAL,
+    CatalogEmulator,
+    model_column_types,
+)
 from orionbelt.pgwire.catalog_guard import catalog_rejection, qualify_bare_names
 from orionbelt.pgwire.session import connection_settings
 from orionbelt.pgwire.statements import without_leading_comments
 from orionbelt.pgwire.types import (
-    as_date,
     can_encode_binary,
     can_encode_binary_value,
     encode_value,
-    fits_integer,
     hint_for_sql_type,
     oid_for_type_hint,
 )
@@ -1516,29 +1519,50 @@ def _decorate_declared_columns(result: ExecutionResult, model: SemanticModel) ->
     failure issue #116 fixed for governed decimals, which keep their own width
     from :func:`_decorate_decimal_columns`).
 
-    Two values the catalog's type cannot hold keep a type that can: a total
-    past INT8, which ClickHouse sums exactly in Decimal(38, 0) (#338), is sent
-    as NUMERIC; a date column holding a time of day keeps TIMESTAMP.
+    Decided from the column's type in the result, never from its values: a
+    statement is described from a run that returns no rows, and the type it
+    was described with has to be the one its execution sends. Where that type
+    cannot hold what the catalog's can, the result's own is sent: ClickHouse
+    sums integers in Decimal(38, 0) (#338), so its totals are NUMERIC; a date
+    column the engine returns as a timestamp stays TIMESTAMP. A decimal takes
+    its declared width, else the result's, so no digit is rounded away.
     """
+    import pyarrow as pa
 
     declared = model_column_types(model)
-    for i, col in enumerate(result.columns):
+    schema = result.arrow_schema
+    arrow_types = {field.name: field.type for field in schema} if schema is not None else {}
+    for col in result.columns:
         if col.type_hint == "decimal" or col.name not in declared:
             continue
         sql_type = declared[col.name]
         hint = hint_for_sql_type(sql_type)
-        if hint is None:
-            continue
-        values = [row[i] for row in result.rows if row[i] is not None]
-        if hint == "decimal":
-            width = parse_decimal_type(sql_type)
-            if width is not None:
-                col.precision, col.scale = width
-        elif hint in ("int8", "int4") and not all(fits_integer(v, hint) for v in values):
-            hint = "decimal"
-        elif hint == "date" and not all(as_date(v) is not None for v in values):
+        # The result's type, where it has one: a row-backed result of no rows
+        # may carry NULL columns, which say nothing.
+        arrow = arrow_types.get(col.name)
+        if arrow is not None and pa.types.is_null(arrow):
+            arrow = None
+        width: tuple[int, int] | None = None
+        if hint in ("int8", "int4"):
+            if arrow is not None and pa.types.is_decimal(arrow) and arrow.scale == 0:
+                hint, width = "decimal", (arrow.precision, 0)
+            elif arrow is not None and pa.types.is_integer(arrow):
+                hint = "int8" if hint == "int8" or arrow.bit_width > 32 else "int4"
+            elif arrow is not None:
+                continue
+        elif hint == "date":
+            if arrow is not None and not pa.types.is_date(arrow):
+                continue
+        elif hint == "decimal":
+            if sql_type != UNDECLARED_DECIMAL:
+                width = parse_decimal_type(sql_type)
+            elif arrow is not None and pa.types.is_decimal(arrow):
+                width = (arrow.precision, arrow.scale)
+        else:
             continue
         col.type_hint = hint
+        if width is not None:
+            col.precision, col.scale = width
 
 
 def _decorate_utc_time_columns(result: ExecutionResult, labels: frozenset[str]) -> bool:

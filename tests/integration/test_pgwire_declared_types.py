@@ -19,6 +19,7 @@ or pgjdbc reads it).
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import time
 from collections.abc import Iterator
@@ -29,7 +30,12 @@ import psycopg
 import pyarrow as pa
 import pytest
 
+from orionbelt.pgwire import protocol
+from orionbelt.pgwire.extended import ExtendedSession
+from orionbelt.pgwire.router import SemanticRouter
+from orionbelt.pgwire.types import OID_BOOL
 from orionbelt.service.db_executor import ExecutionResult, _arrow_result
+from orionbelt.service.session_manager import SessionManager
 from tests.integration.test_pgwire_psycopg3 import serve_pgwire
 
 MODEL_YAML = """\
@@ -51,11 +57,13 @@ dataObjects:
         sqlPrecision: 18
         sqlScale: 2
       Qty: {code: QTY, abstractType: int, numClass: additive}
+      Rate: {code: RATE, abstractType: decimal}
 
 dimensions:
   Day: {dataObject: Sales, column: Sale Day, resultType: date}
   Flag: {dataObject: Sales, column: Paid, resultType: boolean}
   Unit Amount: {dataObject: Sales, column: Amount, resultType: decimal}
+  Unit Rate: {dataObject: Sales, column: Rate, resultType: decimal}
 
 measures:
   Revenue:
@@ -96,7 +104,12 @@ def served(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[int, dict[str, pa.
     answer = {"table": _table()}
 
     def execute(sql: str, **kwargs: Any) -> ExecutionResult:
-        return _arrow_result(answer["table"], time.monotonic(), tz=kwargs.get("tz"))
+        # A statement is described from a run of its shape with LIMIT 0: the
+        # same columns, no rows.
+        table = answer["table"]
+        if "LIMIT 0" in sql:
+            table = table.slice(0, 0)
+        return _arrow_result(table, time.monotonic(), tz=kwargs.get("tz"))
 
     for _, port in serve_pgwire(monkeypatch, MODEL_YAML, execute):
         yield port, answer
@@ -170,3 +183,109 @@ def test_a_date_holding_a_time_of_day_stays_a_timestamp(
 
     assert oids[COLUMNS.index("Day")] == 1114
     assert rows[0][COLUMNS.index("Day")] == moment
+
+
+@pytest.mark.parametrize("binary", [False, True], ids=["text", "binary"])
+def test_a_decimal_without_a_declared_width_keeps_every_digit(
+    served: tuple[int, dict[str, pa.Table]], binary: bool
+) -> None:
+    """The catalog's default width, NUMERIC(38, 10), rounded 0.000000000012
+    to 0.0000000000; the result's own width keeps it."""
+    port, answer = served
+    tiny = Decimal("0.000000000012")
+    answer["table"] = pa.table({"Unit Rate": pa.array([tiny], pa.decimal128(18, 12))})
+    dsn = f"host=127.0.0.1 port={port} user=obsl dbname=commerce"
+    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cursor:
+        cursor.execute('SELECT "Unit Rate" FROM commerce', binary=binary)
+        (column,) = cursor.description or []
+        rows = cursor.fetchall()
+
+    assert column.type_code == 1700
+    assert (column.precision, column.scale) == (18, 12)
+    assert rows == [(tiny,)]
+
+
+def test_a_declared_width_pads_but_never_rounds(
+    served: tuple[int, dict[str, pa.Table]],
+) -> None:
+    """A value with more digits than its declared scale is sent as the engine
+    answered it."""
+    port, answer = served
+    answer["table"] = _table(**{"Unit Amount": pa.array([Decimal("1.2345")], pa.decimal128(18, 4))})
+
+    _, rows = _query(port, binary=True)
+
+    assert rows[0][COLUMNS.index("Unit Amount")] == Decimal("1.2345")
+
+
+PREPARED = QUERY + ' WHERE "Flag" = $1'
+
+
+def _frames(blob: bytes) -> list[tuple[bytes, bytes]]:
+    """``(type, payload)`` of each backend message in *blob*."""
+    frames, pos = [], 0
+    while pos < len(blob):
+        kind, size = blob[pos : pos + 1], int.from_bytes(blob[pos + 1 : pos + 5], "big")
+        frames.append((kind, blob[pos + 5 : pos + 1 + size]))
+        pos += 1 + size
+    return frames
+
+
+def _described_oids(payload: bytes) -> list[int]:
+    """The type OID of each column of a RowDescription's *payload*."""
+    count, pos, oids = int.from_bytes(payload[:2], "big"), 2, []
+    for _ in range(count):
+        pos = payload.index(b"\x00", pos) + 1  # the column name
+        oids.append(int.from_bytes(payload[pos + 6 : pos + 10], "big"))
+        pos += 18
+    return oids
+
+
+@pytest.mark.parametrize(
+    ("case", "column", "oid"),
+    [
+        ("typed as declared", "Units", 20),
+        ("a total past int8", "Units", 1700),
+        ("a date holding a time of day", "Day", 1114),
+    ],
+)
+def test_a_prepared_statement_keeps_the_type_it_was_described_with(
+    monkeypatch: pytest.MonkeyPatch, case: str, column: str, oid: int
+) -> None:
+    """Described before it is bound, as pgjdbc's server-prepared statements
+    are, from a run with no rows (LIMIT 0); then executed with them. A type
+    chosen from the values changed between the two, and the execution was
+    refused: "cached plan must not change result type"."""
+    tables = {
+        "typed as declared": _table(),
+        "a total past int8": _table(Units=pa.array([Decimal(2**63 + 5)], pa.decimal128(38, 0))),
+        "a date holding a time of day": _table(
+            Day=pa.array([datetime.datetime(2026, 12, 1, 13, 45)], pa.timestamp("us"))
+        ),
+    }
+    table = tables[case]
+
+    def execute(sql: str, **kwargs: Any) -> ExecutionResult:
+        shaped = table.slice(0, 0) if "LIMIT 0" in sql else table
+        return _arrow_result(shaped, time.monotonic(), tz=kwargs.get("tz"))
+
+    monkeypatch.setattr("orionbelt.pgwire.router.execute_sql", execute)
+    manager = SessionManager()
+    manager.get_or_create_named("commerce").load_model(MODEL_YAML)
+    session = ExtendedSession(
+        handler=SemanticRouter(session_manager=manager, default_dialect="duckdb").handle,
+        database="commerce",
+    )
+
+    async def run() -> tuple[bytes, bytes]:
+        await session.parse(protocol.ParseMessage("s1", PREPARED, (OID_BOOL,)))
+        described = await session.describe(protocol.DescribeMessage(target=b"S", name="s1"))
+        await session.bind(protocol.BindMessage("", "s1", (), (b"t",), (1,)))
+        return described, session.execute(protocol.ExecuteMessage(portal_name="", max_rows=0))
+
+    described, executed = asyncio.run(run())
+
+    assert _described_oids(dict(_frames(described))[b"T"])[COLUMNS.index(column)] == oid
+    kinds = [kind for kind, _ in _frames(executed)]
+    assert b"E" not in kinds, _frames(executed)
+    assert kinds.count(b"D") == 1

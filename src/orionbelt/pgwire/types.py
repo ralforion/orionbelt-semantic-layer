@@ -528,8 +528,8 @@ def _encode_float8_binary(value: object) -> bytes:
 def _encode_decimal_text(value: object, scale: int | None) -> str:
     """Fixed-scale plain-decimal text for a NUMERIC column (issue #116).
 
-    Always emits plain decimal notation (never scientific) and pads/rounds to
-    the declared ``scale`` so ``574585`` renders as ``574585.00`` and a large
+    Always emits plain decimal notation (never scientific) and pads to the
+    declared ``scale`` so ``574585`` renders as ``574585.00`` and a large
     value renders as ``16050258.53`` rather than ``1.605E7``.
     """
 
@@ -539,8 +539,13 @@ def _encode_decimal_text(value: object, scale: int | None) -> str:
         dec = value if isinstance(value, Decimal) else Decimal(str(value))
     except (InvalidOperation, ValueError, TypeError):
         return str(value)
-    if scale is not None and scale >= 0:
-        # value wider than the declared scale — emit as-is
-        with contextlib.suppress(InvalidOperation):
-            dec = dec.quantize(Decimal(1).scaleb(-scale))
+    if scale is not None and scale >= 0 and dec.is_finite():
+        exponent = dec.as_tuple().exponent
+        # Padded to the scale, never rounded to it: an exact value with more
+        # digits than the scale says keeps them, as the engine answered it.
+        # Rounding turned 0.000000000012 into 0.0000000000. A float's extra
+        # digits are its binary representation, not data, so it is rounded.
+        if isinstance(value, float) or (isinstance(exponent, int) and -exponent <= scale):
+            with contextlib.suppress(InvalidOperation):
+                dec = dec.quantize(Decimal(1).scaleb(-scale))
     return format(dec, "f")

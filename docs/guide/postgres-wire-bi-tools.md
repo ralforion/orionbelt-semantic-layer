@@ -216,18 +216,23 @@ so they have to agree.
 | `int` | `bigint` (`int8`) |
 | `float` | `double precision` (`float8`) |
 | `decimal`, with `dataType: decimal(p, s)` or `sqlPrecision` / `sqlScale` | `numeric(p, s)` |
-| `decimal` without a width | `numeric(38, 10)` |
+| `decimal` without a width | `numeric`, at the width the database returns |
 | `date` | `date` |
 | `timestamp`, `timestamp_tz` | `timestamp` (see [Time zone](#time-zone)) |
 | `boolean` | `boolean` |
 | `string` | `text` |
 
-Two values do not fit their declared type, and keep one that holds them:
+Where the database returns a column in a type the declared one cannot hold,
+the column keeps the database's type. This depends on the type, never on the
+values, so a prepared statement is sent the type it was described with:
 
 | Case | Sent as |
 |---|---|
-| An integer total past the `bigint` range (ClickHouse sums integers exactly) | `numeric` |
-| A `date` column whose values hold a time of day | `timestamp` |
+| An integer total ClickHouse sums in `Decimal(38, 0)`, exactly past the `bigint` range | `numeric` |
+| A `date` column the database returns as a timestamp | `timestamp` |
+
+A decimal is padded to its declared scale but never rounded to it: a value
+with more digits is sent as the database returned it.
 
 Before 3.3.1 a query result sent an `int` as `float8`, a `decimal` dimension as
 `float8` (losing its scale, and digits past about 15) and a `date` as
