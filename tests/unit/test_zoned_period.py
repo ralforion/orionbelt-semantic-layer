@@ -227,7 +227,7 @@ def test_having_compares_the_grouped_hour() -> None:
     [
         ("snowflake", "Period", "DATE_TRUNC('month', {}) >= '2024-04-01'"),
         ("snowflake", "Hour", "DATE_TRUNC('hour', {}) >= '2024-04-01'"),
-        ("snowflake", "At", "CAST({} AS TIMESTAMP_NTZ) >= '2024-04-01'"),
+        ("snowflake", "At", "{} >= '2024-04-01'"),
         ("postgres", "Period", "DATE_TRUNC('month', {}) >= '2024-04-01'"),
         ("postgres", "At", "{} >= '2024-04-01'"),
         ("clickhouse", "Period", "dateTrunc('month', toDate32({})) >= '2024-04-01'"),
@@ -236,12 +236,7 @@ def test_having_compares_the_grouped_hour() -> None:
             "Hour",
             "dateTrunc('hour', toStartOfSecond({} + toIntervalMicrosecond(0))) >= '2024-04-01'",
         ),
-        (
-            "clickhouse",
-            "At",
-            "addSeconds(toTimeZone({} + toIntervalMicrosecond(0), 'UTC'),"
-            f" timeZoneOffset(toTimeZone({{}}, '{ZONE}'))) >= '2024-04-01'",
-        ),
+        ("clickhouse", "At", "{} >= '2024-04-01'"),
         ("duckdb", "Hour", "DATE_TRUNC('hour', {}) >= '2024-04-01'"),
         ("mysql", "Period", "CAST(DATE_FORMAT({}, '%Y-%m-01') AS DATE) >= '2024-04-01'"),
     ],
@@ -250,7 +245,9 @@ def test_having_past_a_window_does_not_convert_again(
     dialect: str, dimension: str, compared: str, measure: str
 ) -> None:
     """The column it compares is in the query zone, and a second conversion would
-    move midnight into the period before. A period is a clock time already."""
+    move midnight into the period before. A period is a clock time already, and
+    so is the time itself where the engine projects its clock time (Snowflake,
+    ClickHouse)."""
     sql = _sql(
         _model(), dialect, select=_select(dimension, "Revenue", measure), having=_where(dimension)
     )
@@ -289,11 +286,19 @@ def test_having_past_a_window_on_a_joined_objects_time(grain: str, compared: str
 def test_having_past_a_window_reads_the_finest_grain(
     dimensions: tuple[str, ...], read: str
 ) -> None:
+    """Each column holds its clock time, which the month is truncated from."""
     sql = _sql(_model(), select=_select(*dimensions, "Revenue", "Share"), having=_where("Period"))
     moved = sql.rsplit("WHERE ", 1)[1]
-    column = f'"totals_having"."{read}"'
-    clock = column if read != "At" else f"CAST({column} AS TIMESTAMP_NTZ)"
-    assert moved == f"DATE_TRUNC('month', {clock}) >= '2024-04-01'"
+    assert moved == f"DATE_TRUNC('month', \"totals_having\".\"{read}\") >= '2024-04-01'"
+    if read == "At":
+        sql = _sql(
+            _model(),
+            "clickhouse",
+            select=_select(*dimensions, "Revenue", "Share"),
+            having=_where("Period"),
+        )
+        moved = sql.rsplit("WHERE ", 1)[1].split("\nSETTINGS")[0]
+        assert moved == "dateTrunc('month', toDate32(\"totals_having\".\"At\")) >= '2024-04-01'"
 
 
 def test_having_compares_the_grouped_time() -> None:
@@ -423,6 +428,33 @@ def test_clickhouse_groups_an_hour_by_its_clock_time() -> None:
     shown = ", ".join(f"{part}({CH_HOUR})" for part in parts)
     assert f"""SELECT makeDateTime64({shown}, 0, 6, '{ZONE}') AS "Hour",""" in sql
     assert sql.endswith(f"\nGROUP BY {CH_HOUR}\nHAVING {CH_HOUR} >= '2024-04-01'")
+
+
+ALL_DIALECTS = sorted([*OTHERS, "snowflake", "oracle"])
+
+
+@pytest.mark.parametrize("dialect", ALL_DIALECTS)
+@pytest.mark.parametrize(
+    ("having", "cte"),
+    [
+        # Moved past the total's window, as it is.
+        (_where("At"), "totals_having"),
+        # Moved past a window with the total it is tested beside.
+        (
+            [{"logic": "or", "filters": [*_where("At"), *_where("All Time", 0, ">")]}],
+            "having_window",
+        ),
+    ],
+)
+def test_a_time_compared_past_a_window_reads_its_column(
+    dialect: str, having: list[dict[str, Any]], cte: str
+) -> None:
+    """The column holds the clock time the filter compares. Read again,
+    ClickHouse's moved by the offset a second time, and nothing was kept."""
+    sql = _sql(_model(), dialect, select=_select("At", "Revenue", "All Time"), having=having)
+    where = sql[sql.rindex("\nWHERE ") :].replace("`", '"')
+    value = "DATE '2024-04-01'" if dialect == "oracle" else "'2024-04-01'"
+    assert where.startswith(f'\nWHERE "{cte}"."At" >= {value}'), where
 
 
 def test_clickhouse_groups_a_time_by_its_clock_time() -> None:

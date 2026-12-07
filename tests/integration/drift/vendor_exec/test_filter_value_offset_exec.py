@@ -510,6 +510,38 @@ def test_having_compares_the_time_shown(
         assert sum(_whole(row["revenue"]) for row in rows) == _kept(op, values, shown), op
 
 
+@pytest.mark.parametrize("field", ["At", "Period"])
+def test_having_beside_a_total_compares_the_time_shown(target: VendorTarget, field: str) -> None:
+    """Tested together with the total, the filter is moved past the window with it."""
+    model = _model(target, "month")
+    shown = _midnight("month") if field == "Period" else (lambda clock: clock)
+    for op, values in (("=", [APRIL]), (">=", [APRIL]), ("<", [APRIL])):
+        either = [*_filter(field, op, values), *_filter("All Time", "<", ["0"])]
+        rows = _run(
+            target,
+            model,
+            select={"dimensions": [field], "measures": ["Revenue", "All Time"]},
+            having=[{"logic": "or", "filters": either}],
+        )
+        assert sum(_whole(row["revenue"]) for row in rows) == _kept(op, values, shown), op
+
+
+def test_having_on_the_period_beside_the_time_and_a_total(target: VendorTarget) -> None:
+    """Moved past the total's window, the month is truncated from the time's
+    column, the finest the query has, which holds its clock time already."""
+    model = _model(target, "month")
+    for op, values in (("=", [APRIL]), (">=", [APRIL]), ("<", [APRIL])):
+        rows = _run(
+            target,
+            model,
+            select={"dimensions": ["Period", "At"], "measures": ["Revenue", "All Time"]},
+            having=_filter("Period", op, values),
+        )
+        assert sum(_whole(row["revenue"]) for row in rows) == _kept(
+            op, values, _midnight("month")
+        ), op
+
+
 @pytest.mark.parametrize("measure", LATEST)
 def test_having_compares_a_measures_clock_time(target: VendorTarget, measure: str) -> None:
     """Each shop's latest event, whatever type the measure declares."""
