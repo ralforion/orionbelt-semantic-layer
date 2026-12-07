@@ -1041,28 +1041,50 @@ def _postgres_column_names(names: list[str], sql: str) -> list[str]:
         tree = sqlglot.parse_one(sql, read="postgres")
     except sqlglot.errors.SqlglotError:
         return names
-    calls = _output_calls(tree, len(names), _ctes(tree)) if isinstance(tree, exp.Select) else None
+    calls = _output_calls(tree, len(names), {}, 0) if isinstance(tree, exp.Select) else None
     if calls is None:
         return names
     return [_postgres_column_name(name, call) for name, call in zip(names, calls, strict=True)]
 
 
-def _ctes(tree: exp.Expression) -> dict[str, exp.Expression]:
-    """The query's common table expressions, by name."""
-    return {cte.alias_or_name: cte.this for cte in tree.find_all(exp.CTE)}
+#: How deep a query's subqueries and CTEs are followed before giving up.
+_MAX_DEPTH = 32
+
+#: A CTE by name, with the CTEs its body sees.
+_Scope = dict[str, tuple[exp.CTE, "_Scope"]]
+
+
+def _with_ctes(select: exp.Select, outer: _Scope) -> _Scope:
+    """The CTEs visible inside *select*: *outer*, then its own WITH's.
+
+    Each CTE's body sees the CTEs outside and those defined before it, not
+    itself: ``WITH c AS (SELECT * FROM c)`` inside a query reads the outer
+    ``c``, which a single name-to-CTE map turned into the CTE reading itself.
+    """
+    with_ = select.args.get("with_")
+    if with_ is None:
+        return outer
+    scope = dict(outer)
+    for cte in with_.expressions:
+        scope[cte.alias_or_name] = (cte, dict(scope))
+    return scope
 
 
 def _output_calls(
-    select: exp.Select, width: int, ctes: dict[str, exp.Expression]
+    select: exp.Select, width: int, outer: _Scope, depth: int
 ) -> list[str | None] | None:
     """For each of the *width* output columns of *select*, the function it is
     an unaliased call of, else None; None where the shape cannot be followed.
 
     A wildcard takes what the other projections leave of *width*. Over a
-    subquery, or a CTE, that is the only source, it is that query's output;
-    over a table, its columns, which are never calls.
+    subquery, or a CTE, that is the only source, it is that query's output,
+    less the columns an alias list names; over a table, its columns, which are
+    never calls.
     """
 
+    if depth > _MAX_DEPTH:
+        return None
+    scope = _with_ctes(select, outer)
     stars = [p for p in select.expressions if _is_star(p)]
     others = len(select.expressions) - len(stars)
     if len(stars) > 1 or (not stars and others != width) or others > width:
@@ -1073,14 +1095,15 @@ def _output_calls(
             calls.append(_unaliased_call(projection))
             continue
         star_width = width - others
-        source = _only_source(select, ctes)
+        source = _only_source(select, scope)
         if source is None:
             calls.extend([None] * star_width)
             continue
-        inner = _output_calls(source, star_width, ctes)
+        body, body_scope, named = source
+        inner = _output_calls(body, star_width, body_scope, depth + 1)
         if inner is None:
             return None
-        calls.extend(inner)
+        calls.extend([None] * min(named, star_width) + inner[named:])
     return calls
 
 
@@ -1090,19 +1113,28 @@ def _is_star(projection: exp.Expression) -> bool:
     )
 
 
-def _only_source(select: exp.Select, ctes: dict[str, exp.Expression]) -> exp.Select | None:
+def _only_source(select: exp.Select, scope: _Scope) -> tuple[exp.Select, _Scope, int] | None:
     """The query *select* reads from, where that is its only source and a
-    query (a subquery or a CTE); else None, a table's columns."""
+    query (a subquery or a CTE), with the CTEs its body sees and how many of
+    its columns an alias list names; else None, a table's columns."""
 
     from_ = select.args.get("from_")  # sqlglot 30's key for FROM
     if from_ is None or select.args.get("joins"):
         return None
     source = from_.this
+    aliases = [source.args.get("alias")]
     if isinstance(source, exp.Subquery):
-        source = source.this
-    elif isinstance(source, exp.Table) and not source.db:
-        source = ctes.get(source.name)
-    return source if isinstance(source, exp.Select) else None
+        body, body_scope = source.this, scope
+    elif isinstance(source, exp.Table) and not source.db and source.name in scope:
+        cte, body_scope = scope[source.name]
+        body = cte.this
+        aliases.append(cte.args.get("alias"))
+    else:
+        return None
+    if not isinstance(body, exp.Select):
+        return None
+    named = max(len(alias.columns) if alias is not None else 0 for alias in aliases)
+    return body, body_scope, named
 
 
 def _unaliased_call(projection: exp.Expression) -> str | None:

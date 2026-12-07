@@ -1012,6 +1012,31 @@ class TestCatalogIsolation:
         ),
         # Two wildcards: which column is which cannot be followed.
         ("SELECT *, * FROM (SELECT current_database()) c", ["current_database()"] * 2, None),
+        # An inner c reading the outer one, not itself (it recursed for ever).
+        (
+            "WITH c AS (SELECT current_database()) "
+            "SELECT * FROM (WITH c AS (SELECT * FROM c) SELECT * FROM c) x",
+            ["current_database()"],
+            ["current_database"],
+        ),
+        # A name an alias list gives, on a subquery and on a CTE.
+        (
+            "SELECT * FROM (SELECT current_database() FROM pg_catalog.pg_class) "
+            'AS c("current_database()")',
+            ["current_database()"],
+            ["current_database()"],
+        ),
+        (
+            'WITH c("current_database()") AS (SELECT current_database()) SELECT * FROM c',
+            ["current_database()"],
+            ["current_database()"],
+        ),
+        # A list naming the first column only.
+        (
+            "SELECT * FROM (SELECT current_database(), current_schema()) AS c(db)",
+            ["db", "current_schema()"],
+            ["db", "current_schema"],
+        ),
     ],
 )
 def test_only_an_unaliased_function_call_is_named_as_postgres_names_it(
@@ -1037,3 +1062,17 @@ def test_a_measure_named_like_a_call_keeps_its_name_in_a_probe() -> None:
     ):
         names = [column.name for column in emu.execute(probe).columns]
         assert "SUM(Revenue)" in names, (probe, names)
+
+
+def test_a_nested_cte_reading_the_outer_one_runs(manager_with_model: SessionManager) -> None:
+    """Resolved in its scope, ``WITH c AS (SELECT * FROM c)`` reads the outer
+    ``c``; one map of every CTE made it read itself, until the recursion limit."""
+    emu = CatalogEmulator()
+    emu.refresh(manager_with_model)
+
+    result = emu.execute(
+        "WITH c AS (SELECT current_database()) "
+        "SELECT * FROM (WITH c AS (SELECT * FROM c) SELECT * FROM c) x"
+    )
+
+    assert [column.name for column in result.columns] == ["current_database"]
