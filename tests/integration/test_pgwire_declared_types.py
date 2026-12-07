@@ -322,3 +322,45 @@ def test_an_integer_is_sent_as_a_type_that_holds_its_range(
 
     assert oids[COLUMNS.index("Units")] == oid
     assert rows[0][COLUMNS.index("Units")] == value
+
+
+def _data_row_texts(payload: bytes) -> list[bytes | None]:
+    """The values of a DataRow's *payload*, as the bytes sent."""
+    count, pos, values = int.from_bytes(payload[:2], "big"), 2, []
+    for _ in range(count):
+        size = int.from_bytes(payload[pos : pos + 4], "big", signed=True)
+        pos += 4
+        values.append(None if size < 0 else payload[pos : pos + size])
+        pos += max(size, 0)
+    return values
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        datetime.datetime(2026, 12, 1, 13, 45),
+        datetime.datetime(2026, 12, 1, 13, 45, tzinfo=datetime.UTC),
+    ],
+    ids=["naive", "aware"],
+)
+def test_a_timestamp_goes_out_in_postgres_text(
+    monkeypatch: pytest.MonkeyPatch, day: datetime.datetime
+) -> None:
+    """The executor's rows carry a time as JSON's ISO text, which went out as
+    ``2026-12-01T13:45:00Z``; pgjdbc, the driver of DBeaver and Tableau,
+    refused it: "Bad value for type timestamp". The bytes are checked, since
+    psycopg reads either."""
+    table = _table(Day=pa.array([day], pa.timestamp("us", tz=day.tzinfo and "UTC")))
+
+    def execute(sql: str, **kwargs: Any) -> ExecutionResult:
+        return _arrow_result(table, time.monotonic(), tz=kwargs.get("tz"))
+
+    monkeypatch.setattr("orionbelt.pgwire.router.execute_sql", execute)
+    manager = SessionManager()
+    manager.get_or_create_named("commerce").load_model(MODEL_YAML)
+    handle = SemanticRouter(session_manager=manager, default_dialect="duckdb").handle
+
+    reply = asyncio.run(handle(QUERY, "commerce"))
+
+    (row,) = [payload for kind, payload in _frames(reply) if kind == b"D"]
+    assert _data_row_texts(row)[COLUMNS.index("Day")] == b"2026-12-01 13:45:00"

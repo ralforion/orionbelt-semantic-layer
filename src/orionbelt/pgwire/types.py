@@ -289,6 +289,13 @@ def encode_value(
         if moment is not None:
             return moment.isoformat(sep=" ")
 
+    if type_hint == "datetime" and (clock := _wall_clock(value)) is not None:
+        # Postgres's text form, ``2026-12-01 13:45:00``. The executor's rows
+        # carry a time as JSON's ISO text, ``2026-12-01T13:45:00Z``, and
+        # pgjdbc (DBeaver, Tableau) refused it: "Bad value for type
+        # timestamp". The wall clock, as the binary form sends it.
+        return clock.isoformat(sep=" ")
+
     if isinstance(value, bool):
         return "t" if value else "f"
 
@@ -459,20 +466,28 @@ def _encode_timestamp_binary(value: object) -> bytes | None:
     that is not a point in time (an interval) has no binary form here.
     """
 
-    if isinstance(value, datetime):
-        moment = value.replace(tzinfo=None)
-    elif isinstance(value, date):
-        moment = datetime(value.year, value.month, value.day)
-    elif isinstance(value, str):
-        try:
-            moment = datetime.fromisoformat(value).replace(tzinfo=None)
-        except ValueError:
-            return None
-    else:
+    moment = _wall_clock(value)
+    if moment is None:
         return None
     delta = moment - _PG_EPOCH
     micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
     return struct.pack("!q", micros)
+
+
+def _wall_clock(value: object) -> datetime | None:
+    """*value*, a ``TIMESTAMP`` column's, as the wall clock it shows: an aware
+    value keeps its local time, a date is its midnight, ISO text is parsed.
+    None for what is not a point in time (a time of day, an interval)."""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).replace(tzinfo=None)
+        except ValueError:
+            return None
+    return None
 
 
 def _moment(value: object) -> datetime | None:
