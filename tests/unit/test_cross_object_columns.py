@@ -39,6 +39,7 @@ ALL_DIALECTS = [
     "dremio",
     "duckdb",
     "mysql",
+    "oracle",
     "postgres",
     "snowflake",
 ]

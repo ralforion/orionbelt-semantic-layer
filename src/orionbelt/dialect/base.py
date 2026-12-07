@@ -3040,6 +3040,23 @@ class Dialect(ABC):
         """
         return f"{relation} AS {alias}"
 
+    def group_by_keys(self, keys: list[tuple[int, str]]) -> str:
+        """A ``GROUP BY`` list of *keys*, each a select item's position and SQL.
+
+        The positions, which every engine but Oracle groups by; Oracle reads a
+        number there as a constant unless the session enables
+        ``group_by_position_enabled`` (ORA-03162), and overrides with the SQL.
+        """
+        return ", ".join(str(position) for position, _ in keys)
+
+    def ungrouped_value(self, sql: str) -> str:
+        """*sql*, a scalar subquery with one value for every row, beside aggregates.
+
+        As it is: every engine but Oracle takes it without a ``GROUP BY``.
+        Oracle refuses one there (ORA-00937) and overrides with ``MAX(sql)``.
+        """
+        return sql
+
     def limit_clauses(self, limit: int | None, offset: int | None) -> list[str]:
         """The clauses after ``ORDER BY`` that keep *limit* rows past the first *offset*.
 

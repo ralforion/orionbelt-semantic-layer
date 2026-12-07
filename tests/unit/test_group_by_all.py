@@ -34,7 +34,7 @@ _SUPPORTING_DIALECTS = (
     "bigquery",
     "clickhouse",
 )
-_NON_SUPPORTING_DIALECTS = ("postgres", "mysql", "dremio")
+_NON_SUPPORTING_DIALECTS = ("postgres", "mysql", "dremio", "oracle")
 
 
 @pytest.fixture

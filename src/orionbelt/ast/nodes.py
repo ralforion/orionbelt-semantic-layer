@@ -25,9 +25,18 @@ class JoinType(StrEnum):
 
 @dataclass(frozen=True)
 class Literal:
-    """A literal value: number, string, boolean, or NULL."""
+    """A literal value: number, string, boolean, or NULL.
+
+    ``temporal`` marks text a filter compares with a date or a time, where the
+    compiler knows the field is one. The other engines convert such text to
+    the field's type themselves; Oracle reads it through the session's date
+    format and writes a typed literal instead. Not part of equality, as
+    ``ColumnRef.abstract_type`` is not: it says what the value is compared
+    with, not what it is.
+    """
 
     value: str | int | float | Decimal | bool | None
+    temporal: bool = field(default=False, compare=False, repr=False)
 
     @classmethod
     def string(cls, v: str) -> Literal:

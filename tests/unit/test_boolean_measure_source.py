@@ -79,7 +79,7 @@ measures:
     aggregation: sum
 """
 
-DIALECTS = ("duckdb", "clickhouse", "postgres", "bigquery", "mysql", "snowflake")
+DIALECTS = ("duckdb", "clickhouse", "postgres", "bigquery", "mysql", "snowflake", "oracle")
 
 
 @pytest.fixture(scope="module")

@@ -156,8 +156,8 @@ REWRITTEN = {
 # too, for the opposite reason - no exact division to rewrite *to* - until one
 # was assembled from integer arithmetic (#316), and Snowflake, until its
 # six-place rounding was found to round a second time under the cast.
-LEFT_ALONE = ["postgres", "mysql"]
-NATIVELY_EXACT = ["postgres", "mysql", "snowflake"]
+LEFT_ALONE = ["postgres", "mysql", "oracle"]
+NATIVELY_EXACT = ["postgres", "mysql", "snowflake", "oracle"]
 
 
 def _model():
@@ -423,7 +423,12 @@ class TestTheResultTypeIsWidenedWhereverTheAverageIsExact:
     #: still has to widen 18 to 21 - a resolved type that stayed at the default
     #: would show up as a narrower cast on the other two - so what is asserted
     #: per dialect is the width that reaches the SQL.
-    WIDENED = {"postgres": "(21, 2)", "snowflake": "(21, 2)", "mysql": "(38, 2)"}
+    WIDENED = {
+        "postgres": "(21, 2)",
+        "snowflake": "(21, 2)",
+        "mysql": "(38, 2)",
+        "oracle": "(21, 2)",
+    }
 
     @pytest.mark.parametrize("dialect", NATIVELY_EXACT)
     def test_a_natively_exact_dialect_widens_its_result(self, dialect: str) -> None:
