@@ -30,6 +30,11 @@ DUCKDB_DATABASE=md:my_database
 MOTHERDUCK_ACCESS_TOKEN=<token>
 ```
 
+MotherDuck refuses DuckDB 2.0.0, so OrionBelt excludes that version. If an
+older install still has it, the connection fails with *Your DuckDB version
+(v2.0.0) is not supported by MotherDuck*. Run `pip install -U duckdb` to fix
+it.
+
 Create the token at [app.motherduck.com](https://app.motherduck.com) under
 your organization name → **Settings** → **Create token**. The default
 **Read/Write** token is the right choice for most setups — a read-scaling

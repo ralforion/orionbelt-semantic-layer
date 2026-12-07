@@ -235,12 +235,15 @@ measures:
         )
         compiled = CompilationPipeline().compile(query, model, "duckdb")
 
-        # The model qualifies as md.orionbelt_1.sales; the local truth database
-        # has no "md" catalog, so compare against the same shape unqualified.
+        # "Total Sales" declares resultType: float, so the compiled SQL casts the
+        # sum to DOUBLE. The local truth stores the column as DOUBLE, the seed as
+        # DECIMAL: sum the seeded DECIMAL and cast the same way, so both sides
+        # are one exact decimal sum rendered as a double.
         remote = sorted(tuple(r) for r in execute_sql(compiled.sql, dialect="duckdb").rows)
         local = sorted(
             _local(
-                f'SELECT "salespaymenttype", SUM("salesamount"::{_SEEDED_DECIMAL}) '
+                f'SELECT "salespaymenttype", '
+                f'CAST(SUM("salesamount"::{_SEEDED_DECIMAL}) AS DOUBLE) '
                 f'FROM "{SCHEMA}"."sales" GROUP BY 1'
             )
         )
