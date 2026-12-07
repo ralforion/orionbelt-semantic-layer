@@ -247,6 +247,7 @@ def _described_oids(payload: bytes) -> list[int]:
         ("typed as declared", "Units", 20),
         ("a total past int8", "Units", 1700),
         ("a date holding a time of day", "Day", 1114),
+        ("an unsigned 64-bit total", "Units", 1700),
     ],
 )
 def test_a_prepared_statement_keeps_the_type_it_was_described_with(
@@ -262,6 +263,7 @@ def test_a_prepared_statement_keeps_the_type_it_was_described_with(
         "a date holding a time of day": _table(
             Day=pa.array([datetime.datetime(2026, 12, 1, 13, 45)], pa.timestamp("us"))
         ),
+        "an unsigned 64-bit total": _table(Units=pa.array([2**63 + 5], pa.uint64())),
     }
     table = tables[case]
 
@@ -289,3 +291,34 @@ def test_a_prepared_statement_keeps_the_type_it_was_described_with(
     kinds = [kind for kind, _ in _frames(executed)]
     assert b"E" not in kinds, _frames(executed)
     assert kinds.count(b"D") == 1
+
+
+@pytest.mark.parametrize(
+    ("arrow_type", "value", "oid"),
+    [
+        (pa.uint64(), 2**64 - 1, 1700),
+        (pa.uint64(), 2**63, 1700),
+        (pa.uint64(), 0, 1700),
+        (pa.int64(), 2**63 - 1, 20),
+        (pa.int64(), -(2**63), 20),
+        (pa.uint32(), 2**32 - 1, 20),
+        (pa.int32(), -(2**31), 20),
+    ],
+)
+@pytest.mark.parametrize("binary", [False, True], ids=["text", "binary"])
+def test_an_integer_is_sent_as_a_type_that_holds_its_range(
+    served: tuple[int, dict[str, pa.Table]],
+    arrow_type: pa.DataType,
+    value: int,
+    oid: int,
+    binary: bool,
+) -> None:
+    """By its type, at the edges of each range: a UBIGINT past 2**63 is no
+    INT8, so an unsigned 64-bit column is NUMERIC, also where its values fit."""
+    port, answer = served
+    answer["table"] = _table(Units=pa.array([value], arrow_type))
+
+    oids, rows = _query(port, binary=binary)
+
+    assert oids[COLUMNS.index("Units")] == oid
+    assert rows[0][COLUMNS.index("Units")] == value

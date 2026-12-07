@@ -1523,7 +1523,8 @@ def _decorate_declared_columns(result: ExecutionResult, model: SemanticModel) ->
     statement is described from a run that returns no rows, and the type it
     was described with has to be the one its execution sends. Where that type
     cannot hold what the catalog's can, the result's own is sent: ClickHouse
-    sums integers in Decimal(38, 0) (#338), so its totals are NUMERIC; a date
+    sums integers in Decimal(38, 0) (#338), so its totals are NUMERIC, as is
+    an unsigned 64-bit integer, which reaches past INT8; a date
     column the engine returns as a timestamp stays TIMESTAMP. A decimal takes
     its declared width, else the result's, so no digit is rounded away.
     """
@@ -1547,7 +1548,14 @@ def _decorate_declared_columns(result: ExecutionResult, model: SemanticModel) ->
             if arrow is not None and pa.types.is_decimal(arrow) and arrow.scale == 0:
                 hint, width = "decimal", (arrow.precision, 0)
             elif arrow is not None and pa.types.is_integer(arrow):
-                hint = "int8" if hint == "int8" or arrow.bit_width > 32 else "int4"
+                # An unsigned type needs a bit more than its width as a signed
+                # one: a UBIGINT past 2**63 is no INT8, and an empty result
+                # has the same type, so it is NUMERIC whatever the values.
+                bits = arrow.bit_width + (1 if pa.types.is_unsigned_integer(arrow) else 0)
+                if bits > 64:
+                    hint, width = "decimal", (20, 0)
+                else:
+                    hint = "int8" if hint == "int8" or bits > 32 else "int4"
             elif arrow is not None:
                 continue
         elif hint == "date":
