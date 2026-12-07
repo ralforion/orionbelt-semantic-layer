@@ -47,6 +47,9 @@ _FUNCTIONS: dict[str, str] = {
     "PERCENTILE_DISC": "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x DESC)",
     "APPROX_COUNT_DISTINCT": "APPROX_COUNT_DISTINCT(x)",
     "APPROX_PERCENTILE": "APPROX_PERCENTILE(x, 0.5)",
+    # A dataset-scoped metric (model-scoped) or a source measure (dataset-scoped),
+    # core-spec "Metric Scoping" rules 6 and 7.
+    "AGG": "AGG(t.x)",
     # Date and time
     "CURRENT_DATE": "CURRENT_DATE() + CURRENT_DATE",
     "CURRENT_TIMESTAMP": "CURRENT_TIMESTAMP() + CURRENT_TIMESTAMP",
@@ -344,6 +347,8 @@ def _parsed_violations(tree: exp.Expr) -> list[str]:
             found.append("IN needs at least one value")
         elif isinstance(node, exp.Filter) and not _is_aggregate(node.this):
             found.append("FILTER (WHERE ...) is defined only for an aggregate")
+        elif _is_agg_call(node) and not _agg_reference(node):
+            found.append("AGG takes one qualified reference: dataset.metric or source.measure")
         elif isinstance(node, exp.DateTrunc) and node.text("unit").lower() not in _DATE_TRUNC_PARTS:
             found.append(f"DATE_TRUNC part '{node.text('unit')}' is not in OSSIE_SQL_2026")
         elif isinstance(node, exp.Extract) and node.text("this").lower() not in _EXTRACT_PARTS:
@@ -361,6 +366,24 @@ def _date_part_unit(node: exp.Expr) -> str | None:
         return None
     first = node.expressions[0] if node.expressions else None
     return first.name.lower() if isinstance(first, exp.Literal) and first.is_string else None
+
+
+def _is_agg_call(node: exp.Expr) -> bool:
+    """Whether *node* is an ``AGG(...)`` call (its own node in sqlglot 30)."""
+    if isinstance(node, exp.Anonymous):
+        return str(node.this).upper() == "AGG"
+    return isinstance(node, exp.AggFunc) and node.sql_name() == "AGG"
+
+
+def _agg_reference(node: exp.Expr) -> bool:
+    """Whether an ``AGG`` call's one argument is a two-part reference."""
+    args = node.expressions if isinstance(node, exp.Anonymous) else [node.this, *node.expressions]
+    return (
+        len(args) == 1
+        and isinstance(args[0], exp.Column)
+        and bool(args[0].table)
+        and not args[0].args.get("db")
+    )
 
 
 def _is_aggregate(node: exp.Expr) -> bool:

@@ -57,6 +57,9 @@ _SOURCE_QUALIFIER = "source"
 SCOPE_KEY = "_ossie_scope"
 # Set by the import on a lifted metric OBML cannot read: why, for the warning.
 UNREADABLE_KEY = "_ossie_unreadable"
+# Set by the import on a lifted metric that is ``AGG(source.<measure>)`` alone:
+# ``{"dataset": ..., "column": ..., "quoted": ...}``, the source's measure column.
+SOURCE_MEASURE_KEY = "_ossie_source_measure"
 
 
 def to_internal(doc: dict[str, Any], warn: Callable[[str], None]) -> dict[str, Any]:
@@ -221,8 +224,10 @@ def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) ->
     OBML has one namespace for measures, so a name another metric already takes
     becomes ``"<dataset> <metric>"``, with a warning. Each lifted metric keeps
     where it was declared (:data:`SCOPE_KEY`), so one the import cannot convert
-    is written back on its dataset. One that evaluates a measure of its source
-    is marked :data:`UNREADABLE_KEY` and left as written.
+    is written back on its dataset. One that is a measure of its source,
+    ``AGG(source.<measure>)`` alone, is marked :data:`SOURCE_MEASURE_KEY`; one
+    that evaluates a source measure inside a larger expression is marked
+    :data:`UNREADABLE_KEY`. Both are left as written.
     """
     own = _list(model.get("metrics"))
     # Lifted first: a model-scoped metric over ``AGG(dataset.metric)`` reuses the
@@ -253,11 +258,18 @@ def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) ->
             taken.add(lifted["name"])
             expression = lifted.get("expression")
             measure = _source_measure(expression)
-            if measure is not None:
+            column = _source_measure_column(expression) if measure is not None else None
+            if column is not None:
+                lifted[SOURCE_MEASURE_KEY] = {
+                    "dataset": ds_name,
+                    "column": column.name,
+                    "quoted": bool(column.quoted),
+                }
+            elif measure is not None:
                 lifted[UNREADABLE_KEY] = (
                     f"it evaluates measure '{measure}' of its dataset's source with "
-                    f"AGG(source.{measure}); OBML reads a data object's source as a table, "
-                    f"not as a relation with measures"
+                    f"AGG(source.{measure}) inside a larger expression; OBML takes a source "
+                    f"measure only as a metric's whole expression, AGG(source.<measure>)"
                 )
             elif isinstance(expression, dict):
                 dialects = [
@@ -307,6 +319,38 @@ def _source_measure(expression: Any) -> str | None:
             if isinstance(ref, exp.Column) and ref.table.lower() == _SOURCE_QUALIFIER:
                 return str(ref.name)
     return None
+
+
+def _source_measure_column(expression: Any) -> exp.Identifier | None:
+    """The source's measure column when the metric is ``AGG(source.<measure>)`` alone.
+
+    Every SQL expression of the metric has to be that call, naming one column;
+    a column named apart in different dialects is not taken as one.
+    """
+    if not isinstance(expression, dict):
+        return None
+    found: exp.Identifier | None = None
+    for dialect in _list(expression.get("dialects")):
+        tag = str(dialect.get("dialect", ""))
+        text = dialect.get("expression")
+        if tag not in _OSI_DIALECT_TO_SQLGLOT or not isinstance(text, str):
+            continue
+        try:
+            tree = parse_sql(text, _OSI_DIALECT_TO_SQLGLOT[tag])
+        except Exception:  # noqa: BLE001 - unparseable text: the import preserves the metric
+            return None
+        while isinstance(tree, exp.Paren):
+            tree = tree.this
+        ref = _agg_argument(tree)
+        if not (isinstance(ref, exp.Column) and ref.table.lower() == _SOURCE_QUALIFIER):
+            return None
+        identifier = ref.this
+        if not isinstance(identifier, exp.Identifier):
+            return None
+        if found is not None and _identifier_key(found.sql()) != _identifier_key(identifier.sql()):
+            return None
+        found = found or identifier
+    return found
 
 
 def _unique_name(name: str, ds_name: str, taken: set[Any]) -> str:

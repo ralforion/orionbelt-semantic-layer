@@ -849,7 +849,7 @@ measures:
 |----------|------|----------|-------------|
 | `columns` | list | No | List of column references (`dataObject`+`column`) for simple single-column measures |
 | `resultType` | enum | No | Data type of the result. Emitted as a CAST around the aggregate, so the measure carries its declared precision and type. When omitted it is inferred from the aggregation and the columns read, see [Inferred result type](#inferred-result-type) |
-| `aggregation` | enum | Yes | `sum`, `count`, `count_distinct`, `avg`, `min`, `max`, `any_value`, `median`, `mode`, `listagg`; statistical: `stddev`, `stddev_pop`, `variance`, `var_pop`, `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept` — see [Aggregation Types](#aggregation-types) for dialect coverage |
+| `aggregation` | enum | Yes | `sum`, `count`, `count_distinct`, `avg`, `min`, `max`, `any_value`, `median`, `mode`, `listagg`; statistical: `stddev`, `stddev_pop`, `variance`, `var_pop`, `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept`; engine-evaluated: `measure` — see [Aggregation Types](#aggregation-types) for dialect coverage |
 | `expression` | string | No | Expression with `{[DataObject].[Column]}` placeholders. It has to parse: a body the expression parser does not accept is refused at load with `INVALID_MEASURE_EXPRESSION`, the way a computed column's is with `INVALID_COLUMN_EXPRESSION` |
 | `distinct` | bool | No | Apply DISTINCT to aggregation |
 | `total` | bool | No | Grand total shorthand (equivalent to `grain: { mode: FIXED }`) |
@@ -909,6 +909,7 @@ declared one does.
 | `last` | the value at the greatest `withinGroup` key | Closing price, latest status of each group; see [First and last](#first-and-last) |
 | `mode` | `MODE(expr)` | Most frequent value, NULLs ignored. Of values as frequent as each other, the smallest on PostgreSQL, DuckDB, ClickHouse and Databricks; one of them on Snowflake, whose `MODE` picks, and on BigQuery, whose `APPROX_TOP_COUNT` is approximate. Not supported on MySQL and Dremio |
 | `listagg` | `LISTAGG(expr, sep)` | Concatenated values (dialect-specific: `STRING_AGG` in Postgres, `ARRAY_JOIN(COLLECT_LIST(...))` in Databricks, `arrayStringConcat(groupArray(...))` in ClickHouse) |
+| `measure` | `MEASURE(col)` | A measure of a Databricks metric view, evaluated by the engine; Databricks only, see [Engine-evaluated measures](#engine-evaluated-measures) |
 
 #### Percentiles
 
@@ -974,6 +975,47 @@ Single-column aggregates take exactly one entry in `columns`; two-column aggrega
 | `covar_samp` | `COVAR_SAMP(x, y)` | 2 |
 | `regr_slope` | `REGR_SLOPE(y, x)` | 2 |
 | `regr_intercept` | `REGR_INTERCEPT(y, x)` | 2 |
+
+#### Engine-evaluated measures
+
+A Databricks metric view defines its measures itself. A query reads them with `MEASURE(<column>)`, and Databricks aggregates them by the view's own definition. `aggregation: measure` (aliases `agg`, `aggregate`) hands a measure to that function. Map the metric view as a data object, and name its measure column in `columns`:
+
+```yaml
+dataObjects:
+  Sales:
+    code: sales_mv          # the metric view
+    database: main
+    schema: gold
+    columns:
+      Region: {code: region, abstractType: string}
+      Total Revenue: {code: total_revenue, abstractType: decimal}
+
+measures:
+  Total Revenue:
+    columns: [{dataObject: Sales, column: Total Revenue}]
+    aggregation: measure
+```
+
+By `Region` this compiles to:
+
+```sql
+SELECT `Sales`.`region` AS `Region`, MEASURE(`Sales`.`total_revenue`) AS `Total Revenue`
+FROM `main`.`gold`.`sales_mv` AS `Sales`
+GROUP BY ALL
+```
+
+Dimensions of tables the view joins to, derived metrics over the measure, and cumulative, window and reaggregate metrics all work: each evaluates `MEASURE()` over the view itself.
+
+| Rule | Why | What to do instead |
+|---|---|---|
+| Databricks only. Every other dialect refuses it with `UNSUPPORTED_AGGREGATION_FOR_DIALECT` | Only Databricks has `MEASURE()`. A Snowflake semantic view is read through `SEMANTIC_VIEW(...)`, which OBML does not write | Define the measure with an ordinary aggregation over the base table |
+| `columns` names at most one column, a stored one of a data object that is not nested (`INVALID_MEASURE_COLUMN`) | The column is the metric view's measure column, and a computed or nested column is not one | Name the measure column of the view |
+| Without `columns`, it compiles to `MEASURE(<measure name>)` with no data object | The engine then finds the measure by the OBML name | Add `columns` so OBML knows which view the query reads from |
+| The query has to read from the metric view. A query whose measures span facts that cannot be joined, or whose rows come from another data object, is refused (`INCOMPATIBLE_COMBINATION`) | `MEASURE()` is only valid over the view itself | Query it with dimensions the view reaches, without measures of other data objects |
+| A period-over-period metric over it is refused (`INVALID_METRIC`) | The comparison aggregates rows it selects around a date spine, where there is no metric view | Query it by the time dimension, or define the comparison in the metric view |
+| No `expression`, `filters`, `total` or `defaultValue` | The engine reads no row values, so there is nothing for them to act on | Define them in the metric view |
+
+A timestamp measure is converted to the model's `queryTimezone` like any other.
 
 ### Expression Placeholders
 

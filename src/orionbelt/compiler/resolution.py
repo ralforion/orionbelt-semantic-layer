@@ -1981,6 +1981,7 @@ class QueryResolver:
         # planner keys legs by anchor.
         if len(set(ctx.result.anchored_measures.values())) > 1:
             ctx.result.requires_cfl = True
+        self._check_delegated_measure_roots(ctx)
 
         # Dimension-only queries: when dimensions span independent branches,
         # join through intermediate bridge/fact tables. Where several roots
@@ -2686,17 +2687,75 @@ class QueryResolver:
             filter_context=measure.filter_context,
         )
 
+    @staticmethod
+    def _check_delegated_measure_roots(ctx: _ResolutionContext) -> None:
+        """Refuse a plan that does not read a metric view's measure where it is.
+
+        ``MEASURE(<column>)`` is evaluated by the engine over the metric view in
+        the query's FROM, joined to what its dimensions need. A query that reads
+        from another data object joins the view to that object's rows, which can
+        repeat the view's, and one spanning facts that cannot be joined carries
+        each fact's rows through a UNION ALL: neither leaves the view for
+        ``MEASURE`` to evaluate.
+        """
+        for resolved in (*ctx.result.measures, *ctx.result.metric_components.values()):
+            if resolved.aggregation != AggregationType.MEASURE:
+                continue
+            measure = ctx.model.effective_measures.get(resolved.name)
+            if measure is None or not measure.columns:
+                continue
+            home = measure.columns[0].view or ""
+            if ctx.result.requires_cfl:
+                reason = "this query spans facts that cannot be joined"
+            elif ctx.result.base_object != home:
+                reason = (
+                    f"this query reads from '{ctx.result.base_object}' and joins "
+                    f"'{home}' to its rows"
+                )
+            else:
+                continue
+            ctx.errors.append(
+                SemanticError(
+                    code="INCOMPATIBLE_COMBINATION",
+                    message=(
+                        f"Measure '{resolved.name}' is evaluated by the engine as "
+                        f"MEASURE() over the metric view '{home}', which has to be the "
+                        f"data object the query reads from, but {reason}."
+                    ),
+                    path="select.measures",
+                    hint=(
+                        f"Query '{resolved.name}' with dimensions '{home}' reaches, "
+                        f"without measures of other data objects."
+                    ),
+                    context={"measure": resolved.name, "dataObject": home},
+                )
+            )
+
+    @staticmethod
+    def _delegated_measure_expr(ctx: _ResolutionContext, measure: Measure) -> Expr:
+        """``MEASURE(<column>)``, read in the query's zone where that is a timestamp.
+
+        The column is the metric view's measure column, which only ``MEASURE``
+        may read: a time zone conversion goes around the call, not inside it.
+        """
+        if not measure.columns:
+            return FunctionCall(name="MEASURE", args=[ColumnRef(name=measure.name, table=None)])
+        ref = measure.columns[0]
+        view, label = ref.view or "", ref.column or ""
+        column = make_column_expr(ctx.model, view, label, in_query_timezone=False)
+        call = FunctionCall(name="MEASURE", args=[column])
+        obj = ctx.model.data_objects.get(view)
+        stored = obj.columns.get(label) if obj else None
+        return _in_query_timezone(call, stored, ctx.model) if stored else call
+
     def _build_measure_expr(self, ctx: _ResolutionContext, measure: Measure) -> Expr:
         """Build the aggregate expression for a measure."""
-        # Engine-delegated aggregation (Databricks Metric View). Emit
-        # ``MEASURE("<label>")`` literally — there's no source column
-        # to read; the engine resolves the aggregation by name. Dialect
-        # support is enforced downstream by ``_check_aggregation_supported``.
+        # Engine-delegated aggregation (Databricks Metric View): the engine
+        # evaluates the metric view's measure column named in ``columns``, else
+        # the measure of this measure's name. Dialect support is enforced
+        # downstream by ``_check_aggregation_supported``.
         if measure.aggregation == AggregationType.MEASURE:
-            return FunctionCall(
-                name="MEASURE",
-                args=[ColumnRef(name=measure.name, table=None)],
-            )
+            return self._delegated_measure_expr(ctx, measure)
         if measure.expression:
             return self._expand_expression(ctx, measure)
         counts = combined_average_counts(measure)

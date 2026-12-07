@@ -342,3 +342,22 @@ class TestOssieForms:
     )
     def test_the_language_s_forms_pass(self, sql: str) -> None:
         assert subset_violations(sql) == []
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "AGG(source.total_revenue)",
+            'AGG(source."Total Revenue") / COUNT(DISTINCT order_id)',
+            "AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)",
+        ],
+    )
+    def test_agg_of_one_qualified_reference_passes(self, sql: str) -> None:
+        # Core spec, "Metric Scoping" rules 6 and 7.
+        assert subset_violations(sql) == []
+
+    @pytest.mark.parametrize(
+        "sql",
+        ["AGG(total_revenue)", "AGG(SUM(amount))", "AGG(wh.orders.total_revenue)"],
+    )
+    def test_agg_of_anything_else_is_not_the_language_s(self, sql: str) -> None:
+        assert any("AGG takes one qualified reference" in v for v in subset_violations(sql))

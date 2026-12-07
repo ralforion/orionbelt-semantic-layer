@@ -297,6 +297,40 @@ class TestMeasureAggregationRoundtrip:
         result = _roundtrip(obml)
         assert result["measures"]["Total Revenue"]["dataType"] == "decimal(18, 2)"
 
+    def _column_obml(self) -> dict[str, Any]:
+        """The measure names the metric view's measure column."""
+        obml = self._delegated_obml()
+        obml["dataObjects"]["MetricView"]["columns"]["Revenue"] = {
+            "code": "total_revenue",
+            "abstractType": "decimal",
+            "description": "The view's revenue measure",
+        }
+        obml["measures"]["Total Revenue"]["columns"] = [
+            {"dataObject": "MetricView", "column": "Revenue"}
+        ]
+        return obml
+
+    def test_a_measure_column_is_written_as_agg_of_the_source(self):
+        osi = conv.OBMLtoOSI(self._column_obml()).convert()
+        assert conv.validate_osi(osi).valid
+        assert not any(m["name"] == "Total Revenue" for m in self._osi_metrics(osi))
+        (dataset,) = osi["datasets"]
+        (metric,) = dataset["metrics"]
+        assert metric["name"] == "Total Revenue"
+        assert metric["expression"]["sql"] == "AGG(source.total_revenue)"
+        # A field must not read a measure column.
+        assert [f["name"] for f in dataset["fields"]] == ["Region"]
+
+    def test_a_measure_column_round_trips(self):
+        obml = self._column_obml()
+        result = _roundtrip(obml)
+        assert result["measures"]["Total Revenue"] == obml["measures"]["Total Revenue"]
+        assert (
+            result["dataObjects"]["MetricView"]["columns"]["Revenue"]
+            == (obml["dataObjects"]["MetricView"]["columns"]["Revenue"])
+        )
+        assert set(result["dimensions"]) == {"Region"}
+
 
 class TestAnchorRoundtrip:
     """``anchor`` names the grain a cross-fact expression is evaluated at.

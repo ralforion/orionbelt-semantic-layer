@@ -55,7 +55,7 @@ from orionbelt.compiler.filters import build_exists_filter_expr
 from orionbelt.compiler.grain_dedup import GrainDedupUnsupportedError, dedup_identity
 from orionbelt.compiler.graph import JoinStep, joined_beneath
 from orionbelt.compiler.having_hoist import windowed_aliases
-from orionbelt.compiler.metric_expansion import expand_metric_expression
+from orionbelt.compiler.metric_expansion import expand_metric_expression, metric_leaf_components
 from orionbelt.compiler.outer_order_by import outer_order_by
 from orionbelt.compiler.resolution import (
     ChildlessLeg,
@@ -85,6 +85,7 @@ from orionbelt.models.semantic import (
     GRAIN_MONTHS,
     GRAIN_SECONDS,
     SUB_DAY_GRAINS,
+    AggregationType,
     DataType,
     PeriodOverPeriodComparison,
     SemanticModel,
@@ -208,6 +209,7 @@ def wrap_with_pop(
 
     pop_measures = [m for m in resolved.measures if m.is_pop]
     _reject_multi_fact(resolved, pop_measures)
+    _reject_engine_evaluated(resolved, pop_measures, model)
 
     # PoP metrics in one query may use different comparison offsets (e.g. MoM
     # + YoY), but they share a single date spine, so they must agree on the
@@ -708,6 +710,46 @@ def _reject_multi_fact(resolved: ResolvedQuery, pop_measures: list[ResolvedMeasu
             )
         ]
     )
+
+
+def _reject_engine_evaluated(
+    resolved: ResolvedQuery, pop_measures: list[ResolvedMeasure], model: SemanticModel
+) -> None:
+    """Refuse a period-over-period metric over a measure the engine evaluates.
+
+    ``pop_base`` aggregates each measure over the rows of a derived table, which
+    :func:`_source_tree_sql` selects around the date spine. ``MEASURE()``
+    evaluates a metric view's measure over the view itself, so over that table
+    the engine has no measure to evaluate.
+    """
+    for pop in pop_measures:
+        names = [leaf.name for leaf in metric_leaf_components(pop, resolved.metric_components)]
+        if pop.pop_base_measure:
+            names.append(pop.pop_base_measure)
+        for name in names:
+            measure = model.effective_measures.get(name)
+            if measure is None or measure.aggregation != AggregationType.MEASURE:
+                continue
+            raise ResolutionError(
+                [
+                    SemanticError(
+                        code="INVALID_METRIC",
+                        message=(
+                            f"Period-over-period metric '{pop.name}' compares measure "
+                            f"'{name}', which the engine evaluates as MEASURE() over its "
+                            f"metric view. The comparison aggregates its measures over rows "
+                            f"it selects around a date spine, where there is no metric view "
+                            f"to evaluate it over."
+                        ),
+                        path="metrics",
+                        hint=(
+                            f"Query '{name}' by the time dimension and compare the periods, "
+                            f"or define the comparison in the metric view."
+                        ),
+                        context={"metric": pop.name, "measure": name},
+                    )
+                ]
+            )
 
 
 def _time_column_sql(time_dim: ResolvedDimension, model: SemanticModel, dialect: Dialect) -> str:

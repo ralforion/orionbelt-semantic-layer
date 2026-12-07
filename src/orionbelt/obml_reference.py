@@ -285,13 +285,25 @@ Statistical (v2.6+): stddev, stddev_pop, variance, var_pop,
 corr, covar_pop, covar_samp, regr_slope, regr_intercept
 
 Vendor delegation (v2.7.7+): measure (aliases: agg, aggregate). Emits
-`MEASURE("<measure_label>")` and lets the engine resolve the aggregation
-via its metric-view machinery. Only Databricks Metric Views accept this;
-every other dialect raises `UNSUPPORTED_AGGREGATION_FOR_DIALECT`. A
-measure with `aggregation: measure` must NOT specify `columns:`,
-`expression:`, `filters:`, or `total: true` — the engine owns
-resolution. Snowflake Semantic Views use a separate `SEMANTIC_VIEW(...)`
-construct and are out of scope.
+`MEASURE(...)` and lets the engine resolve the aggregation via its
+metric-view machinery. Only Databricks Metric Views accept this; every
+other dialect raises `UNSUPPORTED_AGGREGATION_FOR_DIALECT`. `columns:`
+may name one stored column, the metric view's measure column: the
+measure compiles to `MEASURE(<column>)` and the query reads from that
+data object (a query that would read from another one, or span facts
+that cannot be joined, is refused with `INCOMPATIBLE_COMBINATION`).
+Without `columns:` it compiles to `MEASURE("<measure_label>")`. A
+measure with `aggregation: measure` must NOT specify `expression:`,
+`filters:`, `total: true` or `defaultValue` — the engine owns
+resolution. A period-over-period metric over it is refused. Snowflake
+Semantic Views use a separate `SEMANTIC_VIEW(...)` construct and are
+out of scope.
+
+```yaml
+  Total Revenue:
+    columns: [{dataObject: Sales, column: Total Revenue}]
+    aggregation: measure
+```
 
 Single-column statistical aggregates (stddev, stddev_pop, variance, var_pop)
 require exactly one column. Two-column aggregates (corr, covar_pop,

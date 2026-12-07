@@ -124,8 +124,12 @@ measure that metric became, and `nonportable_extensions` are read like
 `dialects`; the export writes `sql` and `nonportable_dialects`. A relationship's
 `cardinality` places the OBML join: `OneToMany` joins from `to` back to `from`.
 A field's or metric's `display_name` and `extended_metadata` are kept and
-written back. A dataset metric that evaluates a measure of its source,
-`AGG(source.measure)`, is preserved verbatim with a `LOSSY:` warning. A
+written back. A dataset metric that is a measure of its source alone,
+`AGG(source.measure)`, becomes a measure with `aggregation: measure` naming
+the source's measure column, which Databricks evaluates as `MEASURE()` over a
+metric view; the export writes it back on its dataset, and the column is not a
+field. One that uses a source measure inside a larger expression is preserved
+verbatim with a `LOSSY:` warning. A
 relationship from a dataset to itself has no OBML join; it is preserved
 verbatim (with a `LOSSY:` warning) and written back on export.
 
