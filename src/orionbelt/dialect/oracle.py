@@ -44,6 +44,7 @@ from orionbelt.ast.nodes import (
     UtcMoment,
     UtcPeriod,
     WallClock,
+    WindowFunction,
 )
 from orionbelt.dialect.base import (
     Dialect,
@@ -80,6 +81,9 @@ _DAY_UNITS: dict[str, tuple[int, str]] = {
 #: A unit in days, for a difference of two ``DATE`` values.
 _PER_DAY: dict[str, int] = {"day": 1, "hour": 24, "minute": 1440, "second": 86400}
 
+#: Zones whose clock time is the UTC time.
+_UTC_ZONES = frozenset({"UTC", "Etc/UTC"})
+
 #: ISO dates and times, which become typed literals.
 _DATE_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIMESTAMP_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?$")
@@ -87,12 +91,26 @@ _TIMESTAMP_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.
 _COMPARISONS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">="})
 #: The abstract column types that are a date or a time.
 _TEMPORAL_TYPES = frozenset({"date", "timestamp", "timestamp_tz"})
-#: Catalog functions that return a date or a time, and those that return one of
-#: their arguments.
+#: Catalog functions that return a date or a time, and the functions and
+#: aggregates that return one of their arguments' values, a date over dates.
 _TEMPORAL_FUNCTIONS = frozenset(
     {"date_trunc", "date_add", "last_day", "current_date", "current_timestamp"}
 )
-_PASSING_FUNCTIONS = frozenset({"coalesce", "greatest", "least", "nullif"})
+_PASSING_FUNCTIONS = frozenset(
+    {
+        "coalesce",
+        "greatest",
+        "least",
+        "nullif",
+        "min",
+        "max",
+        "any_value",
+        "first",
+        "last",
+        "mode",
+        "median",
+    }
+)
 
 
 def _is_whole_date(expr: Expr) -> bool:
@@ -304,7 +322,7 @@ class OracleDialect(Dialect):
                 return True
             case PeriodOffset() | UtcPeriod() | OffsetShift():
                 return True
-            case FunctionCall(name=name, args=args):
+            case FunctionCall(name=name, args=args) | WindowFunction(func_name=name, args=args):
                 if name.lower() in _TEMPORAL_FUNCTIONS:
                     return True
                 return name.lower() in _PASSING_FUNCTIONS and any(map(self._is_temporal, args))
@@ -348,15 +366,15 @@ class OracleDialect(Dialect):
 
     def _render_now_in_zone(self, zone: str) -> str:
         """The instant read in *zone*, as a ``TIMESTAMP`` without the zone."""
-        return f"CAST(SYSTIMESTAMP AT TIME ZONE {self._quote_zone(zone)} AS TIMESTAMP)"
+        return self._render_clock_in("SYSTIMESTAMP", zone)
 
     def _render_in_timezone(self, value: Expr, zone: str, from_zone: str | None) -> str:
-        """``FROM_TZ`` declares a naive value's zone, ``AT TIME ZONE`` reads it
-        in *zone*, and the cast keeps the clock time there without the zone."""
+        """``FROM_TZ`` declares a naive value's zone, and the clock time in *zone*
+        is read from the instant (:meth:`_render_clock_in`)."""
         rendered = self.compile_expr(value)
         if from_zone is not None:
             rendered = f"FROM_TZ(CAST({rendered} AS TIMESTAMP), {self._quote_zone(from_zone)})"
-        return f"CAST({rendered} AT TIME ZONE {self._quote_zone(zone)} AS TIMESTAMP)"
+        return self._render_clock_in(rendered, zone)
 
     def _render_moment_value(self, moment: Moment) -> str:
         """The ANSI literal with its offset, which keeps the instant."""
@@ -364,11 +382,25 @@ class OracleDialect(Dialect):
         return f"TIMESTAMP {self.quote_string_literal(f'{time} {moment.offset}')}"
 
     def _render_clock_in(self, value_sql: str, zone: str) -> str:
-        return f"CAST({value_sql} AT TIME ZONE {self._quote_zone(zone)} AS TIMESTAMP)"
+        """The clock time *value_sql*, an instant, shows in *zone*, as a ``TIMESTAMP``.
+
+        The UTC time plus the zone's offset then, not ``CAST(v AT TIME ZONE z AS
+        TIMESTAMP)``. Two of those casts with one clock time compare equal, but
+        ``GROUP BY`` and ``DISTINCT`` still tell their instants apart: the two
+        02:30 of 2024-10-27 in Berlin stayed two groups (probed), where a
+        dimension groups the hour the clocks show twice as one.
+        """
+        if zone in _UTC_ZONES:
+            return f"SYS_EXTRACT_UTC({value_sql})"
+        read = f"({value_sql} AT TIME ZONE {self._quote_zone(zone)})"
+        minutes = f"EXTRACT(TIMEZONE_HOUR FROM {read}) * 60 + EXTRACT(TIMEZONE_MINUTE FROM {read})"
+        return f"(SYS_EXTRACT_UTC({read}) + NUMTODSINTERVAL({minutes}, 'MINUTE'))"
 
     def render_utc_moment(self, node: UtcMoment) -> str:
-        """A UTC time as the instant it is."""
-        return f"FROM_TZ(CAST({self.compile_expr(node.expr)} AS TIMESTAMP), 'UTC')"
+        """A UTC time as the instant it is, at the offset ``+00:00``: the region
+        ``'UTC'`` is the same instant, but python-oracledb's thin mode cannot
+        fetch a value with a named zone (DPY-3022)."""
+        return f"FROM_TZ(CAST({self.compile_expr(node.expr)} AS TIMESTAMP), '+00:00')"
 
     def _render_date_moment(self, day_sql: str, zone: str) -> str:
         """The first moment *zone*'s clock shows the date *day_sql* or later.
@@ -378,7 +410,9 @@ class OracleDialect(Dialect):
         as UTC, less the zone's offset a day before or the one a day after,
         whichever is earlier and shows the date: the moment the clocks jump past
         a midnight they skip, the first of two where they show it twice. Probed
-        against a search over the zone's clock on 14 dates in 7 zones.
+        against a search over the zone's clock on 14 dates in 7 zones. Its
+        clock times are cast, which compares right; only grouping does not
+        (:meth:`_render_clock_in`).
         """
         quoted = self._quote_zone(zone)
         midnight = f"CAST({day_sql} AS TIMESTAMP)"

@@ -26,6 +26,7 @@ from orionbelt.ast.nodes import (
     InTimeZone,
     Literal,
     Unnest,
+    UtcMoment,
 )
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.base import UnsupportedNestedAccessError
@@ -191,6 +192,20 @@ class TestDates:
         )
         assert sql == """"Events"."AT" < TIMESTAMP '2026-01-01 10:00:00'"""
 
+    @pytest.mark.parametrize("aggregate", ["MIN", "MAX", "max"])
+    def test_text_compared_with_a_date_aggregate_is_typed(self, aggregate: str) -> None:
+        """A filter on a ``min`` or ``max`` measure of a date (``HAVING``)."""
+        value = FunctionCall(name=aggregate, args=[ORDER_DATE])
+        sql = ORACLE.compile_expr(BinaryOp(left=value, op=">", right=Literal.string("2026-01-01")))
+        assert sql.endswith("> DATE '2026-01-01'"), sql
+        listed = InList(expr=value, values=[Literal.string("2026-01-01")])
+        assert ORACLE.compile_expr(listed).endswith("IN (DATE '2026-01-01')")
+
+    def test_text_compared_with_a_text_aggregate_stays_text(self) -> None:
+        value = FunctionCall(name="MAX", args=[COUNTRY])
+        sql = ORACLE.compile_expr(BinaryOp(left=value, op="=", right=Literal.string("2026-01-01")))
+        assert sql.endswith("= '2026-01-01'"), sql
+
     def test_text_compared_with_text_stays_text(self) -> None:
         sql = ORACLE.compile_expr(
             BinaryOp(left=COUNTRY, op="=", right=Literal.string("2026-01-01"))
@@ -295,14 +310,29 @@ class TestTimeZones:
         sql = ORACLE.compile_expr(
             InTimeZone(expr=ColumnRef(name="t"), zone="Europe/Berlin", from_zone="UTC")
         )
-        assert sql == (
-            "CAST(FROM_TZ(CAST(\"t\" AS TIMESTAMP), 'UTC') AT TIME ZONE 'Europe/Berlin' "
-            "AS TIMESTAMP)"
-        )
+        read = "(FROM_TZ(CAST(\"t\" AS TIMESTAMP), 'UTC') AT TIME ZONE 'Europe/Berlin')"
+        assert sql.startswith(f"(SYS_EXTRACT_UTC({read}) + NUMTODSINTERVAL(")
 
-    def test_an_aware_time_is_read(self) -> None:
+    def test_an_aware_times_clock_is_its_utc_time_and_offset(self) -> None:
+        """Not ``CAST(v AT TIME ZONE z AS TIMESTAMP)``, which groups the two 02:30
+        of a night the clocks go back apart, while they compare equal."""
         sql = ORACLE.compile_expr(InTimeZone(expr=ColumnRef(name="t"), zone="Asia/Tokyo"))
-        assert sql == "CAST(\"t\" AT TIME ZONE 'Asia/Tokyo' AS TIMESTAMP)"
+        read = "(\"t\" AT TIME ZONE 'Asia/Tokyo')"
+        assert sql == (
+            f"(SYS_EXTRACT_UTC({read}) + NUMTODSINTERVAL(EXTRACT(TIMEZONE_HOUR FROM {read}) * 60"
+            f" + EXTRACT(TIMEZONE_MINUTE FROM {read}), 'MINUTE'))"
+        )
+        assert "AS TIMESTAMP)" not in sql.replace('CAST("t" AS TIMESTAMP)', "")
+
+    def test_a_clock_in_utc_is_the_utc_time(self) -> None:
+        sql = ORACLE.compile_expr(InTimeZone(expr=ColumnRef(name="t"), zone="UTC"))
+        assert sql == 'SYS_EXTRACT_UTC("t")'
+
+    def test_a_utc_time_is_an_instant_at_an_offset(self) -> None:
+        """The region ``'UTC'`` is the same instant, which thin mode cannot fetch
+        (DPY-3022)."""
+        sql = ORACLE.render_utc_moment(UtcMoment(expr=ColumnRef(name="t"), zone="Europe/Berlin"))
+        assert sql == "FROM_TZ(CAST(\"t\" AS TIMESTAMP), '+00:00')"
 
     def test_a_dates_first_moment_never_builds_a_skipped_midnight(self) -> None:
         """``FROM_TZ`` of a midnight the clocks skip is ORA-01878: only UTC is built."""
