@@ -15,9 +15,9 @@ isolation each later ``SELECT`` on the connection read the first one's snapshot.
 So, on each engine, through OBSL's own executor and connection pool: read a
 table, have someone else drop and recreate it with another row, read it again.
 The second read sees the new row, and the drop did not wait. Where the engine
-has a read-only session setting (Postgres, MySQL), a write through OBSL's
-connection is refused. DuckDB runs inside OBSL's process and holds no warehouse
-session; its source is opened read-only already.
+has a read-only session setting (Postgres, MySQL, ClickHouse), a write through
+OBSL's connection is refused. DuckDB runs inside OBSL's process and holds no
+warehouse session; its source is opened read-only already.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ pytestmark = pytest.mark.docker
 
 TABLE = "read_only_sessions"
 #: The engines whose sessions OBSL opens read-only.
-READ_ONLY = {"postgres", "mysql"}
+READ_ONLY = {"postgres", "mysql", "clickhouse"}
 #: How long the other session's DROP may wait for a lock before it fails,
 #: rather than waiting for ever: (set, reset).
 LOCK_WAIT = {
@@ -127,7 +127,31 @@ def test_a_write_through_obsl_is_refused(target: VendorTarget) -> None:
         pytest.skip(f"{target.dialect} has no read-only session setting OBSL sets")
     _recreate(target, [("a",)])
 
-    with pytest.raises(ExecutionError, match=re.compile("read.only", re.IGNORECASE)):
+    with pytest.raises(ExecutionError, match=re.compile("read.?only", re.IGNORECASE)):
         execute_sql(f"INSERT INTO {_ref(target)} VALUES ('b')", dialect=target.dialect)
 
     assert _obsl_count(target) == 1
+
+
+def test_a_user_whose_profile_is_read_only_still_reads(
+    target: VendorTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such a profile may not change ``readonly``: had OBSL set it anyway, the
+    driver would refuse the setting and no query would run."""
+    from ob_flight.db_router import close_all_pools
+
+    if target.dialect != "clickhouse":
+        pytest.skip("readonly is ClickHouse's setting")
+    _recreate(target, [("a",)])
+    user, password = "obsl_read_only", "obsl-read-only"
+    _statement(target, f"DROP USER IF EXISTS {user}")
+    _statement(target, f"CREATE USER {user} IDENTIFIED BY '{password}' SETTINGS readonly = 1")
+    _statement(target, f"GRANT SELECT ON *.* TO {user}")
+    monkeypatch.setenv("CLICKHOUSE_USERNAME", user)
+    monkeypatch.setenv("CLICKHOUSE_PASSWORD", password)
+    close_all_pools()
+    try:
+        assert _obsl_count(target) == 1
+    finally:
+        close_all_pools()
+        _statement(target, f"DROP USER {user}")
