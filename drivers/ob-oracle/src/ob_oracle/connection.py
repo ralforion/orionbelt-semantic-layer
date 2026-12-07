@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ob_oracle.cursor import DEFAULT_BATCH_SIZE, Cursor
-from ob_oracle.exceptions import ProgrammingError
+from ob_oracle.exceptions import ProgrammingError, public_errors
 
 
 class Connection:
@@ -40,11 +40,13 @@ class Connection:
     @property
     def autocommit(self) -> bool:
         """Whether each statement's transaction ends as it finishes."""
-        return bool(self._native.autocommit)
+        with public_errors():
+            return bool(self._native.autocommit)
 
     @autocommit.setter
     def autocommit(self, value: bool) -> None:
-        self._native.autocommit = value
+        with public_errors():
+            self._native.autocommit = value
 
     def cursor(self) -> Cursor:
         """Return a new Cursor for this connection."""
@@ -56,16 +58,19 @@ class Connection:
             batch_size=self._batch_size,
         )
 
+    @public_errors()
     def commit(self) -> None:
         """Commit the current transaction."""
         self._check_open()
         self._native.commit()
 
+    @public_errors()
     def rollback(self) -> None:
         """Roll back the current transaction."""
         self._check_open()
         self._native.rollback()
 
+    @public_errors()
     def close(self) -> None:
         """Close the connection."""
         if not self._closed:

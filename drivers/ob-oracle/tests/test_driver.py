@@ -14,8 +14,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
+import oracledb
 import pyarrow as pa
 import pytest
 
@@ -26,9 +27,9 @@ from ob_oracle.exceptions import DataError, NotSupportedError, ProgrammingError
 from ob_oracle.type_codes import DATETIME, NUMBER, STRING
 
 
-def _native(*results: list[pa.Table], version: str = "23.26.4.0.0") -> MagicMock:
+def _native(*results: list[pa.Table | Exception], version: str = "23.26.4.0.0") -> MagicMock:
     """A mocked python-oracledb connection whose queries yield *results* in turn,
-    each a list of batches."""
+    each a list of batches; an exception in the list is raised in its place."""
     native = MagicMock()
     native.version = version
     native.autocommit = False
@@ -41,7 +42,10 @@ def _native(*results: list[pa.Table], version: str = "23.26.4.0.0") -> MagicMock
 
         def generate() -> Iterator[pa.Table]:
             try:
-                yield from batches
+                for batch in batches:
+                    if isinstance(batch, Exception):
+                        raise batch
+                    yield batch
             finally:
                 native.closed_generators.append(sql)
 
@@ -232,9 +236,136 @@ class TestQuery:
 
     def test_a_whole_number_past_int64_is_a_data_error(self) -> None:
         big = pa.array([Decimal("9223372036854775808")], pa.decimal128(19, 0))
-        cursor = _cursor(_native([_batch(B=big)]))
+        native = _native([_batch(B=big), _batch(B=big)])
+        cursor = _cursor(native)
         with pytest.raises(DataError, match="cannot be read as int64"):
             cursor.execute("SELECT b FROM t")
+        assert native.closed_generators == ["SELECT b FROM t"]
+        assert cursor.description is None
+
+
+class TestReader:
+    """A reader reads its own query's result, and nothing once it is discarded."""
+
+    def _reader_after_one_batch(self, native: MagicMock) -> tuple[Cursor, Any]:
+        cursor = _cursor(native)
+        cursor.execute("SELECT 1")
+        reader = cursor.fetch_record_batch()
+        assert reader.read_next_batch().column(0).to_pylist() == [1]
+        return cursor, reader
+
+    def test_a_new_query_discards_an_open_reader(self) -> None:
+        native = _native(
+            [_batch(N=pa.array([1])), _batch(N=pa.array([2]))], [_batch(N=pa.array([3]))]
+        )
+        cursor, reader = self._reader_after_one_batch(native)
+        cursor.execute("SELECT 2")
+        with pytest.raises(ProgrammingError, match="result was discarded"):
+            reader.read_next_batch()
+        assert cursor.fetchall() == [(3,)]
+
+    def test_a_statement_discards_an_open_reader(self) -> None:
+        native = _native([_batch(N=pa.array([1])), _batch(N=pa.array([2]))])
+        cursor, reader = self._reader_after_one_batch(native)
+        cursor.execute("DELETE FROM t")
+        with pytest.raises(ProgrammingError, match="result was discarded"):
+            reader.read_next_batch()
+
+    def test_closing_the_cursor_discards_an_open_reader(self) -> None:
+        native = _native([_batch(N=pa.array([1])), _batch(N=pa.array([2]))])
+        cursor, reader = self._reader_after_one_batch(native)
+        cursor.close()
+        with pytest.raises(ProgrammingError, match="result was discarded"):
+            reader.read_all()
+
+    def test_fetches_and_a_reader_share_one_result(self) -> None:
+        batches = [_batch(N=pa.array([1, 2])), _batch(N=pa.array([3]))]
+        cursor = _cursor(_native(batches))
+        cursor.execute("SELECT n FROM t")
+        reader = cursor.fetch_record_batch()
+        assert cursor.fetchone() == (1,)
+        assert reader.read_all().column("N").to_pylist() == [2, 3]
+        assert cursor.fetchall() == []
+
+
+class TestNativeErrors:
+    """python-oracledb's exceptions are raised as the public ones of their name."""
+
+    def test_a_failed_connect(self) -> None:
+        native_error = oracledb.OperationalError("DPY-6005: cannot connect to database")
+        with (
+            patch("ob_oracle.oracledb.connect", side_effect=native_error),
+            pytest.raises(ob_oracle.OperationalError, match="DPY-6005") as raised,
+        ):
+            ob_oracle.connect()
+        assert raised.value.__cause__ is native_error
+        assert raised.value.args == native_error.args
+
+    def test_a_failed_session_setting(self) -> None:
+        native = _native()
+        native.cursor.return_value.execute.side_effect = oracledb.DatabaseError("ORA-02248")
+        with (
+            patch("ob_oracle.oracledb.connect", return_value=native),
+            pytest.raises(ob_oracle.DatabaseError, match="ORA-02248"),
+        ):
+            ob_oracle.connect()
+        native.close.assert_called_once()
+
+    def test_a_failed_query(self) -> None:
+        missing = oracledb.DatabaseError("ORA-00942: table or view does not exist")
+        cursor = _cursor(_native([missing]))
+        with pytest.raises(ob_oracle.DatabaseError, match="ORA-00942"):
+            cursor.execute("SELECT * FROM missing")
+
+    def test_a_failed_statement(self) -> None:
+        native = _native()
+        native.cursor.return_value.execute.side_effect = oracledb.IntegrityError("ORA-00001")
+        with pytest.raises(ob_oracle.IntegrityError, match="ORA-00001"):
+            _cursor(native).execute("INSERT INTO t VALUES (1)")
+        native.cursor.return_value.close.assert_called_once()
+
+    def test_a_failed_executemany(self) -> None:
+        native = _native()
+        native.cursor.return_value.executemany.side_effect = oracledb.DataError("ORA-01438")
+        with pytest.raises(ob_oracle.DataError, match="ORA-01438"):
+            _cursor(native).executemany("INSERT INTO t VALUES (:1)", [(1,)])
+
+    @pytest.mark.parametrize(
+        "fetch",
+        [
+            lambda cursor: cursor.fetchall(),
+            lambda cursor: cursor.fetch_arrow_table(),
+            lambda cursor: cursor.fetch_record_batch().read_all(),
+        ],
+    )
+    def test_a_failed_fetch(self, fetch: Any) -> None:
+        lost = oracledb.OperationalError("DPY-4011: the database or network closed the connection")
+        cursor = _cursor(_native([_batch(N=pa.array([1])), lost]))
+        cursor.execute("SELECT n FROM t")
+        with pytest.raises(ob_oracle.OperationalError, match="DPY-4011"):
+            fetch(cursor)
+
+    @pytest.mark.parametrize("method", ["commit", "rollback", "close"])
+    def test_a_failed_connection_call(self, method: str) -> None:
+        native = _native()
+        getattr(native, method).side_effect = oracledb.InterfaceError("DPY-1001: not connected")
+        with pytest.raises(ob_oracle.InterfaceError, match="DPY-1001"):
+            getattr(Connection(native), method)()
+
+    def test_a_failed_autocommit(self) -> None:
+        native = MagicMock()
+        type(native).autocommit = PropertyMock(side_effect=oracledb.InterfaceError("DPY-1001"))
+        connection = Connection(native)
+        with pytest.raises(ob_oracle.InterfaceError):
+            connection.autocommit = True
+        with pytest.raises(ob_oracle.InterfaceError):
+            _ = connection.autocommit
+
+    def test_every_error_is_an_ob_oracle_error(self) -> None:
+        cursor = _cursor(_native([oracledb.NotSupportedError("DPY-3002")]))
+        with pytest.raises(ob_oracle.Error) as raised:
+            cursor.execute("SELECT 1")
+        assert type(raised.value) is ob_oracle.NotSupportedError
 
 
 @pytest.mark.parametrize(
@@ -244,6 +375,13 @@ class TestQuery:
         ("  with a AS (SELECT 1 x) SELECT x FROM a", True),
         ("(SELECT 1) UNION ALL (SELECT 2)", True),
         ("-- note\n/* more */ SELECT 1", True),
+        ("( /* comment */ SELECT 1 FROM dual)", True),
+        ("( ( SELECT 1 FROM dual ) )", True),
+        ("/* a */ ( -- b\n ( SELECT 3 n FROM dual))", True),
+        ("/* a */ -- b\n WITH a AS (SELECT 5 n FROM dual) SELECT n FROM a", True),
+        ("-- SELECT 1", False),
+        ("/* SELECT 1", False),
+        ("/* unclosed ( SELECT 1", False),
         ("INSERT INTO t VALUES (1)", False),
         ("ALTER SESSION SET NLS_SORT = BINARY", False),
         ("BEGIN NULL; END;", False),
@@ -252,6 +390,12 @@ class TestQuery:
 )
 def test_returns_rows(sql: str, expected: bool) -> None:
     assert returns_rows(sql) is expected
+
+
+@pytest.mark.parametrize("prefix", [" ", "(", "( ", "/**/", "--\n"])
+def test_returns_rows_is_linear_in_a_long_prefix(prefix: str) -> None:
+    """A long run before a word that is no query fails at once (no backtracking)."""
+    assert returns_rows(prefix * 20_000 + "UPDATE t SET x = 1") is False
 
 
 # ---------------------------------------------------------------------------

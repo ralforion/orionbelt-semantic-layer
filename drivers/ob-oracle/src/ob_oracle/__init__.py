@@ -43,6 +43,7 @@ from ob_oracle.exceptions import (
     OperationalError,
     ProgrammingError,
     Warning,
+    public_errors,
 )
 
 # PEP 249 module-level constants
@@ -106,7 +107,9 @@ def connect(
     """Open an Oracle connection with OBML support (python-oracledb, thin mode).
 
     Refuses a server older than Oracle Database 23ai with
-    :class:`NotSupportedError`.
+    :class:`NotSupportedError`. A python-oracledb error is raised as the
+    :mod:`ob_oracle.exceptions` class of the same name, here and from every
+    connection and cursor method.
 
     Parameters
     ----------
@@ -158,27 +161,28 @@ def connect(
         arguments.setdefault("program", client_name)
     if dsn is None:
         arguments.update(host=host, port=port, service_name=service_name)
-    native = oracledb.connect(dsn=dsn, user=user, password=password, **arguments)
-    try:
-        release = int(native.version.split(".", 1)[0])
-        if release < MINIMUM_SERVER_RELEASE:
-            raise NotSupportedError(
-                f"Oracle Database {native.version} is not supported: OrionBelt writes SQL "
-                f"for Oracle Database {MINIMUM_SERVER_RELEASE}ai and later."
-            )
-        native.autocommit = autocommit
-        cursor = native.cursor()
+    with public_errors():
+        native = oracledb.connect(dsn=dsn, user=user, password=password, **arguments)
         try:
-            cursor.execute(SESSION_SETTINGS)
-            if schema:
-                cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {_quoted(schema)}")
-            if read_only:
-                cursor.execute("ALTER SESSION SET READ_ONLY = TRUE")
-        finally:
-            cursor.close()
-    except Exception:
-        native.close()
-        raise
+            release = int(native.version.split(".", 1)[0])
+            if release < MINIMUM_SERVER_RELEASE:
+                raise NotSupportedError(
+                    f"Oracle Database {native.version} is not supported: OrionBelt writes SQL "
+                    f"for Oracle Database {MINIMUM_SERVER_RELEASE}ai and later."
+                )
+            native.autocommit = autocommit
+            cursor = native.cursor()
+            try:
+                cursor.execute(SESSION_SETTINGS)
+                if schema:
+                    cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {_quoted(schema)}")
+                if read_only:
+                    cursor.execute("ALTER SESSION SET READ_ONLY = TRUE")
+            finally:
+                cursor.close()
+        except Exception:
+            native.close()
+            raise
     return Connection(
         native,
         ob_api_url=ob_api_url,
