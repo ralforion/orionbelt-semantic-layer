@@ -4,6 +4,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ## [Unreleased]
 
+### Fixed
+
+- **OBSL's Postgres and MySQL connections no longer hold a transaction, or its locks, between queries.** A DB-API connection starts with auto-commit off, so OBSL's first `SELECT` on a connection opened a transaction that nothing ended, and the connection pool kept it open. On Postgres the connection stayed *idle in transaction* and held a lock on every table it had read, so a `DROP TABLE`, `TRUNCATE` or `ALTER TABLE` from another session, such as a nightly load, waited for as long as OBSL ran. MySQL held a metadata lock the same way, and every later query on the connection read the data as it was at the first one. OBSL now opens Postgres, MySQL and Snowflake connections with auto-commit on, and Postgres and MySQL sessions read-only, so the database refuses a write. A connection pooler in front of Postgres has to pass the `options` startup parameter through, as it already had to when `POSTGRES_SCHEMA` is set. `ob-postgres` and `ob-mysql` take `autocommit` and `read_only`, and `ob-snowflake` takes `autocommit`; all are off by default, as the DB-API specifies, for programs that write through the drivers. See [OBSL only reads, one statement at a time](https://ralforion.com/orionbelt-semantic-layer/guide/data-sources/#obsl-only-reads-one-statement-at-a-time). Upgrade `orionbelt-semantic-layer`, `ob-flight-extension`, `ob-postgres`, `ob-mysql` and `ob-snowflake` together.
+
 ## [3.3.0] - 2026-12-07
 
 ### Upgrading from 3.2
