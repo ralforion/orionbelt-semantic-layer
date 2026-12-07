@@ -6,7 +6,10 @@
 
 The executor reports column types as one of four coarse hints —
 ``number`` / ``string`` / ``datetime`` / ``binary`` — which we
-collapse onto a small set of Postgres OIDs.
+collapse onto a small set of Postgres OIDs. A column the model declares
+gets a finer one from the type the catalog gives it (``int8``, ``int4``,
+``date``, ``decimal``; see :func:`hint_for_sql_type`), so a result says
+what the catalog says.
 
 Numbers are sent on the wire in **binary** format (8-byte IEEE 754
 big-endian, ``FLOAT8`` OID). Tableau's JDBC driver, like most
@@ -31,6 +34,7 @@ from typing import Final
 OID_BOOL: Final[int] = 16
 OID_BYTEA: Final[int] = 17
 OID_INT8: Final[int] = 20
+OID_INT4: Final[int] = 23
 OID_TEXT: Final[int] = 25
 OID_TEXT_ARRAY: Final[int] = 1009
 OID_FLOAT8: Final[int] = 701
@@ -48,6 +52,12 @@ def oid_for_type_hint(type_hint: str) -> int:
         return OID_BOOL
     if type_hint == "number":
         return OID_FLOAT8
+    if type_hint == "int8":
+        return OID_INT8
+    if type_hint == "int4":
+        return OID_INT4
+    if type_hint == "date":
+        return OID_DATE
     if type_hint == "decimal":
         return OID_NUMERIC
     if type_hint == "datetime":
@@ -59,6 +69,80 @@ def oid_for_type_hint(type_hint: str) -> int:
     if type_hint == "text_array":
         return OID_TEXT_ARRAY
     return OID_TEXT
+
+
+#: The bits of each integer hint's OID.
+_INTEGER_BITS: Final[dict[str, int]] = {"int8": 64, "int4": 32}
+
+
+def hint_for_sql_type(sql_type: str) -> str | None:
+    """The hint for a column of the catalog's *sql_type* (DuckDB's spelling),
+    where it is finer than the executor's; else None.
+
+    The catalog's ``model`` table is typed from the model, and its
+    ``pg_attribute`` reports BIGINT as INT8, INTEGER as INT4, DATE as DATE and
+    DECIMAL as NUMERIC. A result reporting FLOAT8 and TIMESTAMP for the same
+    columns contradicted it, the disagreement issue #116 removed for governed
+    decimals. A timestamp keeps the executor's hint: whether it is sent as a
+    clock time or a moment is the router's decision
+    (``_decorate_utc_time_columns``), not the catalog's.
+    """
+
+    name = sql_type.strip().lower()
+    if name == "bigint":
+        return "int8"
+    if name == "integer":
+        return "int4"
+    if name == "date":
+        return "date"
+    if name.startswith(("decimal", "numeric")):
+        return "decimal"
+    return None
+
+
+def as_integer(value: object) -> int | None:
+    """*value* as an ``int``, where it is a whole number; else None."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    if isinstance(value, Decimal) and value.is_finite() and value == value.to_integral_value():
+        return int(value)
+    return None
+
+
+def fits_integer(value: object, type_hint: str) -> bool:
+    """True when *value* is a whole number within *type_hint*'s width."""
+
+    number = as_integer(value)
+    if number is None:
+        return False
+    bits = _INTEGER_BITS[type_hint]
+    return -(1 << (bits - 1)) <= number < (1 << (bits - 1))
+
+
+def as_date(value: object) -> date | None:
+    """*value* as a ``date``, where it is a day; else None.
+
+    A naive midnight is the day it starts: an engine returns a date
+    truncated from a timestamp as one.
+    """
+
+    if isinstance(value, datetime):
+        if value.tzinfo is None and value.time() == dt_time(0):
+            return value.date()
+        return None
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
 
 
 def format_code_for_type_hint(type_hint: str) -> int:
@@ -83,7 +167,8 @@ def can_encode_binary(type_hint: str) -> bool:
 
     Binary encoders exist for every OID the server announces: TEXT
     (``"string"``, the UTF-8 bytes, the same as its text form), FLOAT8
-    (``"number"``), NUMERIC (``"decimal"``), TIMESTAMP (``"datetime"``),
+    (``"number"``), INT8 (``"int8"``), INT4 (``"int4"``), NUMERIC
+    (``"decimal"``), DATE (``"date"``), TIMESTAMP (``"datetime"``),
     BOOL (``"boolean"``), BYTEA (``"binary"``) and TEXT[]
     (``"text_array"``). Honouring every binary
     request matters twice over: a client that described a statement up
@@ -115,6 +200,10 @@ def can_encode_binary_value(value: object, type_hint: str) -> bool:
 
     if value is None:
         return True
+    if type_hint in _INTEGER_BITS:
+        return fits_integer(value, type_hint)
+    if type_hint == "date":
+        return as_date(value) is not None
     if type_hint in ("datetime", "timestamptz"):
         if isinstance(value, (datetime, date)):
             return True
@@ -131,7 +220,19 @@ def can_encode_binary_value(value: object, type_hint: str) -> bool:
 
 
 _BINARY_HINTS: Final[frozenset[str]] = frozenset(
-    {"string", "number", "decimal", "datetime", "timestamptz", "boolean", "binary", "text_array"}
+    {
+        "string",
+        "number",
+        "int8",
+        "int4",
+        "decimal",
+        "date",
+        "datetime",
+        "timestamptz",
+        "boolean",
+        "binary",
+        "text_array",
+    }
 )
 
 
@@ -173,6 +274,12 @@ def encode_value(
 
     if type_hint == "decimal":
         return _encode_decimal_text(value, scale)
+
+    if type_hint in _INTEGER_BITS and (number := as_integer(value)) is not None:
+        return str(number)
+
+    if type_hint == "date" and (day := as_date(value)) is not None:
+        return day.isoformat()
 
     if type_hint == "text_array" and isinstance(value, (list, tuple)):
         return _encode_text_array(value)
@@ -244,6 +351,14 @@ def _encode_binary(value: object, type_hint: str, scale: int | None) -> bytes | 
 
     if type_hint == "number":
         return _encode_float8_binary(value)
+    if type_hint in _INTEGER_BITS:
+        if not fits_integer(value, type_hint):
+            return None
+        return struct.pack("!q" if type_hint == "int8" else "!i", as_integer(value))
+    if type_hint == "date":
+        day = as_date(value)
+        # Postgres DATE binary format: int32 days since 2000-01-01.
+        return None if day is None else struct.pack("!i", (day - _PG_EPOCH.date()).days)
     if type_hint == "decimal":
         return _encode_numeric_binary(_encode_decimal_text(value, scale))
     if type_hint == "datetime":

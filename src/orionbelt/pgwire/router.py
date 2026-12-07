@@ -63,14 +63,17 @@ from orionbelt.dialect.registry import UnsupportedDialectError
 from orionbelt.models.semantic import SemanticModel
 from orionbelt.pgwire import protocol
 from orionbelt.pgwire.canned import match_canned
-from orionbelt.pgwire.catalog import CATALOG_SCHEMA, CatalogEmulator
+from orionbelt.pgwire.catalog import CATALOG_SCHEMA, CatalogEmulator, model_column_types
 from orionbelt.pgwire.catalog_guard import catalog_rejection, qualify_bare_names
 from orionbelt.pgwire.session import connection_settings
 from orionbelt.pgwire.statements import without_leading_comments
 from orionbelt.pgwire.types import (
+    as_date,
     can_encode_binary,
     can_encode_binary_value,
     encode_value,
+    fits_integer,
+    hint_for_sql_type,
     oid_for_type_hint,
 )
 from orionbelt.service import gap_log
@@ -535,6 +538,7 @@ class SemanticRouter:
         # the artefact label (``Total Sales``), which a user alias
         # (``sum:Total Sales:ok``) would otherwise hide.
         _decorate_decimal_columns(result, target.model)
+        _decorate_declared_columns(result, target.model)
         zoned = _decorate_utc_time_columns(result, utc_time_labels(target.model, query, str(tz)))
         result = _apply_user_aliases(sql, result)
 
@@ -1500,6 +1504,41 @@ def _decorate_decimal_columns(result: ExecutionResult, model: SemanticModel) -> 
             continue
         col.type_hint = "decimal"
         col.precision, col.scale = parsed
+
+
+def _decorate_declared_columns(result: ExecutionResult, model: SemanticModel) -> None:
+    """Type each model column as the catalog's ``model`` table does.
+
+    BI tools learn a column's type from ``information_schema.columns`` /
+    ``pg_attribute`` and from the result, and the two disagreed: the catalog
+    said BIGINT, DATE and DECIMAL for an integer measure, a date and a decimal
+    dimension, the result FLOAT8, TIMESTAMP and FLOAT8 (losing the scale, the
+    failure issue #116 fixed for governed decimals, which keep their own width
+    from :func:`_decorate_decimal_columns`).
+
+    Two values the catalog's type cannot hold keep a type that can: a total
+    past INT8, which ClickHouse sums exactly in Decimal(38, 0) (#338), is sent
+    as NUMERIC; a date column holding a time of day keeps TIMESTAMP.
+    """
+
+    declared = model_column_types(model)
+    for i, col in enumerate(result.columns):
+        if col.type_hint == "decimal" or col.name not in declared:
+            continue
+        sql_type = declared[col.name]
+        hint = hint_for_sql_type(sql_type)
+        if hint is None:
+            continue
+        values = [row[i] for row in result.rows if row[i] is not None]
+        if hint == "decimal":
+            width = parse_decimal_type(sql_type)
+            if width is not None:
+                col.precision, col.scale = width
+        elif hint in ("int8", "int4") and not all(fits_integer(v, hint) for v in values):
+            hint = "decimal"
+        elif hint == "date" and not all(as_date(v) is not None for v in values):
+            continue
+        col.type_hint = hint
 
 
 def _decorate_utc_time_columns(result: ExecutionResult, labels: frozenset[str]) -> bool:

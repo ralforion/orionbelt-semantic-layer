@@ -204,6 +204,35 @@ instead, and the connection is told the query's zone as its `TimeZone`, so
 show a `timestamptz` in the computer's zone. See
 [The hour the clocks go back over](model-format.md#the-hour-the-clocks-go-back-over).
 
+### Column types
+
+Each column has the type the model declares for it, the same in a query result,
+in `information_schema.columns` and `pg_attribute`, and in a zero-row probe
+(`SELECT * FROM model WHERE 1=0`). A BI tool reads the type from any of these,
+so they have to agree.
+
+| Declared in the model | Postgres type |
+|---|---|
+| `int` | `bigint` (`int8`) |
+| `float` | `double precision` (`float8`) |
+| `decimal`, with `dataType: decimal(p, s)` or `sqlPrecision` / `sqlScale` | `numeric(p, s)` |
+| `decimal` without a width | `numeric(38, 10)` |
+| `date` | `date` |
+| `timestamp`, `timestamp_tz` | `timestamp` (see [Time zone](#time-zone)) |
+| `boolean` | `boolean` |
+| `string` | `text` |
+
+Two values do not fit their declared type, and keep one that holds them:
+
+| Case | Sent as |
+|---|---|
+| An integer total past the `bigint` range (ClickHouse sums integers exactly) | `numeric` |
+| A `date` column whose values hold a time of day | `timestamp` |
+
+Before 3.3.1 a query result sent an `int` as `float8`, a `decimal` dimension as
+`float8` (losing its scale, and digits past about 15) and a `date` as
+`timestamp`, while the catalog said `bigint`, `numeric` and `date`.
+
 ### Several models in one connection
 
 Load several models with `MODEL_FILES=commerce.yaml,support.yaml`. You can

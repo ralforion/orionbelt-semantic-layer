@@ -4,6 +4,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Postgres wire sends an integer as `bigint`, a decimal dimension as `numeric` and a date as `date`, as its catalog says.** A BI tool reads a column's type from the catalog (`information_schema.columns`, `pg_attribute`, a zero-row probe) and from the query result, and the two disagreed: the catalog said `bigint`, `numeric(p, s)` and `date`, the result `float8`, `float8` and `timestamp`. Through pgjdbc, the driver DBeaver and Tableau use, an integer measure arrived as `3.0`, a decimal dimension as `9.368067529E7` (its scale lost, and digits past about 15 rounded away), and a date as `2026-12-01 00:00:00`. Issue #116 had fixed this for decimal measures only. A query result now types each model column as the catalog does, in text and in binary format, and a zero-row probe reports `bigint`, `integer`, `date` and `boolean` as `pg_attribute` does (it sent a boolean as `text`). An integer total past the `bigint` range, which ClickHouse sums exactly, is sent as `numeric`, and a date column holding a time of day stays `timestamp`. A BI tool that cached a data source's column types may need them refreshed (Dremio: delete and re-add the source). See [Column types](https://ralforion.com/orionbelt-semantic-layer/guide/postgres-wire-bi-tools/#column-types).
+
 ## [3.3.0] - 2026-12-07
 
 ### Upgrading from 3.2
