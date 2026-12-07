@@ -32,6 +32,7 @@ from orionbelt.ast.nodes import (
     UnaryOp,
     Unnest,
     UtcMoment,
+    WindowFunction,
 )
 from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 from orionbelt.compiler.pipeline import CompilationPipeline
@@ -625,6 +626,23 @@ class TestCatalog:
         not only a literal, a column or a cast."""
         sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[argument]))
         assert "'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')" in sql, sql
+
+    def test_a_window_of_a_number_to_number_is_text_with_a_point(self) -> None:
+        """``LAG`` returns its argument's type."""
+        lagged = WindowFunction(
+            func_name="LAG", args=[ColumnRef(name="v", abstract_type="decimal")]
+        )
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[lagged]))
+        assert "'TM9'" in sql, sql
+
+    @pytest.mark.parametrize("aggregate", ["MEDIAN", "PERCENTILE_CONT"])
+    def test_a_median_of_dates_is_not_a_number(self, aggregate: str) -> None:
+        """A median of dates is a date: as a number, ``TO_CHAR(.., 'TM9')`` raised
+        ORA-01821, where its text is no numeral and the answer NULL."""
+        day = ColumnRef(name="d", abstract_type="date")
+        median = FunctionCall(name=aggregate, args=[day], fraction=Decimal("0.5"))
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[median]))
+        assert "'TM9'" not in sql, sql
 
     def test_a_date_plus_days_is_not_a_number(self) -> None:
         day = ColumnRef(name="d", abstract_type="date")

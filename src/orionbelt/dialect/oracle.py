@@ -113,8 +113,6 @@ _NUMERIC_AGGREGATES = frozenset(
         "VARIANCE",
         "VAR_SAMP",
         "VAR_POP",
-        "MEDIAN",
-        "PERCENTILE_CONT",
         "CORR",
         "COVAR_SAMP",
         "COVAR_POP",
@@ -165,6 +163,12 @@ _PASSING_FUNCTIONS = frozenset(
         "last",
         "mode",
         "median",
+        "percentile_cont",
+        "percentile_disc",
+        "lag",
+        "lead",
+        "first_value",
+        "last_value",
     }
 )
 
@@ -671,7 +675,13 @@ class OracleDialect(Dialect):
     def _render_to_number(self, args: list[Expr]) -> str:
         """A number as its text with a point, whatever the session's decimal
         character, then as any text: cast to text, ``4.6`` was ``'4,6'`` under
-        ``NLS_NUMERIC_CHARACTERS = ',.'``, which no numeral matches."""
+        ``NLS_NUMERIC_CHARACTERS = ',.'``, which no numeral matches.
+
+        Only where the SQL shows it is a number (:meth:`_is_numeric`). A metric
+        read back from a CTE's column says no type, so it is cast to text in
+        the session's format, as on every engine; under ``',.'`` its numeral
+        does not match and the answer is NULL.
+        """
         if not self._is_numeric(args[0]):
             return super()._render_to_number(args)
         text = f"TO_CHAR({self.compile_expr(args[0])}, 'TM9', {_POINT_AS_DECIMAL})"
