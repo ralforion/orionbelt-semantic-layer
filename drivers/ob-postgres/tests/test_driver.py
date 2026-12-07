@@ -101,6 +101,52 @@ def test_connect_with_dsn() -> None:
         assert uri == dsn
 
 
+def test_connect_leaves_autocommit_off_and_the_session_writable_by_default() -> None:
+    """The DB-API defaults, for a caller that writes through the driver."""
+    with patch("adbc_driver_postgresql.dbapi.connect") as mock_connect:
+        mock_connect.return_value = _make_mock_native()
+        ob_postgres.connect(dbname="db")
+        assert mock_connect.call_args.kwargs == {"autocommit": False}
+        assert "options" not in mock_connect.call_args.args[0]
+
+
+def test_connect_can_autocommit_and_open_the_session_read_only() -> None:
+    with patch("adbc_driver_postgresql.dbapi.connect") as mock_connect:
+        mock_connect.return_value = _make_mock_native()
+        ob_postgres.connect(dbname="db", schema="sales", autocommit=True, read_only=True)
+        assert mock_connect.call_args.kwargs == {"autocommit": True}
+        (uri,) = mock_connect.call_args.args
+        # The space between the settings as ``%20``: libpq reads a ``+`` in a
+        # URI as a plus, which made both one search_path naming no schema.
+        assert "options=-csearch_path%3Dsales%20-cdefault_transaction_read_only%3Don" in uri
+
+
+def test_read_only_keeps_the_startup_options_passed_in() -> None:
+    """A caller's statement_timeout survives the settings added after it."""
+    with patch("adbc_driver_postgresql.dbapi.connect") as mock_connect:
+        mock_connect.return_value = _make_mock_native()
+        ob_postgres.connect(
+            dbname="db",
+            schema="sales",
+            read_only=True,
+            options={"options": "-cstatement_timeout=1000"},
+        )
+        (uri,) = mock_connect.call_args.args
+        assert (
+            "options=-cstatement_timeout%3D1000%20-csearch_path%3Dsales"
+            "%20-cdefault_transaction_read_only%3Don"
+        ) in uri
+
+
+def test_read_only_with_a_dsn_says_how_to_ask_for_it() -> None:
+    with (
+        patch("adbc_driver_postgresql.dbapi.connect") as mock_connect,
+        pytest.raises(NotSupportedError, match="default_transaction_read_only"),
+    ):
+        ob_postgres.connect(dsn="postgresql://localhost/db", read_only=True)
+    mock_connect.assert_not_called()
+
+
 def test_connect_context_manager() -> None:
     with patch("adbc_driver_postgresql.dbapi.connect") as mock_connect:
         mock_native = _make_mock_native()

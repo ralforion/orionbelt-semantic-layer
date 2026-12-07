@@ -211,9 +211,51 @@ def test_an_adbc_connection_keeps_the_servers_time_zone() -> None:
     with patch("adbc_driver_manager.dbapi.connect", return_value=native) as connect:
         assert ob_mysql._connect_adbc("mysql://db/x") is native
     # ``db_kwargs`` rather than ``uri=``, which adbc-driver-manager 1.8 lacks.
-    assert connect.call_args.kwargs == {"driver": "mysql", "db_kwargs": {"uri": "mysql://db/x"}}
+    assert connect.call_args.kwargs == {
+        "driver": "mysql",
+        "db_kwargs": {"uri": "mysql://db/x"},
+        "autocommit": False,
+    }
     statement = native.cursor.return_value.__enter__.return_value.execute.call_args.args[0]
     assert statement == "SET time_zone = @@global.time_zone"
+
+
+def test_an_adbc_connection_can_autocommit_and_read_only() -> None:
+    native = MagicMock()
+    with patch("adbc_driver_manager.dbapi.connect", return_value=native) as connect:
+        ob_mysql._connect_adbc("mysql://db/x", autocommit=True, read_only=True)
+    assert connect.call_args.kwargs["autocommit"] is True
+    executed = [
+        c.args[0] for c in native.cursor.return_value.__enter__.return_value.execute.call_args_list
+    ]
+    assert executed == ["SET time_zone = @@global.time_zone", "SET SESSION TRANSACTION READ ONLY"]
+    native.rollback.assert_not_called()
+
+
+def test_a_read_only_adbc_connection_without_autocommit_ends_its_first_transaction() -> None:
+    """The driver opened it before the session became read-only, so it was
+    writable; the caller's first transaction is the next one."""
+    native = MagicMock()
+    with patch("adbc_driver_manager.dbapi.connect", return_value=native):
+        ob_mysql._connect_adbc("mysql://db/x", autocommit=False, read_only=True)
+    native.rollback.assert_called_once_with()
+
+
+def test_connect_passes_autocommit_and_read_only_to_either_backend() -> None:
+    with (
+        patch("ob_mysql._connect_adbc", return_value=MagicMock()) as connect_adbc,
+        patch("pymysql.connect") as connect_pymysql,
+    ):
+        ob_mysql.connect(autocommit=True, read_only=True)
+        assert connect_adbc.call_args.kwargs == {"autocommit": True, "read_only": True}
+        ob_mysql.connect(backend="pymysql", autocommit=True, read_only=True)
+        sent = connect_pymysql.call_args.kwargs
+        assert sent["autocommit"] is True
+        assert sent["init_command"] == "SET SESSION TRANSACTION READ ONLY"
+        ob_mysql.connect(backend="pymysql")
+        sent = connect_pymysql.call_args.kwargs
+        assert sent["autocommit"] is False
+        assert sent["init_command"] is None
 
 
 def test_a_missing_driver_is_not_an_error_but_a_refused_login_is() -> None:

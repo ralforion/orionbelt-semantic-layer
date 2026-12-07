@@ -392,7 +392,7 @@ class TestUnavailable:
 
     def test_unsupported_dialect_opens_no_connection(self, model: Any, stub: Any) -> None:
         executor = stub()
-        findings = probe_datasource(model, dialect="oracle")
+        findings = probe_datasource(model, dialect="teradata")
         assert [f.code for f in findings] == ["DATASOURCE_UNSUPPORTED_DIALECT"]
         assert executor.sql == []
 

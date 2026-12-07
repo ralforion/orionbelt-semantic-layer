@@ -60,6 +60,7 @@ def connect(
     role: str | None = None,
     authenticator: str | None = None,
     token: str | None = None,
+    autocommit: bool | None = None,
     # OrionBelt parameters
     ob_api_url: str = "http://localhost:8000",
     ob_timeout: int = 30,
@@ -89,6 +90,9 @@ def connect(
         OAuth access token, with ``authenticator="oauth"`` (External OAuth:
         a token the identity provider issued for Snowflake). The token says
         who connects, so ``user`` and ``password`` may be left out.
+    autocommit : bool, optional
+        Set the session's ``AUTOCOMMIT``. Left out, the session keeps the
+        account's or user's setting, which is on unless someone turned it off.
     ob_api_url : str
         OrionBelt REST API URL (must be running in single-model mode).
     ob_timeout : int
@@ -120,6 +124,8 @@ def connect(
     # ``decimal128``. A semantic layer whose measures are money cannot make
     # that trade, so exactness is the default rather than an opt-in.
     connect_kwargs["arrow_number_to_decimal"] = True
+    if autocommit is not None:
+        connect_kwargs["autocommit"] = autocommit
 
     native = snowflake.connector.connect(**connect_kwargs)
     return Connection(
