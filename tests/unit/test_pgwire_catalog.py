@@ -9,7 +9,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from orionbelt.pgwire.catalog import CatalogEmulator, _postgres_column_name, _rewrite_for_duckdb
+from orionbelt.pgwire.catalog import CatalogEmulator, _postgres_column_names, _rewrite_for_duckdb
 from orionbelt.service.session_manager import SessionManager
 from tests.conftest import SAMPLE_MODEL_YAML
 
@@ -958,25 +958,59 @@ class TestCatalogIsolation:
 
 
 @pytest.mark.parametrize(
-    ("duckdb_name", "postgres_name"),
+    ("sql", "duckdb_names", "postgres_names"),
     [
-        ("current_database()", "current_database"),
-        ("pg_catalog.format_type(a.atttypid, a.atttypmod)", "format_type"),
-        ("count_star()", "count"),
-        ("row_number() OVER (PARTITION BY a.attrelid ORDER BY a.attnum)", "row_number"),
-        ("CAST(a.attname AS VARCHAR)", "CAST(a.attname AS VARCHAR)"),
-        ("nspname", "nspname"),
-        ("(a.attnum + 1)", "(a.attnum + 1)"),
+        (
+            "SELECT * FROM (SELECT current_database(), n.nspname FROM pg_catalog.pg_namespace n) c",
+            ["current_database()", "nspname"],
+            ["current_database", "nspname"],
+        ),
+        ("SELECT count(*) FROM t", ["count_star()"], ["count"]),
+        (
+            "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) FROM a",
+            ["format_type(a.atttypid, a.atttypmod)"],
+            ["format_type"],
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY a) FROM t",
+            ["row_number() OVER (ORDER BY a)"],
+            ["row_number"],
+        ),
+        ("SELECT CAST(a AS text) FROM t", ["CAST(a AS VARCHAR)"], ["CAST(a AS VARCHAR)"]),
+        # A measure named like a call, read through SELECT *.
+        (
+            "SELECT * FROM commerce.model WHERE 1=0",
+            ["SUM(Revenue)", "Region"],
+            ["SUM(Revenue)", "Region"],
+        ),
+        # An alias that looks like a call, with an escaped quote.
+        ('SELECT lower(x) AS "lower(""x"")" FROM t', ['lower("x")'], ['lower("x")']),
+        # A column named like the call beside it.
+        (
+            'SELECT sum(x), "SUM(Revenue)" FROM t',
+            ["sum(x)", "SUM(Revenue)"],
+            ["sum", "SUM(Revenue)"],
+        ),
+        ("SELECT current_database( FROM", ["current_database()"], ["current_database()"]),
     ],
 )
-def test_a_function_column_is_named_as_postgres_names_it(
-    duckdb_name: str, postgres_name: str
+def test_only_an_unaliased_function_call_is_named_as_postgres_names_it(
+    sql: str, duckdb_names: list[str], postgres_names: list[str]
 ) -> None:
-    """Postgres names an unaliased function call after the function; DuckDB by
-    its text, which pgjdbc 42.7.5's getColumns() could not find."""
-    assert _postgres_column_name(duckdb_name, "SELECT ...") == postgres_name
+    """Postgres names an unaliased function call after the function, DuckDB by
+    its text, which pgjdbc 42.7.5's getColumns() could not find. A name alone
+    cannot tell a call from a column named like one, so the query decides."""
+    assert _postgres_column_names(duckdb_names, sql) == postgres_names
 
 
-def test_a_name_the_query_wrote_itself_is_kept() -> None:
-    sql = 'SELECT lower(x) AS "lower(x)" FROM t'
-    assert _postgres_column_name("lower(x)", sql) == "lower(x)"
+def test_a_measure_named_like_a_call_keeps_its_name_in_a_probe() -> None:
+    """A zero-row probe of the model table reported ``SUM(Revenue)`` as ``sum``."""
+    yaml = SAMPLE_MODEL_YAML.replace("Total Revenue", "SUM(Revenue)")
+    manager = SessionManager()
+    manager.get_or_create_named("commerce").load_model(yaml)
+    emu = CatalogEmulator()
+    emu.refresh(manager)
+
+    result = emu.execute('SELECT * FROM "commerce"."model" WHERE 1=0')
+
+    assert "SUM(Revenue)" in [column.name for column in result.columns]

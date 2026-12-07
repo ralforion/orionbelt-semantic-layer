@@ -34,6 +34,8 @@ from collections.abc import Iterator
 from typing import Any
 
 import duckdb
+import sqlglot
+from sqlglot import exp
 
 from orionbelt.compiler.model_table import MODEL_TABLE, model_table_columns
 from orionbelt.compiler.type_resolver import governed_measure_data_type, passthrough_decimal_width
@@ -1016,8 +1018,8 @@ _FUNCTION_COLUMN = re.compile(r"^(?:[A-Za-z_][\w$]*\.)?([A-Za-z_][\w$]*)\(.*\)$"
 _DUCKDB_FUNCTION_NAMES = {"count_star": "count"}
 
 
-def _postgres_column_name(name: str, sql: str) -> str:
-    """The name Postgres gives the column DuckDB named *name*, for *sql*.
+def _postgres_column_names(names: list[str], sql: str) -> list[str]:
+    """The names Postgres gives the columns DuckDB named *names*, for *sql*.
 
     Postgres names an unaliased function call after the function:
     ``current_database()`` is ``current_database``, ``pg_catalog.format_type(a,
@@ -1026,18 +1028,52 @@ def _postgres_column_name(name: str, sql: str) -> str:
     ``DatabaseMetaData.getColumns()`` selects ``current_database()`` in a
     subquery and reads ``current_database``, and failed on every call.
 
-    A cast keeps DuckDB's name (Postgres names it after its argument, which
-    this does not parse), and so does a name the query wrote itself, as a
-    quoted alias.
+    Only a function *sql* projects without an alias, in any of its SELECTs, is
+    renamed. A name alone cannot tell: a measure may be named ``SUM(Revenue)``,
+    and an alias may look like a call. A name the query gives a column itself,
+    as a column or an alias, is kept, and so is a cast (Postgres names it after
+    its argument). *sql* is parsed only where a name looks like a call.
     """
 
+    if not any(_FUNCTION_COLUMN.match(name) for name in names):
+        return names
+    functions, named = _projected_functions(sql)
+    return [_postgres_column_name(name, functions, named) for name in names]
+
+
+def _projected_functions(sql: str) -> tuple[frozenset[str], frozenset[str]]:
+    """The functions *sql* projects without an alias, in any SELECT, and the
+    names it gives columns itself; nothing where it does not parse."""
+
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        return frozenset(), frozenset()
+    functions: set[str] = set()
+    named: set[str] = set()
+    for select in tree.find_all(exp.Select):
+        for projection in select.expressions:
+            if isinstance(projection, exp.Alias | exp.Column):
+                named.add(projection.alias_or_name)
+                continue
+            node = projection.this if isinstance(projection, exp.Window) else projection
+            if isinstance(node, exp.Dot):
+                node = node.expression
+            if isinstance(node, exp.Func) and not isinstance(node, exp.Cast):
+                name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
+                functions.add(name.lower())
+    return frozenset(functions), frozenset(named)
+
+
+def _postgres_column_name(name: str, functions: frozenset[str], named: frozenset[str]) -> str:
+    """*name*, or the function it calls where that is one *functions* holds."""
+
     match = _FUNCTION_COLUMN.match(name)
-    if match is None or f'"{name}"' in sql:
+    if match is None or name in named:
         return name
     function = match.group(1).lower()
-    if function in ("cast", "try_cast"):
-        return name
-    return _DUCKDB_FUNCTION_NAMES.get(function, function)
+    function = _DUCKDB_FUNCTION_NAMES.get(function, function)
+    return function if function in functions else name
 
 
 def _rewrite_for_duckdb(sql: str) -> str:
@@ -1273,11 +1309,10 @@ class CatalogEmulator:
             rows_raw = cursor.fetchall()
             description = cursor.description or []
         elapsed_ms = (time.monotonic() - t0) * 1000.0
+        names = _postgres_column_names([str(d[0]) for d in description], sql)
         columns = [
-            ColumnMeta(
-                name=_postgres_column_name(str(d[0]), sql), type_hint=_duckdb_desc_to_hint(d)
-            )
-            for d in description
+            ColumnMeta(name=name, type_hint=_duckdb_desc_to_hint(d))
+            for name, d in zip(names, description, strict=True)
         ]
         rows = [list(row) for row in rows_raw]
         return ExecutionResult(
