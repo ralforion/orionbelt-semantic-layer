@@ -56,6 +56,15 @@ _QUERY_DEPENDENT_OPTIONS = {
     "anchor": "an anchored expression spans independent facts",
 }
 
+
+def query_dependent(name: str, measure: dict[str, Any]) -> str | None:
+    """Why *measure* has no fixed expression, when an option ties it to the query."""
+    for option, why in _QUERY_DEPENDENT_OPTIONS.items():
+        if measure.get(option):
+            return f"measure '{name}' uses '{option}': {why}"
+    return None
+
+
 # How the compiler re-aggregates a ``total: true`` measure over the grouped
 # result (``compiler/total_wrap.py``); anything not listed re-aggregates by SUM.
 _TOTAL_REAGG = {"min": "MIN", "max": "MAX"}
@@ -535,9 +544,9 @@ class PortableRenderer:
         return f"COUNT({self.column(data_object, pk[0])})"
 
     def _declared_measure(self, name: str, m: dict[str, Any]) -> str:
-        for option, why in _QUERY_DEPENDENT_OPTIONS.items():
-            if m.get(option):
-                raise NotPortableError(f"measure '{name}' uses '{option}': {why}")
+        reason = query_dependent(name, m)
+        if reason is not None:
+            raise NotPortableError(reason)
         agg = str(m.get("aggregation", "sum")).lower()
         if agg == "measure":
             raise NotPortableError(f"measure '{name}' is resolved by a Databricks Metric View")

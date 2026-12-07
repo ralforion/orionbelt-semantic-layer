@@ -48,6 +48,8 @@ from osi_orionbelt._portable import (
     case_collisions,
     decimal_filter_value,
     needs_quoting,
+    ossie_ident,
+    query_dependent,
     sql_ident,
 )
 
@@ -90,6 +92,25 @@ def _referenced_columns(obml: dict[str, Any]) -> set[tuple[str, str]]:
             target = join.get("joinTo")
             if isinstance(target, str):
                 found.update((target, c) for c in join.get("columnsTo") or [] if isinstance(c, str))
+    return found
+
+
+def _engine_measure_columns(obml: dict[str, Any]) -> set[tuple[str, str]]:
+    """The (data object, column) each ``aggregation: measure`` measure names.
+
+    It is a metric view's measure column, which an Ossie field must not read:
+    the measure is exported as ``AGG(source.<column>)`` on its dataset instead.
+    """
+    found: set[tuple[str, str]] = set()
+    for measure in (obml.get("measures") or {}).values():
+        if (
+            not isinstance(measure, dict)
+            or str(measure.get("aggregation", "")).lower() != "measure"
+        ):
+            continue
+        for ref in measure.get("columns") or []:
+            if isinstance(ref, dict):
+                found.add((str(ref.get("dataObject")), str(ref.get("column"))))
     return found
 
 
@@ -155,6 +176,9 @@ class OBMLtoOSI:
 
         self._warn_decimal_floats(self.obml.get("measures", {}) or {})
         self._referenced = _referenced_columns(self.obml)
+        self._measure_columns = _engine_measure_columns(self.obml)
+        # Metrics written on a dataset rather than the model, by dataset name.
+        self._dataset_metrics: dict[str, list[dict[str, Any]]] = {}
 
         osi: dict[str, Any] = {"version": _OSI_VERSION}
 
@@ -183,6 +207,10 @@ class OBMLtoOSI:
         # Relationships OBML cannot join (a dataset joined to itself), kept by
         # the import verbatim.
         all_relationships.extend(self._restored_entries("obml_unconverted_relationships"))
+        for dataset in datasets:
+            dataset_metrics = self._dataset_metrics.get(dataset["name"])
+            if dataset_metrics:
+                dataset["metrics"] = dataset_metrics
         self._restore_dataset_metrics(datasets)
 
         # ── Build semantic model ────────────────────────────────────
@@ -362,8 +390,14 @@ class OBMLtoOSI:
 
         # ── Fields ──────────────────────────────────────────────────
         fields = []
+        measure_columns: dict[str, Any] = {}
         columns = do_obj.get("columns", {})
         for col_name, col_obj in columns.items():
+            # A metric view's measure column, which no field may read: kept for
+            # the reverse conversion, its measure written as ``AGG(source.<column>)``.
+            if (do_name, col_name) in self._measure_columns:
+                measure_columns[col_name] = col_obj
+                continue
             # A column the import added for a source column an expression read
             # is not a field of the document, unless the model came to use it.
             if self._import_saved(col_obj).get("obml_source_column") and (
@@ -403,6 +437,8 @@ class OBMLtoOSI:
             do_extras["obml_countable"] = do_obj["countable"]
         if do_obj.get("countLabel") is not None:
             do_extras["obml_count_label"] = do_obj["countLabel"]
+        if measure_columns:
+            do_extras["obml_measure_columns"] = measure_columns
         # A nested source has no OSI equivalent: OSI datasets are tables, and
         # this one's rows are an array column on another dataset. Carried in the
         # OBML vendor extension so a round trip does not silently turn a nested
@@ -1011,6 +1047,9 @@ class OBMLtoOSI:
         osi_metrics = []
 
         for name, measure in obml_measures.items():
+            if str(measure.get("aggregation", "")).lower() == "measure" and measure.get("columns"):
+                self._convert_source_measure(name, measure)
+                continue
             if str(measure.get("aggregation", "")).lower() == "measure":
                 osi_metric = self._convert_delegated_measure(name, measure)
             else:
@@ -1215,6 +1254,45 @@ class OBMLtoOSI:
         result["ai_context"] = {"synonyms": synonyms}
         self._add_obml_measure_extras(result, {**measure, "_extra_obml_aggregation": "measure"})
         return result
+
+    def _convert_source_measure(self, name: str, measure: dict) -> None:
+        """An ``aggregation: measure`` measure naming its column: ``AGG(source.<column>)``.
+
+        The data object's source is a metric view, and the column its measure.
+        Ossie evaluates a source measure only in a metric of that dataset (core
+        spec, "Metric Scoping" rule 7), so the metric is written there.
+        """
+        ref = measure["columns"][0]
+        do_name, col_name = str(ref.get("dataObject")), str(ref.get("column"))
+        do_obj = (self.obml.get("dataObjects") or {}).get(do_name) or {}
+        column = (do_obj.get("columns") or {}).get(col_name) or {}
+        code = column.get("code")
+        if not isinstance(code, str) or not code or column.get("expression"):
+            self._leave_out(
+                "measures",
+                name,
+                measure,
+                f"its column '{do_name}.{col_name}' is not a stored column of the metric view",
+            )
+            return
+        # ``AGG(source.<column>)`` evaluates the measure in the consuming
+        # query's own context, which a grain or filter context changes.
+        reason = query_dependent(name, measure)
+        if reason is not None:
+            self._leave_out("measures", name, measure, reason)
+            return
+        # A dataset metric the import renamed (OBML has one namespace for
+        # measures) goes back under its own name, which other metrics may use.
+        saved = self._import_saved(measure).get("obml_dataset_metric_name")
+        osi_name = saved if isinstance(saved, str) and saved else name
+        result = self._osi_metric(
+            osi_name, measure, f"AGG(source.{ossie_ident(code)})", dialect="OSSIE_SQL_2026"
+        )
+        result["ai_context"] = {
+            "synonyms": [name] + [s for s in measure.get("synonyms", []) if s != name]
+        }
+        self._finish_osi_metric("measure", measure, result)
+        self._dataset_metrics.setdefault(do_name, []).append(result)
 
     @staticmethod
     def _add_obml_measure_extras(result: dict, measure: dict) -> None:

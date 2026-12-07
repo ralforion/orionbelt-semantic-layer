@@ -49,7 +49,7 @@ from osi_orionbelt._field_names import (
     rename_metric,
 )
 from osi_orionbelt._ossie_parse import parse_sql
-from osi_orionbelt._ossie_v03 import SCOPE_KEY, UNREADABLE_KEY, to_internal
+from osi_orionbelt._ossie_v03 import SCOPE_KEY, SOURCE_MEASURE_KEY, UNREADABLE_KEY, to_internal
 from osi_orionbelt._portable import matching_names
 
 # sqlglot aggregate ``sql_name()`` -> OBML aggregation, for the aggregates OBML
@@ -143,6 +143,25 @@ def _keep_ai_context(target: dict[str, Any], ai_context: dict[str, Any]) -> None
         target.setdefault("customExtensions", []).append(
             {"vendor": _VENDOR_OSI, "data": json.dumps({"obml_ai_context": ai_context})}
         )
+
+
+def _keep_dataset_metric_name(target: dict[str, Any], osi_metric: dict) -> None:
+    """Save the name of a source measure's dataset metric that the import renamed.
+
+    The export writes an ``aggregation: measure`` measure over a column back as
+    a metric of its dataset, under the dataset's own name for it, which another
+    metric may name in ``AGG(dataset.metric)``.
+    """
+    scope = osi_metric.get(SCOPE_KEY)
+    declared = scope.get("metric") if isinstance(scope, dict) else None
+    original = declared.get("name") if isinstance(declared, dict) else None
+    if not isinstance(original, str) or original == osi_metric.get("name"):
+        return
+    if str(target.get("aggregation", "")).lower() != "measure" or not target.get("columns"):
+        return
+    target.setdefault("customExtensions", []).append(
+        {"vendor": _VENDOR_OSI, "data": json.dumps({"obml_dataset_metric_name": original})}
+    )
 
 
 def _keep_presentation(target: dict[str, Any], owner: dict[str, Any]) -> None:
@@ -343,6 +362,8 @@ class OSItoOBML:
         self._unreadable_fields: set[tuple[str, str]] = set()
         # Dimensions over fields that carry no ``dimension`` marker.
         self._unmarked_dimensions: list[str] = []
+        # The data objects being built, by name: a source measure adds its column.
+        self._data_objects: dict[str, Any] = {}
 
     def _models(self) -> list[dict]:
         """The document's semantic models, in either document shape.
@@ -466,6 +487,7 @@ class OSItoOBML:
             data_objects[do_name] = do_obj
 
         obml["dataObjects"] = data_objects
+        self._data_objects = data_objects
 
         # ── Dimensions (every OSI field, those marked as dimensions first) ──
         dimensions = self._extract_dimensions(datasets)
@@ -703,6 +725,8 @@ class OSItoOBML:
             col_name, col_obj = self._convert_field(field)
             columns[col_name] = col_obj
         self._computed_from_expressions(name, fields, columns)
+        # The metric view's measure columns an OBML export kept off the fields.
+        columns.update(self._saved_measure_columns(ds))
 
         # ── Primary key flag propagation (OSI v0.2 first-class) ──
         # ``primary_key`` lists field names, which are the column names; mark
@@ -808,6 +832,25 @@ class OSItoOBML:
         self._carry_foreign_extensions(ds.get("custom_extensions"), do)
 
         return name, do
+
+    @staticmethod
+    def _saved_measure_columns(ds: dict) -> dict[str, Any]:
+        """The measure columns the export kept in the dataset's OBML extension.
+
+        A field must not read a metric view's measure column, so the export
+        writes ``aggregation: measure`` measures as ``AGG(source.<column>)`` and
+        keeps their columns here.
+        """
+        for ext in ds.get("custom_extensions", []) or []:
+            if ext.get("vendor_name") not in _OBML_VENDOR_READ:
+                continue
+            try:
+                data = json.loads(ext.get("data", "{}"))
+            except (json.JSONDecodeError, TypeError):
+                return {}
+            saved = data.get("obml_measure_columns") if isinstance(data, dict) else None
+            return dict(saved) if isinstance(saved, dict) else {}
+        return {}
 
     def _computed_from_expressions(
         self, ds_name: str, fields: list, columns: dict[str, Any]
@@ -1529,6 +1572,18 @@ class OSItoOBML:
                 measures[name] = delegated
                 continue
 
+            # A dataset-scoped ``AGG(source.<measure>)``: a measure of the source
+            # relation (a Databricks metric view), which the engine evaluates.
+            source_measure = m.get(SOURCE_MEASURE_KEY)
+            if isinstance(source_measure, dict):
+                engine_measure = self._source_measure(name, source_measure, m.get("datatype"))
+                if osi_description:
+                    engine_measure["description"] = osi_description
+                if osi_synonyms:
+                    engine_measure["synonyms"] = osi_synonyms
+                measures[name] = engine_measure
+                continue
+
             # A dataset-scoped metric the boundary found OBML cannot read.
             unreadable = m.get(UNREADABLE_KEY)
             if isinstance(unreadable, str):
@@ -1655,6 +1710,7 @@ class OSItoOBML:
                 # External concept links, whichever OBML entity the metric became.
                 _restore_concept_links(self._extract_obml_extras(m), target)
                 _keep_presentation(target, m)
+                _keep_dataset_metric_name(target, m)
                 # Apache Ossie v0.2+ metric `datatype` -> OBML exact `dataType`
                 # (its natural home; `Decimal` -> decimal(p, s)). Don't override a
                 # dataType already restored from an OBML-origin extension, and
@@ -1666,6 +1722,47 @@ class OSItoOBML:
                         target["dataType"] = obml_dt
 
         return measures, metrics
+
+    def _source_measure(self, name: str, source: dict[str, Any], datatype: Any) -> dict[str, Any]:
+        """``aggregation: measure`` over the measure column of a dataset's source.
+
+        ``AGG(source.<measure>)`` evaluates the measure the source relation
+        defines; OBML hands it to the engine as ``MEASURE(<column>)``. A field
+        must not read a measure column, so the column is one of the data object
+        the import adds for it, unless a column already reads it as is.
+        """
+        ds_name = str(source.get("dataset"))
+        code, quoted = str(source.get("column")), bool(source.get("quoted"))
+        columns = self._data_objects[ds_name].setdefault("columns", {})
+        column = next(
+            (
+                col_name
+                for col_name, col in columns.items()
+                if col.get("expression") is None
+                and isinstance(col.get("code"), str)
+                and (col["code"] == code if quoted else _name_key(col["code"]) == _name_key(code))
+            ),
+            None,
+        )
+        if column is None:
+            taken = {_name_key(col_name) for col_name in columns}
+            column, number = code, 2
+            while _name_key(column) in taken:
+                column = f"{code}_{number}"
+                number += 1
+            columns[column] = {
+                "code": code,
+                "abstractType": self._field_abstract_type({"name": code, "datatype": datatype}),
+                "customExtensions": [
+                    {"vendor": _VENDOR_OSI, "data": json.dumps({"obml_source_column": True})}
+                ],
+            }
+        self.warnings.append(
+            f"Metric '{name}' is measure '{code}' of the source of dataset '{ds_name}'; "
+            f"imported with aggregation: measure, which only Databricks evaluates "
+            f"(MEASURE() over a metric view)."
+        )
+        return {"columns": [{"dataObject": ds_name, "column": column}], "aggregation": "measure"}
 
     @staticmethod
     def _extract_obml_extras(osi_metric: dict) -> dict:

@@ -81,10 +81,11 @@ class AggregationType(StrEnum):
     COVAR_SAMP = "covar_samp"
     REGR_SLOPE = "regr_slope"
     REGR_INTERCEPT = "regr_intercept"
-    # Vendor delegation (v2.7.7+) — emit ``MEASURE("<label>")`` and let the
-    # engine resolve the aggregation via its metric-view machinery. Only
-    # Databricks Metric Views accept this; every other dialect raises
-    # UNSUPPORTED_AGGREGATION_FOR_DIALECT. ``AGG`` and ``AGGREGATE`` are
+    # Vendor delegation (v2.7.7+) — emit ``MEASURE(...)`` and let the engine
+    # resolve the aggregation via its metric-view machinery: of the one column
+    # in ``columns``, the metric view's measure column, else of the measure's
+    # own name. Only Databricks Metric Views accept this; every other dialect
+    # raises UNSUPPORTED_AGGREGATION_FOR_DIALECT. ``AGG`` and ``AGGREGATE`` are
     # accepted as aliases on input via the normalizing validator. Snowflake
     # Semantic Views use a different construct (``SEMANTIC_VIEW(...)``);
     # publishing into Snowflake is not in scope here.
@@ -1483,24 +1484,27 @@ class Measure(BaseModel):
     @model_validator(mode="after")
     def _validate_measure_delegation(self) -> Measure:
         """``aggregation: measure`` delegates the aggregation to the
-        engine's metric-view resolver, so the OBML measure declaration
-        must NOT specify ``columns:`` or ``expression:`` — there is no
-        source column for OBSL to read; the engine resolves the measure
-        by name. Reject the combination at model-load time rather than
-        emitting SQL that would silently ignore the column reference.
+        engine's metric-view resolver. ``columns:`` may name one column, the
+        metric view's measure column: it says which data object holds the
+        measure and which measure the engine evaluates, ``MEASURE(<column>)``.
+        Without it the engine evaluates the measure of the OBML measure's own
+        name. ``expression:`` is refused: the engine reads no row values, so
+        there is nothing for an expression to compute. Rejected at model-load
+        time rather than emitting SQL that would silently ignore it.
         """
         if self.aggregation == AggregationType.MEASURE:
-            if self.columns:
+            if len(self.columns) > 1:
                 raise ValueError(
                     "aggregation: measure delegates resolution to the engine "
-                    "(Databricks Metric View); 'columns:' must be omitted. "
-                    "The engine resolves the measure by its OBML label."
+                    "(Databricks Metric View); 'columns:' names at most one column, "
+                    "the metric view's measure column."
                 )
             if self.expression is not None:
                 raise ValueError(
                     "aggregation: measure delegates resolution to the engine "
                     "(Databricks Metric View); 'expression:' must be omitted. "
-                    "The engine resolves the measure by its OBML label."
+                    "Name the metric view's measure column in 'columns:', or "
+                    "omit both and the engine resolves the measure by its OBML name."
                 )
             if self.filters:
                 raise ValueError(

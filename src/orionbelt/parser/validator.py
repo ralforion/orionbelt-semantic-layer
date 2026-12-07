@@ -316,6 +316,7 @@ class SemanticValidator:
         errors.extend(self._check_via_ambiguity(model))
         errors.extend(self._check_missing_via(model))
         errors.extend(self._check_measure_anchors(model))
+        errors.extend(self._check_delegated_measure_columns(model))
         errors.extend(self._check_nested_objects(model))
         errors.extend(self._check_narrowing_data_types(model))
         errors.extend(self._check_cumulative_sum_additivity(model))
@@ -2413,6 +2414,42 @@ class SemanticValidator:
                     path=f"measures.{name}",
                 )
             )
+        return errors
+
+    def _check_delegated_measure_columns(self, model: SemanticModel) -> list[SemanticError]:
+        """The column of an ``aggregation: measure`` measure is a stored one.
+
+        It names the metric view's measure column, which the engine evaluates as
+        ``MEASURE(<column>)``. A computed column has no such column, and the
+        column of a nested object is an element of an array, not a column of a
+        metric view.
+        """
+        errors: list[SemanticError] = []
+        for name, measure in model.measures.items():
+            if measure.aggregation != AggregationType.MEASURE:
+                continue
+            for i, ref in enumerate(measure.columns):
+                obj = model.data_objects.get(ref.view or "")
+                column = obj.columns.get(ref.column or "") if obj else None
+                if obj is None or column is None:
+                    continue  # reported by _check_measures_resolve
+                if column.expression:
+                    reason = "a computed column, which the metric view has no measure for"
+                elif obj.is_nested:
+                    reason = "a column of a nested data object, not of a metric view"
+                else:
+                    continue
+                errors.append(
+                    SemanticError(
+                        code="INVALID_MEASURE_COLUMN",
+                        message=(
+                            f"Measure '{name}': aggregation: measure evaluates the metric "
+                            f"view's measure column '{ref.view}.{ref.column}' as "
+                            f"MEASURE(<column>), but it is {reason}."
+                        ),
+                        path=f"measures.{name}.columns[{i}]",
+                    )
+                )
         return errors
 
     def _check_cumulative_sum_additivity(self, model: SemanticModel) -> list[SemanticError]:

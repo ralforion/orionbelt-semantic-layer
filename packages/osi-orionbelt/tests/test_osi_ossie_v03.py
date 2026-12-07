@@ -332,6 +332,106 @@ class TestDatasetScopedMetrics:
         assert metric in orders["metrics"]
         assert conv.validate_osi(back).valid
 
+    def test_a_source_measure_alone_is_an_engine_evaluated_measure(self) -> None:
+        # The whole expression is AGG(source.<measure>): the measure the metric
+        # view defines, which Databricks evaluates as MEASURE(<column>).
+        doc = _shop()
+        doc["datasets"][0]["metrics"].append(
+            {
+                "name": "view_revenue",
+                "expression": {"sql": "AGG(source.total_revenue)"},
+                "description": "Revenue as the view defines it",
+            }
+        )
+        obml, warnings = _convert(doc)
+        assert obml["measures"]["view_revenue"] == {
+            "columns": [{"dataObject": "orders", "column": "total_revenue"}],
+            "aggregation": "measure",
+            "description": "Revenue as the view defines it",
+        }
+        column = obml["dataObjects"]["orders"]["columns"]["total_revenue"]
+        assert column["code"] == "total_revenue"
+        # A measure column is no field, so no dimension reads it.
+        assert all(d["column"] != "total_revenue" for d in obml["dimensions"].values())
+        assert any("only Databricks evaluates" in w for w in warnings)
+        assert not any(w.startswith("LOSSY:") and "view_revenue" in w for w in warnings)
+
+    def test_a_quoted_source_measure_keeps_its_name(self) -> None:
+        doc = _shop()
+        doc["datasets"][0]["metrics"].append(
+            {"name": "view_revenue", "expression": {"sql": 'AGG(source."Total Revenue")'}}
+        )
+        obml, _ = _convert(doc)
+        ref = obml["measures"]["view_revenue"]["columns"][0]
+        assert obml["dataObjects"]["orders"]["columns"][ref["column"]]["code"] == "Total Revenue"
+
+    def test_a_column_already_read_as_is_is_reused(self) -> None:
+        doc = _shop()
+        doc["datasets"][0]["metrics"].append(
+            {"name": "view_revenue", "expression": {"sql": "AGG(source.CUSTOMER_ID)"}}
+        )
+        obml, _ = _convert(doc)
+        assert obml["measures"]["view_revenue"]["columns"] == [
+            {"dataObject": "orders", "column": "customer_id"}
+        ]
+        assert set(obml["dataObjects"]["orders"]["columns"]) == set(
+            _convert(_shop())[0]["dataObjects"]["orders"]["columns"]
+        )
+
+    def test_a_source_measure_round_trips_on_its_dataset(self) -> None:
+        doc = _shop()
+        doc["datasets"][0]["metrics"].append(
+            {"name": "view_revenue", "expression": {"sql": "AGG(source.total_revenue)"}}
+        )
+        obml, _ = _convert(doc)
+        back = conv.OBMLtoOSI(obml).convert()
+        assert conv.validate_osi(back).valid
+        assert not any(m["name"] == "view_revenue" for m in back.get("metrics", []))
+        orders = next(ds for ds in back["datasets"] if ds["name"] == "orders")
+        metric = next(m for m in orders["metrics"] if m["name"] == "view_revenue")
+        assert metric["expression"]["sql"] == "AGG(source.total_revenue)"
+        # A field must not read a measure column (core spec, Fields).
+        assert all(f["name"] != "total_revenue" for f in orders["fields"])
+        again, _ = _convert(back)
+        assert again["measures"]["view_revenue"] == obml["measures"]["view_revenue"]
+        assert (
+            again["dataObjects"]["orders"]["columns"]["total_revenue"]
+            == obml["dataObjects"]["orders"]["columns"]["total_revenue"]
+        )
+
+    def test_a_renamed_source_measure_goes_back_under_its_own_name(self) -> None:
+        # Both datasets name a metric `revenue`; OBML's one namespace makes the
+        # second "customers revenue". A model metric kept as written still
+        # names it AGG(customers.revenue), so the export has to write it back
+        # as `revenue` on its dataset, round trip after round trip.
+        doc = _shop()
+        doc["datasets"][0]["metrics"].append(
+            {"name": "revenue", "expression": {"sql": "AGG(source.total_revenue)"}}
+        )
+        doc["datasets"][1]["metrics"] = [
+            {"name": "revenue", "expression": {"sql": "AGG(source.lifetime_revenue)"}}
+        ]
+        model_metric = {
+            "name": "revenue_share",
+            "expression": {"sql": "AGG(orders.revenue) / AGG(customers.revenue)"},
+        }
+        doc["metrics"] = [model_metric]
+        obml, _ = _convert(doc)
+        assert obml["measures"]["customers revenue"]["columns"] == [
+            {"dataObject": "customers", "column": "lifetime_revenue"}
+        ]
+        assert "revenue_share" in _unconverted(obml)
+        for _ in range(2):
+            back = conv.OBMLtoOSI(obml).convert()
+            assert conv.validate_osi(back).valid
+            for ds_name, column in (("orders", "total_revenue"), ("customers", "lifetime_revenue")):
+                dataset = next(ds for ds in back["datasets"] if ds["name"] == ds_name)
+                (metric,) = [m for m in dataset["metrics"] if m["name"] == "revenue"]
+                assert metric["expression"]["sql"] == f"AGG(source.{column})"
+            assert any(m["name"] == "revenue_share" for m in back["metrics"])
+            obml, _ = _convert(back)
+            assert set(obml["measures"]) >= {"revenue", "customers revenue"}
+
     def test_agg_as_the_whole_expression(self) -> None:
         doc = _shop(
             metrics=[{"name": "revenue_again", "expression": {"sql": "AGG(orders.total_revenue)"}}]
