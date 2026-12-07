@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from decimal import Decimal
 
 from orionbelt.ast.nodes import (
     Between,
@@ -91,19 +92,21 @@ _ESCAPED_MATCH = r"\\\1"
 #: The statistics of one column's spread.
 _SPREADS = frozenset({"STDDEV", "STDDEV_SAMP", "STDDEV_POP", "VARIANCE", "VAR_SAMP", "VAR_POP"})
 
+#: The abstract column types and the SQL types that are numbers.
+_NUMERIC_TYPES = frozenset({"int", "float", "decimal"})
+_NUMERIC_SQL_TYPES = ("NUMBER", "DECIMAL", "BINARY_DOUBLE", "INTEGER", "FLOAT")
+
+#: ``TO_CHAR``'s language argument for a point as the decimal character.
+_POINT_AS_DECIMAL = "'NLS_NUMERIC_CHARACTERS = ''.,'''"
+
 #: A time in a key: every field of a ``TIMESTAMP``, the year signed.
 _KEY_TIME_FORMAT = "'SYYYY-MM-DD HH24:MI:SS.FF9'"
 
 
-def _power_of_ten(exponent: int) -> str:
-    """10 to *exponent* as a literal: a ``NUMBER`` up to 1e125, then a
-    ``BINARY_DOUBLE``, then infinity, which only an infinity or NaN reaches."""
-    if exponent <= 125:
-        return f"1E{exponent}"
-    if exponent <= 308:
-        return f"1E{exponent}D"
-    return "BINARY_DOUBLE_INFINITY"
-
+#: The largest power of ten a ``NUMBER`` holds (it ends below 1e126), and a
+#: ``BINARY_DOUBLE`` (1.8e308).
+_NUMBER_EXPONENTS = 125
+_DOUBLE_EXPONENTS = 308
 
 #: Zones whose clock time is the UTC time.
 _UTC_ZONES = frozenset({"UTC", "Etc/UTC"})
@@ -193,12 +196,6 @@ class OracleDialect(Dialect):
 
     #: No default escape character: ``a\\_b`` matched ``axb`` without the clause.
     like_needs_escape_clause = True
-
-    #: ``ROUND`` of a ``BINARY_DOUBLE`` rounds ties to even (2.5 is 2, probed), so
-    #: ties go through the add-half-and-truncate shape (:meth:`_render_round`).
-    #: From 130 places on there is nothing left to round: the half would be
-    #: below 1e-130, the smallest ``NUMBER``.
-    _MAX_ROUND_DIGITS = 130
 
     _SCALAR_FUNCTION_NAMES: dict[str, str] = {"substring": "SUBSTR"}
 
@@ -642,6 +639,28 @@ class OracleDialect(Dialect):
         start = f"GREATEST(LENGTH({text}) - LENGTH({suffix}) + 1, 1)"
         return f"(SUBSTR({text}, {start}) = {suffix})"
 
+    def _render_to_number(self, args: list[Expr]) -> str:
+        """A number as its text with a point, whatever the session's decimal
+        character, then as any text: cast to text, ``4.6`` was ``'4,6'`` under
+        ``NLS_NUMERIC_CHARACTERS = ',.'``, which no numeral matches."""
+        if not self._is_numeric(args[0]):
+            return super()._render_to_number(args)
+        text = f"TO_CHAR({self.compile_expr(args[0])}, 'TM9', {_POINT_AS_DECIMAL})"
+        test = f"REGEXP_LIKE({text}, {self._quote_text(self._NUMERIC_TEXT_RE)})"
+        return f"CASE WHEN {test} THEN {self._render_safe_number_cast(text)} END"
+
+    def _is_numeric(self, expr: Expr) -> bool:
+        """Whether *expr* is known to be a number: a numeric literal, a column
+        declared one, or a cast to one."""
+        match expr:
+            case Literal(value=v):
+                return isinstance(v, int | float | Decimal) and not isinstance(v, bool)
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind in _NUMERIC_TYPES
+            case Cast(type_name=type_name):
+                return self._resolve_type_name(type_name).upper().startswith(_NUMERIC_SQL_TYPES)
+        return False
+
     def _render_safe_number_cast(self, trimmed: str) -> str:
         """``CAST ... DEFAULT NULL ON CONVERSION ERROR``, Oracle's safe cast, of the
         numeral with its point as the session's decimal character.
@@ -690,35 +709,35 @@ class OracleDialect(Dialect):
         return f"TO_CHAR({self._render_current_timestamp()}, 'HH24:MI:SS')"
 
     def _render_round(self, args: list[Expr]) -> str:
-        """Ties away from zero: half of the last place kept added, then ``TRUNC``.
+        """``ROUND(x, n)``, the places always written, below 1e126.
 
-        ``TRUNC`` converts a ``BINARY_DOUBLE`` to ``NUMBER``, which overflows past
-        1e126, on an infinity and on NaN (ORA-01426, ORA-03087). A value at least
-        1e38 times the place kept has nothing left to round there - a ``NUMBER``
-        holds 38 digits, and a double that large is whole - so it is returned as
-        it is: past 1e38 at 0 places or more, past 1e40 to hundreds. NaN compares
-        as the largest value, so it is returned too. A power of ten past a
-        ``NUMBER``'s range is written as a ``BINARY_DOUBLE`` literal.
+        With its places, ``ROUND`` takes ties away from zero for a
+        ``BINARY_DOUBLE`` as for a ``NUMBER`` (2.5 is 3, 0.25 at one place 0.3);
+        without them, a double's ties go to even (2.5 is 2). It converts a
+        double to ``NUMBER``, exact at any place a ``NUMBER`` has (1.75e-130 at
+        130 places is 2e-130), so a double of 1e126 or more, an infinity or NaN
+        (which compares as the largest value) raises there (ORA-01426,
+        ORA-03087): it is returned as it is, whole at every place but the
+        coarsest, and a ``NUMBER``'s rounding keeps its type. A place coarser
+        than any ``NUMBER`` (more than 125 left of the point) is rounded in
+        doubles, where a ``NUMBER`` is 0 anyway: 5e200 to 1e201 is 1e201.
         """
+        value = self.compile_expr(args[0])
         digits = self._round_digits(args)
-        if digits is not None and digits >= self._MAX_ROUND_DIGITS:
-            return self.compile_expr(args[0])
-        value = self.compile_expr(args[0], _parent_prec=self._PREC_MUL)
-        if digits is not None and -digits > self._MAX_ROUND_MAGNITUDE:
-            # Coarser than every double: each rounds to zero, as on the others.
+        if digits is not None and -digits > _NUMBER_EXPONENTS:
+            return self._round_in_doubles(value, -digits)
+        places = self.compile_expr(args[1]) if len(args) > 1 else "0"
+        return f"CASE WHEN ABS({value}) >= 1E126D THEN {value} ELSE ROUND({value}, {places}) END"
+
+    def _round_in_doubles(self, value: str, exponent: int) -> str:
+        """*value* rounded half away from zero to a multiple of 10^*exponent*, in
+        ``BINARY_DOUBLE``: 0 past the largest double."""
+        if exponent > _DOUBLE_EXPONENTS:
             return self._render_infix(f"SIGN({value}) * 0")
-        if digits is None:
-            n = self.compile_expr(args[1])
-            rounded = f"TRUNC({value} + SIGN({value}) * 0.5 * POWER(10, -({n})), {n})"
-            limit = f"POWER(10, 38 - LEAST({n}, 0))"
-        elif digits >= 0:
-            rounded = f"TRUNC({value} + SIGN({value}) * {self._decimal_half(digits)}, {digits})"
-            limit = _power_of_ten(38)
-        else:
-            factor = _power_of_ten(-digits)
-            rounded = f"TRUNC({value} / {factor} + SIGN({value}) * 0.5, 0) * {factor}"
-            limit = _power_of_ten(38 - digits)
-        return f"CASE WHEN ABS({value}) >= {limit} THEN {value} ELSE {rounded} END"
+        place = f"1E{exponent}D"
+        quotient = f"ABS({value}) / {place}"
+        rounded = f"SIGN({value}) * FLOOR({quotient} + 0.5) * {place}"
+        return f"CASE WHEN {quotient} >= 1E38D THEN {value} ELSE {rounded} END"
 
     #: ``STDDEV`` and ``VARIANCE`` are 0 for one value here, where the sample
     #: statistics the catalog means are NULL.
@@ -786,7 +805,8 @@ class OracleDialect(Dialect):
         if self._is_zoned(value):
             return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), {_KEY_TIME_FORMAT})"
         if self._is_temporal(value):
-            return f"TO_CHAR(CAST({rendered} AS TIMESTAMP), {_KEY_TIME_FORMAT})"
+            # TIMESTAMP(9): a plain TIMESTAMP keeps six digits of a second.
+            return f"TO_CHAR(CAST({rendered} AS TIMESTAMP(9)), {_KEY_TIME_FORMAT})"
         return f"TO_CHAR({rendered})"
 
     def _is_zoned(self, expr: Expr) -> bool:

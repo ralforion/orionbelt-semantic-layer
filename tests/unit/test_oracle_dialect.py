@@ -13,6 +13,7 @@ the DuckDB rows.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 import pytest
 
@@ -596,6 +597,14 @@ class TestCatalog:
         assert "AS BINARY_DOUBLE DEFAULT NULL ON CONVERSION ERROR)" in sql
         assert "REGEXP_LIKE(" in sql and "TRY_CAST" not in sql
 
+    def test_a_number_to_number_is_text_with_a_point(self) -> None:
+        """Cast to text, 4.6 was ``'4,6'`` under ``',.'``, which no numeral matches."""
+        sql = ORACLE.compile_expr(
+            FunctionCall(name="to_number", args=[Literal.number(Decimal("4.6"))])
+        )
+        assert "TO_CHAR(4.6, 'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')" in sql
+        assert "VARCHAR2" not in sql
+
     def test_to_number_reads_the_point_whatever_the_sessions_decimal_character(self) -> None:
         """Under ``NLS_NUMERIC_CHARACTERS = ',.'`` the cast read ``'4.6'`` as no number."""
         assert "REPLACE(TRIM(" in _call("to_number('4.6')")
@@ -626,41 +635,33 @@ class TestCatalog:
         assert _call("current_time()") == "TO_CHAR(CAST(SYSTIMESTAMP AS TIMESTAMP), 'HH24:MI:SS')"
 
     @pytest.mark.parametrize(
-        ("digits", "rendered"),
+        ("args", "places"),
         [
-            (0, 'CASE WHEN ABS("x") >= 1E38 THEN "x" ELSE TRUNC("x" + SIGN("x") * 0.5, 0) END'),
-            (2, 'CASE WHEN ABS("x") >= 1E38 THEN "x" ELSE TRUNC("x" + SIGN("x") * 0.005, 2) END'),
-            (
-                -38,
-                'CASE WHEN ABS("x") >= 1E76 THEN "x" '
-                'ELSE TRUNC("x" / 1E38 + SIGN("x") * 0.5, 0) * 1E38 END',
-            ),
-            (
-                -200,
-                'CASE WHEN ABS("x") >= 1E238D THEN "x" '
-                'ELSE TRUNC("x" / 1E200D + SIGN("x") * 0.5, 0) * 1E200D END',
-            ),
-            (-400, '(SIGN("x") * 0)'),
-            (130, '"x"'),
+            ([Literal.number(2)], "2"),
+            ([], "0"),
+            ([Literal.number(-38)], "-38"),
+            ([ColumnRef(name="n")], '"n"'),
         ],
     )
-    def test_round_ties_go_away_from_zero(self, digits: int, rendered: str) -> None:
-        """``ROUND`` of a ``BINARY_DOUBLE`` rounds 2.5 to 2. ``TRUNC`` of one past
-        1e126 overflows, and a value 1e38 times the place kept has no fraction
-        there: 1.25e38 still rounds to 1e38 at -38 places."""
-        call = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(digits)])
-        assert ORACLE.compile_expr(call) == rendered
+    def test_round_writes_its_places(self, args: list[Expr], places: str) -> None:
+        """With its places ``ROUND`` takes a ``BINARY_DOUBLE``'s ties away from zero
+        (2.5 is 3); without them, to even (2.5 is 2). It converts a double to
+        ``NUMBER``, which ends at 1e126: a double past it is returned as it is."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), *args])
+        assert ORACLE.compile_expr(call) == (
+            f'CASE WHEN ABS("x") >= 1E126D THEN "x" ELSE ROUND("x", {places}) END'
+        )
 
-    def test_round_to_127_places_still_rounds(self) -> None:
-        """1e-129 is a ``NUMBER``, and 0 at 127 places."""
-        call = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(127)])
-        assert "TRUNC(" in ORACLE.compile_expr(call)
-
-    def test_round_to_computed_places_uses_power(self) -> None:
-        """No ``POW`` here (ORA-00904)."""
-        call = FunctionCall(name="round", args=[ColumnRef(name="x"), ColumnRef(name="n")])
-        sql = ORACLE.compile_expr(call)
-        assert 'POWER(10, -("n"))' in sql and "POW(" not in sql
+    def test_round_to_a_place_past_any_number_is_in_doubles(self) -> None:
+        """More than 125 places left of the point a ``NUMBER`` is 0 anyway, and a
+        double rounds there: 5e200 to 1e201 is 1e201."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(-201)])
+        assert ORACLE.compile_expr(call) == (
+            'CASE WHEN ABS("x") / 1E201D >= 1E38D THEN "x" '
+            'ELSE SIGN("x") * FLOOR(ABS("x") / 1E201D + 0.5) * 1E201D END'
+        )
+        past = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(-400)])
+        assert ORACLE.compile_expr(past) == '(SIGN("x") * 0)'
 
     def test_a_like_pattern_names_its_escape(self) -> None:
         """No default escape character: ``a\\_b`` matched ``axb`` without it."""
@@ -714,17 +715,17 @@ class TestAggregates:
     @pytest.mark.parametrize(
         ("value", "text"),
         [
-            (ColumnRef(name="d", abstract_type="date"), 'TO_CHAR(CAST("d" AS TIMESTAMP), '),
+            (ColumnRef(name="d", abstract_type="date"), 'TO_CHAR(CAST("d" AS TIMESTAMP(9)), '),
             (
                 FunctionCall(
                     name="date_trunc",
                     args=[Literal.string("month"), ColumnRef(name="d", abstract_type="date")],
                 ),
-                """TO_CHAR(CAST(TRUNC("d", 'MM') AS TIMESTAMP), """,
+                """TO_CHAR(CAST(TRUNC("d", 'MM') AS TIMESTAMP(9)), """,
             ),
             (
                 InTimeZone(expr=ColumnRef(name="z", abstract_type="timestamp_tz"), zone="UTC"),
-                'TO_CHAR(CAST(SYS_EXTRACT_UTC("z") AS TIMESTAMP), ',
+                'TO_CHAR(CAST(SYS_EXTRACT_UTC("z") AS TIMESTAMP(9)), ',
             ),
             (ColumnRef(name="z", abstract_type="timestamp_tz"), 'TO_CHAR(SYS_EXTRACT_UTC("z"), '),
         ],
