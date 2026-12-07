@@ -201,9 +201,10 @@ conn = ob_duckdb.connect(ob_api_url="http://my-api:9000")
 | `ob-dremio`     | `host`, `port`, `username`, `password`, `tls`, `db_kwargs`                                |
 | `ob-databricks` | `server_hostname`, `http_path`, `access_token`, `catalog`, `schema`                       |
 
-`autocommit` and `read_only` are off by default, as the DB-API specifies, so a
-program can write through the driver. OBSL turns them on for its own
-connections: see
+The drivers' defaults are unchanged, so a program can write through them:
+`ob-postgres` and `ob-mysql` keep `autocommit` and `read_only` off, as the
+DB-API specifies, and `ob-snowflake` keeps the account's or user's `AUTOCOMMIT`
+unless `autocommit` is passed. OBSL turns them on for its own connections: see
 [OBSL only reads, one statement at a time](guide/data-sources.md#obsl-only-reads-one-statement-at-a-time).
 
 ### Client name
