@@ -2,15 +2,15 @@
 
 -- substring(x, start, len?)
 --   substring('abcdef', 2, 3) = 'bcd'
-SUBSTRING('abcdef', 2, 3);
+SUBSTR('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
-SUBSTRING('abcdef', 2);
+SUBSTR('abcdef', 2);
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'
-CONCAT('a', 'b', 'c');
+CASE WHEN 'a' IS NULL OR 'b' IS NULL OR 'c' IS NULL THEN NULL ELSE ('a' || 'b' || 'c') END;
 --   concat('a', NULL, 'c') = None
-CONCAT('a', NULL, 'c');
+CASE WHEN 'a' IS NULL OR NULL IS NULL OR 'c' IS NULL THEN NULL ELSE ('a' || NULL || 'c') END;
 
 -- upper(x)
 --   upper('aBc') = 'ABC'
@@ -42,15 +42,15 @@ REPLACE('abcab', 'ab', 'X');
 
 -- position(needle, haystack)
 --   position('cd', 'abcd') = 3
-POSITION('cd' IN 'abcd');
+INSTR('abcd', 'cd');
 --   position('zz', 'abcd') = 0
-POSITION('zz' IN 'abcd');
+INSTR('abcd', 'zz');
 
 -- split_part(x, delim, n)
 --   split_part('a,b,c', ',', 2) = 'b'
-SPLIT_PART('a,b,c', ',', 2);
+REGEXP_SUBSTR('a,b,c' || ',', '(.*?)' || REGEXP_REPLACE(',', '([][\.^$*+?(){}|/-])', '\\\1'), 1, 2, 'n', 1);
 --   split_part('a,b,c', ',', 9) = ''
-SPLIT_PART('a,b,c', ',', 9);
+REGEXP_SUBSTR('a,b,c' || ',', '(.*?)' || REGEXP_REPLACE(',', '([][\.^$*+?(){}|/-])', '\\\1'), 1, 9, 'n', 1);
 
 -- lpad(x, len, fill)
 --   lpad('7', 3, '0') = '007'
@@ -62,12 +62,12 @@ RPAD('7', 3, '0');
 
 -- starts_with(x, prefix)
 --   starts_with('abcd', 'ab') = True
-STARTS_WITH('abcd', 'ab');
+(SUBSTR('abcd', 1, LENGTH('ab')) = 'ab');
 --   starts_with('abcd', 'bc') = False
-STARTS_WITH('abcd', 'bc');
+(SUBSTR('abcd', 1, LENGTH('bc')) = 'bc');
 
 -- ends_with(x, suffix)
 --   ends_with('abcd', 'cd') = True
-ENDS_WITH('abcd', 'cd');
+(SUBSTR('abcd', GREATEST(LENGTH('abcd') - LENGTH('cd') + 1, 1)) = 'cd');
 --   ends_with('abcd', 'bc') = False
-ENDS_WITH('abcd', 'bc');
+(SUBSTR('abcd', GREATEST(LENGTH('abcd') - LENGTH('bc') + 1, 1)) = 'bc');

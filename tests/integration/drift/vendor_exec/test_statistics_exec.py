@@ -68,6 +68,7 @@ TYPES = {
     "clickhouse": ("String", "Nullable(Int64)", "Nullable(Decimal(18,2))", "Nullable(Float64)"),
     "dremio": ("VARCHAR", "BIGINT", "DECIMAL(18,2)", "DOUBLE"),
     "databricks": ("STRING", "BIGINT", "DECIMAL(18,2)", "DOUBLE"),
+    "oracle": ("VARCHAR2(10)", "NUMBER(19)", "NUMBER(18,2)", "BINARY_DOUBLE"),
     "duckdb": ("VARCHAR", "BIGINT", "DECIMAL(18,2)", "DOUBLE"),
 }
 

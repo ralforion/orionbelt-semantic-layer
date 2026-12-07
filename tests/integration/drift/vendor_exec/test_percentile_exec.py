@@ -62,6 +62,7 @@ TYPES: dict[str, tuple[str, str, str, str]] = {
     "bigquery": ("STRING", "INT64", "NUMERIC", "FLOAT64"),
     "databricks": ("STRING", "BIGINT", "DECIMAL(20, 9)", "DOUBLE"),
     "dremio": ("VARCHAR", "BIGINT", "DECIMAL(20, 9)", "DOUBLE"),
+    "oracle": ("VARCHAR2(8)", "NUMBER(19)", "NUMBER(20, 9)", "BINARY_DOUBLE"),
 }
 
 #: Engines whose continuous percentile of an integer is not a double.

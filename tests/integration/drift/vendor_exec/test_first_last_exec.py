@@ -59,6 +59,7 @@ TYPES: dict[str, tuple[str, str, str]] = {
     "snowflake": ("VARCHAR", "BIGINT", "DATE"),
     "bigquery": ("STRING", "INT64", "DATE"),
     "databricks": ("STRING", "BIGINT", "DATE"),
+    "oracle": ("VARCHAR2(24)", "NUMBER(19)", "DATE"),
     "dremio": ("VARCHAR", "BIGINT", "DATE"),
 }
 
@@ -314,6 +315,7 @@ KEY_TYPES: dict[str, tuple[str, str, str, str]] = {
     "snowflake": ("NUMBER(20, 0)", "TIMESTAMP_TZ", "TIMESTAMP_NTZ(3)", "DOUBLE"),
     "bigquery": ("NUMERIC", "TIMESTAMP", "DATETIME", "FLOAT64"),
     "databricks": ("DECIMAL(20, 0)", "TIMESTAMP", "TIMESTAMP_NTZ", "DOUBLE"),
+    "oracle": ("NUMBER(20, 0)", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP(3)", "BINARY_DOUBLE"),
 }
 
 KEYS_YAML = """

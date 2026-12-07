@@ -54,6 +54,7 @@ from orionbelt.dialect.base import (
 )
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.semantic import TimeGrain
+from orionbelt.models.types import SimpleType
 
 #: ``TRUNC`` format per grain. ``IW`` is the ISO week, Monday first; ``D`` and
 #: ``DAY`` would follow ``NLS_TERRITORY``, so they are never used.
@@ -81,6 +82,14 @@ _DAY_UNITS: dict[str, tuple[int, str]] = {
 
 #: A unit in days, for a difference of two ``DATE`` values.
 _PER_DAY: dict[str, int] = {"day": 1, "hour": 24, "minute": 1440, "second": 86400}
+
+#: A character a regular expression reads as an operator, and what it becomes
+#: there to stand for itself: a backslash before it.
+_REGEX_SPECIAL = r"([][\.^$*+?(){}|/-])"
+_ESCAPED_MATCH = r"\\\1"
+
+#: The statistics of one column's spread.
+_SPREADS = frozenset({"STDDEV", "STDDEV_SAMP", "STDDEV_POP", "VARIANCE", "VAR_SAMP", "VAR_POP"})
 
 #: Zones whose clock time is the UTC time.
 _UTC_ZONES = frozenset({"UTC", "Etc/UTC"})
@@ -167,6 +176,17 @@ class OracleDialect(Dialect):
     #: ``AVG`` over integers is a ``NUMBER`` of 38 digits (probed: 1, 1 and 2
     #: average to 1.33... with 38 of them), which the measure's cast rounds once.
     avg_over_integers_is_exact = True
+
+    #: No default escape character: ``a\\_b`` matched ``axb`` without the clause.
+    like_needs_escape_clause = True
+
+    #: ``ROUND`` of a ``BINARY_DOUBLE`` rounds ties to even (2.5 is 2, probed), so
+    #: ties go through the add-half-and-truncate shape; a ``NUMBER`` carries a
+    #: scale up to 127.
+    _ROUND_TRUNCATE_FN = "TRUNC"
+    _MAX_ROUND_DIGITS = 127
+
+    _SCALAR_FUNCTION_NAMES: dict[str, str] = {"substring": "SUBSTR"}
 
     @property
     def name(self) -> str:
@@ -562,3 +582,164 @@ class OracleDialect(Dialect):
     def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """Oracle has no ``ILIKE``: ``LOWER`` of both sides."""
         return self._compile_lower_like(column, pattern, negated=negated)
+
+    # -- the function catalog ------------------------------------------------
+
+    def _render_concat(self, args: list[Expr]) -> str:
+        """``||`` reads NULL as the empty string (``'a' || NULL`` is ``'a'``), and so
+        does ``CONCAT``: guarded, so a NULL argument makes the result NULL."""
+        return self._render_null_guard(self._render_concat_operator_chain(args), args)
+
+    def _render_position(self, args: list[Expr]) -> str:
+        """``INSTR(haystack, needle)``: no ``POSITION``."""
+        return f"INSTR({self.compile_expr(args[1])}, {self.compile_expr(args[0])})"
+
+    def _render_split_part(self, args: list[Expr]) -> str:
+        """The *n*-th match of ``(.*?)<delimiter>`` in the text with a delimiter added.
+
+        Not ``INSTR(x, d, 1, n)``, which counts overlapping occurrences: the fourth
+        field of ``'a::b::::c'`` came back NULL. The delimiter is escaped for the
+        pattern, and ``'n'`` lets a field span a newline. A field past the last is
+        NULL here, not ``''``: Oracle has no empty string.
+        """
+        text = self.compile_expr(args[0])
+        delimiter = self.compile_expr(args[1])
+        n = self.compile_expr(args[2])
+        escaped = (
+            f"REGEXP_REPLACE({delimiter}, {self._quote_text(_REGEX_SPECIAL)}, "
+            f"{self._quote_text(_ESCAPED_MATCH)})"
+        )
+        pattern = f"{self._quote_text('(.*?)')} || {escaped}"
+        return f"REGEXP_SUBSTR({text} || {delimiter}, {pattern}, 1, {n}, 'n', 1)"
+
+    def _render_starts_with(self, args: list[Expr]) -> str:
+        """The text's first characters, as many as the prefix has."""
+        text = self.compile_expr(args[0])
+        prefix = self.compile_expr(args[1])
+        return f"(SUBSTR({text}, 1, LENGTH({prefix})) = {prefix})"
+
+    def _render_ends_with(self, args: list[Expr]) -> str:
+        """The text's last characters, as many as the suffix has: all of it where
+        the suffix is longer, so the answer is false rather than NULL."""
+        text = self.compile_expr(args[0])
+        suffix = self.compile_expr(args[1])
+        start = f"GREATEST(LENGTH({text}) - LENGTH({suffix}) + 1, 1)"
+        return f"(SUBSTR({text}, {start}) = {suffix})"
+
+    def _render_safe_number_cast(self, trimmed: str) -> str:
+        """``CAST ... DEFAULT NULL ON CONVERSION ERROR``, Oracle's safe cast."""
+        double = self.render_obml_type(SimpleType(name="double"))
+        return f"CAST({trimmed} AS {double} DEFAULT NULL ON CONVERSION ERROR)"
+
+    def _render_extract(self, unit: str, value: Expr) -> str:
+        """An integer, from the value's own clock fields.
+
+        ``EXTRACT`` reads a zoned value in UTC and takes no hour from a
+        ``DATE`` (ORA-30076), so it reads the value cast to a ``TIMESTAMP``.
+        There is no ``QUARTER`` or ISO week field: ``TO_CHAR`` gives both
+        (``'Q'``, ``'IW'``), never the ``NLS_TERRITORY``-dependent ``'D'``.
+        """
+        rendered = self.compile_expr(value)
+        match unit:
+            case "quarter" | "week":
+                fmt = "Q" if unit == "quarter" else "IW"
+                number = f"TO_NUMBER(TO_CHAR({rendered}, '{fmt}'))"
+            case "day_of_week":
+                number = self._render_iso_day_of_week(value)
+            case "second":
+                number = f"TRUNC(EXTRACT(SECOND FROM CAST({rendered} AS TIMESTAMP)))"
+            case _:
+                number = f"EXTRACT({self._SQL_UNITS[unit]} FROM CAST({rendered} AS TIMESTAMP))"
+        return f"CAST({number} AS {self._resolve_type_name('int')})"
+
+    def _render_iso_day_of_week(self, value: Expr) -> str:
+        """Days since the ISO week's Monday, plus one."""
+        rendered = self.compile_expr(value, _parent_prec=self._PREC_ADD)
+        return f"(TRUNC({rendered}) - TRUNC({rendered}, 'IW') + 1)"
+
+    def _render_last_day(self, value: Expr) -> str:
+        """``LAST_DAY`` keeps the time of day; the date is the day alone."""
+        return f"TRUNC(LAST_DAY({self.compile_expr(value)}))"
+
+    def _render_current_time(self) -> str:
+        """No ``TIME`` type: ``'HH24:MI:SS'`` text, as on Databricks and ClickHouse."""
+        return f"TO_CHAR({self._render_current_timestamp()}, 'HH24:MI:SS')"
+
+    def _render_round(self, args: list[Expr]) -> str:
+        """Ties away from zero, below 1e38.
+
+        The add-half shape truncates with ``TRUNC``, which converts a
+        ``BINARY_DOUBLE`` to ``NUMBER`` and overflows past 1e126, on an infinity
+        and on NaN (ORA-01426, ORA-03087). From 1e38 on there is nothing to
+        round: a ``NUMBER`` holds 38 digits, and a double that large is whole.
+        NaN compares as the largest value, so it is returned as well.
+        """
+        rounded = super()._render_round(args)
+        value = self.compile_expr(args[0])
+        if rounded == value:
+            return rounded
+        return f"CASE WHEN ABS({value}) >= 1E38 THEN {value} ELSE {rounded} END"
+
+    #: ``STDDEV`` and ``VARIANCE`` are 0 for one value here, where the sample
+    #: statistics the catalog means are NULL.
+    _STATISTIC_NAMES: dict[str, str] = {"STDDEV": "STDDEV_SAMP", "VARIANCE": "VAR_SAMP"}
+
+    def _compile_statistic(self, name: str, args: list[Expr], *, distinct: bool) -> str:
+        """A standard deviation or variance over the values as ``NUMBER``.
+
+        Over ``BINARY_DOUBLE`` the sums of squares cancel far from zero: 10^9 +
+        0.25..9.25 had a variance of 0 (probed). ``NUMBER`` keeps 38 digits, and
+        the integer and decimal columns were exact; a double past 1e126 raises
+        (ORA-01426) rather than answer 0.
+        """
+        if name in _SPREADS and len(args) == 1:
+            args = [Cast(expr=args[0], type_name="NUMBER")]
+        return super()._compile_statistic(name, args, distinct=distinct)
+
+    def _compile_mode(self, args: list[Expr]) -> str:
+        """``STATS_MODE``, whose tie was the smallest value in 200 of 200 tied
+        groups, numbers and text (probed); ``MODE()`` is ORA-00936."""
+        return f"STATS_MODE({self.compile_expr(args[0]) if args else 'NULL'})"
+
+    def _compile_ordered_value(self, last: bool, value: Expr, key: Expr) -> str:
+        """``MIN(v) KEEP (DENSE_RANK FIRST ...)`` / ``MAX(v) KEEP (... LAST ...)``.
+
+        A row whose value or key is NULL takes part in neither: its key is NULL,
+        sorted to the far end, and its value is NULL, so a group with no other
+        row answers NULL rather than the value of a row without a key. A tie on
+        the key goes to the least (first) or greatest (last) value.
+        """
+        v = self.compile_expr(value, _parent_prec=self._PREC_CMP + 1)
+        k = self.compile_expr(key, _parent_prec=self._PREC_CMP + 1)
+        kept = f"CASE WHEN {k} IS NOT NULL THEN {v} END"
+        ranked = f"CASE WHEN {v} IS NOT NULL THEN {k} END"
+        if last:
+            return f"MAX({kept}) KEEP (DENSE_RANK LAST ORDER BY {ranked} NULLS FIRST)"
+        return f"MIN({kept}) KEEP (DENSE_RANK FIRST ORDER BY {ranked} NULLS LAST)"
+
+    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
+        """The fields joined as text, counted where none is NULL.
+
+        ``||`` skips a NULL here, so the guard is written out; a date or a time
+        is text in a format that keeps all of it, where a cast would use the
+        session's (``DD-MON-RR`` drops the century and the time).
+        """
+        present = " AND ".join(
+            f"{self.compile_expr(a, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL" for a in args
+        )
+        joined = " || '|' || ".join(self._as_key_text(a) for a in args)
+        if distinct:
+            return f"COUNT(DISTINCT CASE WHEN {present} THEN {joined} END)"
+        return f"COUNT(CASE WHEN {present} THEN 1 END)"
+
+    def _as_key_text(self, value: Expr) -> str:
+        """*value* as text that tells every value apart, in a fixed format."""
+        rendered = self.compile_expr(value)
+        kind = value.abstract_type if isinstance(value, ColumnRef | NestedField) else None
+        if kind == "date":
+            return f"TO_CHAR({rendered}, 'SYYYY-MM-DD HH24:MI:SS')"
+        if kind == "timestamp":
+            return f"TO_CHAR({rendered}, 'SYYYY-MM-DD HH24:MI:SS.FF9')"
+        if kind == "timestamp_tz":
+            return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), 'SYYYY-MM-DD HH24:MI:SS.FF9')"
+        return f"TO_CHAR({rendered})"

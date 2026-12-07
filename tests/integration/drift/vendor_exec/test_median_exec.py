@@ -87,6 +87,14 @@ TYPES: dict[str, tuple[str, str, str, str, str, str]] = {
     "snowflake": ("VARCHAR", "BIGINT", "NUMBER(20, 9)", "DOUBLE", "BIGINT", "NUMBER(38, 9)"),
     "bigquery": ("STRING", "INT64", "NUMERIC", "FLOAT64", "INT64", "NUMERIC"),
     "databricks": ("STRING", "BIGINT", "DECIMAL(20, 9)", "DOUBLE", "BIGINT", "DECIMAL(38, 9)"),
+    "oracle": (
+        "VARCHAR2(8)",
+        "NUMBER(19)",
+        "NUMBER(20, 9)",
+        "BINARY_DOUBLE",
+        "NUMBER(19)",
+        "NUMBER(38, 9)",
+    ),
     "dremio": ("VARCHAR", "BIGINT", "DECIMAL(20, 9)", "DOUBLE", "BIGINT", "DECIMAL(38, 9)"),
 }
 
