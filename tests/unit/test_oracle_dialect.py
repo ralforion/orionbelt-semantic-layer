@@ -22,6 +22,7 @@ from orionbelt.ast.nodes import (
     CaseExpr,
     Cast,
     ColumnRef,
+    Expr,
     FunctionCall,
     InList,
     InTimeZone,
@@ -577,11 +578,12 @@ class TestCatalog:
     def test_position_is_instr_haystack_first(self) -> None:
         assert _call("position('cd', 'abcd')") == "INSTR('abcd', 'cd')"
 
-    def test_split_part_matches_fields_not_overlapping_delimiters(self) -> None:
-        """``INSTR`` counts ``'::'`` twice in ``'::::'``; a pattern does not."""
-        sql = _call("split_part('a::b', '::', 2)")
-        assert sql.startswith("REGEXP_SUBSTR('a::b' || '::', '(.*?)' || REGEXP_REPLACE('::', ")
-        assert sql.endswith(", 1, 2, 'n', 1)")
+    def test_split_part_matches_a_field_and_its_delimiter_or_the_end(self) -> None:
+        """``INSTR`` counts ``'::'`` twice in ``'::::'``, and a delimiter added to
+        the text pairs with its last ``':'``: ``'a::b:'``'s second field was ``'b'``."""
+        sql = _call("split_part('a::b:', '::', 2)")
+        assert sql.startswith("REGEXP_SUBSTR('a::b:', '(.*?)(' || REGEXP_REPLACE('::', ")
+        assert sql.endswith(" || '|$)', 1, 2, 'n', 1)")
 
     def test_starts_and_ends_with_compare_the_affix(self) -> None:
         assert _call("starts_with('abcd', 'ab')") == "(SUBSTR('abcd', 1, LENGTH('ab')) = 'ab')"
@@ -593,6 +595,13 @@ class TestCatalog:
         sql = _call("to_number('4.6')")
         assert "AS BINARY_DOUBLE DEFAULT NULL ON CONVERSION ERROR)" in sql
         assert "REGEXP_LIKE(" in sql and "TRY_CAST" not in sql
+
+    def test_to_number_reads_the_point_whatever_the_sessions_decimal_character(self) -> None:
+        """Under ``NLS_NUMERIC_CHARACTERS = ',.'`` the cast read ``'4.6'`` as no number."""
+        assert "REPLACE(TRIM(" in _call("to_number('4.6')")
+        assert ", '.', SUBSTR(TO_CHAR(0.5, 'FMD9'), 1, 1)) AS BINARY_DOUBLE" in _call(
+            "to_number('4.6')"
+        )
 
     @pytest.mark.parametrize(
         ("unit", "number"),
@@ -616,15 +625,42 @@ class TestCatalog:
     def test_current_time_is_text(self) -> None:
         assert _call("current_time()") == "TO_CHAR(CAST(SYSTIMESTAMP AS TIMESTAMP), 'HH24:MI:SS')"
 
-    def test_round_ties_go_away_from_zero_below_1e38(self) -> None:
-        """``ROUND`` of a ``BINARY_DOUBLE`` rounds 2.5 to 2; ``TRUNC`` of one
-        past 1e126 overflows, and nothing that large has a fraction."""
-        x = ColumnRef(name="x")
-        assert ORACLE.compile_expr(FunctionCall(name="round", args=[x])) == (
-            'CASE WHEN ABS("x") >= 1E38 THEN "x" ELSE TRUNC("x" + SIGN("x") * 0.5, 0) END'
-        )
-        two = FunctionCall(name="round", args=[x, Literal.number(2)])
-        assert ORACLE.compile_expr(two).endswith('TRUNC("x" + SIGN("x") * 0.005, 2) END')
+    @pytest.mark.parametrize(
+        ("digits", "rendered"),
+        [
+            (0, 'CASE WHEN ABS("x") >= 1E38 THEN "x" ELSE TRUNC("x" + SIGN("x") * 0.5, 0) END'),
+            (2, 'CASE WHEN ABS("x") >= 1E38 THEN "x" ELSE TRUNC("x" + SIGN("x") * 0.005, 2) END'),
+            (
+                -38,
+                'CASE WHEN ABS("x") >= 1E76 THEN "x" '
+                'ELSE TRUNC("x" / 1E38 + SIGN("x") * 0.5, 0) * 1E38 END',
+            ),
+            (
+                -200,
+                'CASE WHEN ABS("x") >= 1E238D THEN "x" '
+                'ELSE TRUNC("x" / 1E200D + SIGN("x") * 0.5, 0) * 1E200D END',
+            ),
+            (-400, '(SIGN("x") * 0)'),
+            (130, '"x"'),
+        ],
+    )
+    def test_round_ties_go_away_from_zero(self, digits: int, rendered: str) -> None:
+        """``ROUND`` of a ``BINARY_DOUBLE`` rounds 2.5 to 2. ``TRUNC`` of one past
+        1e126 overflows, and a value 1e38 times the place kept has no fraction
+        there: 1.25e38 still rounds to 1e38 at -38 places."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(digits)])
+        assert ORACLE.compile_expr(call) == rendered
+
+    def test_round_to_127_places_still_rounds(self) -> None:
+        """1e-129 is a ``NUMBER``, and 0 at 127 places."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(127)])
+        assert "TRUNC(" in ORACLE.compile_expr(call)
+
+    def test_round_to_computed_places_uses_power(self) -> None:
+        """No ``POW`` here (ORA-00904)."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), ColumnRef(name="n")])
+        sql = ORACLE.compile_expr(call)
+        assert 'POWER(10, -("n"))' in sql and "POW(" not in sql
 
     def test_a_like_pattern_names_its_escape(self) -> None:
         """No default escape character: ``a\\_b`` matched ``axb`` without it."""
@@ -665,11 +701,36 @@ class TestAggregates:
         assert ORACLE.compile_expr(pair) == 'CORR("x", "y")'
 
     def test_a_count_of_fields_skips_a_row_with_a_null(self) -> None:
-        """``||`` skips a NULL, and a date in the session's format loses its century."""
-        day = ColumnRef(name="d", abstract_type="date")
-        call = FunctionCall(name="COUNT", args=[COUNTRY, day], distinct=True)
+        """``||`` skips a NULL; each field's length goes before it, so ('a|b', 'c')
+        and ('a', 'b|c') are two keys."""
+        call = FunctionCall(name="COUNT", args=[COUNTRY, ColumnRef(name="n")], distinct=True)
         assert ORACLE.compile_expr(call) == (
-            'COUNT(DISTINCT CASE WHEN "Customers"."COUNTRY" IS NOT NULL AND "d" IS NOT NULL '
-            """THEN TO_CHAR("Customers"."COUNTRY") || '|' || """
-            """TO_CHAR("d", 'SYYYY-MM-DD HH24:MI:SS') END)"""
+            'COUNT(DISTINCT CASE WHEN "Customers"."COUNTRY" IS NOT NULL AND "n" IS NOT NULL '
+            """THEN LENGTH(TO_CHAR("Customers"."COUNTRY")) || ':' """
+            """|| TO_CHAR("Customers"."COUNTRY")"""
+            """ || LENGTH(TO_CHAR("n")) || ':' || TO_CHAR("n") END)"""
         )
+
+    @pytest.mark.parametrize(
+        ("value", "text"),
+        [
+            (ColumnRef(name="d", abstract_type="date"), 'TO_CHAR(CAST("d" AS TIMESTAMP), '),
+            (
+                FunctionCall(
+                    name="date_trunc",
+                    args=[Literal.string("month"), ColumnRef(name="d", abstract_type="date")],
+                ),
+                """TO_CHAR(CAST(TRUNC("d", 'MM') AS TIMESTAMP), """,
+            ),
+            (
+                InTimeZone(expr=ColumnRef(name="z", abstract_type="timestamp_tz"), zone="UTC"),
+                'TO_CHAR(CAST(SYS_EXTRACT_UTC("z") AS TIMESTAMP), ',
+            ),
+            (ColumnRef(name="z", abstract_type="timestamp_tz"), 'TO_CHAR(SYS_EXTRACT_UTC("z"), '),
+        ],
+    )
+    def test_a_time_in_a_count_key_keeps_all_of_it(self, value: Expr, text: str) -> None:
+        """A computed date or a time read in a zone too, not only a column: in the
+        session's ``DD-MON-RR`` 1926 and 2026 are one key."""
+        sql = ORACLE.compile_expr(FunctionCall(name="COUNT", args=[COUNTRY, value], distinct=True))
+        assert f"{text}'SYYYY-MM-DD HH24:MI:SS.FF9')" in sql, sql

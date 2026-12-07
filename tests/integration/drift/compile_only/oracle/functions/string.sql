@@ -48,9 +48,9 @@ INSTR('abcd', 'zz');
 
 -- split_part(x, delim, n)
 --   split_part('a,b,c', ',', 2) = 'b'
-REGEXP_SUBSTR('a,b,c' || ',', '(.*?)' || REGEXP_REPLACE(',', '([][\.^$*+?(){}|/-])', '\\\1'), 1, 2, 'n', 1);
+REGEXP_SUBSTR('a,b,c', '(.*?)(' || REGEXP_REPLACE(',', '([][\.^$*+?(){}|/-])', '\\\1') || '|$)', 1, 2, 'n', 1);
 --   split_part('a,b,c', ',', 9) = ''
-REGEXP_SUBSTR('a,b,c' || ',', '(.*?)' || REGEXP_REPLACE(',', '([][\.^$*+?(){}|/-])', '\\\1'), 1, 9, 'n', 1);
+REGEXP_SUBSTR('a,b,c', '(.*?)(' || REGEXP_REPLACE(',', '([][\.^$*+?(){}|/-])', '\\\1') || '|$)', 1, 9, 'n', 1);
 
 -- lpad(x, len, fill)
 --   lpad('7', 3, '0') = '007'

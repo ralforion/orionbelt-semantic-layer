@@ -91,6 +91,20 @@ _ESCAPED_MATCH = r"\\\1"
 #: The statistics of one column's spread.
 _SPREADS = frozenset({"STDDEV", "STDDEV_SAMP", "STDDEV_POP", "VARIANCE", "VAR_SAMP", "VAR_POP"})
 
+#: A time in a key: every field of a ``TIMESTAMP``, the year signed.
+_KEY_TIME_FORMAT = "'SYYYY-MM-DD HH24:MI:SS.FF9'"
+
+
+def _power_of_ten(exponent: int) -> str:
+    """10 to *exponent* as a literal: a ``NUMBER`` up to 1e125, then a
+    ``BINARY_DOUBLE``, then infinity, which only an infinity or NaN reaches."""
+    if exponent <= 125:
+        return f"1E{exponent}"
+    if exponent <= 308:
+        return f"1E{exponent}D"
+    return "BINARY_DOUBLE_INFINITY"
+
+
 #: Zones whose clock time is the UTC time.
 _UTC_ZONES = frozenset({"UTC", "Etc/UTC"})
 
@@ -181,10 +195,10 @@ class OracleDialect(Dialect):
     like_needs_escape_clause = True
 
     #: ``ROUND`` of a ``BINARY_DOUBLE`` rounds ties to even (2.5 is 2, probed), so
-    #: ties go through the add-half-and-truncate shape; a ``NUMBER`` carries a
-    #: scale up to 127.
-    _ROUND_TRUNCATE_FN = "TRUNC"
-    _MAX_ROUND_DIGITS = 127
+    #: ties go through the add-half-and-truncate shape (:meth:`_render_round`).
+    #: From 130 places on there is nothing left to round: the half would be
+    #: below 1e-130, the smallest ``NUMBER``.
+    _MAX_ROUND_DIGITS = 130
 
     _SCALAR_FUNCTION_NAMES: dict[str, str] = {"substring": "SUBSTR"}
 
@@ -595,12 +609,14 @@ class OracleDialect(Dialect):
         return f"INSTR({self.compile_expr(args[1])}, {self.compile_expr(args[0])})"
 
     def _render_split_part(self, args: list[Expr]) -> str:
-        """The *n*-th match of ``(.*?)<delimiter>`` in the text with a delimiter added.
+        """The *n*-th match of a field followed by the delimiter or the text's end.
 
         Not ``INSTR(x, d, 1, n)``, which counts overlapping occurrences: the fourth
-        field of ``'a::b::::c'`` came back NULL. The delimiter is escaped for the
-        pattern, and ``'n'`` lets a field span a newline. A field past the last is
-        NULL here, not ``''``: Oracle has no empty string.
+        field of ``'a::b::::c'`` came back NULL. Nor a delimiter added to the end,
+        which can pair with the text's last characters: the second field of
+        ``'a::b:'`` came back ``'b'``. The delimiter is escaped for the pattern,
+        and ``'n'`` lets a field span a newline. A field past the last is NULL
+        here, not ``''``: Oracle has no empty string.
         """
         text = self.compile_expr(args[0])
         delimiter = self.compile_expr(args[1])
@@ -609,8 +625,8 @@ class OracleDialect(Dialect):
             f"REGEXP_REPLACE({delimiter}, {self._quote_text(_REGEX_SPECIAL)}, "
             f"{self._quote_text(_ESCAPED_MATCH)})"
         )
-        pattern = f"{self._quote_text('(.*?)')} || {escaped}"
-        return f"REGEXP_SUBSTR({text} || {delimiter}, {pattern}, 1, {n}, 'n', 1)"
+        pattern = f"{self._quote_text('(.*?)(')} || {escaped} || {self._quote_text('|$)')}"
+        return f"REGEXP_SUBSTR({text}, {pattern}, 1, {n}, 'n', 1)"
 
     def _render_starts_with(self, args: list[Expr]) -> str:
         """The text's first characters, as many as the prefix has."""
@@ -627,9 +643,17 @@ class OracleDialect(Dialect):
         return f"(SUBSTR({text}, {start}) = {suffix})"
 
     def _render_safe_number_cast(self, trimmed: str) -> str:
-        """``CAST ... DEFAULT NULL ON CONVERSION ERROR``, Oracle's safe cast."""
+        """``CAST ... DEFAULT NULL ON CONVERSION ERROR``, Oracle's safe cast, of the
+        numeral with its point as the session's decimal character.
+
+        The cast reads text through ``NLS_NUMERIC_CHARACTERS``: under ``',.'``
+        it read ``'4.6'`` as no number at all (probed). The numeral has passed
+        the catalog's pattern, so its one point is the decimal point.
+        """
         double = self.render_obml_type(SimpleType(name="double"))
-        return f"CAST({trimmed} AS {double} DEFAULT NULL ON CONVERSION ERROR)"
+        decimal_character = "SUBSTR(TO_CHAR(0.5, 'FMD9'), 1, 1)"
+        numeral = f"REPLACE({trimmed}, '.', {decimal_character})"
+        return f"CAST({numeral} AS {double} DEFAULT NULL ON CONVERSION ERROR)"
 
     def _render_extract(self, unit: str, value: Expr) -> str:
         """An integer, from the value's own clock fields.
@@ -666,19 +690,35 @@ class OracleDialect(Dialect):
         return f"TO_CHAR({self._render_current_timestamp()}, 'HH24:MI:SS')"
 
     def _render_round(self, args: list[Expr]) -> str:
-        """Ties away from zero, below 1e38.
+        """Ties away from zero: half of the last place kept added, then ``TRUNC``.
 
-        The add-half shape truncates with ``TRUNC``, which converts a
-        ``BINARY_DOUBLE`` to ``NUMBER`` and overflows past 1e126, on an infinity
-        and on NaN (ORA-01426, ORA-03087). From 1e38 on there is nothing to
-        round: a ``NUMBER`` holds 38 digits, and a double that large is whole.
-        NaN compares as the largest value, so it is returned as well.
+        ``TRUNC`` converts a ``BINARY_DOUBLE`` to ``NUMBER``, which overflows past
+        1e126, on an infinity and on NaN (ORA-01426, ORA-03087). A value at least
+        1e38 times the place kept has nothing left to round there - a ``NUMBER``
+        holds 38 digits, and a double that large is whole - so it is returned as
+        it is: past 1e38 at 0 places or more, past 1e40 to hundreds. NaN compares
+        as the largest value, so it is returned too. A power of ten past a
+        ``NUMBER``'s range is written as a ``BINARY_DOUBLE`` literal.
         """
-        rounded = super()._render_round(args)
-        value = self.compile_expr(args[0])
-        if rounded == value:
-            return rounded
-        return f"CASE WHEN ABS({value}) >= 1E38 THEN {value} ELSE {rounded} END"
+        digits = self._round_digits(args)
+        if digits is not None and digits >= self._MAX_ROUND_DIGITS:
+            return self.compile_expr(args[0])
+        value = self.compile_expr(args[0], _parent_prec=self._PREC_MUL)
+        if digits is not None and -digits > self._MAX_ROUND_MAGNITUDE:
+            # Coarser than every double: each rounds to zero, as on the others.
+            return self._render_infix(f"SIGN({value}) * 0")
+        if digits is None:
+            n = self.compile_expr(args[1])
+            rounded = f"TRUNC({value} + SIGN({value}) * 0.5 * POWER(10, -({n})), {n})"
+            limit = f"POWER(10, 38 - LEAST({n}, 0))"
+        elif digits >= 0:
+            rounded = f"TRUNC({value} + SIGN({value}) * {self._decimal_half(digits)}, {digits})"
+            limit = _power_of_ten(38)
+        else:
+            factor = _power_of_ten(-digits)
+            rounded = f"TRUNC({value} / {factor} + SIGN({value}) * 0.5, 0) * {factor}"
+            limit = _power_of_ten(38 - digits)
+        return f"CASE WHEN ABS({value}) >= {limit} THEN {value} ELSE {rounded} END"
 
     #: ``STDDEV`` and ``VARIANCE`` are 0 for one value here, where the sample
     #: statistics the catalog means are NULL.
@@ -720,26 +760,45 @@ class OracleDialect(Dialect):
     def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
         """The fields joined as text, counted where none is NULL.
 
-        ``||`` skips a NULL here, so the guard is written out; a date or a time
-        is text in a format that keeps all of it, where a cast would use the
-        session's (``DD-MON-RR`` drops the century and the time).
+        ``||`` skips a NULL here, so the guard is written out.
         """
         present = " AND ".join(
             f"{self.compile_expr(a, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL" for a in args
         )
-        joined = " || '|' || ".join(self._as_key_text(a) for a in args)
+        # Each field's length before it, so no two tuples share a key: joined by
+        # a separator alone, ('a|b', 'c') and ('a', 'b|c') did.
+        joined = " || ".join(
+            f"LENGTH({text}) || ':' || {text}" for text in map(self._as_key_text, args)
+        )
         if distinct:
             return f"COUNT(DISTINCT CASE WHEN {present} THEN {joined} END)"
         return f"COUNT(CASE WHEN {present} THEN 1 END)"
 
     def _as_key_text(self, value: Expr) -> str:
-        """*value* as text that tells every value apart, in a fixed format."""
+        """*value* as text that tells every value apart.
+
+        A date or a time in a fixed format that keeps all of it, where the
+        session's (``DD-MON-RR``) drops the century and the time of day: a
+        zoned value as its UTC time, any other through a ``TIMESTAMP``, which a
+        ``DATE`` and a time read in a zone both become.
+        """
         rendered = self.compile_expr(value)
-        kind = value.abstract_type if isinstance(value, ColumnRef | NestedField) else None
-        if kind == "date":
-            return f"TO_CHAR({rendered}, 'SYYYY-MM-DD HH24:MI:SS')"
-        if kind == "timestamp":
-            return f"TO_CHAR({rendered}, 'SYYYY-MM-DD HH24:MI:SS.FF9')"
-        if kind == "timestamp_tz":
-            return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), 'SYYYY-MM-DD HH24:MI:SS.FF9')"
+        if self._is_zoned(value):
+            return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), {_KEY_TIME_FORMAT})"
+        if self._is_temporal(value):
+            return f"TO_CHAR(CAST({rendered} AS TIMESTAMP), {_KEY_TIME_FORMAT})"
         return f"TO_CHAR({rendered})"
+
+    def _is_zoned(self, expr: Expr) -> bool:
+        """Whether *expr* is a ``TIMESTAMP WITH TIME ZONE``: a zoned column, a cast
+        to one, a moment with its offset, a UTC time as an instant."""
+        match expr:
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind == "timestamp_tz"
+            case Cast(type_name=type_name):
+                return self._resolve_type_name(type_name).upper().endswith("WITH TIME ZONE")
+            case Moment(stored_in=stored_in):
+                return stored_in is None
+            case UtcMoment():
+                return True
+        return False
