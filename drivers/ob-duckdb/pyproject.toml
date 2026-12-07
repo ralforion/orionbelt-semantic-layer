@@ -14,7 +14,7 @@ keywords = ["duckdb", "semantic-layer", "obml", "db-api", "orionbelt"]
 requires-python = ">=3.12"
 dependencies = [
     "ob-driver-core>=3.0.0",
-    "duckdb>=1.5.6",
+    "duckdb>=1.5.6,!=2.0.0",
 ]
 
 [project.optional-dependencies]

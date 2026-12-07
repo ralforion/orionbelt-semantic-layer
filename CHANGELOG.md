@@ -4,6 +4,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ## [Unreleased]
 
+### Fixed
+
+- **A MotherDuck source connects after an upgrade, also where DuckDB 2.0.0 was installed.** MotherDuck refuses DuckDB 2.0.0 (*Please upgrade your DuckDB to v2.0.1*), and the requirement `duckdb>=1.5.6` let an existing 2.0.0 stay in place on `pip install -U`. OrionBelt and `ob-duckdb` now require `duckdb>=1.5.6,!=2.0.0`, so an upgrade replaces it. The released packages already locked 2.0.1, so the Docker images were not affected (#915).
+
 ## [3.3.0] - 2026-12-07
 
 ### Upgrading from 3.2
