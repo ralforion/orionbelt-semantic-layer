@@ -125,6 +125,7 @@ def _cast_int(value: int | None, dialect: str) -> str:
         "clickhouse": "Nullable(Int64)",
         "bigquery": "INT64",
         "mysql": "SIGNED",
+        "oracle": "NUMBER(19)",
     }.get(dialect, "BIGINT")
     return f"CAST({'NULL' if value is None else value} AS {type_name})"
 

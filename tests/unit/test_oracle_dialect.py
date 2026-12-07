@@ -13,6 +13,7 @@ the DuckDB rows.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 import pytest
 
@@ -22,13 +23,18 @@ from orionbelt.ast.nodes import (
     CaseExpr,
     Cast,
     ColumnRef,
+    Expr,
     FunctionCall,
     InList,
     InTimeZone,
     Literal,
+    OrderByItem,
+    UnaryOp,
     Unnest,
     UtcMoment,
+    WindowFunction,
 )
+from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.base import UnsupportedNestedAccessError
 from orionbelt.dialect.oracle import OracleDialect
@@ -551,3 +557,251 @@ def test_an_unnest_is_refused() -> None:
     assert not ORACLE.capabilities.supports_from_unnest
     with pytest.raises(UnsupportedNestedAccessError):
         ORACLE.render_unnest(Unnest(parent_alias="c", column="labels", alias="l"))
+
+
+def _call(text: str) -> str:
+    """A catalog call written as a model formula, rendered for Oracle."""
+    return ORACLE.compile_expr(parse_expression(tokenize_metric_formula(text)))
+
+
+class TestCatalog:
+    """The portable functions, where Oracle's names or answers differ. Each was
+    run against Oracle 26ai: the catalog's examples give its documented values,
+    but for ``split_part`` past the last field, NULL where it documents ``''``."""
+
+    def test_substring_is_substr(self) -> None:
+        assert _call("substring('abcdef', 2, 3)") == "SUBSTR('abcdef', 2, 3)"
+
+    def test_concat_propagates_null(self) -> None:
+        """``||`` reads NULL as the empty string."""
+        sql = _call("concat('a', NULL, 'c')")
+        assert sql.startswith("CASE WHEN 'a' IS NULL OR NULL IS NULL OR 'c' IS NULL THEN NULL")
+        assert sql.endswith("ELSE ('a' || NULL || 'c') END")
+
+    def test_position_is_instr_haystack_first(self) -> None:
+        assert _call("position('cd', 'abcd')") == "INSTR('abcd', 'cd')"
+
+    def test_split_part_matches_a_field_and_its_delimiter_or_the_end(self) -> None:
+        """``INSTR`` counts ``'::'`` twice in ``'::::'``, and a delimiter added to
+        the text pairs with its last ``':'``: ``'a::b:'``'s second field was ``'b'``."""
+        sql = _call("split_part('a::b:', '::', 2)")
+        assert sql.startswith("REGEXP_SUBSTR('a::b:', '(.*?)(' || REGEXP_REPLACE('::', ")
+        assert sql.endswith(" || '|$)', 1, 2, 'n', 1)")
+
+    def test_starts_and_ends_with_compare_the_affix(self) -> None:
+        assert _call("starts_with('abcd', 'ab')") == "(SUBSTR('abcd', 1, LENGTH('ab')) = 'ab')"
+        assert _call("ends_with('abcd', 'cd')") == (
+            "(SUBSTR('abcd', GREATEST(LENGTH('abcd') - LENGTH('cd') + 1, 1)) = 'cd')"
+        )
+
+    def test_to_number_casts_with_a_default(self) -> None:
+        sql = _call("to_number('4.6')")
+        assert "AS BINARY_DOUBLE DEFAULT NULL ON CONVERSION ERROR)" in sql
+        assert "REGEXP_LIKE(" in sql and "TRY_CAST" not in sql
+
+    def test_a_number_to_number_is_text_with_a_point(self) -> None:
+        """Cast to text, 4.6 was ``'4,6'`` under ``',.'``, which no numeral matches."""
+        sql = ORACLE.compile_expr(
+            FunctionCall(name="to_number", args=[Literal.number(Decimal("4.6"))])
+        )
+        assert "TO_CHAR(4.6, 'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')" in sql
+        assert "VARCHAR2" not in sql
+
+    @pytest.mark.parametrize(
+        "argument",
+        [
+            BinaryOp(left=ColumnRef(name="v"), op="+", right=Literal.number(0)),
+            FunctionCall(name="abs", args=[ColumnRef(name="v")]),
+            UnaryOp(op="-", operand=ColumnRef(name="v", abstract_type="decimal")),
+            FunctionCall(name="SUM", args=[ColumnRef(name="v")]),
+            CaseExpr(
+                when_clauses=[
+                    (Literal.boolean(True), FunctionCall(name="abs", args=[ColumnRef(name="v")]))
+                ]
+            ),
+        ],
+    )
+    def test_a_numeric_expression_to_number_is_text_with_a_point(self, argument: Expr) -> None:
+        """Arithmetic, a function or an aggregate of a number, a ``CASE`` of one:
+        not only a literal, a column or a cast."""
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[argument]))
+        assert "'TM9', 'NLS_NUMERIC_CHARACTERS = ''.,''')" in sql, sql
+
+    def test_a_window_of_a_number_to_number_is_text_with_a_point(self) -> None:
+        """``LAG`` returns its argument's type."""
+        lagged = WindowFunction(
+            func_name="LAG", args=[ColumnRef(name="v", abstract_type="decimal")]
+        )
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[lagged]))
+        assert "'TM9'" in sql, sql
+
+    @pytest.mark.parametrize("function", ["LAG", "LEAD"])
+    @pytest.mark.parametrize("kind", ["string", "date"])
+    def test_a_window_of_text_or_dates_is_not_a_number(self, function: str, kind: str) -> None:
+        """Its offset is a number, not its value: ``LAG(text, 1)`` as a number
+        raised ORA-01722, of dates ORA-01821, where the answer is NULL."""
+        value = ColumnRef(name="v", abstract_type=kind)
+        window = WindowFunction(func_name=function, args=[value, Literal.number(1)])
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[window]))
+        assert "'TM9'" not in sql, sql
+
+    def test_a_coalesce_of_a_number_is_a_number(self) -> None:
+        value = FunctionCall(name="coalesce", args=[ColumnRef(name="v"), Literal.number(0)])
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[value]))
+        assert "'TM9'" in sql, sql
+
+    @pytest.mark.parametrize("aggregate", ["MEDIAN", "PERCENTILE_CONT"])
+    def test_a_median_of_dates_is_not_a_number(self, aggregate: str) -> None:
+        """A median of dates is a date: as a number, ``TO_CHAR(.., 'TM9')`` raised
+        ORA-01821, where its text is no numeral and the answer NULL."""
+        day = ColumnRef(name="d", abstract_type="date")
+        median = FunctionCall(name=aggregate, args=[day], fraction=Decimal("0.5"))
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[median]))
+        assert "'TM9'" not in sql, sql
+
+    def test_a_date_plus_days_is_not_a_number(self) -> None:
+        day = ColumnRef(name="d", abstract_type="date")
+        sql = ORACLE.compile_expr(
+            FunctionCall(
+                name="to_number", args=[BinaryOp(left=day, op="+", right=Literal.number(1))]
+            )
+        )
+        assert "'TM9'" not in sql
+
+    def test_to_number_reads_the_point_whatever_the_sessions_decimal_character(self) -> None:
+        """Under ``NLS_NUMERIC_CHARACTERS = ',.'`` the cast read ``'4.6'`` as no number."""
+        assert "REPLACE(TRIM(" in _call("to_number('4.6')")
+        assert ", '.', SUBSTR(TO_CHAR(0.5, 'FMD9'), 1, 1)) AS BINARY_DOUBLE" in _call(
+            "to_number('4.6')"
+        )
+
+    @pytest.mark.parametrize(
+        ("unit", "number"),
+        [
+            ("year", "EXTRACT(YEAR FROM CAST(DATE '2026-08-15' AS TIMESTAMP))"),
+            ("quarter", "TO_NUMBER(TO_CHAR(DATE '2026-08-15', 'Q'))"),
+            ("week", "TO_NUMBER(TO_CHAR(DATE '2026-08-15', 'IW'))"),
+            ("day_of_week", "(TRUNC(DATE '2026-08-15') - TRUNC(DATE '2026-08-15', 'IW') + 1)"),
+            ("hour", "EXTRACT(HOUR FROM CAST(DATE '2026-08-15' AS TIMESTAMP))"),
+            ("second", "TRUNC(EXTRACT(SECOND FROM CAST(DATE '2026-08-15' AS TIMESTAMP)))"),
+        ],
+    )
+    def test_extract_reads_the_values_own_fields(self, unit: str, number: str) -> None:
+        """Through a ``TIMESTAMP``: a zoned value's ``EXTRACT`` is UTC's, and a
+        ``DATE`` has no hour field (ORA-30076); never the territory's ``'D'``."""
+        assert _call(f"extract('{unit}', DATE '2026-08-15')") == f"CAST({number} AS NUMBER(10))"
+
+    def test_last_day_is_a_date(self) -> None:
+        assert _call("last_day(DATE '2026-08-15')") == "TRUNC(LAST_DAY(DATE '2026-08-15'))"
+
+    def test_current_time_is_text(self) -> None:
+        assert _call("current_time()") == "TO_CHAR(CAST(SYSTIMESTAMP AS TIMESTAMP), 'HH24:MI:SS')"
+
+    @pytest.mark.parametrize(
+        ("args", "places"),
+        [
+            ([Literal.number(2)], "2"),
+            ([], "0"),
+            ([Literal.number(-38)], "-38"),
+        ],
+    )
+    def test_round_writes_its_places(self, args: list[Expr], places: str) -> None:
+        """With its places ``ROUND`` takes a ``BINARY_DOUBLE``'s ties away from zero
+        (2.5 is 3); without them, to even (2.5 is 2). It converts a double to
+        ``NUMBER``, which ends at 1e126: a double past it is returned as it is."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), *args])
+        assert ORACLE.compile_expr(call) == (
+            f'CASE WHEN ABS("x") >= 1E126D THEN "x" ELSE ROUND("x", {places}) END'
+        )
+
+    def test_round_to_a_computed_place_answers_null_for_null(self) -> None:
+        """A double past 1e126 was returned as it is even where the place is NULL."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), ColumnRef(name="n")])
+        assert ORACLE.compile_expr(call) == (
+            'CASE WHEN "n" IS NULL THEN NULL WHEN ABS("x") >= 1E126D THEN "x" '
+            'ELSE ROUND("x", "n") END'
+        )
+
+    def test_round_to_a_place_past_any_number_is_in_doubles(self) -> None:
+        """More than 125 places left of the point a ``NUMBER`` is 0 anyway, and a
+        double rounds there: 5e200 to 1e201 is 1e201."""
+        call = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(-201)])
+        assert ORACLE.compile_expr(call) == (
+            'CASE WHEN ABS("x") / 1E201D >= 1E38D THEN "x" '
+            'ELSE SIGN("x") * FLOOR(ABS("x") / 1E201D + 0.5) * 1E201D END'
+        )
+        past = FunctionCall(name="round", args=[ColumnRef(name="x"), Literal.number(-400)])
+        assert ORACLE.compile_expr(past) == '(SIGN("x") * 0)'
+
+    def test_a_like_pattern_names_its_escape(self) -> None:
+        """No default escape character: ``a\\_b`` matched ``axb`` without it."""
+        sql = ORACLE.compile_like_match(ColumnRef(name="x"), "50\\%%", negated=False)
+        assert sql == """"x" LIKE '50\\%%' ESCAPE '\\'"""
+
+
+class TestAggregates:
+    def test_mode_is_stats_mode(self) -> None:
+        """Whose tie was the smallest value in 200 of 200 groups; ``MODE()`` is
+        ORA-00936."""
+        assert ORACLE.compile_expr(FunctionCall(name="MODE", args=[COUNTRY])) == (
+            'STATS_MODE("Customers"."COUNTRY")'
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "rendered"),
+        [
+            ("FIRST", "MIN({v}) KEEP (DENSE_RANK FIRST ORDER BY {k} NULLS LAST)"),
+            ("LAST", "MAX({v}) KEEP (DENSE_RANK LAST ORDER BY {k} NULLS FIRST)"),
+        ],
+    )
+    def test_first_and_last_keep_the_ranked_row(self, name: str, rendered: str) -> None:
+        """A row whose value or key is NULL is out of both: its key sorts to the
+        far end, and its value is NULL, so a group of none answers NULL."""
+        value, key = ColumnRef(name="v"), ColumnRef(name="k")
+        call = FunctionCall(name=name, args=[value], order_by=[OrderByItem(expr=key)])
+        kept = 'CASE WHEN "k" IS NOT NULL THEN "v" END'
+        ranked = 'CASE WHEN "v" IS NOT NULL THEN "k" END'
+        assert ORACLE.compile_expr(call) == rendered.format(v=kept, k=ranked)
+
+    def test_a_spread_is_a_sample_statistic_over_number(self) -> None:
+        """``STDDEV`` of one value is 0 here, and over ``BINARY_DOUBLE`` the sums
+        of squares cancel far from zero."""
+        sql = ORACLE.compile_expr(FunctionCall(name="STDDEV", args=[ColumnRef(name="f")]))
+        assert sql == 'STDDEV_SAMP(CAST("f" AS NUMBER))'
+        pair = FunctionCall(name="CORR", args=[ColumnRef(name="x"), ColumnRef(name="y")])
+        assert ORACLE.compile_expr(pair) == 'CORR("x", "y")'
+
+    def test_a_count_of_fields_skips_a_row_with_a_null(self) -> None:
+        """``||`` skips a NULL; each field's length goes before it, so ('a|b', 'c')
+        and ('a', 'b|c') are two keys."""
+        call = FunctionCall(name="COUNT", args=[COUNTRY, ColumnRef(name="n")], distinct=True)
+        assert ORACLE.compile_expr(call) == (
+            'COUNT(DISTINCT CASE WHEN "Customers"."COUNTRY" IS NOT NULL AND "n" IS NOT NULL '
+            """THEN LENGTH(TO_CHAR("Customers"."COUNTRY")) || ':' """
+            """|| TO_CHAR("Customers"."COUNTRY")"""
+            """ || LENGTH(TO_CHAR("n")) || ':' || TO_CHAR("n") END)"""
+        )
+
+    @pytest.mark.parametrize(
+        ("value", "text"),
+        [
+            (ColumnRef(name="d", abstract_type="date"), 'TO_CHAR(CAST("d" AS TIMESTAMP(9)), '),
+            (
+                FunctionCall(
+                    name="date_trunc",
+                    args=[Literal.string("month"), ColumnRef(name="d", abstract_type="date")],
+                ),
+                """TO_CHAR(CAST(TRUNC("d", 'MM') AS TIMESTAMP(9)), """,
+            ),
+            (
+                InTimeZone(expr=ColumnRef(name="z", abstract_type="timestamp_tz"), zone="UTC"),
+                'TO_CHAR(CAST(SYS_EXTRACT_UTC("z") AS TIMESTAMP(9)), ',
+            ),
+            (ColumnRef(name="z", abstract_type="timestamp_tz"), 'TO_CHAR(SYS_EXTRACT_UTC("z"), '),
+        ],
+    )
+    def test_a_time_in_a_count_key_keeps_all_of_it(self, value: Expr, text: str) -> None:
+        """A computed date or a time read in a zone too, not only a column: in the
+        session's ``DD-MON-RR`` 1926 and 2026 are one key."""
+        sql = ORACLE.compile_expr(FunctionCall(name="COUNT", args=[COUNTRY, value], distinct=True))
+        assert f"{text}'SYYYY-MM-DD HH24:MI:SS.FF9')" in sql, sql

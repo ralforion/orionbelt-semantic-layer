@@ -341,7 +341,8 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
         result_type="string",
         summary="The *n*-th field of *x* split on *delim*.",
         semantics=(
-            "1-based; an *n* past the last field yields an empty string, not NULL. "
+            "1-based; an *n* past the last field yields an empty string, not NULL, "
+            "except on Oracle, which has no empty string and yields NULL. "
             "Behaviour for *n* < 1 is left to the engine and not part of the catalog."
         ),
         examples=(

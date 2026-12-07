@@ -97,6 +97,7 @@ TYPES = {
         "Nullable(Date)",
     ),
     "databricks": ("STRING", "BIGINT", "DECIMAL(10,2)", "DATE"),
+    "oracle": ("VARCHAR2(20)", "NUMBER(19)", "NUMBER(10,2)", "DATE"),
     "duckdb": ("VARCHAR", "BIGINT", "DECIMAL(10,2)", "DATE"),
 }
 

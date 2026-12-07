@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from decimal import Decimal
 
 from orionbelt.ast.nodes import (
     Between,
+    BinaryOp,
     CaseExpr,
     Cast,
     ColumnRef,
@@ -41,6 +43,7 @@ from orionbelt.ast.nodes import (
     NestedField,
     OffsetShift,
     PeriodOffset,
+    UnaryOp,
     Unnest,
     UtcMoment,
     UtcPeriod,
@@ -51,9 +54,12 @@ from orionbelt.dialect.base import (
     Dialect,
     DialectCapabilities,
     UnsupportedNestedAccessError,
+    _cast_target_of,
 )
 from orionbelt.dialect.registry import DialectRegistry
+from orionbelt.models.functions import lookup_function
 from orionbelt.models.semantic import TimeGrain
+from orionbelt.models.types import DecimalType, SimpleType
 
 #: ``TRUNC`` format per grain. ``IW`` is the ISO week, Monday first; ``D`` and
 #: ``DAY`` would follow ``NLS_TERRITORY``, so they are never used.
@@ -81,6 +87,53 @@ _DAY_UNITS: dict[str, tuple[int, str]] = {
 
 #: A unit in days, for a difference of two ``DATE`` values.
 _PER_DAY: dict[str, int] = {"day": 1, "hour": 24, "minute": 1440, "second": 86400}
+
+#: A character a regular expression reads as an operator, and what it becomes
+#: there to stand for itself: a backslash before it.
+_REGEX_SPECIAL = r"([][\.^$*+?(){}|/-])"
+_ESCAPED_MATCH = r"\\\1"
+
+#: The statistics of one column's spread.
+_SPREADS = frozenset({"STDDEV", "STDDEV_SAMP", "STDDEV_POP", "VARIANCE", "VAR_SAMP", "VAR_POP"})
+
+#: The abstract column types and the SQL types that are numbers.
+_NUMERIC_TYPES = frozenset({"int", "float", "decimal"})
+_NUMERIC_SQL_TYPES = ("NUMBER", "DECIMAL", "BINARY_DOUBLE", "INTEGER", "FLOAT")
+
+#: Aggregates that always return a number, the catalog's result types that are
+#: numbers, and OBML's numeric type names.
+_NUMERIC_AGGREGATES = frozenset(
+    {
+        "SUM",
+        "AVG",
+        "COUNT",
+        "STDDEV",
+        "STDDEV_SAMP",
+        "STDDEV_POP",
+        "VARIANCE",
+        "VAR_SAMP",
+        "VAR_POP",
+        "CORR",
+        "COVAR_SAMP",
+        "COVAR_POP",
+        "REGR_SLOPE",
+        "REGR_INTERCEPT",
+    }
+)
+_NUMERIC_RESULTS = frozenset({"int", "float", "numeric"})
+_NUMERIC_OBML_TYPES = frozenset({"double", "integer", "bigint"})
+
+#: ``TO_CHAR``'s language argument for a point as the decimal character.
+_POINT_AS_DECIMAL = "'NLS_NUMERIC_CHARACTERS = ''.,'''"
+
+#: A time in a key: every field of a ``TIMESTAMP``, the year signed.
+_KEY_TIME_FORMAT = "'SYYYY-MM-DD HH24:MI:SS.FF9'"
+
+
+#: The largest power of ten a ``NUMBER`` holds (it ends below 1e126), and a
+#: ``BINARY_DOUBLE`` (1.8e308).
+_NUMBER_EXPONENTS = 125
+_DOUBLE_EXPONENTS = 308
 
 #: Zones whose clock time is the UTC time.
 _UTC_ZONES = frozenset({"UTC", "Etc/UTC"})
@@ -110,8 +163,23 @@ _PASSING_FUNCTIONS = frozenset(
         "last",
         "mode",
         "median",
+        "percentile_cont",
+        "percentile_disc",
+        "lag",
+        "lead",
+        "first_value",
+        "last_value",
     }
 )
+
+#: Of those, the ones whose every argument is a value; the others' first is, and
+#: the rest are an offset (``LAG(x, 1)``), a default or a value to compare with.
+_ALL_VALUE_FUNCTIONS = frozenset({"coalesce", "greatest", "least"})
+
+
+def _value_arguments(name: str, args: list[Expr]) -> list[Expr]:
+    """The arguments of a call of *name* whose type the call returns."""
+    return args if name.lower() in _ALL_VALUE_FUNCTIONS else args[:1]
 
 
 def _is_whole_date(expr: Expr) -> bool:
@@ -167,6 +235,11 @@ class OracleDialect(Dialect):
     #: ``AVG`` over integers is a ``NUMBER`` of 38 digits (probed: 1, 1 and 2
     #: average to 1.33... with 38 of them), which the measure's cast rounds once.
     avg_over_integers_is_exact = True
+
+    #: No default escape character: ``a\\_b`` matched ``axb`` without the clause.
+    like_needs_escape_clause = True
+
+    _SCALAR_FUNCTION_NAMES: dict[str, str] = {"substring": "SUBSTR"}
 
     @property
     def name(self) -> str:
@@ -331,7 +404,9 @@ class OracleDialect(Dialect):
             case FunctionCall(name=name, args=args) | WindowFunction(func_name=name, args=args):
                 if name.lower() in _TEMPORAL_FUNCTIONS:
                     return True
-                return name.lower() in _PASSING_FUNCTIONS and any(map(self._is_temporal, args))
+                return name.lower() in _PASSING_FUNCTIONS and any(
+                    map(self._is_temporal, _value_arguments(name, args))
+                )
         return False
 
     # -- dates and times -----------------------------------------------------
@@ -562,3 +637,287 @@ class OracleDialect(Dialect):
     def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """Oracle has no ``ILIKE``: ``LOWER`` of both sides."""
         return self._compile_lower_like(column, pattern, negated=negated)
+
+    # -- the function catalog ------------------------------------------------
+
+    def _render_concat(self, args: list[Expr]) -> str:
+        """``||`` reads NULL as the empty string (``'a' || NULL`` is ``'a'``), and so
+        does ``CONCAT``: guarded, so a NULL argument makes the result NULL."""
+        return self._render_null_guard(self._render_concat_operator_chain(args), args)
+
+    def _render_position(self, args: list[Expr]) -> str:
+        """``INSTR(haystack, needle)``: no ``POSITION``."""
+        return f"INSTR({self.compile_expr(args[1])}, {self.compile_expr(args[0])})"
+
+    def _render_split_part(self, args: list[Expr]) -> str:
+        """The *n*-th match of a field followed by the delimiter or the text's end.
+
+        Not ``INSTR(x, d, 1, n)``, which counts overlapping occurrences: the fourth
+        field of ``'a::b::::c'`` came back NULL. Nor a delimiter added to the end,
+        which can pair with the text's last characters: the second field of
+        ``'a::b:'`` came back ``'b'``. The delimiter is escaped for the pattern,
+        and ``'n'`` lets a field span a newline. A field past the last is NULL
+        here, not ``''``: Oracle has no empty string.
+        """
+        text = self.compile_expr(args[0])
+        delimiter = self.compile_expr(args[1])
+        n = self.compile_expr(args[2])
+        escaped = (
+            f"REGEXP_REPLACE({delimiter}, {self._quote_text(_REGEX_SPECIAL)}, "
+            f"{self._quote_text(_ESCAPED_MATCH)})"
+        )
+        pattern = f"{self._quote_text('(.*?)(')} || {escaped} || {self._quote_text('|$)')}"
+        return f"REGEXP_SUBSTR({text}, {pattern}, 1, {n}, 'n', 1)"
+
+    def _render_starts_with(self, args: list[Expr]) -> str:
+        """The text's first characters, as many as the prefix has."""
+        text = self.compile_expr(args[0])
+        prefix = self.compile_expr(args[1])
+        return f"(SUBSTR({text}, 1, LENGTH({prefix})) = {prefix})"
+
+    def _render_ends_with(self, args: list[Expr]) -> str:
+        """The text's last characters, as many as the suffix has: all of it where
+        the suffix is longer, so the answer is false rather than NULL."""
+        text = self.compile_expr(args[0])
+        suffix = self.compile_expr(args[1])
+        start = f"GREATEST(LENGTH({text}) - LENGTH({suffix}) + 1, 1)"
+        return f"(SUBSTR({text}, {start}) = {suffix})"
+
+    def _render_to_number(self, args: list[Expr]) -> str:
+        """A number as its text with a point, whatever the session's decimal
+        character, then as any text: cast to text, ``4.6`` was ``'4,6'`` under
+        ``NLS_NUMERIC_CHARACTERS = ',.'``, which no numeral matches.
+
+        Only where the SQL shows it is a number (:meth:`_is_numeric`). A metric
+        read back from a CTE's column says no type, so it is cast to text in
+        the session's format, as on every engine; under ``',.'`` its numeral
+        does not match and the answer is NULL.
+        """
+        if not self._is_numeric(args[0]):
+            return super()._render_to_number(args)
+        text = f"TO_CHAR({self.compile_expr(args[0])}, 'TM9', {_POINT_AS_DECIMAL})"
+        test = f"REGEXP_LIKE({text}, {self._quote_text(self._NUMERIC_TEXT_RE)})"
+        return f"CASE WHEN {test} THEN {self._render_safe_number_cast(text)} END"
+
+    def _is_numeric(self, expr: Expr) -> bool:
+        """Whether *expr* is known to be a number: a numeric literal, a column
+        declared one, a cast to one, arithmetic (``value + 0``, not a date's), a
+        function or aggregate that returns one (``abs``, ``SUM``), or one of its
+        arguments that is (``coalesce``, ``MAX``, a ``CASE``)."""
+        match expr:
+            case Literal(value=v):
+                return isinstance(v, int | float | Decimal) and not isinstance(v, bool)
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind in _NUMERIC_TYPES
+            case Cast(type_name=type_name):
+                return self._resolve_type_name(type_name).upper().startswith(_NUMERIC_SQL_TYPES)
+            case BinaryOp(left=left, op=op, right=right):
+                if op.strip() in ("*", "/"):
+                    return True
+                operands = (left, right)
+                return (
+                    op.strip() in ("+", "-")
+                    and not any(map(self._is_temporal, operands))
+                    and any(map(self._is_numeric, operands))
+                )
+            case UnaryOp(op=op, operand=operand):
+                return op.strip() == "-" and self._is_numeric(operand)
+            case CaseExpr(when_clauses=whens, else_clause=otherwise):
+                results = [then for _, then in whens]
+                return any(map(self._is_numeric, [*results, *([otherwise] if otherwise else [])]))
+            case FunctionCall(name=name, args=args) | WindowFunction(func_name=name, args=args):
+                return self._returns_number(name, args)
+        return False
+
+    def _returns_number(self, name: str, args: list[Expr]) -> bool:
+        """Whether a call of *name* on *args* returns a number."""
+        if name.upper() in _NUMERIC_AGGREGATES:
+            return True
+        if name.lower() in _PASSING_FUNCTIONS:
+            return any(map(self._is_numeric, _value_arguments(name, args)))
+        spec = lookup_function(name)
+        if spec is None:
+            return False
+        if spec.name == "cast":
+            target = _cast_target_of(args[1]) if len(args) > 1 else None
+            return isinstance(target, DecimalType) or (
+                isinstance(target, SimpleType) and target.name in _NUMERIC_OBML_TYPES
+            )
+        if spec.result_type == "argument":
+            return any(map(self._is_numeric, args))
+        return spec.result_type in _NUMERIC_RESULTS
+
+    def _render_safe_number_cast(self, trimmed: str) -> str:
+        """``CAST ... DEFAULT NULL ON CONVERSION ERROR``, Oracle's safe cast, of the
+        numeral with its point as the session's decimal character.
+
+        The cast reads text through ``NLS_NUMERIC_CHARACTERS``: under ``',.'``
+        it read ``'4.6'`` as no number at all (probed). The numeral has passed
+        the catalog's pattern, so its one point is the decimal point.
+        """
+        double = self.render_obml_type(SimpleType(name="double"))
+        decimal_character = "SUBSTR(TO_CHAR(0.5, 'FMD9'), 1, 1)"
+        numeral = f"REPLACE({trimmed}, '.', {decimal_character})"
+        return f"CAST({numeral} AS {double} DEFAULT NULL ON CONVERSION ERROR)"
+
+    def _render_extract(self, unit: str, value: Expr) -> str:
+        """An integer, from the value's own clock fields.
+
+        ``EXTRACT`` reads a zoned value in UTC and takes no hour from a
+        ``DATE`` (ORA-30076), so it reads the value cast to a ``TIMESTAMP``.
+        There is no ``QUARTER`` or ISO week field: ``TO_CHAR`` gives both
+        (``'Q'``, ``'IW'``), never the ``NLS_TERRITORY``-dependent ``'D'``.
+        """
+        rendered = self.compile_expr(value)
+        match unit:
+            case "quarter" | "week":
+                fmt = "Q" if unit == "quarter" else "IW"
+                number = f"TO_NUMBER(TO_CHAR({rendered}, '{fmt}'))"
+            case "day_of_week":
+                number = self._render_iso_day_of_week(value)
+            case "second":
+                number = f"TRUNC(EXTRACT(SECOND FROM CAST({rendered} AS TIMESTAMP)))"
+            case _:
+                number = f"EXTRACT({self._SQL_UNITS[unit]} FROM CAST({rendered} AS TIMESTAMP))"
+        return f"CAST({number} AS {self._resolve_type_name('int')})"
+
+    def _render_iso_day_of_week(self, value: Expr) -> str:
+        """Days since the ISO week's Monday, plus one."""
+        rendered = self.compile_expr(value, _parent_prec=self._PREC_ADD)
+        return f"(TRUNC({rendered}) - TRUNC({rendered}, 'IW') + 1)"
+
+    def _render_last_day(self, value: Expr) -> str:
+        """``LAST_DAY`` keeps the time of day; the date is the day alone."""
+        return f"TRUNC(LAST_DAY({self.compile_expr(value)}))"
+
+    def _render_current_time(self) -> str:
+        """No ``TIME`` type: ``'HH24:MI:SS'`` text, as on Databricks and ClickHouse."""
+        return f"TO_CHAR({self._render_current_timestamp()}, 'HH24:MI:SS')"
+
+    def _render_round(self, args: list[Expr]) -> str:
+        """``ROUND(x, n)``, the places always written, below 1e126.
+
+        With its places, ``ROUND`` takes ties away from zero for a
+        ``BINARY_DOUBLE`` as for a ``NUMBER`` (2.5 is 3, 0.25 at one place 0.3);
+        without them, a double's ties go to even (2.5 is 2). It converts a
+        double to ``NUMBER``, exact at any place a ``NUMBER`` has (1.75e-130 at
+        130 places is 2e-130), so a double of 1e126 or more, an infinity or NaN
+        (which compares as the largest value) raises there (ORA-01426,
+        ORA-03087): it is returned as it is, whole at every place but the
+        coarsest, and a ``NUMBER``'s rounding keeps its type. A place coarser
+        than any ``NUMBER`` (more than 125 left of the point) is rounded in
+        doubles, where a ``NUMBER`` is 0 anyway: 5e200 to 1e201 is 1e201.
+
+        Outside ``NUMBER``'s range a double is not rounded as the others round
+        it: one of 1e126 or more at a computed place, or at one between 1e110
+        and 1e125, is returned as it is (1.25e200 at a computed -200 stays
+        1.25e200), and one below 1e-130 converts to 0 (1.25e-200 at 200 places
+        is 0, not 1e-200). Rounding those in doubles would take a branch whose
+        type, ``BINARY_DOUBLE``, Oracle gives the whole expression, and every
+        ``NUMBER`` result would lose its digits past the 17th.
+        """
+        value = self.compile_expr(args[0])
+        digits = self._round_digits(args)
+        if digits is not None and -digits > _NUMBER_EXPONENTS:
+            return self._round_in_doubles(value, -digits)
+        places = self.compile_expr(args[1]) if len(args) > 1 else "0"
+        # A computed count of places may be NULL, which ROUND answers with NULL.
+        unknown = f"WHEN {places} IS NULL THEN NULL " if digits is None else ""
+        return (
+            f"CASE {unknown}WHEN ABS({value}) >= 1E126D THEN {value} "
+            f"ELSE ROUND({value}, {places}) END"
+        )
+
+    def _round_in_doubles(self, value: str, exponent: int) -> str:
+        """*value* rounded half away from zero to a multiple of 10^*exponent*, in
+        ``BINARY_DOUBLE``: 0 past the largest double."""
+        if exponent > _DOUBLE_EXPONENTS:
+            return self._render_infix(f"SIGN({value}) * 0")
+        place = f"1E{exponent}D"
+        quotient = f"ABS({value}) / {place}"
+        rounded = f"SIGN({value}) * FLOOR({quotient} + 0.5) * {place}"
+        return f"CASE WHEN {quotient} >= 1E38D THEN {value} ELSE {rounded} END"
+
+    #: ``STDDEV`` and ``VARIANCE`` are 0 for one value here, where the sample
+    #: statistics the catalog means are NULL.
+    _STATISTIC_NAMES: dict[str, str] = {"STDDEV": "STDDEV_SAMP", "VARIANCE": "VAR_SAMP"}
+
+    def _compile_statistic(self, name: str, args: list[Expr], *, distinct: bool) -> str:
+        """A standard deviation or variance over the values as ``NUMBER``.
+
+        Over ``BINARY_DOUBLE`` the sums of squares cancel far from zero: 10^9 +
+        0.25..9.25 had a variance of 0 (probed). ``NUMBER`` keeps 38 digits, and
+        the integer and decimal columns were exact; a double past 1e126 raises
+        (ORA-01426) rather than answer 0.
+        """
+        if name in _SPREADS and len(args) == 1:
+            args = [Cast(expr=args[0], type_name="NUMBER")]
+        return super()._compile_statistic(name, args, distinct=distinct)
+
+    def _compile_mode(self, args: list[Expr]) -> str:
+        """``STATS_MODE``, whose tie was the smallest value in 200 of 200 tied
+        groups, numbers and text (probed); ``MODE()`` is ORA-00936."""
+        return f"STATS_MODE({self.compile_expr(args[0]) if args else 'NULL'})"
+
+    def _compile_ordered_value(self, last: bool, value: Expr, key: Expr) -> str:
+        """``MIN(v) KEEP (DENSE_RANK FIRST ...)`` / ``MAX(v) KEEP (... LAST ...)``.
+
+        A row whose value or key is NULL takes part in neither: its key is NULL,
+        sorted to the far end, and its value is NULL, so a group with no other
+        row answers NULL rather than the value of a row without a key. A tie on
+        the key goes to the least (first) or greatest (last) value.
+        """
+        v = self.compile_expr(value, _parent_prec=self._PREC_CMP + 1)
+        k = self.compile_expr(key, _parent_prec=self._PREC_CMP + 1)
+        kept = f"CASE WHEN {k} IS NOT NULL THEN {v} END"
+        ranked = f"CASE WHEN {v} IS NOT NULL THEN {k} END"
+        if last:
+            return f"MAX({kept}) KEEP (DENSE_RANK LAST ORDER BY {ranked} NULLS FIRST)"
+        return f"MIN({kept}) KEEP (DENSE_RANK FIRST ORDER BY {ranked} NULLS LAST)"
+
+    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
+        """The fields joined as text, counted where none is NULL.
+
+        ``||`` skips a NULL here, so the guard is written out.
+        """
+        present = " AND ".join(
+            f"{self.compile_expr(a, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL" for a in args
+        )
+        # Each field's length before it, so no two tuples share a key: joined by
+        # a separator alone, ('a|b', 'c') and ('a', 'b|c') did.
+        joined = " || ".join(
+            f"LENGTH({text}) || ':' || {text}" for text in map(self._as_key_text, args)
+        )
+        if distinct:
+            return f"COUNT(DISTINCT CASE WHEN {present} THEN {joined} END)"
+        return f"COUNT(CASE WHEN {present} THEN 1 END)"
+
+    def _as_key_text(self, value: Expr) -> str:
+        """*value* as text that tells every value apart.
+
+        A date or a time in a fixed format that keeps all of it, where the
+        session's (``DD-MON-RR``) drops the century and the time of day: a
+        zoned value as its UTC time, any other through a ``TIMESTAMP``, which a
+        ``DATE`` and a time read in a zone both become.
+        """
+        rendered = self.compile_expr(value)
+        if self._is_zoned(value):
+            return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), {_KEY_TIME_FORMAT})"
+        if self._is_temporal(value):
+            # TIMESTAMP(9): a plain TIMESTAMP keeps six digits of a second.
+            return f"TO_CHAR(CAST({rendered} AS TIMESTAMP(9)), {_KEY_TIME_FORMAT})"
+        return f"TO_CHAR({rendered})"
+
+    def _is_zoned(self, expr: Expr) -> bool:
+        """Whether *expr* is a ``TIMESTAMP WITH TIME ZONE``: a zoned column, a cast
+        to one, a moment with its offset, a UTC time as an instant."""
+        match expr:
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind == "timestamp_tz"
+            case Cast(type_name=type_name):
+                return self._resolve_type_name(type_name).upper().endswith("WITH TIME ZONE")
+            case Moment(stored_in=stored_in):
+                return stored_in is None
+            case UtcMoment():
+                return True
+        return False

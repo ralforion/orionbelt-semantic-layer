@@ -327,6 +327,7 @@ _NUMERIC_TYPES: dict[str, tuple[str, str]] = {
     "snowflake": ("CAST({v} AS float)", "CAST({v} AS number(9, 1))"),
     "bigquery": ("CAST({v} AS FLOAT64)", "CAST({v} AS NUMERIC)"),
     "databricks": ("CAST({v} AS DOUBLE)", "CAST({v} AS DECIMAL(9, 1))"),
+    "oracle": ("CAST({v} AS BINARY_DOUBLE)", "CAST({v} AS NUMBER(9, 1))"),
 }
 
 #: Ties the catalog documents as going away from zero.

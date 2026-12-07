@@ -34,9 +34,9 @@ POWER(2, 10);
 
 -- to_number(x)
 --   to_number('4.6') = 4.6
-CASE WHEN REGEXP_LIKE(TRIM(CAST('4.6' AS VARCHAR2(4000))), '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$') THEN TRY_CAST(TRIM(CAST('4.6' AS VARCHAR2(4000))) AS BINARY_DOUBLE) END;
+CASE WHEN REGEXP_LIKE(TRIM(CAST('4.6' AS VARCHAR2(4000))), '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$') THEN CAST(REPLACE(TRIM(CAST('4.6' AS VARCHAR2(4000))), '.', SUBSTR(TO_CHAR(0.5, 'FMD9'), 1, 1)) AS BINARY_DOUBLE DEFAULT NULL ON CONVERSION ERROR) END;
 --   to_number('abc') = None
-CASE WHEN REGEXP_LIKE(TRIM(CAST('abc' AS VARCHAR2(4000))), '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$') THEN TRY_CAST(TRIM(CAST('abc' AS VARCHAR2(4000))) AS BINARY_DOUBLE) END;
+CASE WHEN REGEXP_LIKE(TRIM(CAST('abc' AS VARCHAR2(4000))), '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$') THEN CAST(REPLACE(TRIM(CAST('abc' AS VARCHAR2(4000))), '.', SUBSTR(TO_CHAR(0.5, 'FMD9'), 1, 1)) AS BINARY_DOUBLE DEFAULT NULL ON CONVERSION ERROR) END;
 
 -- cast(x, 'type')
 --   cast('4.60', 'double') = 4.6
@@ -46,13 +46,13 @@ CAST(2.555 AS DECIMAL(18, 2));
 
 -- round(x, n?)
 --   round(2.5) = 3
-ROUND(2.5);
+CASE WHEN ABS(2.5) >= 1E126D THEN 2.5 ELSE ROUND(2.5, 0) END;
 --   round(-2.5) = -3
-ROUND(-2.5);
+CASE WHEN ABS(-2.5) >= 1E126D THEN -2.5 ELSE ROUND(-2.5, 0) END;
 --   round(0.5) = 1
-ROUND(0.5);
+CASE WHEN ABS(0.5) >= 1E126D THEN 0.5 ELSE ROUND(0.5, 0) END;
 --   round(2.345, 2) = 2.35
-ROUND(2.345, 2);
+CASE WHEN ABS(2.345) >= 1E126D THEN 2.345 ELSE ROUND(2.345, 2) END;
 
 -- trunc(x, n?)
 --   trunc(1.9) = 1
