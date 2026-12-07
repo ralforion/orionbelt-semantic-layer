@@ -110,7 +110,10 @@ def connect(
     schema : str, optional
         PostgreSQL schema — sets ``search_path`` after connecting.
     options : dict, optional
-        Extra connection options (added as URI query parameters).
+        Extra connection options (added as URI query parameters). Its
+        ``options`` entry, libpq's startup settings such as
+        ``-cstatement_timeout=1000``, is kept, with ``schema`` and
+        ``read_only`` added after it.
     client_name : str, optional
         Sent as ``application_name``, which Postgres shows in
         ``pg_stat_activity``. An ``application_name`` in ``options`` wins, and
@@ -143,8 +146,12 @@ def connect(
         if client_name is not None:
             extra_options.setdefault("application_name", client_name)
         # Settings the server applies as the session starts: libpq's
-        # ``options``, one ``-c`` per setting.
-        startup = [f"-csearch_path={schema}"] if schema else []
+        # ``options``, one ``-c`` per setting, after any the caller passed
+        # there (a ``statement_timeout``, say), which a later one would
+        # otherwise have replaced.
+        startup = [extra_options["options"]] if extra_options.get("options") else []
+        if schema:
+            startup.append(f"-csearch_path={schema}")
         if read_only:
             startup.append("-cdefault_transaction_read_only=on")
         if startup:

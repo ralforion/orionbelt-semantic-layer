@@ -116,6 +116,13 @@ def _connect_adbc(uri: str, *, autocommit: bool = False, read_only: bool = False
         cursor.execute("SET time_zone = @@global.time_zone")
         if read_only:
             cursor.execute(_READ_ONLY)
+    if read_only and not autocommit:
+        # With autocommit off the driver opens a transaction as it connects,
+        # before the statement above, and a session's access mode applies from
+        # its next transaction: this one stayed writable. Ending it makes the
+        # first transaction the caller gets a read-only one. Session variables
+        # are not rolled back.
+        native.rollback()
     return native
 
 

@@ -229,6 +229,16 @@ def test_an_adbc_connection_can_autocommit_and_read_only() -> None:
         c.args[0] for c in native.cursor.return_value.__enter__.return_value.execute.call_args_list
     ]
     assert executed == ["SET time_zone = @@global.time_zone", "SET SESSION TRANSACTION READ ONLY"]
+    native.rollback.assert_not_called()
+
+
+def test_a_read_only_adbc_connection_without_autocommit_ends_its_first_transaction() -> None:
+    """The driver opened it before the session became read-only, so it was
+    writable; the caller's first transaction is the next one."""
+    native = MagicMock()
+    with patch("adbc_driver_manager.dbapi.connect", return_value=native):
+        ob_mysql._connect_adbc("mysql://db/x", autocommit=False, read_only=True)
+    native.rollback.assert_called_once_with()
 
 
 def test_connect_passes_autocommit_and_read_only_to_either_backend() -> None:

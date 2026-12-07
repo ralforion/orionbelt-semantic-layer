@@ -121,6 +121,23 @@ def test_connect_can_autocommit_and_open_the_session_read_only() -> None:
         assert "options=-csearch_path%3Dsales%20-cdefault_transaction_read_only%3Don" in uri
 
 
+def test_read_only_keeps_the_startup_options_passed_in() -> None:
+    """A caller's statement_timeout survives the settings added after it."""
+    with patch("adbc_driver_postgresql.dbapi.connect") as mock_connect:
+        mock_connect.return_value = _make_mock_native()
+        ob_postgres.connect(
+            dbname="db",
+            schema="sales",
+            read_only=True,
+            options={"options": "-cstatement_timeout=1000"},
+        )
+        (uri,) = mock_connect.call_args.args
+        assert (
+            "options=-cstatement_timeout%3D1000%20-csearch_path%3Dsales"
+            "%20-cdefault_transaction_read_only%3Don"
+        ) in uri
+
+
 def test_read_only_with_a_dsn_says_how_to_ask_for_it() -> None:
     with (
         patch("adbc_driver_postgresql.dbapi.connect") as mock_connect,
