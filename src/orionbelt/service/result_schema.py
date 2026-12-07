@@ -26,7 +26,10 @@ thing that decides whether a deployment has it. See
 from __future__ import annotations
 
 import functools
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 #: Arrow's widest ``decimal128`` / ``decimal256`` precision. A declared width
 #: past the latter is one OBML permits and Arrow cannot hold.
@@ -532,6 +535,11 @@ def _recoverable(actual: Any, target: Any) -> bool:
     * a declared date over a wider date - Dremio returns ``date64[ms]`` where
       the other seven give ``date32[day]``, and a date has no sub-day part to
       lose.
+    * a declared decimal over a NUMERIC that arrived as text. ``ob_postgres``
+      reads a NUMERIC as the decimal Postgres reports, so the only one that
+      still arrives as text is one with no width at all (an unconstrained
+      column), and the declaration is the only width there is. The text holds
+      every digit, so the cast is exact or fails and is reported.
 
     Timestamps are deliberately absent. ClickHouse's zoned-for-naive case is
     the same shape but needs the wall clock preserved value by value (#407,
@@ -539,9 +547,55 @@ def _recoverable(actual: Any, target: Any) -> bool:
     """
     import pyarrow as pa
 
+    from orionbelt.service.db_executor import is_string_stored_numeric_arrow_type
+
     if pa.types.is_boolean(target) and pa.types.is_integer(actual):
         return True
+    if pa.types.is_decimal(target) and is_string_stored_numeric_arrow_type(actual):
+        return True
     return bool(pa.types.is_date(target) and pa.types.is_date(actual))
+
+
+def _family(arrow_type: Any) -> str | None:
+    """The kind of value *arrow_type* holds, as far as :func:`_contradiction`
+    tells kinds apart, or ``None`` for one it does not judge."""
+    import pyarrow as pa
+
+    try:
+        if pa.types.is_boolean(arrow_type):
+            return "boolean"
+        if (
+            pa.types.is_integer(arrow_type)
+            or pa.types.is_floating(arrow_type)
+            or pa.types.is_decimal(arrow_type)
+        ):
+            return "number"
+        if pa.types.is_date(arrow_type) or pa.types.is_timestamp(arrow_type):
+            return "time"
+        storage = getattr(arrow_type, "storage_type", arrow_type)
+        if pa.types.is_string(storage) or pa.types.is_large_string(storage):
+            return "text"
+    except (AttributeError, TypeError):
+        pass
+    return None
+
+
+def _contradiction(actual: Any, target: Any) -> str | None:
+    """Why a column of type *actual* contradicts its declared *target*, or
+    ``None`` where it does not.
+
+    Much narrower than "the types differ", which they may: a ``decimal`` where
+    a ``float`` is declared is a more precise answer, not drift. A declared
+    number, date, timestamp or boolean that arrives as text is the shape every
+    case :func:`_recoverable` admits had before it was fixed. One of them, the
+    Postgres NUMERIC, reached ``format=arrow`` clients as text from 2.27.0 to
+    3.3.0 while the response's own metadata called it a decimal, and nothing
+    said so. Reporting the shape is what keeps the next one from going
+    unnoticed.
+    """
+    if _family(actual) != "text" or _family(target) in (None, "text"):
+        return None
+    return f"declared {target} but the column arrived as text ({actual})"
 
 
 def reconcile_to_declared(
@@ -556,8 +610,9 @@ def reconcile_to_declared(
 
     Only the differences :func:`_recoverable` admits are acted on. A column the
     model does not name, or one whose type differs in a way that is not an
-    engine failing to express the declaration, is passed through untouched and
-    unreported.
+    engine failing to express the declaration, is passed through untouched. It
+    is reported, and logged, only where it contradicts the declaration
+    (:func:`_contradiction`): a declared number, date or boolean that is text.
 
     With *zone*, the zone the query's SQL wrote its clock times in, a
     ``timestamp_tz`` that arrives as one is read as its moment there
@@ -575,7 +630,11 @@ def reconcile_to_declared(
     changed = False
     for field in table.schema:
         target = declared.get(field.name)
-        if target is None or field.type.equals(target) or not _recoverable(field.type, target):
+        if target is None or field.type.equals(target):
+            fields.append(field)
+            continue
+        if not _recoverable(field.type, target):
+            skipped.extend(contradictions(pa.schema([field]), declared))
             fields.append(field)
             continue
         if (
@@ -603,6 +662,28 @@ def reconcile_to_declared(
         # to per-column so a single bad column cannot drop every other
         # reconciliation on the result.
         return _reconcile_per_column(table, declared, skipped, str(exc))
+
+
+def contradictions(schema: Any, declared: dict[str, Any]) -> list[tuple[str, str]]:
+    """The ``(column, reason)`` pairs of *schema* that contradict *declared* and
+    that nothing reconciles (:func:`_contradiction`), logged as found.
+
+    Judged from the types alone, so a caller holding a cached blob it ships
+    undecoded reports what :func:`reconcile_to_declared` reported on the miss
+    that wrote it: a raw-arrow hit of a model declaring no boolean, date or
+    decimal is never decoded (:func:`reconciliation_possible`), and its
+    warnings went missing.
+    """
+    found: list[tuple[str, str]] = []
+    for field in schema:
+        target = declared.get(field.name)
+        if target is None or field.type.equals(target) or _recoverable(field.type, target):
+            continue
+        reason = _contradiction(field.type, target)
+        if reason is not None:
+            logger.warning("Column %r was not reconciled: %s", field.name, reason)
+            found.append((field.name, reason))
+    return found
 
 
 def wall_clock_where_naive(table: Any, declared: dict[str, Any]) -> Any:
@@ -713,7 +794,9 @@ def _reconcile_per_column(
             columns.append(column.cast(target))
             fields.append(pa.field(field.name, target))
         except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
-            skipped.append((field.name, f"cannot cast {field.type} to {target}"))
+            reason = f"cannot cast {field.type} to {target}"
+            logger.warning("Column %r was not reconciled: %s", field.name, reason)
+            skipped.append((field.name, reason))
             columns.append(column)
             fields.append(field)
     return pa.Table.from_arrays(columns, schema=pa.schema(fields)), skipped
@@ -730,12 +813,18 @@ def reconciliation_possible(declared: dict[str, Any]) -> bool:
     says ``boolean`` hands over data that contradicts its own metadata.
 
     Conservative in the useful direction: it says "possible" for any model that
-    declares a boolean or a date, whether or not the engine got them wrong. The
-    cost of a false positive is one decode; the cost of a false negative is a
-    wrong answer. A declared ``timestamp`` is not among them: every surface
-    stores the wall clock :func:`wall_clock_where_naive` reads, and entries
-    written before it miss under the cache's ``KEY_VERSION`` 6.
+    declares a boolean, a date or a decimal, whether or not the engine got them
+    wrong. The cost of a false positive is one decode; the cost of a false
+    negative is a wrong answer - for a decimal, the text a NUMERIC without a
+    width arrives as from pgwire, which does not reconcile, served to a REST
+    Arrow client whose metadata says decimal. A declared ``timestamp`` is not
+    among them: every surface stores the wall clock
+    :func:`wall_clock_where_naive` reads, and entries written before it miss
+    under the cache's ``KEY_VERSION`` 6.
     """
     import pyarrow as pa
 
-    return any(pa.types.is_boolean(t) or pa.types.is_date(t) for t in declared.values())
+    return any(
+        pa.types.is_boolean(t) or pa.types.is_date(t) or pa.types.is_decimal(t)
+        for t in declared.values()
+    )

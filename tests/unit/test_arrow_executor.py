@@ -17,7 +17,7 @@ import pyarrow as pa
 from orionbelt.service.db_executor import (
     _arrow_to_rows,
     _default_format_for_arrow_type,
-    _is_string_stored_numeric_arrow_type,
+    is_string_stored_numeric_arrow_type,
 )
 
 
@@ -32,23 +32,23 @@ def _opaque_numeric_table(values: list[str]) -> pa.Table:
 class TestIsStringStoredNumericArrowType:
     def test_recognises_postgres_numeric_opaque(self) -> None:
         opaque = pa.opaque(pa.string(), type_name="numeric", vendor_name="PostgreSQL")
-        assert _is_string_stored_numeric_arrow_type(opaque) is True
+        assert is_string_stored_numeric_arrow_type(opaque) is True
 
     def test_recognises_decimal_type_name(self) -> None:
         opaque = pa.opaque(pa.string(), type_name="DECIMAL", vendor_name="X")
-        assert _is_string_stored_numeric_arrow_type(opaque) is True
+        assert is_string_stored_numeric_arrow_type(opaque) is True
 
     def test_rejects_string_type(self) -> None:
         # Plain string column — not an extension, not numeric.
-        assert _is_string_stored_numeric_arrow_type(pa.string()) is False
+        assert is_string_stored_numeric_arrow_type(pa.string()) is False
 
     def test_rejects_decimal128(self) -> None:
         # decimal128 is the "happy" path; pydict already yields Decimal.
-        assert _is_string_stored_numeric_arrow_type(pa.decimal128(18, 2)) is False
+        assert is_string_stored_numeric_arrow_type(pa.decimal128(18, 2)) is False
 
     def test_rejects_string_extension_with_non_numeric_type_name(self) -> None:
         opaque = pa.opaque(pa.string(), type_name="json", vendor_name="X")
-        assert _is_string_stored_numeric_arrow_type(opaque) is False
+        assert is_string_stored_numeric_arrow_type(opaque) is False
 
 
 class TestDefaultFormatForArrowType:
