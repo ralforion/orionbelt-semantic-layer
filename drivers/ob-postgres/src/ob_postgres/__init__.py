@@ -24,7 +24,7 @@ Usage::
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote_plus, urlencode
+from urllib.parse import quote, quote_plus, urlencode
 
 import adbc_driver_postgresql.dbapi
 
@@ -83,6 +83,8 @@ def connect(
     schema: str | None = None,
     options: dict[str, Any] | None = None,
     client_name: str | None = None,
+    autocommit: bool = False,
+    read_only: bool = False,
     # OrionBelt parameters
     ob_api_url: str = "http://localhost:8000",
     ob_timeout: int = 30,
@@ -108,25 +110,52 @@ def connect(
     schema : str, optional
         PostgreSQL schema — sets ``search_path`` after connecting.
     options : dict, optional
-        Extra connection options (added as URI query parameters).
+        Extra connection options (added as URI query parameters). Its
+        ``options`` entry, libpq's startup settings such as
+        ``-cstatement_timeout=1000``, is kept, with ``schema`` and
+        ``read_only`` added after it.
     client_name : str, optional
         Sent as ``application_name``, which Postgres shows in
         ``pg_stat_activity``. An ``application_name`` in ``options`` wins, and
         a ``dsn`` is used as given.
+    autocommit : bool
+        End each statement's transaction as it finishes (default: ``False``,
+        the DB-API default). Without it, a ``SELECT`` opens a transaction that
+        stays open, holding a lock on every table it read, until ``commit()``,
+        ``rollback()`` or ``close()``.
+    read_only : bool
+        Open the session read-only, so Postgres refuses any write
+        (``default_transaction_read_only``). Sent as a startup option, as
+        ``schema`` is, so a connection pooler in front of Postgres has to pass
+        ``options`` through. Not with a ``dsn``: add
+        ``options=-cdefault_transaction_read_only%3Don`` to it instead.
     ob_api_url : str
         OrionBelt REST API URL (must be running in single-model mode).
     ob_timeout : int
         HTTP timeout in seconds for OBML compilation.
     """
     if dsn is not None:
+        if read_only:
+            raise NotSupportedError(
+                "read_only applies to connection parameters, not a dsn; add "
+                "options=-cdefault_transaction_read_only%3Don to the dsn instead."
+            )
         uri = dsn
     else:
-        # Include search_path as a connection option if schema is specified
         extra_options = dict(options) if options else {}
         if client_name is not None:
             extra_options.setdefault("application_name", client_name)
+        # Settings the server applies as the session starts: libpq's
+        # ``options``, one ``-c`` per setting, after any the caller passed
+        # there (a ``statement_timeout``, say), which a later one would
+        # otherwise have replaced.
+        startup = [extra_options["options"]] if extra_options.get("options") else []
         if schema:
-            extra_options["options"] = f"-csearch_path={schema}"
+            startup.append(f"-csearch_path={schema}")
+        if read_only:
+            startup.append("-cdefault_transaction_read_only=on")
+        if startup:
+            extra_options["options"] = " ".join(startup)
 
         uri = _build_pg_uri(
             host=host,
@@ -138,9 +167,12 @@ def connect(
         )
         if extra_options:
             sep = "&" if "?" in uri else "?"
-            uri += sep + urlencode(extra_options)
+            # ``quote``, not urlencode's default ``quote_plus``: libpq does
+            # not read a ``+`` in a URI as a space, so the two ``-c``
+            # settings above arrived as one search_path that named no schema.
+            uri += sep + urlencode(extra_options, quote_via=quote)
 
-    native = adbc_driver_postgresql.dbapi.connect(uri)
+    native = adbc_driver_postgresql.dbapi.connect(uri, autocommit=autocommit)
 
     return Connection(
         native,

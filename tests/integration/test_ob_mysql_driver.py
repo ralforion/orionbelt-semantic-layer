@@ -186,6 +186,38 @@ def mysql_conn(request: pytest.FixtureRequest, mysql_server: dict[str, Any]):
     conn.close()
 
 
+@pytest.mark.parametrize("autocommit", [False, True], ids=["transactions", "autocommit"])
+@pytest.mark.parametrize(
+    "backend", ["adbc", "pymysql"], ids=["adbc_mysql_driver", "pymysql_client"]
+)
+def test_a_read_only_session_refuses_its_first_write(
+    mysql_server: dict[str, Any], backend: str, autocommit: bool
+) -> None:
+    """Without autocommit the ADBC driver opened a transaction as it
+    connected, before the session became read-only, so the first write
+    succeeded; only the transaction after a rollback refused one."""
+    if backend == "adbc" and not _adbc_installed():
+        pytest.skip("the ADBC MySQL driver is not installed (dbc install mysql)")
+    import pymysql
+
+    conn = ob_mysql.connect(**mysql_server, backend=backend, autocommit=autocommit, read_only=True)
+    try:
+        cursor = conn.cursor()
+        with pytest.raises(Exception, match="READ ONLY"):
+            cursor.execute("INSERT INTO `PUBLIC`.`CUSTOMERS` VALUES ('C9', 'Zed', 'DE', 'SMB')")
+        if not autocommit:
+            conn.commit()
+    finally:
+        conn.close()
+    raw = pymysql.connect(**mysql_server, autocommit=True)
+    try:
+        with raw.cursor() as check:
+            check.execute("SELECT COUNT(*) FROM `PUBLIC`.`CUSTOMERS` WHERE CUSTOMER_ID = 'C9'")
+            assert check.fetchone()[0] == 0
+    finally:
+        raw.close()
+
+
 # ---------------------------------------------------------------------------
 # OBML query execution via driver
 # ---------------------------------------------------------------------------

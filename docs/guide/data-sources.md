@@ -287,6 +287,35 @@ OBSL runs, so you can tell them apart from other tools' queries.
 | Snowflake | Nothing | Snowflake's `application` setting is for its registered partners |
 | Dremio | Nothing | |
 
+## OBSL only reads, one statement at a time
+
+OBSL only reads from your databases. Each connection it opens ends every
+statement's transaction as soon as the statement finishes (auto-commit), so a
+connection waiting in OBSL's pool holds no transaction and no lock. Where the
+database has a setting for it, OBSL also opens the session read-only, so the
+database itself refuses a write.
+
+| Database | Auto-commit | Read-only session |
+| --- | --- | --- |
+| Postgres | Yes | Yes, `default_transaction_read_only=on`, sent as a startup option |
+| MySQL | Yes | Yes, `SET SESSION TRANSACTION READ ONLY` |
+| Snowflake | Yes, also where an account or user turned `AUTOCOMMIT` off | No. What OBSL may write is what its role may write |
+| Dremio | Yes | No. What OBSL may write is what its user may write |
+| DuckDB, MotherDuck | Yes | Yes, the database is opened read-only |
+| BigQuery, Databricks, ClickHouse | No transaction stays open between reads | No. What OBSL may write is what its account may write |
+
+Before 3.3.1, Postgres and MySQL connections did not auto-commit. After its
+first query, a pooled connection stayed *idle in transaction* and held a lock on
+every table it had read, so a `DROP TABLE`, `TRUNCATE` or `ALTER TABLE` from
+another session (a nightly load, for example) waited for as long as OBSL ran.
+On MySQL, every later query on that connection also read the data as it was at
+the first one.
+
+A connection pooler in front of Postgres, such as PgBouncer, has to pass the
+`options` startup parameter through (PgBouncer: `ignore_startup_parameters`
+must not list `options`). That was already needed when `POSTGRES_SCHEMA` is
+set, which is sent the same way.
+
 ## OrionBelt Analytics variable names
 
 The `DB_<NAME>_` prefix and naming rules match OrionBelt Analytics, so one
