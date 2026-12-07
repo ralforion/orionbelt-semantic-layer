@@ -16,7 +16,7 @@ rows are computed in Python from the same calendar.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import duckdb
 import pytest
@@ -46,7 +46,9 @@ dimensions:
   Batch: {dataObject: Orders, column: Batch, resultType: string}
 """
 
-TODAY = date.today()
+# The SQL's today: a model without a query zone takes UTC's, not the machine's,
+# which is a day ahead or behind for part of each day.
+TODAY = datetime.now(UTC).date()
 
 
 def _month_start(day: date, shift: int = 0) -> date:
