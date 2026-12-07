@@ -1009,6 +1009,37 @@ def _normalize_system_names(sql: str) -> str:
     return "".join(out)
 
 
+#: An unaliased function call, as DuckDB names its column: the call's text,
+#: optionally schema-qualified, with a window clause after it if it has one.
+_FUNCTION_COLUMN = re.compile(r"^(?:[A-Za-z_][\w$]*\.)?([A-Za-z_][\w$]*)\(.*\)$", re.DOTALL)
+#: Functions DuckDB names otherwise than the query wrote them.
+_DUCKDB_FUNCTION_NAMES = {"count_star": "count"}
+
+
+def _postgres_column_name(name: str, sql: str) -> str:
+    """The name Postgres gives the column DuckDB named *name*, for *sql*.
+
+    Postgres names an unaliased function call after the function:
+    ``current_database()`` is ``current_database``, ``pg_catalog.format_type(a,
+    b)`` is ``format_type``, ``count(*)`` is ``count``. DuckDB names it by its
+    text, so a client that reads such a column by name did not find it: pgjdbc's
+    ``DatabaseMetaData.getColumns()`` selects ``current_database()`` in a
+    subquery and reads ``current_database``, and failed on every call.
+
+    A cast keeps DuckDB's name (Postgres names it after its argument, which
+    this does not parse), and so does a name the query wrote itself, as a
+    quoted alias.
+    """
+
+    match = _FUNCTION_COLUMN.match(name)
+    if match is None or f'"{name}"' in sql:
+        return name
+    function = match.group(1).lower()
+    if function in ("cast", "try_cast"):
+        return name
+    return _DUCKDB_FUNCTION_NAMES.get(function, function)
+
+
 def _rewrite_for_duckdb(sql: str) -> str:
     """Best-effort SQL rewrite so psql introspection runs on DuckDB.
 
@@ -1243,7 +1274,10 @@ class CatalogEmulator:
             description = cursor.description or []
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         columns = [
-            ColumnMeta(name=str(d[0]), type_hint=_duckdb_desc_to_hint(d)) for d in description
+            ColumnMeta(
+                name=_postgres_column_name(str(d[0]), sql), type_hint=_duckdb_desc_to_hint(d)
+            )
+            for d in description
         ]
         rows = [list(row) for row in rows_raw]
         return ExecutionResult(

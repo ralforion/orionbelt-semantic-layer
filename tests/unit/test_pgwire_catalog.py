@@ -9,7 +9,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from orionbelt.pgwire.catalog import CatalogEmulator, _rewrite_for_duckdb
+from orionbelt.pgwire.catalog import CatalogEmulator, _postgres_column_name, _rewrite_for_duckdb
 from orionbelt.service.session_manager import SessionManager
 from tests.conftest import SAMPLE_MODEL_YAML
 
@@ -955,3 +955,28 @@ class TestCatalogIsolation:
         emu.execute('INSERT INTO "#probe" VALUES (1)')
         assert [tuple(r) for r in emu.execute('SELECT a FROM "#probe"').rows] == [(1,)]
         emu.execute('DROP TABLE "#probe"')
+
+
+@pytest.mark.parametrize(
+    ("duckdb_name", "postgres_name"),
+    [
+        ("current_database()", "current_database"),
+        ("pg_catalog.format_type(a.atttypid, a.atttypmod)", "format_type"),
+        ("count_star()", "count"),
+        ("row_number() OVER (PARTITION BY a.attrelid ORDER BY a.attnum)", "row_number"),
+        ("CAST(a.attname AS VARCHAR)", "CAST(a.attname AS VARCHAR)"),
+        ("nspname", "nspname"),
+        ("(a.attnum + 1)", "(a.attnum + 1)"),
+    ],
+)
+def test_a_function_column_is_named_as_postgres_names_it(
+    duckdb_name: str, postgres_name: str
+) -> None:
+    """Postgres names an unaliased function call after the function; DuckDB by
+    its text, which pgjdbc 42.7.5's getColumns() could not find."""
+    assert _postgres_column_name(duckdb_name, "SELECT ...") == postgres_name
+
+
+def test_a_name_the_query_wrote_itself_is_kept() -> None:
+    sql = 'SELECT lower(x) AS "lower(x)" FROM t'
+    assert _postgres_column_name("lower(x)", sql) == "lower(x)"

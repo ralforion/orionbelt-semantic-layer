@@ -6,6 +6,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ### Fixed
 
+- **pgjdbc 42.7.5's `DatabaseMetaData.getColumns()` works on the Postgres wire.** It failed on every call with "column `current_database` not found", so a JDBC tool on that driver version could not list a model's columns that way. Postgres names an unaliased function call after the function (`current_database()` is `current_database`, `count(*)` is `count`), and pgjdbc 42.7.5 reads the column by that name; the embedded catalog named it by its text, `current_database()`. Catalog query results now name such columns as Postgres does. Checked with pgjdbc 42.2.5, 42.7.3, 42.7.4, 42.7.5 and 42.7.11.
+
+### Fixed
+
 - **A MotherDuck source connects after an upgrade, also where DuckDB 2.0.0 was installed.** MotherDuck refuses DuckDB 2.0.0 (*Please upgrade your DuckDB to v2.0.1*), and the requirement `duckdb>=1.5.6` let an existing 2.0.0 stay in place on `pip install -U`. OrionBelt and `ob-duckdb` now require `duckdb>=1.5.6,!=2.0.0`, so an upgrade replaces it. The released packages already locked 2.0.1, so the Docker images were not affected (#915).
 
 ## [3.3.0] - 2026-12-07
