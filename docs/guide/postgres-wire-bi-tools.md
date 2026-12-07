@@ -228,7 +228,7 @@ values, so a prepared statement is sent the type it was described with:
 
 | Case | Sent as |
 |---|---|
-| An integer total ClickHouse sums in `Decimal(38, 0)`, exactly past the `bigint` range | `numeric` |
+| An integer total ClickHouse and Dremio sum in a decimal, exact past the `bigint` range | `numeric` |
 | A `date` column the database returns as a timestamp | `timestamp` |
 
 A decimal is padded to its declared scale but never rounded to it: a value

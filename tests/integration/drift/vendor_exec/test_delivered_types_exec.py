@@ -81,18 +81,19 @@ KINDS = {
 #: Each dimension, queried alone with Revenue, and its kind.
 DIMENSION_KINDS = {"Day": "date", "Flag": "boolean", "Unit Amount": "decimal"}
 
-#: The OIDs pgwire may advertise for a kind. pgwire types a column by its
-#: coarse kind: a number it is not told more about is FLOAT8 and a date is a
-#: TIMESTAMP, so the check is that a number is a number, never text.
-_PG_NUMBER = {20, 21, 23, 700, 701, 1700}
+#: The OID pgwire advertises for each kind: the type the catalog gives the
+#: column, so that a BI tool reading it from either agrees.
 PG_OIDS = {
     "text": {25, 1043},
-    "decimal": _PG_NUMBER,
-    "integer": _PG_NUMBER,
-    "float": _PG_NUMBER,
-    "date": {1082, 1114},
+    "decimal": {1700},
+    "integer": {20},
+    "float": {701},
+    "date": {1082},
     "boolean": {16},
 }
+#: ClickHouse and Dremio sum an integer in a decimal, so that a total past
+#: BIGINT is exact (#338): pgwire sends the integer total as NUMERIC there.
+EXACT_INTEGER_SUMS = {"clickhouse", "dremio"}
 #: A measure with a governed decimal type is NUMERIC on pgwire (#116).
 PG_NUMERIC = 1700
 
@@ -278,7 +279,10 @@ def test_pgwire_advertises_each_column_as_its_kind(
     oids, _ = delivered.pgwire_described(list(kinds))
     engine = delivered.target.dialect
     for name, oid in zip(kinds, oids, strict=True):
-        assert oid in PG_OIDS[kinds[name]], (engine, name, oid)
+        expected = PG_OIDS[kinds[name]]
+        if name == "Units" and engine in EXACT_INTEGER_SUMS:
+            expected = {PG_NUMERIC}
+        assert oid in expected, (engine, name, oid)
         if name in ("Revenue", "Avg Amount"):
             assert oid == PG_NUMERIC, (engine, name, oid)
 

@@ -1523,7 +1523,7 @@ def _decorate_declared_columns(result: ExecutionResult, model: SemanticModel) ->
     statement is described from a run that returns no rows, and the type it
     was described with has to be the one its execution sends. Where that type
     cannot hold what the catalog's can, the result's own is sent: ClickHouse
-    sums integers in Decimal(38, 0) (#338), so its totals are NUMERIC, as is
+    and Dremio sum integers in a decimal (#338), so their totals are NUMERIC, as is
     an unsigned 64-bit integer, which reaches past INT8; a date
     column the engine returns as a timestamp stays TIMESTAMP. A decimal takes
     its declared width, else the result's, so no digit is rounded away.
