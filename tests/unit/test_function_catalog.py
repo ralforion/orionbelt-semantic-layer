@@ -471,7 +471,9 @@ class TestWeekStart:
             token in sql for token in ("DATEADD", "TIMESTAMPADD", "DATE_SUB", "- ")
         )
         if subtracts_days:
-            assert any(day in sql for day in ("DATE_TRUNC('day'", "DATE(", "toDate32(")), (
+            # Oracle's ISO-week ``TRUNC(x, 'IW')`` is a midnight already.
+            day_starts = ("DATE_TRUNC('day'", "DATE(", "toDate32(", "'IW')")
+            assert any(day in sql for day in day_starts), (
                 f"{dialect} steps back from the value rather than from its day: {sql}"
             )
 

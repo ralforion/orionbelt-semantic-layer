@@ -40,6 +40,7 @@ _DIALECT_MAP: dict[str, str] = {
     "dremio": "obsldremio",
     "duckdb": "duckdb",
     "mysql": "mysql",
+    "oracle": "oracle",
     "postgres": "postgres",
     "snowflake": "snowflake",
 }

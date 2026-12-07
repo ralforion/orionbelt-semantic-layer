@@ -30,7 +30,7 @@ from orionbelt.ast.nodes import ColumnRef, FunctionCall, Literal
 from orionbelt.dialect.base import UnsupportedAggregationError
 from orionbelt.dialect.registry import DialectRegistry
 
-STANDARD = ["duckdb", "postgres", "dremio"]
+STANDARD = ["duckdb", "postgres", "dremio", "oracle"]
 BACKSLASH = ["mysql", "clickhouse", "bigquery", "snowflake", "databricks"]
 
 

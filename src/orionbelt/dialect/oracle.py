@@ -1,0 +1,524 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
+"""Oracle dialect implementation, Oracle Database 23ai and later.
+
+Probed on Oracle AI Database 26ai Free 23.26 (``design/PLAN_Oracle_Dialect.md``,
+section 3). What sets it apart from the other engines:
+
+* no ``AS`` before a table or subquery alias (ORA-03048) and no ``LIMIT``
+  (ORA-03049): :meth:`OracleDialect.alias_relation` and
+  :meth:`OracleDialect.limit_clauses`;
+* no ``BIGINT``, ``TEXT``, bare ``VARCHAR`` or ``TIME``: the type maps;
+* a ``DATE`` carries a time of day, which a cast to it keeps;
+* no ``DATE_TRUNC``: ``TRUNC(x, 'MM')`` and its kin;
+* a text value becomes a date through the session's ``NLS_DATE_FORMAT``,
+  so a literal is written as the ANSI ``DATE '...'`` / ``TIMESTAMP '...'``,
+  which does not depend on it;
+* the session time zone is the client machine's (python-oracledb sets it), so
+  nothing here reads it: today and now are the database server's
+  (``SYSDATE``, ``SYSTIMESTAMP``) or the query zone's.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+
+from orionbelt.ast.nodes import (
+    Between,
+    Cast,
+    ColumnRef,
+    Expr,
+    FunctionCall,
+    InList,
+    InTimeZone,
+    Literal,
+    Moment,
+    MomentClock,
+    NestedField,
+    OffsetShift,
+    PeriodOffset,
+    Unnest,
+    UtcMoment,
+    UtcPeriod,
+    WallClock,
+)
+from orionbelt.dialect.base import (
+    Dialect,
+    DialectCapabilities,
+    UnsupportedNestedAccessError,
+)
+from orionbelt.dialect.registry import DialectRegistry
+from orionbelt.models.semantic import TimeGrain
+
+#: ``TRUNC`` format per grain. ``IW`` is the ISO week, Monday first; ``D`` and
+#: ``DAY`` would follow ``NLS_TERRITORY``, so they are never used.
+_TRUNC_FORMATS: dict[str, str] = {
+    "year": "YYYY",
+    "quarter": "Q",
+    "month": "MM",
+    "week": "IW",
+    "day": "DD",
+    "hour": "HH24",
+    "minute": "MI",
+}
+
+#: Months per calendar unit, for ``ADD_MONTHS``.
+_MONTHS: dict[str, int] = {"year": 12, "quarter": 3, "month": 1}
+
+#: Day-to-second units, for ``NUMTODSINTERVAL``; a week is seven days.
+_DAY_UNITS: dict[str, tuple[int, str]] = {
+    "week": (7, "DAY"),
+    "day": (1, "DAY"),
+    "hour": (1, "HOUR"),
+    "minute": (1, "MINUTE"),
+    "second": (1, "SECOND"),
+}
+
+#: A unit in days, for a difference of two ``DATE`` values.
+_PER_DAY: dict[str, int] = {"day": 1, "hour": 24, "minute": 1440, "second": 86400}
+
+#: ISO dates and times, which become typed literals.
+_DATE_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TIMESTAMP_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?$")
+#: The operators a text value is compared to a date with.
+_COMPARISONS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">="})
+#: The abstract column types that are a date or a time.
+_TEMPORAL_TYPES = frozenset({"date", "timestamp", "timestamp_tz"})
+#: Catalog functions that return a date or a time, and those that return one of
+#: their arguments.
+_TEMPORAL_FUNCTIONS = frozenset(
+    {"date_trunc", "date_add", "last_day", "current_date", "current_timestamp"}
+)
+_PASSING_FUNCTIONS = frozenset({"coalesce", "greatest", "least", "nullif"})
+
+
+def _is_whole_date(expr: Expr) -> bool:
+    """Whether *expr* is a midnight already: a truncation to a day or longer."""
+    if not isinstance(expr, FunctionCall) or expr.name.lower() != "date_trunc" or not expr.args:
+        return False
+    unit = expr.args[0]
+    return (
+        isinstance(unit, Literal)
+        and isinstance(unit.value, str)
+        and unit.value.lower() not in ("hour", "minute", "second")
+    )
+
+
+@DialectRegistry.register
+class OracleDialect(Dialect):
+    """Oracle 23ai+: ``OFFSET ... FETCH``, ``TRUNC`` grains, aliases without ``AS``."""
+
+    _OBML_SIMPLE_TYPE_MAP: dict[str, str] = {
+        # 19 digits hold every 64-bit integer; 10 every 32-bit one.
+        "bigint": "NUMBER(19)",
+        "integer": "NUMBER(10)",
+        # ``FLOAT`` and ``DOUBLE PRECISION`` are decimal NUMBERs here; the IEEE
+        # double the other engines mean is ``BINARY_DOUBLE``.
+        "double": "BINARY_DOUBLE",
+        "date": "DATE",
+        "timestamp": "TIMESTAMP",
+        # No TIME type: a time of day is text, as on Databricks and ClickHouse.
+        "time": "VARCHAR2(4000)",
+        # 4,000 bytes is the longest VARCHAR2 under ``MAX_STRING_SIZE =
+        # STANDARD``, the default; a CLOB could not be grouped or compared.
+        "string": "VARCHAR2(4000)",
+        "boolean": "BOOLEAN",
+    }
+
+    _ABSTRACT_TYPE_MAP: dict[str, str] = {
+        "string": "VARCHAR2(4000)",
+        "json": "VARCHAR2(4000)",
+        "int": "NUMBER(10)",
+        "float": "BINARY_DOUBLE",
+        "decimal": "DECIMAL(38, 10)",
+        "date": "DATE",
+        "time": "VARCHAR2(4000)",
+        "time_tz": "VARCHAR2(4000)",
+        "timestamp": "TIMESTAMP",
+        "timestamp_tz": "TIMESTAMP",
+        "boolean": "BOOLEAN",
+    }
+
+    #: A ``timestamp_tz`` column is a ``TIMESTAMP WITH TIME ZONE``.
+    _STORED_TYPE_MAP = {"timestamp_tz": "TIMESTAMP WITH TIME ZONE"}
+
+    #: ``AVG`` over integers is a ``NUMBER`` of 38 digits (probed: 1, 1 and 2
+    #: average to 1.33... with 38 of them), which the measure's cast rounds once.
+    avg_over_integers_is_exact = True
+
+    @property
+    def name(self) -> str:
+        return "oracle"
+
+    @property
+    def capabilities(self) -> DialectCapabilities:
+        return DialectCapabilities(
+            supports_cte=True,
+            supports_qualify=False,
+            supports_arrays=False,
+            supports_window_filters=False,
+            supports_ilike=False,
+            # No ``UNNEST``: a nested object is read through its ``code``.
+            supports_from_unnest=False,
+            # ``aggregation: measure`` is Databricks Metric View specific.
+            unsupported_aggregations=["measure"],
+        )
+
+    def quote_identifier(self, name: str) -> str:
+        escaped = name.replace('"', '""')
+        return f'"{escaped}"'
+
+    def format_table_ref(self, database: str, schema: str, code: str) -> str:
+        """``schema.code``: a schema is a user, and a database is not part of a name."""
+        if not schema:
+            return self.quote_identifier(code)
+        return f"{self.quote_identifier(schema)}.{self.quote_identifier(code)}"
+
+    def group_by_keys(self, keys: list[tuple[int, str]]) -> str:
+        """The keys' SQL: a position is a constant here (ORA-03162)."""
+        return ", ".join(sql for _, sql in keys)
+
+    def ungrouped_value(self, sql: str) -> str:
+        """``MAX(sql)``: a scalar subquery beside aggregates without a ``GROUP BY``
+        is ORA-00937, the aggregate of it is not."""
+        return f"MAX({sql})"
+
+    def alias_relation(self, relation: str, alias: str) -> str:
+        """``relation alias``: ``AS`` before a table or subquery alias is ORA-03048."""
+        return f"{relation} {alias}"
+
+    def limit_clauses(self, limit: int | None, offset: int | None) -> list[str]:
+        """``OFFSET m ROWS`` then ``FETCH NEXT n ROWS ONLY``: ``LIMIT`` is ORA-03049.
+
+        Neither needs an ``ORDER BY``, and both work in a subquery, a CTE and
+        over a union (probed).
+        """
+        clauses = []
+        if offset is not None:
+            clauses.append(f"OFFSET {offset} ROWS")
+        if limit is not None:
+            clauses.append(f"FETCH NEXT {limit} ROWS ONLY")
+        return clauses
+
+    def render_unnest(self, node: Unnest) -> str:
+        """Oracle has no ``UNNEST``; a nested object is read through its ``code``."""
+        raise UnsupportedNestedAccessError(self.name, node.alias)
+
+    # -- types and casts ---------------------------------------------------
+
+    def render_cast(self, expr: Expr, target_type: str) -> Expr:
+        return Cast(expr=expr, type_name=target_type)
+
+    def _compile_cast(self, inner: Expr, type_name: str, *, source_exact: bool = False) -> str:
+        """``CAST``, with a date's time of day cut and a literal written as one.
+
+        A cast to ``DATE`` keeps the time (probed), so it is truncated. A text
+        literal cast to a date or a timestamp is the ANSI typed literal: a cast
+        of text reads it through the session's ``NLS_DATE_FORMAT``, which
+        rejects ``'2026-08-15'`` by default (ORA-01861).
+        """
+        resolved = self._resolve_type_name(type_name)
+        typed = self._typed_literal(inner, resolved)
+        if typed is not None:
+            return typed
+        cast = f"CAST({self.compile_expr(inner)} AS {resolved})"
+        if resolved.upper() == "DATE" and not _is_whole_date(inner):
+            return f"TRUNC({cast})"
+        return cast
+
+    def _typed_literal(self, inner: Expr, resolved: str) -> str | None:
+        """``DATE '...'`` or ``TIMESTAMP '...'`` for an ISO text literal, else ``None``."""
+        if not isinstance(inner, Literal) or not isinstance(inner.value, str):
+            return None
+        text = inner.value.strip()
+        kind = resolved.upper()
+        if kind == "DATE":
+            if _DATE_LITERAL_RE.match(text):
+                return f"DATE {self.quote_string_literal(text)}"
+            if _TIMESTAMP_LITERAL_RE.match(text):
+                return f"DATE {self.quote_string_literal(text[:10])}"
+            return None
+        if kind == "TIMESTAMP":
+            if _DATE_LITERAL_RE.match(text):
+                return f"TIMESTAMP {self.quote_string_literal(text + ' 00:00:00')}"
+            if _TIMESTAMP_LITERAL_RE.match(text):
+                clock = text.replace("T", " ")
+                if clock.count(":") == 1:
+                    clock += ":00"
+                return f"TIMESTAMP {self.quote_string_literal(clock)}"
+        return None
+
+    # -- text compared with a date ------------------------------------------
+
+    def compile_expr(self, expr: Expr, _parent_prec: int = 0) -> str:
+        if isinstance(expr, Between) and self._is_temporal(expr.expr):
+            expr = replace(
+                expr,
+                low=self._as_compared(expr.low, expr.expr),
+                high=self._as_compared(expr.high, expr.expr),
+            )
+        return super().compile_expr(expr, _parent_prec)
+
+    def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
+        if op.strip() in _COMPARISONS:
+            left, right = self._as_compared(left, right), self._as_compared(right, left)
+        return super()._compile_binary_op(left, op, right)
+
+    def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
+        if self._is_temporal(node.expr):
+            node = replace(node, values=[self._as_compared(v, node.expr) for v in node.values])
+        return super()._compile_in_list(node, _parent_prec)
+
+    def _as_compared(self, value: Expr, other: Expr) -> Expr:
+        """*value*, a text literal compared with *other*, a date or a time, as a
+        typed literal; anything else as it is.
+
+        A filter's value arrives as text (``'2026-01-01'``), which every other
+        engine converts to the column's type. Oracle converts it through the
+        session's ``NLS_DATE_FORMAT``, ``DD-MON-RR`` by default, and refuses
+        an ISO date (ORA-01861). Typed here, it does not depend on the session.
+        """
+        if not (isinstance(value, Literal) and isinstance(value.value, str)):
+            return value
+        if not self._is_temporal(other):
+            return value
+        text = value.value.strip()
+        if _DATE_LITERAL_RE.match(text):
+            return Cast(expr=value, type_name="date")
+        if _TIMESTAMP_LITERAL_RE.match(text):
+            return Cast(expr=value, type_name="timestamp")
+        return value
+
+    def _is_temporal(self, expr: Expr) -> bool:
+        """Whether *expr* is known to be a date or a time: a column declared one,
+        a cast to one, a time read in a zone, or a function that returns one."""
+        match expr:
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind in _TEMPORAL_TYPES
+            case Cast(type_name=type_name):
+                return self._resolve_type_name(type_name).upper().startswith(("DATE", "TIMESTAMP"))
+            case InTimeZone() | WallClock() | Moment() | MomentClock() | UtcMoment():
+                return True
+            case PeriodOffset() | UtcPeriod() | OffsetShift():
+                return True
+            case FunctionCall(name=name, args=args):
+                if name.lower() in _TEMPORAL_FUNCTIONS:
+                    return True
+                return name.lower() in _PASSING_FUNCTIONS and any(map(self._is_temporal, args))
+        return False
+
+    # -- dates and times -----------------------------------------------------
+
+    def _render_time_grain(self, column: Expr, grain: TimeGrain) -> Expr:
+        return FunctionCall(name="date_trunc", args=[Literal.string(grain.value), column])
+
+    def _render_date_trunc(self, unit: str, value: Expr) -> str:
+        """``TRUNC(x, 'MM')`` and its kin; there is no ``DATE_TRUNC`` (ORA-00904)."""
+        return self._render_date_trunc_sql(self.compile_expr(value), unit)
+
+    def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
+        """``TRUNC`` to *grain*, a ``DATE``. A second is the ``DATE`` itself,
+        whose cast drops the fraction (probed: ``12.999`` gives ``12``)."""
+        if grain == "second":
+            return f"CAST({column_sql} AS DATE)"
+        return f"TRUNC({column_sql}, '{_TRUNC_FORMATS[grain]}')"
+
+    def _render_week_start_sunday(self, value: Expr) -> str:
+        """The ISO week of the next day, a day back: Sunday's own date on a Sunday."""
+        return f"(TRUNC({self.compile_expr(value, _parent_prec=self._PREC_ADD)} + 1, 'IW') - 1)"
+
+    def current_date_sql(self) -> str:
+        """The database server's date: ``CURRENT_DATE`` is the session's, and the
+        session's zone is the client machine's."""
+        return "TRUNC(SYSDATE)"
+
+    def _render_current_date(self) -> str:
+        return self.current_date_sql()
+
+    def _render_session_timestamp(self) -> str:
+        """The database server's clock, as :meth:`current_date_sql`."""
+        return "CAST(SYSTIMESTAMP AS TIMESTAMP)"
+
+    def _render_today_in_zone(self, zone: str) -> str:
+        """``SYSTIMESTAMP`` is an instant; read in *zone*, its date."""
+        return f"TRUNC(SYSTIMESTAMP AT TIME ZONE {self._quote_zone(zone)})"
+
+    def _render_now_in_zone(self, zone: str) -> str:
+        """The instant read in *zone*, as a ``TIMESTAMP`` without the zone."""
+        return f"CAST(SYSTIMESTAMP AT TIME ZONE {self._quote_zone(zone)} AS TIMESTAMP)"
+
+    def _render_in_timezone(self, value: Expr, zone: str, from_zone: str | None) -> str:
+        """``FROM_TZ`` declares a naive value's zone, ``AT TIME ZONE`` reads it
+        in *zone*, and the cast keeps the clock time there without the zone."""
+        rendered = self.compile_expr(value)
+        if from_zone is not None:
+            rendered = f"FROM_TZ(CAST({rendered} AS TIMESTAMP), {self._quote_zone(from_zone)})"
+        return f"CAST({rendered} AT TIME ZONE {self._quote_zone(zone)} AS TIMESTAMP)"
+
+    def _render_moment_value(self, moment: Moment) -> str:
+        """The ANSI literal with its offset, which keeps the instant."""
+        time = self._moment_time(moment)
+        return f"TIMESTAMP {self.quote_string_literal(f'{time} {moment.offset}')}"
+
+    def _render_clock_in(self, value_sql: str, zone: str) -> str:
+        return f"CAST({value_sql} AT TIME ZONE {self._quote_zone(zone)} AS TIMESTAMP)"
+
+    def render_utc_moment(self, node: UtcMoment) -> str:
+        """A UTC time as the instant it is."""
+        return f"FROM_TZ(CAST({self.compile_expr(node.expr)} AS TIMESTAMP), 'UTC')"
+
+    def _render_date_moment(self, day_sql: str, zone: str) -> str:
+        """The first moment *zone*'s clock shows the date *day_sql* or later.
+
+        Never ``FROM_TZ`` of the date's midnight in *zone*: where the clocks skip
+        that midnight (Santiago, Beirut) it raises ORA-01878. The midnight read
+        as UTC, less the zone's offset a day before or the one a day after,
+        whichever is earlier and shows the date: the moment the clocks jump past
+        a midnight they skip, the first of two where they show it twice. Probed
+        against a search over the zone's clock on 14 dates in 7 zones.
+        """
+        quoted = self._quote_zone(zone)
+        midnight = f"CAST({day_sql} AS TIMESTAMP)"
+        as_utc = f"FROM_TZ({midnight}, 'UTC')"
+
+        def offset(sign: str) -> str:
+            then = f"FROM_TZ({midnight} {sign} INTERVAL '1' DAY, 'UTC')"
+            return (
+                f"(CAST({then} AT TIME ZONE {quoted} AS TIMESTAMP) "
+                f"- CAST({then} AT TIME ZONE 'UTC' AS TIMESTAMP))"
+            )
+
+        before = f"({as_utc} - {offset('-')})"
+        after = f"({as_utc} - {offset('+')})"
+        shows_before = f"CAST({before} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
+        shows_after = f"CAST({after} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
+        return (
+            f"CASE WHEN {shows_before} AND {shows_after} THEN LEAST({before}, {after}) "
+            f"WHEN {shows_before} THEN {before} ELSE {after} END"
+        )
+
+    def date_add_sql(self, date_sql: str, unit: str, count: int) -> str:
+        """*count* units after *date_sql*, a ``DATE``.
+
+        A month (quarter, year) is ``ADD_MONTHS``, except that it moves the last
+        day of a month to the last day of the next: 2026-02-28 plus a month is
+        2026-03-31 there, and 2026-03-28 on every other engine. The same day of
+        the month, where it exists, is the earlier of the two.
+        """
+        if unit in _MONTHS:
+            months = count * _MONTHS[unit]
+            start = f"TRUNC({date_sql}, 'MM')"
+            same_day = f"ADD_MONTHS({start}, {months}) + ({date_sql} - {start})"
+            return f"LEAST(ADD_MONTHS({date_sql}, {months}), {same_day})"
+        per, interval = _DAY_UNITS[unit]
+        return f"({date_sql} + NUMTODSINTERVAL({count * per}, '{interval}'))"
+
+    def timestamp_add_sql(self, timestamp_sql: str, unit: str, count: int) -> str:
+        if unit not in _MONTHS:
+            return self.date_add_sql(timestamp_sql, unit, count)
+        return self._added(timestamp_sql, unit, str(count))
+
+    def _render_date_add(self, unit: str, count: Expr, value: Expr) -> str:
+        """The catalog's ``date_add``, a ``TIMESTAMP`` as it documents."""
+        n = self.compile_expr(count, _parent_prec=self._PREC_MUL)
+        return self._added(self.compile_expr(value), unit, n)
+
+    def _added(self, value_sql: str, unit: str, n_sql: str) -> str:
+        """*n_sql* units after *value_sql*, a ``TIMESTAMP`` with its fraction of a
+        second, which ``ADD_MONTHS`` (a ``DATE``) drops: as :meth:`date_add_sql`,
+        the same day of the month, or the last day where that does not exist."""
+        if unit not in _MONTHS:
+            return self._days_added(value_sql, unit, n_sql)
+        months = n_sql if _MONTHS[unit] == 1 else f"{n_sql} * {_MONTHS[unit]}"
+        start = f"TRUNC({value_sql}, 'MM')"
+        target = f"ADD_MONTHS({start}, {months})"
+        same_day = f"CAST({target} AS TIMESTAMP) + ({value_sql} - CAST({start} AS TIMESTAMP))"
+        day_time = f"({value_sql} - CAST(TRUNC({value_sql}) AS TIMESTAMP))"
+        last_day = f"CAST(LAST_DAY({target}) AS TIMESTAMP) + {day_time}"
+        return f"LEAST({same_day}, {last_day})"
+
+    def _days_added(self, value_sql: str, unit: str, n_sql: str) -> str:
+        """A day-to-second interval added: a ``DATE`` stays one, a ``TIMESTAMP`` too."""
+        per, interval = _DAY_UNITS[unit]
+        n = n_sql if per == 1 else f"{n_sql} * {per}"
+        return f"({value_sql} + NUMTODSINTERVAL({n}, '{interval}'))"
+
+    def _render_date_diff(self, unit: str, start: Expr, end: Expr) -> str:
+        """Boundaries crossed, as the catalog counts them: both ends truncated to
+        *unit*, then the months between them, or the days (``DATE`` minus
+        ``DATE`` is a number of days) in the unit, rounded off the last digit of
+        a third or a seventh."""
+        left = self._render_date_trunc_sql(self.compile_expr(start), unit)
+        right = self._render_date_trunc_sql(self.compile_expr(end), unit)
+        if unit in _MONTHS:
+            count = f"MONTHS_BETWEEN({right}, {left})"
+            if _MONTHS[unit] != 1:
+                count = f"{count} / {_MONTHS[unit]}"
+        else:
+            count = f"ROUND(({right} - {left}) * {_PER_DAY[unit]})"
+        return f"CAST({count} AS {self._resolve_type_name('int')})"
+
+    def guard_zero_divisor(self, right: Expr | None, right_sql: str) -> str:
+        """``CASE WHEN d = 0 THEN NULL ELSE d END`` rather than ``NULLIF(d, 0)``.
+
+        ``NULLIF`` refuses a first argument that is the literal NULL (ORA-00932),
+        and the optimizer makes one of a column read from a join ``ON 1 = 0``,
+        as the comparison of a period without a date is (probed).
+        """
+        guarded = super().guard_zero_divisor(right, right_sql)
+        if guarded == right_sql:
+            return guarded
+        return f"CASE WHEN {right_sql} = 0 THEN NULL ELSE {right_sql} END"
+
+    def _render_function(self, name: str, args: list[Expr]) -> str:
+        """``nullif`` as a ``CASE``, for the reason :meth:`guard_zero_divisor` gives."""
+        if name == "nullif":
+            value = self.compile_expr(args[0])
+            other = self.compile_expr(args[1])
+            return f"CASE WHEN {value} = {other} THEN NULL ELSE {value} END"
+        return super()._render_function(name, args)
+
+    def _render_div(self, args: list[Expr]) -> str:
+        """No ``DIV``: ``/`` is exact here, and ``TRUNC`` goes toward zero."""
+        return self._render_div_by_truncation(args)
+
+    def render_date_spine_cte_sql(
+        self, min_date: str, max_date: str, grain: str, offset: int, offset_grain: str
+    ) -> str:
+        """One row per period by ``CONNECT BY LEVEL``: a ``WITH`` cannot nest in a
+        CTE's body here (ORA-32034), and ``CONNECT BY`` takes the scalar
+        subqueries the bounds are. No rows where the bounds are NULL or the
+        range ends before it starts.
+        """
+        if grain in _MONTHS:
+            per = _MONTHS[grain]
+            between = f"MONTHS_BETWEEN({max_date}, {min_date})"
+        else:
+            per = _DAY_UNITS[grain][0]
+            between = f"({max_date} - {min_date})"
+        n = "LEVEL - 1" if per == 1 else f"(LEVEL - 1) * {per}"
+        step = f"ADD_MONTHS({min_date}, {n})" if grain in _MONTHS else f"({min_date} + {n})"
+        last = between if per == 1 else f"{between} / {per}"
+        prev = self.date_add_sql("spine_date", offset_grain, offset)
+        source = self.alias_relation(
+            f"(\n"
+            f"  SELECT {step} AS spine_date\n"
+            f"  FROM dual\n"
+            f"  WHERE {min_date} <= {max_date}\n"
+            f"  CONNECT BY LEVEL <= FLOOR({last}) + 1\n"
+            f")",
+            "spine",
+        )
+        return (
+            f"SELECT spine_date,\n"
+            f"       CASE WHEN {prev} >= {min_date}\n"
+            f"            THEN {prev} END AS spine_date_prev\n"
+            f"FROM {source}"
+        )
+
+    def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
+        """Oracle has no ``ILIKE``: ``LOWER`` of both sides."""
+        return self._compile_lower_like(column, pattern, negated=negated)
