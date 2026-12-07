@@ -80,16 +80,45 @@ def test_encode_datetime_uses_space_separator() -> None:
     assert encoded == "2024-05-16 12:34:56.789000"
 
 
-def test_encode_datetime_with_timezone_preserves_offset() -> None:
+def test_an_aware_datetime_under_timestamp_is_its_wall_clock() -> None:
+    """A TIMESTAMP carries no offset in Postgres's text, and its binary form
+    sends the wall clock; pgjdbc would move a clock it was given an offset for."""
     ts = datetime(2024, 5, 16, 12, 34, 56, tzinfo=UTC)
-    encoded = pgtypes.encode_text_value(ts, "datetime")
-    assert encoded is not None
-    assert encoded.startswith("2024-05-16 12:34:56")
-    assert encoded.endswith("+00:00")
+    assert pgtypes.encode_text_value(ts, "datetime") == "2024-05-16 12:34:56"
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        # The executor's rows carry a time as JSON's ISO text.
+        ("2026-12-01T13:45:00Z", "2026-12-01 13:45:00"),
+        ("2026-12-01T13:45:00+01:00", "2026-12-01 13:45:00"),
+        ("2026-12-01T13:45:00.250000", "2026-12-01 13:45:00.250000"),
+        ("2026-12-01", "2026-12-01 00:00:00"),
+        (date(2026, 12, 1), "2026-12-01 00:00:00"),
+        # Not a point in time: a time of day, an interval.
+        (dt_time(13, 45), "13:45:00"),
+        ("1 day, 0:00:00", "1 day, 0:00:00"),
+    ],
+)
+def test_a_timestamp_is_sent_in_postgres_text(value: object, text: str) -> None:
+    """``2026-12-01T13:45:00Z`` went out as it came: pgjdbc, the driver of
+    DBeaver and Tableau, refused it ("Bad value for type timestamp")."""
+    assert pgtypes.encode_value(value, "datetime") == text
+
+
+def test_a_timestamp_reads_the_same_in_text_and_binary() -> None:
+    value = "2026-12-01T13:45:00+01:00"
+    text = pgtypes.encode_value(value, "datetime")
+    binary = pgtypes.encode_value(value, "datetime", format_code=1)
+    assert binary == pgtypes.encode_value(datetime.fromisoformat(f"{text}"), "datetime", 1)
 
 
 def test_encode_date() -> None:
-    assert pgtypes.encode_text_value(date(2024, 1, 31), "datetime") == "2024-01-31"
+    """A date under DATE is the day; under TIMESTAMP its midnight, as the
+    binary form sends it."""
+    assert pgtypes.encode_text_value(date(2024, 1, 31), "date") == "2024-01-31"
+    assert pgtypes.encode_text_value(date(2024, 1, 31), "datetime") == "2024-01-31 00:00:00"
 
 
 def test_encode_time() -> None:
