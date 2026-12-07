@@ -634,10 +634,7 @@ def reconcile_to_declared(
             fields.append(field)
             continue
         if not _recoverable(field.type, target):
-            reason = _contradiction(field.type, target)
-            if reason is not None:
-                logger.warning("Column %r was not reconciled: %s", field.name, reason)
-                skipped.append((field.name, reason))
+            skipped.extend(contradictions(pa.schema([field]), declared))
             fields.append(field)
             continue
         if (
@@ -665,6 +662,28 @@ def reconcile_to_declared(
         # to per-column so a single bad column cannot drop every other
         # reconciliation on the result.
         return _reconcile_per_column(table, declared, skipped, str(exc))
+
+
+def contradictions(schema: Any, declared: dict[str, Any]) -> list[tuple[str, str]]:
+    """The ``(column, reason)`` pairs of *schema* that contradict *declared* and
+    that nothing reconciles (:func:`_contradiction`), logged as found.
+
+    Judged from the types alone, so a caller holding a cached blob it ships
+    undecoded reports what :func:`reconcile_to_declared` reported on the miss
+    that wrote it: a raw-arrow hit of a model declaring no boolean, date or
+    decimal is never decoded (:func:`reconciliation_possible`), and its
+    warnings went missing.
+    """
+    found: list[tuple[str, str]] = []
+    for field in schema:
+        target = declared.get(field.name)
+        if target is None or field.type.equals(target) or _recoverable(field.type, target):
+            continue
+        reason = _contradiction(field.type, target)
+        if reason is not None:
+            logger.warning("Column %r was not reconciled: %s", field.name, reason)
+            found.append((field.name, reason))
+    return found
 
 
 def wall_clock_where_naive(table: Any, declared: dict[str, Any]) -> Any:

@@ -22,7 +22,7 @@ holds ``NaN``, which no Arrow decimal can hold.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pyarrow as pa
@@ -82,8 +82,12 @@ def decimal_batches(reader: Any) -> Any:
     """*reader* with each NUMERIC that has a width read as that decimal.
 
     A stream announces its schema before its first batch, so a later batch
-    holding ``NaN`` cannot fall back to text as a table does. It raises
-    :class:`DataError` instead of streaming a value the schema cannot hold.
+    holding ``NaN`` cannot fall back to text as a table does. Reading it
+    raises ``pyarrow.ArrowInvalid`` naming the column instead of streaming a
+    value the schema cannot hold.
+
+    Closing the reader returned, leaving its ``with`` block or reading it to
+    its end closes *reader*, as closing *reader* itself would.
     """
     targets = {
         i: target
@@ -97,19 +101,41 @@ def decimal_batches(reader: Any) -> Any:
         schema = schema.set(i, schema.field(i).with_type(target))
 
     def batches() -> Iterator[Any]:
-        for batch in reader:
-            columns = list(batch.columns)
-            for i, target in targets.items():
-                try:
-                    columns[i] = _cast(columns[i], target)
-                except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as exc:
-                    raise DataError(
-                        f"Column '{schema.field(i).name}' is {target} in Postgres but holds "
-                        f"a value no Arrow decimal can hold, such as NaN: {exc}"
-                    ) from exc
-            yield pa.RecordBatch.from_arrays(columns, schema=schema)
+        try:
+            for batch in reader:
+                columns = list(batch.columns)
+                for i, target in targets.items():
+                    try:
+                        columns[i] = _cast(columns[i], target)
+                    except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as exc:
+                        raise DataError(
+                            f"Column '{schema.field(i).name}' is {target} in Postgres but "
+                            f"holds a value no Arrow decimal can hold, such as NaN: {exc}"
+                        ) from exc
+                yield pa.RecordBatch.from_arrays(columns, schema=schema)
+        finally:
+            reader.close()
 
-    return pa.RecordBatchReader.from_batches(schema, batches())
+    return pa.RecordBatchReader.from_stream(_Stream(schema, batches))
+
+
+class _Stream:
+    """*batches* as an Arrow C stream, for ``RecordBatchReader.from_stream``.
+
+    A reader made by ``from_batches`` keeps its batches past ``close()`` - it
+    reads on, and lets go of them only when it is collected - so the driver's
+    result stayed open after the caller closed it. A reader imported from a C
+    stream releases the stream when it is closed, and with it the only
+    reference to the generator, whose ``finally`` then closes the driver's.
+    """
+
+    def __init__(self, schema: Any, batches: Callable[[], Iterator[Any]]) -> None:
+        self._schema = schema
+        self._batches = batches
+
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
+        stream = pa.RecordBatchReader.from_batches(self._schema, self._batches())
+        return stream.__arrow_c_stream__(requested_schema)
 
 
 def _is_numeric_text(field: Any) -> bool:

@@ -190,7 +190,12 @@ async def client(tmp_path: Path) -> AsyncIterator[AsyncClient]:
         reset_session_manager()
 
 
-async def _deliveries(client: AsyncClient, table: pa.Table) -> dict[str, dict[str, Any]]:
+async def _deliveries(
+    client: AsyncClient,
+    table: pa.Table,
+    model_yaml: str = MODEL_YAML,
+    query: dict[str, Any] = QUERY,
+) -> dict[str, dict[str, Any]]:
     """Every REST delivery of the query: JSON and Arrow, each a miss then a hit.
 
     Each format runs in a session of its own, so its first call is a miss.
@@ -205,10 +210,10 @@ async def _deliveries(client: AsyncClient, table: pa.Table) -> dict[str, dict[st
             # A model of its own per format, so the cache key differs and the
             # first call of each format is a miss.
             sid = (await client.post("/v1/sessions")).json()["session_id"]
-            yaml = MODEL_YAML + f"\n# {fmt}\n"
+            yaml = model_yaml + f"\n# {fmt}\n"
             load = await client.post(f"/v1/sessions/{sid}/models", json={"model_yaml": yaml})
             assert load.status_code in (200, 201), load.text
-            body = {"model_id": load.json()["model_id"], "query": QUERY, "dialect": "duckdb"}
+            body = {"model_id": load.json()["model_id"], "query": query, "dialect": "duckdb"}
             suffix = "?format=arrow" if fmt == "arrow" else ""
             for call in ("miss", "hit"):
                 resp = await client.post(f"/v1/sessions/{sid}/query/execute{suffix}", json=body)
@@ -272,3 +277,56 @@ async def test_a_declared_decimal_reaches_arrow_as_a_decimal(client: AsyncClient
         revenue = deliveries[delivery]["_arrow"].column("Revenue")
         assert pa.types.is_decimal(revenue.type), (delivery, revenue.type)
         assert revenue.to_pylist() == [Decimal("93680675.29"), Decimal("0.10")]
+
+
+#: Declares no boolean, date or decimal, so a raw-arrow cache hit ships the
+#: stored blob undecoded (``reconciliation_possible`` is false for it).
+NUMBERS_ONLY_YAML = """\
+version: 1.0
+
+dataObjects:
+  Sales:
+    code: SALES
+    database: WAREHOUSE
+    schema: PUBLIC
+    columns:
+      Sale ID: {code: SALE_ID, abstractType: string, primaryKey: true}
+      Country: {code: COUNTRY, abstractType: string}
+      Sold At: {code: SOLD_AT, abstractType: timestamp}
+      Qty: {code: QTY, abstractType: int, numClass: additive}
+      Price: {code: PRICE, abstractType: float, numClass: additive}
+
+dimensions:
+  Sale Country: {dataObject: Sales, column: Country, resultType: string}
+
+measures:
+  Units:
+    columns: [{dataObject: Sales, column: Qty}]
+    resultType: int
+    aggregation: sum
+  Avg Price:
+    columns: [{dataObject: Sales, column: Price}]
+    resultType: float
+    aggregation: avg
+"""
+
+
+async def test_an_undecoded_cache_hit_warns_as_its_miss_did(client: AsyncClient) -> None:
+    """The raw-arrow hit of a model with only text, integer, float and
+    timestamp declarations ships the blob without decoding it, and dropped the
+    warning its miss gave for an integer that arrived as text."""
+    table = pa.table(
+        {
+            "Sale Country": pa.array(["DE", "FR"]),
+            "Units": pa.array(["3", "4"]),
+            "Avg Price": pa.array([1.5, 2.5]),
+        }
+    )
+    query = {"select": {"dimensions": ["Sale Country"], "measures": ["Units", "Avg Price"]}}
+
+    decode = "orionbelt.cache.result_codec.decode_data"
+    with patch(decode, side_effect=AssertionError("the raw-arrow hit decoded the blob")):
+        deliveries = await _deliveries(client, table, NUMBERS_ONLY_YAML, query)
+
+    for delivery, meta in deliveries.items():
+        assert _warned(meta) == {"Units"}, (delivery, meta.get("warnings"))

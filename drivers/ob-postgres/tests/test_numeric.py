@@ -13,13 +13,13 @@ builds them: ``1179654`` is the typmod Postgres reported, measured, for
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 from unittest.mock import MagicMock
 
 import pyarrow as pa
 import pytest
 
 from ob_postgres.connection import Connection
-from ob_postgres.exceptions import DataError
 from ob_postgres.numeric import decimal_batches, decimal_table, numeric_decimal_type
 
 OPAQUE = pa.opaque(pa.string(), "numeric", "PostgreSQL")
@@ -127,8 +127,44 @@ def test_a_stream_holding_nan_raises_rather_than_contradict_its_schema() -> None
     source = _table(_field("Amount", 1179654), ["1.00", "NaN"])
     reader = decimal_batches(pa.RecordBatchReader.from_batches(source.schema, source.to_batches(1)))
 
-    with pytest.raises(DataError, match="Amount"):
+    with pytest.raises(pa.ArrowInvalid, match="Column 'Amount' .* such as NaN"):
         reader.read_all()
+
+
+class _Source:
+    """The driver's reader, as far as closing it goes."""
+
+    def __init__(self, table: pa.Table) -> None:
+        self._reader = pa.RecordBatchReader.from_batches(table.schema, table.to_batches(1))
+        self.schema = table.schema
+        self.closed = False
+
+    def __iter__(self) -> Any:
+        return iter(self._reader)
+
+    def close(self) -> None:
+        self.closed = True
+        self._reader.close()
+
+
+@pytest.mark.parametrize("how", ["close", "with", "to the end"])
+def test_a_closed_stream_closes_the_drivers(how: str) -> None:
+    """A reader made by from_batches read on past close() and kept the
+    driver's result open until it was collected."""
+    source = _Source(_table(_field("Revenue", 1179654), ["1.10", "2.20", "3.30"]))
+    reader = decimal_batches(source)
+    assert isinstance(reader, pa.RecordBatchReader)
+
+    if how == "close":
+        reader.read_next_batch()
+        reader.close()
+    elif how == "with":
+        with reader:
+            reader.read_next_batch()
+    else:
+        reader.read_all()
+
+    assert source.closed
 
 
 def test_a_stream_without_a_numeric_is_the_driver_stream() -> None:

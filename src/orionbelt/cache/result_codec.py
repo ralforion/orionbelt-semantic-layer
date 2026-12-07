@@ -142,6 +142,19 @@ def decode_data(payload: bytes) -> Any:
         return reader.read_all()
 
 
+def decode_schema(payload: bytes) -> Any:
+    """The schema of a cached blob, without decoding its rows.
+
+    Reads the stream only as far as its schema message, so a caller that ships
+    the blob as it is can still judge its column types.
+    """
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+
+    with ipc.open_stream(pa.input_stream(pa.py_buffer(payload), compression="gzip")) as reader:
+        return reader.schema
+
+
 def warm() -> None:
     """Warm the encode/decode path so the first real cache hit isn't slow.
 

@@ -45,6 +45,7 @@ from orionbelt.service.db_executor import (
 )
 from orionbelt.service.model_store import ModelStore
 from orionbelt.service.result_schema import (
+    contradictions,
     declared_arrow_types,
     reconcile_to_declared,
     reconciliation_possible,
@@ -430,6 +431,19 @@ def _columns_and_maps(
     return columns_meta, fmt_map, type_map
 
 
+def _declared_type_warnings(skips: list[tuple[str, str]]) -> list[StructuredWarning]:
+    """A ``DECLARED_TYPE_NOT_APPLIED`` warning per column a result could not
+    give its declared type."""
+    return [
+        StructuredWarning(
+            code=WarningCode.DECLARED_TYPE_NOT_APPLIED,
+            message=f"Column '{name}' was not reconciled to its declared type: {reason}",
+            context={"column": name, "reason": reason},
+        )
+        for name, reason in skips
+    ]
+
+
 def _build_execute_response(
     *,
     compile_result: Any,
@@ -475,14 +489,7 @@ def _build_execute_response(
         if declared_skips is not None
         else exec_result.reconcile_to_declared(declared_arrow_types(model, query))
     )
-    declared_warnings = [
-        StructuredWarning(
-            code=WarningCode.DECLARED_TYPE_NOT_APPLIED,
-            message=f"Column '{name}' was not reconciled to its declared type: {reason}",
-            context={"column": name, "reason": reason},
-        )
-        for name, reason in skips
-    ]
+    declared_warnings = _declared_type_warnings(skips)
     columns_meta, fmt_map, type_map = _columns_and_maps(
         model, exec_result.columns, query, frozenset(name for name, _ in skips)
     )
@@ -647,12 +654,17 @@ async def _run_with_cache(
             # + row count come from the entry sidecar, so nothing decodes the
             # blob. (Legacy entries without the sidecar decode for schema.)
             assert cached.payload_blob is not None
+            from orionbelt.cache import result_codec
+
+            # The blob is shipped as it is, but its types are judged as the
+            # miss judged them: from the schema alone, without its rows.
+            skips = contradictions(
+                result_codec.decode_schema(cached.payload_blob), declared_for_query
+            )
             if cached.hit_columns is not None:
                 columns_meta = [ColumnMetadata.model_validate(c) for c in cached.hit_columns]
                 row_count = cached.row_count or 0
             else:
-                from orionbelt.cache import result_codec
-
                 data_table = result_codec.decode_data(cached.payload_blob)
                 columns_meta, _, _ = _columns_and_maps(model, exec_columns_from_table(data_table))
                 row_count = data_table.num_rows
@@ -661,7 +673,8 @@ async def _run_with_cache(
                 sql=format_sql(compile_result.sql, compile_result.dialect),
                 dialect=compile_result.dialect,
                 explain=_build_explain_response(compile_result),
-                warnings=[semantic_error_to_warning(w) for w in compile_result.warnings],
+                warnings=[semantic_error_to_warning(w) for w in compile_result.warnings]
+                + _declared_type_warnings(skips),
                 sql_valid=compile_result.sql_valid,
                 execution_time_ms=fetch_ms,
                 timezone=str(cached.timezone) if cached.timezone is not None else None,
