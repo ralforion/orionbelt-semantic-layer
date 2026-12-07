@@ -74,8 +74,8 @@ class TestDialectRegistry:
 
     def test_unsupported_dialect_error(self) -> None:
         with pytest.raises(UnsupportedDialectError) as exc_info:
-            DialectRegistry.get("oracle")
-        assert "oracle" in str(exc_info.value)
+            DialectRegistry.get("teradata")
+        assert "teradata" in str(exc_info.value)
         assert "postgres" in str(exc_info.value)
 
 

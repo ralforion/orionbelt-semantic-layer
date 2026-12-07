@@ -40,6 +40,7 @@ DIALECTS = [
     "dremio",
     "duckdb",
     "mysql",
+    "oracle",
     "postgres",
     "snowflake",
 ]
@@ -181,6 +182,7 @@ def test_float_compiles_to_the_engines_double(dialect: str) -> None:
         ("dremio", "DECIMAL(38, 10)"),
         ("duckdb", "DECIMAL(38, 10)"),
         ("mysql", "DECIMAL(65, 10)"),
+        ("oracle", "DECIMAL(38, 10)"),
         ("postgres", "DECIMAL(38, 10)"),
         ("snowflake", "DECIMAL(38, 10)"),
     ],

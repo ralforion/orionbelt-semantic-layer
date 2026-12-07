@@ -88,7 +88,12 @@ def _adbc_uri(
     return f"mysql://{userinfo}{host}:{port}/{quote(database, safe='')}?{query}"
 
 
-def _connect_adbc(uri: str) -> Any | None:
+#: Makes every later transaction of the session read-only: MySQL refuses a
+#: write to any table that is not a temporary one.
+_READ_ONLY = "SET SESSION TRANSACTION READ ONLY"
+
+
+def _connect_adbc(uri: str, *, autocommit: bool = False, read_only: bool = False) -> Any | None:
     """An ADBC connection, or ``None`` when the driver is not installed."""
     try:
         import adbc_driver_manager
@@ -96,7 +101,9 @@ def _connect_adbc(uri: str) -> Any | None:
     except ImportError:
         return None
     try:
-        native = adbc_driver_manager.dbapi.connect(driver=ADBC_DRIVER, db_kwargs={"uri": uri})
+        native = adbc_driver_manager.dbapi.connect(
+            driver=ADBC_DRIVER, db_kwargs={"uri": uri}, autocommit=autocommit
+        )
     except adbc_driver_manager.Error as error:
         # The manager's NOT_FOUND: no manifest or library for the driver.
         if error.status_code == adbc_driver_manager.AdbcStatusCode.NOT_FOUND:
@@ -107,6 +114,15 @@ def _connect_adbc(uri: str) -> Any | None:
     # own zone, the one PyMySQL's session keeps.
     with native.cursor() as cursor:
         cursor.execute("SET time_zone = @@global.time_zone")
+        if read_only:
+            cursor.execute(_READ_ONLY)
+    if read_only and not autocommit:
+        # With autocommit off the driver opens a transaction as it connects,
+        # before the statement above, and a session's access mode applies from
+        # its next transaction: this one stayed writable. Ending it makes the
+        # first transaction the caller gets a read-only one. Session variables
+        # are not rolled back.
+        native.rollback()
     return native
 
 
@@ -124,6 +140,8 @@ def connect(
     charset: str = "utf8mb4",
     backend: Literal["auto", "adbc", "pymysql"] = "auto",
     client_name: str | None = None,
+    autocommit: bool = False,
+    read_only: bool = False,
     # OrionBelt parameters
     ob_api_url: str = "http://localhost:8000",
     ob_timeout: int = 30,
@@ -161,6 +179,15 @@ def connect(
     client_name : str, optional
         Sent as the ``program_name`` connection attribute, which MySQL shows in
         ``performance_schema.session_connect_attrs``.
+    autocommit : bool
+        End each statement's transaction as it finishes (default: ``False``,
+        the DB-API default). Without it, a ``SELECT`` opens a transaction that
+        stays open until ``commit()``, ``rollback()`` or ``close()``: it holds
+        a metadata lock on every table it read, and at InnoDB's default
+        isolation every later ``SELECT`` reads the snapshot the first one took.
+    read_only : bool
+        Make the session read-only, so MySQL refuses a write to any table
+        that is not a temporary one.
     ob_api_url : str
         OrionBelt REST API URL (must be running in single-model mode).
     ob_timeout : int
@@ -192,6 +219,8 @@ def connect(
             charset=charset,
             ssl=ssl or None,
             program_name=client_name,
+            autocommit=autocommit,
+            init_command=_READ_ONLY if read_only else None,
         )
 
     native: Any = None
@@ -205,7 +234,7 @@ def connect(
             charset=charset,
             client_name=client_name,
         )
-        native = _connect_adbc(uri)
+        native = _connect_adbc(uri, autocommit=autocommit, read_only=read_only)
         if native is None and backend == "adbc":
             raise InterfaceError(
                 "The ADBC MySQL driver is not installed: run `pip install dbc` and "

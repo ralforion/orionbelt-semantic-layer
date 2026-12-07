@@ -318,6 +318,7 @@ def build_filter_expr(
     dates: bool = False,
     utc: Expr | None = None,
     apart: bool = False,
+    temporal: bool = False,
 ) -> Expr | None:
     """Build a filter expression from operator and value.
 
@@ -329,7 +330,9 @@ def build_filter_expr(
     where its values are dates. Where the model keeps the two times the clocks
     show twice apart, *utc* is the UTC time a ``having`` filter's subject, its
     clock time, is of (:class:`~orionbelt.ast.nodes.UtcPeriod`), and *apart*
-    says so of a ``where`` filter's period.
+    says so of a ``where`` filter's period. *temporal* where the field's values
+    are dates or times, which a date-bearing field's and a date measure's are
+    anyway: its text values are marked so (:attr:`Literal.temporal`).
 
     A filter on a timestamp column read in the query's zone, or on a period of
     one, compares the column as stored with the moments its values are there
@@ -338,7 +341,12 @@ def build_filter_expr(
     the rows are grouped by, which no partition holds.
     """
     predicate = _build_filter_expr(
-        col, qf, errors, date_bearing=date_bearing, fiscal_start=fiscal_start
+        col,
+        qf,
+        errors,
+        date_bearing=date_bearing,
+        fiscal_start=fiscal_start,
+        temporal=temporal or date_bearing or dates,
     )
     return _values_read(
         predicate,
@@ -397,6 +405,7 @@ def _build_filter_expr(
     *,
     date_bearing: bool,
     fiscal_start: int,
+    temporal: bool = False,
 ) -> Expr | None:
     op = qf.op
     val = qf.value
@@ -405,25 +414,29 @@ def _build_filter_expr(
 
     match op:
         case FilterOperator.EQUALS | FilterOperator.EQ:
-            return BinaryOp(left=col, op="=", right=Literal(value=val))
+            return BinaryOp(left=col, op="=", right=_value(val, temporal))
         case FilterOperator.NOT_EQUALS | FilterOperator.NEQ:
-            return BinaryOp(left=col, op="<>", right=Literal(value=val))
+            return BinaryOp(left=col, op="<>", right=_value(val, temporal))
         case FilterOperator.GT | FilterOperator.GREATER:
-            return BinaryOp(left=col, op=">", right=Literal(value=val))
+            return BinaryOp(left=col, op=">", right=_value(val, temporal))
         case FilterOperator.GTE | FilterOperator.GREATER_EQ:
-            return BinaryOp(left=col, op=">=", right=Literal(value=val))
+            return BinaryOp(left=col, op=">=", right=_value(val, temporal))
         case FilterOperator.LT | FilterOperator.LESS:
-            return BinaryOp(left=col, op="<", right=Literal(value=val))
+            return BinaryOp(left=col, op="<", right=_value(val, temporal))
         case FilterOperator.LTE | FilterOperator.LESS_EQ:
-            return BinaryOp(left=col, op="<=", right=Literal(value=val))
+            return BinaryOp(left=col, op="<=", right=_value(val, temporal))
         case FilterOperator.IN_LIST | FilterOperator.IN:
             vals: list[Expr] = (
-                [Literal(value=v) for v in val] if isinstance(val, list) else [Literal(value=val)]
+                [_value(v, temporal) for v in val]
+                if isinstance(val, list)
+                else [_value(val, temporal)]
             )
             return InList(expr=col, values=vals)
         case FilterOperator.NOT_IN_LIST | FilterOperator.NOT_IN:
             not_vals: list[Expr] = (
-                [Literal(value=v) for v in val] if isinstance(val, list) else [Literal(value=val)]
+                [_value(v, temporal) for v in val]
+                if isinstance(val, list)
+                else [_value(val, temporal)]
             )
             return InList(expr=col, values=not_vals, negated=True)
         case FilterOperator.SET | FilterOperator.IS_NOT_NULL:
@@ -453,19 +466,19 @@ def _build_filter_expr(
             if isinstance(val, list) and len(val) >= 2:
                 return Between(
                     expr=col,
-                    low=Literal(value=val[0]),
-                    high=Literal(value=val[1]),
+                    low=_value(val[0], temporal),
+                    high=_value(val[1], temporal),
                 )
-            return BinaryOp(left=col, op="=", right=Literal(value=val))
+            return BinaryOp(left=col, op="=", right=_value(val, temporal))
         case FilterOperator.NOT_BETWEEN:
             if isinstance(val, list) and len(val) >= 2:
                 return Between(
                     expr=col,
-                    low=Literal(value=val[0]),
-                    high=Literal(value=val[1]),
+                    low=_value(val[0], temporal),
+                    high=_value(val[1], temporal),
                     negated=True,
                 )
-            return BinaryOp(left=col, op="<>", right=Literal(value=val))
+            return BinaryOp(left=col, op="<>", right=_value(val, temporal))
         case FilterOperator.REGEX | FilterOperator.NOT_REGEX:
             if not isinstance(val, str):
                 errors.append(
@@ -689,6 +702,12 @@ def _extract_filter_value(fv: FilterValue) -> str | int | float | Decimal | bool
     return fv.value_string  # fallback
 
 
+def _value(value: str | int | float | Decimal | bool | None, temporal: bool) -> Literal:
+    """*value* as a literal, text marked as compared with a date or a time where
+    *temporal* (:attr:`~orionbelt.ast.nodes.Literal.temporal`)."""
+    return Literal(value=value, temporal=temporal and isinstance(value, str))
+
+
 def _build_single_measure_filter(
     mf: MeasureFilter,
     model: SemanticModel,
@@ -752,10 +771,11 @@ def _build_single_measure_filter(
         )
         return None
 
+    temporal = column_is_date_bearing(model, mf.column.view, mf.column.column)
     return _values_read(
-        _measure_filter_predicate(mf, col, errors),
+        _measure_filter_predicate(mf, col, errors, temporal=temporal),
         col,
-        temporal=column_is_date_bearing(model, mf.column.view, mf.column.column),
+        temporal=temporal,
         grouped=False,
         week_start=model.week_start,
         fiscal_start=model.fiscal_start_month,
@@ -763,7 +783,7 @@ def _build_single_measure_filter(
 
 
 def _measure_filter_predicate(
-    mf: MeasureFilter, col: Expr, errors: list[SemanticError]
+    mf: MeasureFilter, col: Expr, errors: list[SemanticError], *, temporal: bool = False
 ) -> Expr | None:
     """The comparison of *col* that a measure filter's operator and values ask for."""
     op_str = mf.operator.lower()
@@ -771,21 +791,27 @@ def _measure_filter_predicate(
 
     match op_str:
         case "equals":
-            return BinaryOp(left=col, op="=", right=Literal(value=values[0] if values else None))
+            return BinaryOp(left=col, op="=", right=_value(values[0] if values else None, temporal))
         case "notequals":
-            return BinaryOp(left=col, op="<>", right=Literal(value=values[0] if values else None))
+            return BinaryOp(
+                left=col, op="<>", right=_value(values[0] if values else None, temporal)
+            )
         case "gt":
-            return BinaryOp(left=col, op=">", right=Literal(value=values[0] if values else None))
+            return BinaryOp(left=col, op=">", right=_value(values[0] if values else None, temporal))
         case "gte":
-            return BinaryOp(left=col, op=">=", right=Literal(value=values[0] if values else None))
+            return BinaryOp(
+                left=col, op=">=", right=_value(values[0] if values else None, temporal)
+            )
         case "lt":
-            return BinaryOp(left=col, op="<", right=Literal(value=values[0] if values else None))
+            return BinaryOp(left=col, op="<", right=_value(values[0] if values else None, temporal))
         case "lte":
-            return BinaryOp(left=col, op="<=", right=Literal(value=values[0] if values else None))
+            return BinaryOp(
+                left=col, op="<=", right=_value(values[0] if values else None, temporal)
+            )
         case "inlist":
-            return InList(expr=col, values=[Literal(value=v) for v in values])
+            return InList(expr=col, values=[_value(v, temporal) for v in values])
         case "notinlist":
-            return InList(expr=col, values=[Literal(value=v) for v in values], negated=True)
+            return InList(expr=col, values=[_value(v, temporal) for v in values], negated=True)
         case "set":
             return IsNull(expr=col, negated=True)
         case "notset":
@@ -818,19 +844,21 @@ def _measure_filter_predicate(
             if len(values) >= 2:
                 return Between(
                     expr=col,
-                    low=Literal(value=values[0]),
-                    high=Literal(value=values[1]),
+                    low=_value(values[0], temporal),
+                    high=_value(values[1], temporal),
                 )
-            return BinaryOp(left=col, op="=", right=Literal(value=values[0] if values else None))
+            return BinaryOp(left=col, op="=", right=_value(values[0] if values else None, temporal))
         case "notbetween":
             if len(values) >= 2:
                 return Between(
                     expr=col,
-                    low=Literal(value=values[0]),
-                    high=Literal(value=values[1]),
+                    low=_value(values[0], temporal),
+                    high=_value(values[1], temporal),
                     negated=True,
                 )
-            return BinaryOp(left=col, op="<>", right=Literal(value=values[0] if values else None))
+            return BinaryOp(
+                left=col, op="<>", right=_value(values[0] if values else None, temporal)
+            )
         case _:
             errors.append(
                 SemanticError(

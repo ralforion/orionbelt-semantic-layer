@@ -1,0 +1,83 @@
+-- oracle · datetime functions
+
+-- date_trunc(unit, x)
+--   date_trunc('month', DATE '2026-08-15') = '2026-08-01'
+TRUNC(DATE '2026-08-15', 'MM');
+--   date_trunc('quarter', DATE '2026-08-15') = '2026-07-01'
+TRUNC(DATE '2026-08-15', 'Q');
+--   date_trunc('week', DATE '2026-08-15') = '2026-08-10'
+TRUNC(DATE '2026-08-15', 'IW');
+--   date_trunc('year', DATE '2026-08-15') = '2026-01-01'
+TRUNC(DATE '2026-08-15', 'YYYY');
+
+-- date_add(unit, n, x)
+--   date_add('day', 5, DATE '2026-08-01') = '2026-08-06'
+(DATE '2026-08-01' + NUMTODSINTERVAL(5, 'DAY'));
+--   date_add('day', -5, DATE '2026-08-01') = '2026-07-27'
+(DATE '2026-08-01' + NUMTODSINTERVAL(-5, 'DAY'));
+--   date_add('month', 1, DATE '2026-01-31') = '2026-02-28'
+LEAST(CAST(ADD_MONTHS(TRUNC(DATE '2026-01-31', 'MM'), 1) AS TIMESTAMP) + (DATE '2026-01-31' - CAST(TRUNC(DATE '2026-01-31', 'MM') AS TIMESTAMP)), CAST(LAST_DAY(ADD_MONTHS(TRUNC(DATE '2026-01-31', 'MM'), 1)) AS TIMESTAMP) + (DATE '2026-01-31' - CAST(TRUNC(DATE '2026-01-31') AS TIMESTAMP)));
+--   date_add('year', 1, DATE '2026-08-01') = '2027-08-01'
+LEAST(CAST(ADD_MONTHS(TRUNC(DATE '2026-08-01', 'MM'), 1 * 12) AS TIMESTAMP) + (DATE '2026-08-01' - CAST(TRUNC(DATE '2026-08-01', 'MM') AS TIMESTAMP)), CAST(LAST_DAY(ADD_MONTHS(TRUNC(DATE '2026-08-01', 'MM'), 1 * 12)) AS TIMESTAMP) + (DATE '2026-08-01' - CAST(TRUNC(DATE '2026-08-01') AS TIMESTAMP)));
+--   date_add('quarter', 1 + 1, DATE '2026-01-01') = '2026-07-01'
+LEAST(CAST(ADD_MONTHS(TRUNC(DATE '2026-01-01', 'MM'), (1 + 1) * 3) AS TIMESTAMP) + (DATE '2026-01-01' - CAST(TRUNC(DATE '2026-01-01', 'MM') AS TIMESTAMP)), CAST(LAST_DAY(ADD_MONTHS(TRUNC(DATE '2026-01-01', 'MM'), (1 + 1) * 3)) AS TIMESTAMP) + (DATE '2026-01-01' - CAST(TRUNC(DATE '2026-01-01') AS TIMESTAMP)));
+--   date_add('week', 2, DATE '2026-08-01') = '2026-08-15'
+(DATE '2026-08-01' + NUMTODSINTERVAL(2 * 7, 'DAY'));
+--   date_add('day', div(7, 2), DATE '2026-08-01') = '2026-08-04'
+(DATE '2026-08-01' + NUMTODSINTERVAL(TRUNC(7 / CASE WHEN 2 = 0 THEN NULL ELSE 2 END), 'DAY'));
+
+-- date_diff(unit, start, end)
+--   date_diff('day', DATE '2026-08-01', DATE '2026-08-15') = 14
+CAST(ROUND((TRUNC(DATE '2026-08-15', 'DD') - TRUNC(DATE '2026-08-01', 'DD')) * 1) AS NUMBER(10));
+--   date_diff('week', DATE '2026-08-09', DATE '2026-08-15') = 1
+TRUNC(CAST(ROUND((TRUNC(TRUNC(DATE '2026-08-15', 'IW'), 'DD') - TRUNC(TRUNC(DATE '2026-08-09', 'IW'), 'DD')) * 1) AS NUMBER(10)) / 7);
+--   date_diff('day', DATE '2026-08-15', DATE '2026-08-01') = -14
+CAST(ROUND((TRUNC(DATE '2026-08-01', 'DD') - TRUNC(DATE '2026-08-15', 'DD')) * 1) AS NUMBER(10));
+--   date_diff('month', DATE '2026-01-31', DATE '2026-03-01') = 2
+CAST(MONTHS_BETWEEN(TRUNC(DATE '2026-03-01', 'MM'), TRUNC(DATE '2026-01-31', 'MM')) AS NUMBER(10));
+--   date_diff('year', DATE '2026-12-31', DATE '2027-01-01') = 1
+CAST(MONTHS_BETWEEN(TRUNC(DATE '2027-01-01', 'YYYY'), TRUNC(DATE '2026-12-31', 'YYYY')) / 12 AS NUMBER(10));
+--   date_diff('quarter', DATE '2026-03-31', DATE '2026-04-01') = 1
+CAST(MONTHS_BETWEEN(TRUNC(DATE '2026-04-01', 'Q'), TRUNC(DATE '2026-03-31', 'Q')) / 3 AS NUMBER(10));
+--   date_diff('day', TIMESTAMP '2026-01-31 23:00:00', TIMESTAMP '2026-02-01 01:00:00') = 1
+CAST(ROUND((TRUNC(TIMESTAMP '2026-02-01 01:00:00', 'DD') - TRUNC(TIMESTAMP '2026-01-31 23:00:00', 'DD')) * 1) AS NUMBER(10));
+--   date_diff('hour', TIMESTAMP '2026-01-31 12:30:00', TIMESTAMP '2026-01-31 13:10:00') = 1
+CAST(ROUND((TRUNC(TIMESTAMP '2026-01-31 13:10:00', 'HH24') - TRUNC(TIMESTAMP '2026-01-31 12:30:00', 'HH24')) * 24) AS NUMBER(10));
+--   date_diff('second', TIMESTAMP '2026-01-01 00:00:00.9', TIMESTAMP '2026-01-01 00:00:01.1') = 1
+CAST(ROUND((CAST(TIMESTAMP '2026-01-01 00:00:01.1' AS DATE) - CAST(TIMESTAMP '2026-01-01 00:00:00.9' AS DATE)) * 86400) AS NUMBER(10));
+
+-- extract(unit, x)
+--   extract('year', DATE '2026-08-15') = 2026
+EXTRACT(YEAR FROM DATE '2026-08-15');
+--   extract('month', DATE '2026-08-15') = 8
+EXTRACT(MONTH FROM DATE '2026-08-15');
+--   extract('quarter', DATE '2026-08-15') = 3
+EXTRACT(QUARTER FROM DATE '2026-08-15');
+--   extract('week', DATE '2026-08-15') = 33
+EXTRACT(WEEK FROM DATE '2026-08-15');
+--   extract('day', DATE '2026-08-15') = 15
+EXTRACT(DAY FROM DATE '2026-08-15');
+--   extract('day_of_week', DATE '2026-08-15') = 6
+EXTRACT(ISODOW FROM DATE '2026-08-15');
+--   extract('day_of_week', DATE '2026-08-16') = 7
+EXTRACT(ISODOW FROM DATE '2026-08-16');
+--   extract('day_of_week', DATE '2026-08-10') = 1
+EXTRACT(ISODOW FROM DATE '2026-08-10');
+
+-- last_day(x)
+--   last_day(DATE '2026-08-15') = '2026-08-31'
+LAST_DAY(DATE '2026-08-15');
+--   last_day(DATE '2026-02-01') = '2026-02-28'
+LAST_DAY(DATE '2026-02-01');
+
+-- current_date()
+--   date_diff('day', current_date(), current_date()) = 0
+CAST(ROUND((TRUNC(TRUNC(SYSDATE), 'DD') - TRUNC(TRUNC(SYSDATE), 'DD')) * 1) AS NUMBER(10));
+
+-- current_timestamp()
+--   date_diff('day', current_timestamp(), current_timestamp()) = 0
+CAST(ROUND((TRUNC(CAST(SYSTIMESTAMP AS TIMESTAMP), 'DD') - TRUNC(CAST(SYSTIMESTAMP AS TIMESTAMP), 'DD')) * 1) AS NUMBER(10));
+
+-- current_time()
+--   CASE WHEN current_time() IS NULL THEN 0 ELSE 1 END = 1
+CASE WHEN CAST(CAST(SYSTIMESTAMP AS TIMESTAMP) AS TIME) IS NULL THEN 0 ELSE 1 END;
