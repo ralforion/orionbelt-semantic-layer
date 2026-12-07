@@ -147,7 +147,9 @@ class _Source:
         self._reader.close()
 
 
-@pytest.mark.parametrize("how", ["close", "with", "to the end"])
+@pytest.mark.parametrize(
+    "how", ["close", "with", "to the end", "close before reading", "with, not reading"]
+)
 def test_a_closed_stream_closes_the_drivers(how: str) -> None:
     """A reader made by from_batches read on past close() and kept the
     driver's result open until it was collected."""
@@ -161,8 +163,13 @@ def test_a_closed_stream_closes_the_drivers(how: str) -> None:
     elif how == "with":
         with reader:
             reader.read_next_batch()
-    else:
+    elif how == "to the end":
         reader.read_all()
+    elif how == "close before reading":
+        reader.close()
+    else:
+        with reader:
+            pass
 
     assert source.closed
 

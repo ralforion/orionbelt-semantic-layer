@@ -22,6 +22,7 @@ holds ``NaN``, which no Arrow decimal can hold.
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -116,7 +117,7 @@ def decimal_batches(reader: Any) -> Any:
         finally:
             reader.close()
 
-    return pa.RecordBatchReader.from_stream(_Stream(schema, batches))
+    return pa.RecordBatchReader.from_stream(_Stream(schema, batches, reader.close))
 
 
 class _Stream:
@@ -126,15 +127,22 @@ class _Stream:
     reads on, and lets go of them only when it is collected - so the driver's
     result stayed open after the caller closed it. A reader imported from a C
     stream releases the stream when it is closed, and with it the only
-    reference to the generator, whose ``finally`` then closes the driver's.
+    reference to the generator. *close* then closes the driver's: tied to the
+    generator itself, as its ``finally`` runs only once it has started, and a
+    reader closed before its first read never starts it.
     """
 
-    def __init__(self, schema: Any, batches: Callable[[], Iterator[Any]]) -> None:
+    def __init__(
+        self, schema: Any, batches: Callable[[], Iterator[Any]], close: Callable[[], None]
+    ) -> None:
         self._schema = schema
         self._batches = batches
+        self._close = close
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
-        stream = pa.RecordBatchReader.from_batches(self._schema, self._batches())
+        batches = self._batches()
+        weakref.finalize(batches, self._close)
+        stream = pa.RecordBatchReader.from_batches(self._schema, batches)
         return stream.__arrow_c_stream__(requested_schema)
 
 
