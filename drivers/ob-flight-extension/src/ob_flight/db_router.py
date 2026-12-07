@@ -134,18 +134,37 @@ def connect(source: DataSource | str, **overrides: Any) -> Any:
     return _open(datasource, module, overrides)
 
 
+#: How OBSL opens each engine's sessions: it only reads, one statement at a
+#: time. A DB-API connection starts with autocommit off, so a ``SELECT`` opens
+#: a transaction that stays open until a commit, rollback or close, and a
+#: pooled connection is none of those: on Postgres it stayed ``idle in
+#: transaction``, holding a lock on every table it had read, and a ``DROP
+#: TABLE`` from anyone else waited behind it for as long as OBSL ran (on MySQL
+#: a metadata lock, and every later ``SELECT`` read the first one's snapshot).
+#: Snowflake autocommits unless an account turns it off, so it is said too.
+#: Read-only where the engine has a session setting for it; elsewhere what OBSL
+#: may write is what the role it logs in as may write. Dremio's driver already
+#: opens with autocommit on; BigQuery, Databricks and ClickHouse hold no
+#: transaction open across these reads. DuckDB: open read-only to avoid
+#: cross-process file lock conflicts. MotherDuck is remote, so no local file
+#: lock exists to conflict over -- but read-only is still correct for a
+#: semantic layer that only reads, and a `md:` connection accepts it.
+_SESSION_DEFAULTS: dict[str, dict[str, Any]] = {
+    "duckdb": {"read_only": True},
+    "mysql": {"autocommit": True, "read_only": True},
+    "postgres": {"autocommit": True, "read_only": True},
+    "snowflake": {"autocommit": True},
+}
+
+
 def _open(datasource: DataSource, module: Any, overrides: dict[str, Any]) -> Any:
     """Open a connection with the source's credentials, ``overrides`` applied."""
     dialect = datasource.dialect
     kwargs = datasource.credentials(**overrides)
     if dialect in _CLIENT_NAMED:
         kwargs.setdefault("client_name", _CLIENT_NAME)
-    # DuckDB: open read-only to avoid cross-process file lock conflicts.
-    # MotherDuck is remote, so no local file lock exists to conflict over --
-    # but read-only is still correct for a semantic layer that only reads,
-    # and a `md:` connection accepts it, so the default is left in place.
-    if dialect == "duckdb" and "read_only" not in kwargs:
-        kwargs["read_only"] = True
+    for name, value in _SESSION_DEFAULTS.get(dialect, {}).items():
+        kwargs.setdefault(name, value)
     return module.connect(**kwargs)
 
 

@@ -10,7 +10,8 @@ an exact fixed-point number; whether it does is a property of the driver and its
 cast rendering, not of the SQL.
 
 Measured **2026-09-06** with `scripts/probe_types.py`, against all eight engines
-live. Each case is rendered through the engine's own `cast_to_obml_type`, so
+live. Postgres re-measured **2026-12-07**, after `ob_postgres` started reading
+the width of a NUMERIC (3.3.1). Each case is rendered through the engine's own `cast_to_obml_type`, so
 this is what OBSL emits rather than a hand-spelled approximation.
 
 ```bash
@@ -26,16 +27,16 @@ uv run python scripts/probe_types.py --json all   # regenerate the data below
 | `WIDENED` | Still fixed-point, at a wider precision or scale. An engine widening a `SUM` is doing the right thing; a widened *cast* is the engine's own decimal rules, recorded rather than judged. |
 | `FAMILY` | Right family, different width - an `int64` where the model said `integer`. |
 | `ZONED` | A `timestamp` came back carrying a timezone. OBML's `timestamp` is a wall clock. |
-| `TEXT` | A number carried as a string with every digit intact - ADBC does this for Postgres NUMERIC, whose precision Arrow's decimal cannot hold. `db_executor` parses the cells back to `Decimal`, so nothing is lost. |
+| `TEXT` | A number carried as a string with every digit intact. ADBC does this for a Postgres NUMERIC that has no width, such as an expression the SQL does not cast. |
 | `LOSSY` | The fixed-point type became a float, or a string that does not carry the digits. This is the one that costs data. |
 
 ## The matrix
 
 | Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio |
 |---|---|---|---|---|---|---|---|---|
-| `decimal(18,2)` | EXACT | TEXT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT |
-| `decimal(38,9)` | EXACT | TEXT | WIDENED | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `decimal(19,2) big` | EXACT | TEXT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT |
+| `decimal(18,2)` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT |
+| `decimal(38,9)` | EXACT | EXACT | WIDENED | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `decimal(19,2) big` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT |
 | `SUM decimal(18,2)` | WIDENED | TEXT | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED |
 | `integer` | EXACT | EXACT | FAMILY | EXACT | FAMILY | FAMILY | EXACT | EXACT |
 | `bigint` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
@@ -49,9 +50,9 @@ uv run python scripts/probe_types.py --json all   # regenerate the data below
 
 | Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio |
 |---|---|---|---|---|---|---|---|---|
-| `decimal(18,2)` | `decimal128(18, 2)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 2)` | `decimal128(18, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(18, 2)` | `decimal128(18, 2)` |
-| `decimal(38,9)` | `decimal128(38, 9)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` |
-| `decimal(19,2) big` | `decimal128(19, 2)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 2)` | `decimal128(19, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(19, 2)` | `decimal128(19, 2)` |
+| `decimal(18,2)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal256(76, 2)` | `decimal128(18, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(18, 2)` | `decimal128(18, 2)` |
+| `decimal(38,9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal256(76, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` |
+| `decimal(19,2) big` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal256(76, 2)` | `decimal128(19, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(19, 2)` | `decimal128(19, 2)` |
 | `SUM decimal(18,2)` | `decimal128(38, 2)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 2)` | `decimal128(38, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(28, 2)` | `decimal128(38, 2)` |
 | `integer` | `int32` | `int32` | `int64` | `int32` | `int64` | `int64` | `int32` | `int32` |
 | `bigint` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` |
@@ -67,19 +68,24 @@ Every row above is a measurement of a **driver**. That is not the same as what
 a caller receives, because OBSL reconciles a result against the type the model
 *declared* before anyone sees it. Four rows read alarming and are not.
 
-**Postgres `TEXT` on every decimal costs nothing.** ADBC represents `NUMERIC` as
-`arrow.opaque[storage_type=string, type_name=numeric]` because Postgres NUMERIC
-is arbitrary precision with NaN and Infinity, Arrow's `decimal128` caps at 38
-digits and needs the scale up front, and typmod is `-1` for a computed
-expression. Preserving the exact digits as text is the faithful choice - it is
-what lets a NUMERIC wider than Arrow's 38 digits survive at all - and
-`db_executor` parses those cells back to `Decimal` before any caller sees them.
-Measured: `12345678901234567.89::numeric(19,2)` comes back
-`Decimal('12345678901234567.89')`.
+**Postgres `TEXT` is left only for a NUMERIC without a width.** ADBC's
+PostgreSQL driver returns every NUMERIC as
+`arrow.opaque[storage_type=string, type_name=numeric]`, even a `numeric(18,2)`.
+It does record the width Postgres reports, as field metadata
+(`POSTGRESQL:typmod`). `ob_postgres` reads it, so a `numeric(18,2)` arrives as
+`decimal128(18, 2)`, as on the other engines.
 
-This row read `LOSSY` until 2026-09-06, which contradicted this page's own
-definition of the verdict: nothing became a float, and the string carries every
-digit. It has its own verdict now.
+A NUMERIC with no width stays text: an unconstrained `numeric` column, or an
+expression the SQL does not cast, like the `SUM` row above. OBSL's compiled SQL
+casts every measure to its declared type, so this is rare. Where it happens and
+the model declares a decimal, OBSL casts the text to that decimal. The text
+holds every digit, so the cast is exact, or it fails and is reported.
+
+From 2.27.0 to 3.3.0 every Postgres NUMERIC reached `format=arrow` clients as
+text, while the same response's metadata said `decimal(18, 2)`. JSON and TSV
+were exact, because `db_executor` parses the text to `Decimal` for rows. A
+Parquet file written from the Arrow data held a string column. This page said
+the text cost nothing; that was true only of JSON.
 
 **ClickHouse `ZONED` on `timestamp` is intrinsic.** ClickHouse has no naive
 `DateTime` - the type is an instant rendered against the server timezone. Every
@@ -99,7 +105,8 @@ MySQL, a dimension declared boolean
   pgwire advertises   OID 16     t, f
 ```
 
-Reconciliation is an allowlist of exactly those two cases, not a general cast.
+Reconciliation is an allowlist of exactly those cases, plus a Postgres NUMERIC
+without a width under a declared decimal (above). It is not a general cast.
 A `resultType` names a *family*, so an engine answering more precisely than the
 declaration - a `decimal(38, 2)` behind a measure declared `float` - is not
 drift and is left alone. Timestamps are excluded too: ClickHouse's zoned-for-
@@ -121,6 +128,17 @@ declaration is carried as a warning:
 }
 ```
 
+A declared number, date, timestamp or boolean that arrives as text is reported
+the same way, and logged by the server, whatever the cause:
+
+```json
+{
+  "code": "DECLARED_TYPE_NOT_APPLIED",
+  "message": "Column 'Units' was not reconciled to its declared type: declared int64
+              but the column arrived as text (string)"
+}
+```
+
 So `type` always describes the bytes beside it, and `warnings` tells you where
 the model wanted otherwise.
 
@@ -130,9 +148,10 @@ Every type defect OBSL has actually shipped lived between the driver and the
 caller, not in the driver - the cache codec typing a column from the values it
 happened to hold (#410), the executor never importing pyarrow so no result
 carried a schema at all (#412), the same reconciliation missing from one read
-path at a time (#414), and one cache entry meaning two different things
-depending on which surface wrote it (#429) - and a driver-level probe is blind
-to all of them.
+path at a time (#414), one cache entry meaning two different things
+depending on which surface wrote it (#429), and `format=arrow` sending a
+Postgres NUMERIC as text under metadata that called it a decimal (2.27.0 to
+3.3.0) - and a driver-level probe is blind to all of them.
 
 ## What a cache entry holds
 
@@ -150,8 +169,15 @@ which types you got depended on which surface ran the query first.
 So `tests/integration/test_type_fidelity.py` asserts through
 `db_executor.execute_sql`, the path REST, pgwire and the CLI share, on DuckDB -
 the one engine needing no credentials, and therefore the one every CI machine
-can reach. The other seven stay in this table rather than in CI: a suite that
-skips six of eight rows reports green for a matrix nobody measured.
+can reach.
+
+Three checks compare what a client receives with what the response says:
+
+| Check | Runs | What it asserts |
+|---|---|---|
+| `tests/integration/test_response_agrees_with_itself.py` | Every CI run, no database | On every REST delivery (JSON and Arrow, a miss and its cache hit), each column's data is the kind its own metadata names, or a warning names the column. The driver tables are built the way each engine's driver builds them. |
+| CI job "live tests (Postgres)" | Every pull request | The Postgres live suite, on a Postgres container. |
+| `tests/integration/drift/vendor_exec/test_delivered_types_exec.py` | Live, all eight engines | REST's Arrow data and metadata, Flight's table and pgwire's OIDs, for a decimal, integer, float, date, boolean and string column. |
 
 Two structural guards cover what those defects had in common, both of which
 were one rule duplicated across surfaces: the Arrow-to-hint mapping is a single

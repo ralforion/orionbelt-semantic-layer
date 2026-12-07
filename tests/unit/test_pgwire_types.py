@@ -243,3 +243,81 @@ def test_text_binary_is_its_utf8_bytes() -> None:
     assert pgtypes.can_encode_binary("string")
     assert pgtypes.encode_value("Zürich", "string", format_code=1) == "Zürich".encode()
     assert pgtypes.encode_value(42, "string", format_code=1) == b"42"
+
+
+@pytest.mark.parametrize(
+    ("sql_type", "hint"),
+    [
+        ("BIGINT", "int8"),
+        ("INTEGER", "int4"),
+        ("DATE", "date"),
+        ("DECIMAL(18, 2)", "decimal"),
+        ("DOUBLE", None),
+        ("TIMESTAMP", None),
+        ("TIMESTAMPTZ", None),
+        ("VARCHAR", None),
+        ("BOOLEAN", None),
+    ],
+)
+def test_the_catalogs_types_with_a_finer_hint(sql_type: str, hint: str | None) -> None:
+    """A timestamp keeps the executor's hint: the router decides its zone."""
+    assert pgtypes.hint_for_sql_type(sql_type) == hint
+
+
+def test_the_finer_hints_report_their_oids() -> None:
+    assert pgtypes.oid_for_type_hint("int8") == pgtypes.OID_INT8 == 20
+    assert pgtypes.oid_for_type_hint("int4") == pgtypes.OID_INT4 == 23
+    assert pgtypes.oid_for_type_hint("date") == pgtypes.OID_DATE == 1082
+
+
+# Hex from a real Postgres: int8send(7), int8send(-9223372036854775808),
+# int4send(-2), int4send(2147483647), date_send('2026-12-01'),
+# date_send('1999-12-31'), date_send('2000-01-01').
+@pytest.mark.parametrize(
+    ("value", "hint", "pg_hex"),
+    [
+        (7, "int8", "0000000000000007"),
+        (Decimal("7.00"), "int8", "0000000000000007"),
+        (7.0, "int8", "0000000000000007"),
+        (-(2**63), "int8", "8000000000000000"),
+        (-2, "int4", "fffffffe"),
+        (2**31 - 1, "int4", "7fffffff"),
+        (date(2026, 12, 1), "date", "00002667"),
+        (date(1999, 12, 31), "date", "ffffffff"),
+        (datetime(2000, 1, 1), "date", "00000000"),
+    ],
+)
+def test_integer_and_date_binary_matches_postgres(value: object, hint: str, pg_hex: str) -> None:
+    assert pgtypes.can_encode_binary(hint)
+    assert pgtypes.can_encode_binary_value(value, hint)
+    assert pgtypes.encode_value(value, hint, format_code=1) == bytes.fromhex(pg_hex)
+
+
+@pytest.mark.parametrize(
+    ("value", "hint", "text"),
+    [
+        (Decimal("7.00"), "int8", "7"),
+        (7.0, "int4", "7"),
+        (date(2026, 12, 1), "date", "2026-12-01"),
+        (datetime(2026, 12, 1), "date", "2026-12-01"),
+    ],
+)
+def test_integer_and_date_text(value: object, hint: str, text: str) -> None:
+    assert pgtypes.encode_value(value, hint) == text
+
+
+@pytest.mark.parametrize(
+    ("value", "hint"),
+    [
+        (Decimal("3.5"), "int8"),
+        (2**63, "int8"),
+        (2**31, "int4"),
+        (True, "int8"),
+        (Decimal("NaN"), "int8"),
+        (datetime(2026, 12, 1, 13, 45), "date"),
+        (datetime(2026, 12, 1, tzinfo=UTC), "date"),
+        ("not a date", "date"),
+    ],
+)
+def test_a_value_the_type_cannot_hold_has_no_binary_form(value: object, hint: str) -> None:
+    assert not pgtypes.can_encode_binary_value(value, hint)

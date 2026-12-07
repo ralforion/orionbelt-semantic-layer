@@ -127,6 +127,36 @@ class TestConnect:
             connect("postgres", client_name="own/2")
         assert mock_module.connect.call_args.kwargs["client_name"] == "own/2"
 
+    @pytest.mark.parametrize(
+        ("dialect", "expected"),
+        [
+            ("postgres", {"autocommit": True, "read_only": True}),
+            ("mysql", {"autocommit": True, "read_only": True}),
+            ("snowflake", {"autocommit": True}),
+            ("duckdb", {"read_only": True}),
+            ("bigquery", {}),
+            ("clickhouse", {}),
+            ("databricks", {}),
+            ("dremio", {}),
+        ],
+    )
+    def test_each_session_reads_one_statement_at_a_time(self, dialect, expected):
+        """No transaction outlives its statement, so no pooled connection
+        holds a lock; read-only where the engine has a session setting."""
+        mock_module = MagicMock()
+        with patch("importlib.import_module", return_value=mock_module):
+            connect(dialect, database=":memory:")
+        sent = mock_module.connect.call_args.kwargs
+        assert {k: sent[k] for k in ("autocommit", "read_only") if k in sent} == expected
+
+    def test_a_session_setting_passed_in_wins(self):
+        mock_module = MagicMock()
+        with patch("importlib.import_module", return_value=mock_module):
+            connect("postgres", read_only=False)
+        sent = mock_module.connect.call_args.kwargs
+        assert sent["read_only"] is False
+        assert sent["autocommit"] is True
+
     def test_env_overridden_by_kwargs(self, monkeypatch):
         monkeypatch.setenv("POSTGRES_HOST", "env-host")
         mock_module = MagicMock()
