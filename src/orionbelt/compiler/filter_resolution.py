@@ -394,9 +394,9 @@ def resolve_filter(
         ResolvedFilter,
         apart_period,
         clock_of_utc,
+        compares_as_time,
         make_filter_column_expr,
         make_filter_subject_expr,
-        measure_compares_as_time,
         measure_holds_dates,
         measure_zone,
         query_timezone,
@@ -441,7 +441,7 @@ def resolve_filter(
         col_expr = ColumnRef(name=qf.field)
         shown_in = measure_zone(ctx.model, qf.field)
         dates = measure_holds_dates(ctx.model, qf.field)
-        temporal = measure_compares_as_time(ctx.model, qf.field)
+        temporal = compares_as_time(ctx.model, qf.field)
 
     # 3. Try qualified column: "DataObject.Column"
     elif "." in qf.field:

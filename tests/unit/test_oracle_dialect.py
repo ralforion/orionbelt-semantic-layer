@@ -289,6 +289,7 @@ dataObjects:
       Amount: {code: AMOUNT, abstractType: decimal}
 dimensions:
   Country: {dataObject: Orders, column: Country, resultType: string}
+  Order Month: {dataObject: Orders, column: Order Date, resultType: date, timeGrain: month}
 measures:
   First Order: {columns: [{dataObject: Orders, column: Order Date}], aggregation: min}
   First German Order:
@@ -312,6 +313,23 @@ measures:
     columns: [{dataObject: Orders, column: Shipped At}]
     aggregation: min
     dataType: date
+  Last Order: {columns: [{dataObject: Orders, column: Order Date}], aggregation: max}
+metrics:
+  Earliest Country Last Order:
+    {type: reaggregate, measure: Last Order, per: [Country], aggregation: min}
+  Countries Ordering: {type: reaggregate, measure: Last Order, per: [Country], aggregation: count}
+  Running Last Order:
+    {type: cumulative, measure: Last Order, timeDimension: Order Month, cumulativeType: max}
+  Running Orders: {type: cumulative, measure: Order Count, timeDimension: Order Month}
+  Previous Last Order:
+    {type: window, windowFunction: lag, measure: Last Order, timeDimension: Order Month, offset: 1}
+  Last Order Month Before:
+    type: period_over_period
+    expression: "{[Last Order]}"
+    periodOverPeriod:
+      {timeDimension: Order Month, grain: month, offset: -1, offsetGrain: month,
+       comparison: previousValue}
+  Declared Last Order: {expression: "{[Last Order]}", dataType: date}
 """
 
 
@@ -373,6 +391,48 @@ class TestFilteredDateMeasures:
             date_measures,
         )
         assert sql.endswith("< DATE '2026-01-01'"), sql
+
+    @pytest.mark.parametrize(
+        ("metric", "dimension"),
+        [
+            ("Earliest Country Last Order", "Country"),
+            ("Running Last Order", "Order Month"),
+            ("Previous Last Order", "Order Month"),
+            ("Last Order Month Before", "Order Month"),
+            ("Declared Last Order", "Country"),
+        ],
+    )
+    def test_a_metric_of_dates_compares_a_date(
+        self, date_measures: SemanticModel, metric: str, dimension: str
+    ) -> None:
+        """A metric returning its base measure's dates, or declaring ``date``,
+        however its wrapper moves the filter."""
+        for op, value in ((">", "2026-01-01"), ("in", ["2026-01-01"])):
+            sql = _compile(
+                {
+                    "select": {"dimensions": [dimension], "measures": [metric]},
+                    "having": [{"field": metric, "op": op, "value": value}],
+                },
+                date_measures,
+            )
+            assert "DATE '2026-01-01'" in sql, sql
+
+    @pytest.mark.parametrize(
+        ("metric", "dimension"),
+        [("Countries Ordering", "Country"), ("Running Orders", "Order Month")],
+    )
+    def test_a_metric_of_numbers_compares_a_number(
+        self, date_measures: SemanticModel, metric: str, dimension: str
+    ) -> None:
+        """A count of a date measure's groups, and a running count, are numbers."""
+        sql = _compile(
+            {
+                "select": {"dimensions": [dimension], "measures": [metric]},
+                "having": [{"field": metric, "op": ">", "value": "3"}],
+            },
+            date_measures,
+        )
+        assert "DATE '" not in sql and "TIMESTAMP '" not in sql, sql
 
     def test_a_marked_value_is_typed_against_an_untyped_column(self) -> None:
         """A wrapper compares the filter with a CTE's column, which says no type."""
