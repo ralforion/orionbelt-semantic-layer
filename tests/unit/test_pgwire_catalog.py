@@ -9,7 +9,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from orionbelt.pgwire.catalog import CatalogEmulator, _rewrite_for_duckdb
+from orionbelt.pgwire.catalog import CatalogEmulator, _postgres_column_names, _rewrite_for_duckdb
 from orionbelt.service.session_manager import SessionManager
 from tests.conftest import SAMPLE_MODEL_YAML
 
@@ -955,3 +955,124 @@ class TestCatalogIsolation:
         emu.execute('INSERT INTO "#probe" VALUES (1)')
         assert [tuple(r) for r in emu.execute('SELECT a FROM "#probe"').rows] == [(1,)]
         emu.execute('DROP TABLE "#probe"')
+
+
+@pytest.mark.parametrize(
+    ("sql", "duckdb_names", "postgres_names"),
+    [
+        (
+            "SELECT * FROM (SELECT current_database(), n.nspname FROM pg_catalog.pg_namespace n) c",
+            ["current_database()", "nspname"],
+            ["current_database", "nspname"],
+        ),
+        ("SELECT count(*) FROM t", ["count_star()"], ["count"]),
+        (
+            "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) FROM a",
+            ["format_type(a.atttypid, a.atttypmod)"],
+            ["format_type"],
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY a) FROM t",
+            ["row_number() OVER (ORDER BY a)"],
+            ["row_number"],
+        ),
+        ("SELECT CAST(a AS text) FROM t", ["CAST(a AS VARCHAR)"], ["CAST(a AS VARCHAR)"]),
+        # A measure named like a call, read through SELECT *.
+        (
+            "SELECT * FROM commerce.model WHERE 1=0",
+            ["SUM(Revenue)", "Region"],
+            ["SUM(Revenue)", "Region"],
+        ),
+        # An alias that looks like a call, with an escaped quote.
+        ('SELECT lower(x) AS "lower(""x"")" FROM t', ['lower("x")'], ['lower("x")']),
+        # A column named like the call beside it.
+        (
+            'SELECT sum(x), "SUM(Revenue)" FROM t',
+            ["sum(x)", "SUM(Revenue)"],
+            ["sum", "SUM(Revenue)"],
+        ),
+        ("SELECT current_database( FROM", ["current_database()"], ["current_database()"]),
+        # A column read through a table's wildcard beside a call of the same name.
+        (
+            "SELECT m.*, SUM(1) OVER () FROM commerce.model m WHERE 1=0",
+            ["Region", "SUM(Revenue)", "sum(1) OVER ()"],
+            ["Region", "SUM(Revenue)", "sum"],
+        ),
+        # An unaliased call in a CTE the query does not read.
+        (
+            "WITH x AS (SELECT sum(1)) SELECT * FROM commerce.model WHERE 1=0",
+            ["SUM(Revenue)"],
+            ["SUM(Revenue)"],
+        ),
+        # A CTE the wildcard does read.
+        (
+            "WITH c AS (SELECT current_database()) SELECT * FROM c",
+            ["current_database()"],
+            ["current_database"],
+        ),
+        # Two wildcards: which column is which cannot be followed.
+        ("SELECT *, * FROM (SELECT current_database()) c", ["current_database()"] * 2, None),
+        # An inner c reading the outer one, not itself (it recursed for ever).
+        (
+            "WITH c AS (SELECT current_database()) "
+            "SELECT * FROM (WITH c AS (SELECT * FROM c) SELECT * FROM c) x",
+            ["current_database()"],
+            ["current_database"],
+        ),
+        # A name an alias list gives, on a subquery and on a CTE.
+        (
+            "SELECT * FROM (SELECT current_database() FROM pg_catalog.pg_class) "
+            'AS c("current_database()")',
+            ["current_database()"],
+            ["current_database()"],
+        ),
+        (
+            'WITH c("current_database()") AS (SELECT current_database()) SELECT * FROM c',
+            ["current_database()"],
+            ["current_database()"],
+        ),
+        # A list naming the first column only.
+        (
+            "SELECT * FROM (SELECT current_database(), current_schema()) AS c(db)",
+            ["db", "current_schema()"],
+            ["db", "current_schema"],
+        ),
+    ],
+)
+def test_only_an_unaliased_function_call_is_named_as_postgres_names_it(
+    sql: str, duckdb_names: list[str], postgres_names: list[str] | None
+) -> None:
+    """Postgres names an unaliased function call after the function, DuckDB by
+    its text, which pgjdbc 42.7.5's getColumns() could not find. A name alone
+    cannot tell a call from a column named like one, so the query decides."""
+    assert _postgres_column_names(duckdb_names, sql) == (postgres_names or duckdb_names)
+
+
+def test_a_measure_named_like_a_call_keeps_its_name_in_a_probe() -> None:
+    """A zero-row probe of the model table reported ``SUM(Revenue)`` as ``sum``."""
+    yaml = SAMPLE_MODEL_YAML.replace("Total Revenue", "SUM(Revenue)")
+    manager = SessionManager()
+    manager.get_or_create_named("commerce").load_model(yaml)
+    emu = CatalogEmulator()
+    emu.refresh(manager)
+
+    for probe in (
+        'SELECT * FROM "commerce"."model" WHERE 1=0',
+        'SELECT m.*, SUM(1) OVER () FROM "commerce"."model" m WHERE 1=0',
+    ):
+        names = [column.name for column in emu.execute(probe).columns]
+        assert "SUM(Revenue)" in names, (probe, names)
+
+
+def test_a_nested_cte_reading_the_outer_one_runs(manager_with_model: SessionManager) -> None:
+    """Resolved in its scope, ``WITH c AS (SELECT * FROM c)`` reads the outer
+    ``c``; one map of every CTE made it read itself, until the recursion limit."""
+    emu = CatalogEmulator()
+    emu.refresh(manager_with_model)
+
+    result = emu.execute(
+        "WITH c AS (SELECT current_database()) "
+        "SELECT * FROM (WITH c AS (SELECT * FROM c) SELECT * FROM c) x"
+    )
+
+    assert [column.name for column in result.columns] == ["current_database"]

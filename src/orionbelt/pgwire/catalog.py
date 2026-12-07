@@ -34,6 +34,8 @@ from collections.abc import Iterator
 from typing import Any
 
 import duckdb
+import sqlglot
+from sqlglot import exp
 
 from orionbelt.compiler.model_table import MODEL_TABLE, model_table_columns
 from orionbelt.compiler.type_resolver import governed_measure_data_type, passthrough_decimal_width
@@ -1010,6 +1012,153 @@ def _normalize_system_names(sql: str) -> str:
     return "".join(out)
 
 
+#: An unaliased function call, as DuckDB names its column: the call's text,
+#: optionally schema-qualified, with a window clause after it if it has one.
+_FUNCTION_COLUMN = re.compile(r"^(?:[A-Za-z_][\w$]*\.)?([A-Za-z_][\w$]*)\(.*\)$", re.DOTALL)
+#: Functions DuckDB names otherwise than the query wrote them.
+_DUCKDB_FUNCTION_NAMES = {"count_star": "count"}
+
+
+def _postgres_column_names(names: list[str], sql: str) -> list[str]:
+    """The names Postgres gives the columns DuckDB named *names*, for *sql*.
+
+    Postgres names an unaliased function call after the function:
+    ``current_database()`` is ``current_database``, ``pg_catalog.format_type(a,
+    b)`` is ``format_type``, ``count(*)`` is ``count``. DuckDB names it by its
+    text, so a client that reads such a column by name did not find it: pgjdbc's
+    ``DatabaseMetaData.getColumns()`` selects ``current_database()`` in a
+    subquery and reads ``current_database``, and failed on every call.
+
+    A column is renamed only where it *is* such a call (:func:`_output_calls`).
+    A name alone cannot tell, nor can the functions a query calls somewhere: a
+    measure named ``SUM(Revenue)`` read through ``m.*`` beside ``SUM(1) OVER
+    ()`` is a column. *sql* is parsed only where a name looks like a call, and
+    a query it cannot follow keeps DuckDB's names.
+    """
+
+    if not any(_FUNCTION_COLUMN.match(name) for name in names):
+        return names
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        return names
+    calls = _output_calls(tree, len(names), {}, 0) if isinstance(tree, exp.Select) else None
+    if calls is None:
+        return names
+    return [_postgres_column_name(name, call) for name, call in zip(names, calls, strict=True)]
+
+
+#: How deep a query's subqueries and CTEs are followed before giving up.
+_MAX_DEPTH = 32
+
+#: A CTE by name, with the CTEs its body sees.
+_Scope = dict[str, tuple[exp.CTE, "_Scope"]]
+
+
+def _with_ctes(select: exp.Select, outer: _Scope) -> _Scope:
+    """The CTEs visible inside *select*: *outer*, then its own WITH's.
+
+    Each CTE's body sees the CTEs outside and those defined before it, not
+    itself: ``WITH c AS (SELECT * FROM c)`` inside a query reads the outer
+    ``c``, which a single name-to-CTE map turned into the CTE reading itself.
+    """
+    with_ = select.args.get("with_")
+    if with_ is None:
+        return outer
+    scope = dict(outer)
+    for cte in with_.expressions:
+        scope[cte.alias_or_name] = (cte, dict(scope))
+    return scope
+
+
+def _output_calls(
+    select: exp.Select, width: int, outer: _Scope, depth: int
+) -> list[str | None] | None:
+    """For each of the *width* output columns of *select*, the function it is
+    an unaliased call of, else None; None where the shape cannot be followed.
+
+    A wildcard takes what the other projections leave of *width*. Over a
+    subquery, or a CTE, that is the only source, it is that query's output,
+    less the columns an alias list names; over a table, its columns, which are
+    never calls.
+    """
+
+    if depth > _MAX_DEPTH:
+        return None
+    scope = _with_ctes(select, outer)
+    stars = [p for p in select.expressions if _is_star(p)]
+    others = len(select.expressions) - len(stars)
+    if len(stars) > 1 or (not stars and others != width) or others > width:
+        return None
+    calls: list[str | None] = []
+    for projection in select.expressions:
+        if not _is_star(projection):
+            calls.append(_unaliased_call(projection))
+            continue
+        star_width = width - others
+        source = _only_source(select, scope)
+        if source is None:
+            calls.extend([None] * star_width)
+            continue
+        body, body_scope, named = source
+        inner = _output_calls(body, star_width, body_scope, depth + 1)
+        if inner is None:
+            return None
+        calls.extend([None] * min(named, star_width) + inner[named:])
+    return calls
+
+
+def _is_star(projection: exp.Expression) -> bool:
+    return isinstance(projection, exp.Star) or (
+        isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star)
+    )
+
+
+def _only_source(select: exp.Select, scope: _Scope) -> tuple[exp.Select, _Scope, int] | None:
+    """The query *select* reads from, where that is its only source and a
+    query (a subquery or a CTE), with the CTEs its body sees and how many of
+    its columns an alias list names; else None, a table's columns."""
+
+    from_ = select.args.get("from_")  # sqlglot 30's key for FROM
+    if from_ is None or select.args.get("joins"):
+        return None
+    source = from_.this
+    aliases = [source.args.get("alias")]
+    if isinstance(source, exp.Subquery):
+        body, body_scope = source.this, scope
+    elif isinstance(source, exp.Table) and not source.db and source.name in scope:
+        cte, body_scope = scope[source.name]
+        body = cte.this
+        aliases.append(cte.args.get("alias"))
+    else:
+        return None
+    if not isinstance(body, exp.Select):
+        return None
+    named = max(len(alias.columns) if alias is not None else 0 for alias in aliases)
+    return body, body_scope, named
+
+
+def _unaliased_call(projection: exp.Expression) -> str | None:
+    """The function *projection* calls without an alias, else None."""
+
+    node = projection.this if isinstance(projection, exp.Window) else projection
+    if isinstance(node, exp.Dot):
+        node = node.expression
+    if not isinstance(node, exp.Func) or isinstance(node, exp.Cast):
+        return None
+    return (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).lower()
+
+
+def _postgres_column_name(name: str, call: str | None) -> str:
+    """*name*, or *call* where DuckDB named the column for that call."""
+
+    match = _FUNCTION_COLUMN.match(name)
+    if call is None or match is None:
+        return name
+    function = match.group(1).lower()
+    return call if _DUCKDB_FUNCTION_NAMES.get(function, function) == call else name
+
+
 def _rewrite_for_duckdb(sql: str) -> str:
     """Best-effort SQL rewrite so psql introspection runs on DuckDB.
 
@@ -1243,8 +1392,10 @@ class CatalogEmulator:
             rows_raw = cursor.fetchall()
             description = cursor.description or []
         elapsed_ms = (time.monotonic() - t0) * 1000.0
+        names = _postgres_column_names([str(d[0]) for d in description], sql)
         columns = [
-            ColumnMeta(name=str(d[0]), type_hint=_duckdb_desc_to_hint(d)) for d in description
+            ColumnMeta(name=name, type_hint=_duckdb_desc_to_hint(d))
+            for name, d in zip(names, description, strict=True)
         ]
         rows = [list(row) for row in rows_raw]
         return ExecutionResult(

@@ -277,3 +277,40 @@ class TestMultiStatementSimpleQuery:
             pytest.raises(psycopg.Error),
         ):
             cur.execute("SELECT 1; SELECT nonsense FROM nowhere; SELECT 3")
+
+
+#: ``DatabaseMetaData.getColumns(null, "commerce", "model", null)`` as pgjdbc
+#: 42.7.5 sends it, byte for byte: ``current_database()`` without an alias,
+#: read back as ``current_database``.
+PGJDBC_42_7_5_GET_COLUMNS = (
+    "SELECT * FROM (SELECT current_database(), n.nspname,c.relname,a.attname,a.atttypid,"
+    "a.attnotnull  OR (t.typtype = 'd' AND t.typnotnull) AS attnotnull,a.atttypmod,a.attlen,"
+    "t.typtypmod,row_number() OVER (PARTITION BY a.attrelid ORDER BY a.attnum) AS attnum, "
+    "nullif(a.attidentity, '') as attidentity,nullif(a.attgenerated, '') as attgenerated,"
+    "pg_catalog.pg_get_expr(def.adbin, def.adrelid) AS adsrc,dsc.description,t.typbasetype,"
+    "t.typtype  FROM pg_catalog.pg_namespace n  JOIN pg_catalog.pg_class c ON "
+    "(c.relnamespace = n.oid)  JOIN pg_catalog.pg_attribute a ON (a.attrelid=c.oid)  JOIN "
+    "pg_catalog.pg_type t ON (a.atttypid = t.oid)  LEFT JOIN pg_catalog.pg_attrdef def ON "
+    "(a.attrelid=def.adrelid AND a.attnum = def.adnum)  LEFT JOIN pg_catalog.pg_description "
+    "dsc ON (c.oid=dsc.objoid AND a.attnum = dsc.objsubid)  LEFT JOIN pg_catalog.pg_class dc "
+    "ON (dc.oid=dsc.classoid AND dc.relname='pg_class')  LEFT JOIN pg_catalog.pg_namespace dn "
+    "ON (dc.relnamespace=dn.oid AND dn.nspname='pg_catalog')  WHERE c.relkind in "
+    "('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped  AND n.nspname LIKE "
+    "'commerce' AND c.relname LIKE 'model') c WHERE true  ORDER BY nspname,c.relname,attnum "
+)
+
+
+def test_pgjdbc_get_columns_finds_current_database(
+    pgwire_with_router_psycopg: tuple[PgWireServer, int],
+) -> None:
+    """pgjdbc 42.7.5's getColumns() failed on every call: "column
+    current_database not found", as the catalog named it ``current_database()``."""
+
+    _, port = pgwire_with_router_psycopg
+    with psycopg.connect(_dsn(port), autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute(PGJDBC_42_7_5_GET_COLUMNS)
+        names = [d.name for d in cur.description or []]
+        rows = cur.fetchall()
+    assert names[:4] == ["current_database", "nspname", "relname", "attname"]
+    assert {row[0] for row in rows} == {"orionbelt"}
+    assert [row[3] for row in rows][:2] == ["Customer Country", "Total Revenue"]
