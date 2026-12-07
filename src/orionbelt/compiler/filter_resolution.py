@@ -396,6 +396,7 @@ def resolve_filter(
         clock_of_utc,
         make_filter_column_expr,
         make_filter_subject_expr,
+        measure_compares_as_time,
         measure_holds_dates,
         measure_zone,
         query_timezone,
@@ -413,6 +414,7 @@ def resolve_filter(
     date_bearing = False
     shown_in: str | None = None
     dates = False
+    temporal = False
     dim = ctx.model.dimensions.get(qf.field)
     if dim:
         obj_name = dim.view
@@ -439,6 +441,7 @@ def resolve_filter(
         col_expr = ColumnRef(name=qf.field)
         shown_in = measure_zone(ctx.model, qf.field)
         dates = measure_holds_dates(ctx.model, qf.field)
+        temporal = measure_compares_as_time(ctx.model, qf.field)
 
     # 3. Try qualified column: "DataObject.Column"
     elif "." in qf.field:
@@ -536,6 +539,7 @@ def resolve_filter(
             dates=dates,
             utc=utc if is_having else None,
             apart=apart and not is_having,
+            temporal=temporal,
         )
 
     if filter_expr is None:

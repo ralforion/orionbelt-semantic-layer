@@ -28,6 +28,7 @@ from dataclasses import replace
 
 from orionbelt.ast.nodes import (
     Between,
+    CaseExpr,
     Cast,
     ColumnRef,
     Expr,
@@ -272,7 +273,7 @@ class OracleDialect(Dialect):
     # -- text compared with a date ------------------------------------------
 
     def compile_expr(self, expr: Expr, _parent_prec: int = 0) -> str:
-        if isinstance(expr, Between) and self._is_temporal(expr.expr):
+        if isinstance(expr, Between):
             expr = replace(
                 expr,
                 low=self._as_compared(expr.low, expr.expr),
@@ -286,8 +287,7 @@ class OracleDialect(Dialect):
         return super()._compile_binary_op(left, op, right)
 
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
-        if self._is_temporal(node.expr):
-            node = replace(node, values=[self._as_compared(v, node.expr) for v in node.values])
+        node = replace(node, values=[self._as_compared(v, node.expr) for v in node.values])
         return super()._compile_in_list(node, _parent_prec)
 
     def _as_compared(self, value: Expr, other: Expr) -> Expr:
@@ -298,10 +298,13 @@ class OracleDialect(Dialect):
         engine converts to the column's type. Oracle converts it through the
         session's ``NLS_DATE_FORMAT``, ``DD-MON-RR`` by default, and refuses
         an ISO date (ORA-01861). Typed here, it does not depend on the session.
+        The filter marks its value where it knows the field is a date or a time
+        (``Literal.temporal``), which still holds once a wrapper compares it
+        with a CTE's column, whose type the SQL no longer shows.
         """
         if not (isinstance(value, Literal) and isinstance(value.value, str)):
             return value
-        if not self._is_temporal(other):
+        if not (value.temporal or self._is_temporal(other)):
             return value
         text = value.value.strip()
         if _DATE_LITERAL_RE.match(text):
@@ -322,6 +325,9 @@ class OracleDialect(Dialect):
                 return True
             case PeriodOffset() | UtcPeriod() | OffsetShift():
                 return True
+            case CaseExpr(when_clauses=whens, else_clause=otherwise):
+                results = [then for _, then in whens]
+                return any(map(self._is_temporal, [*results, *([otherwise] if otherwise else [])]))
             case FunctionCall(name=name, args=args) | WindowFunction(func_name=name, args=args):
                 if name.lower() in _TEMPORAL_FUNCTIONS:
                     return True

@@ -536,6 +536,20 @@ def measure_holds_dates(model: SemanticModel, name: str) -> bool:
     return values == DataType.DATE
 
 
+def measure_compares_as_time(model: SemanticModel, name: str) -> bool:
+    """Whether a filter on a measure compares a date or a time: its values are
+    dates or times, which its ``dataType``, where it has one, keeps."""
+    measure = model.effective_measures.get(name)
+    if measure is None:
+        return False
+    if measure.data_type:
+        declared = parse_data_type(measure.data_type)
+        return isinstance(declared, SimpleType) and declared.name in {
+            kind.value for kind in DATE_BEARING_TYPES
+        }
+    return measure_holds_times(model, measure)
+
+
 def measure_zone(model: SemanticModel, name: str) -> str | None:
     """The zone the clock times of a measure are in: the latest order's, say.
 

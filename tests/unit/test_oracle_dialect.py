@@ -19,6 +19,7 @@ import pytest
 from orionbelt.ast.nodes import (
     Between,
     BinaryOp,
+    CaseExpr,
     Cast,
     ColumnRef,
     FunctionCall,
@@ -35,6 +36,8 @@ from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel, TimeGrain
 from orionbelt.models.types import parse_data_type
+from orionbelt.parser.loader import TrackedLoader
+from orionbelt.parser.resolver import ReferenceResolver
 
 ORACLE = OracleDialect()
 ORDER_DATE = ColumnRef(name="ORDER_DATE", table="Orders", abstract_type="date")
@@ -270,6 +273,131 @@ class TestDates:
         assert "CONNECT BY LEVEL <= FLOOR(MONTHS_BETWEEN(mx, mn) / 3) + 1" in sql
         assert "WITH" not in sql
         assert sql.endswith("\n) spine")
+
+
+DATE_MEASURES_YAML = """
+version: 1.0
+dataObjects:
+  Orders:
+    code: ORDERS
+    schema: SALES
+    columns:
+      Order ID: {code: ORDER_ID, abstractType: string, primaryKey: true}
+      Order Date: {code: ORDER_DATE, abstractType: date}
+      Shipped At: {code: SHIPPED_AT, abstractType: timestamp}
+      Country: {code: COUNTRY, abstractType: string}
+      Amount: {code: AMOUNT, abstractType: decimal}
+dimensions:
+  Country: {dataObject: Orders, column: Country, resultType: string}
+measures:
+  First Order: {columns: [{dataObject: Orders, column: Order Date}], aggregation: min}
+  First German Order:
+    columns: [{dataObject: Orders, column: Order Date}]
+    aggregation: min
+    filters:
+      - column: {dataObject: Orders, column: Country}
+        operator: equals
+        values: [{dataType: string, valueString: DE}]
+  Last Order Overall:
+    columns: [{dataObject: Orders, column: Order Date}]
+    aggregation: max
+    total: true
+  Last Shipment: {columns: [{dataObject: Orders, column: Shipped At}], aggregation: max}
+  Order Count: {columns: [{dataObject: Orders, column: Order ID}], aggregation: count}
+  Revenue:
+    columns: [{dataObject: Orders, column: Amount}]
+    aggregation: sum
+    dataType: "decimal(18, 2)"
+  Opened On:
+    columns: [{dataObject: Orders, column: Shipped At}]
+    aggregation: min
+    dataType: date
+"""
+
+
+@pytest.fixture(scope="module")
+def date_measures() -> SemanticModel:
+    raw, source_map = TrackedLoader().load_string(DATE_MEASURES_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    return model
+
+
+class TestFilteredDateMeasures:
+    """A filter on a date or time measure compares typed literals, however the
+    query wraps it: the text is marked where the filter is built."""
+
+    @pytest.mark.parametrize(
+        ("measure", "op", "value", "typed"),
+        [
+            ("First Order", ">", "2026-01-01", "DATE '2026-01-01'"),
+            ("First German Order", ">", "2026-01-01", "DATE '2026-01-01'"),
+            ("First German Order", "between", ["2026-01-01", "2026-06-30"], "DATE '2026-06-30'"),
+            ("Last Order Overall", ">=", "2026-01-01", "DATE '2026-01-01'"),
+            ("Last Order Overall", "in", ["2026-12-31"], "IN (DATE '2026-12-31')"),
+            ("Last Shipment", ">", "2026-01-01 10:00:00", "TIMESTAMP '2026-01-01 10:00:00'"),
+        ],
+    )
+    def test_the_value_is_typed(
+        self, date_measures: SemanticModel, measure: str, op: str, value: object, typed: str
+    ) -> None:
+        sql = _compile(
+            {
+                "select": {"dimensions": ["Country"], "measures": [measure]},
+                "having": [{"field": measure, "op": op, "value": value}],
+            },
+            date_measures,
+        )
+        assert typed in sql, sql
+
+    @pytest.mark.parametrize(("measure", "value"), [("Order Count", 3), ("Revenue", "100")])
+    def test_a_number_compares_a_number(
+        self, date_measures: SemanticModel, measure: str, value: object
+    ) -> None:
+        """A ``dataType`` that is a decimal, as well as a count."""
+        sql = _compile(
+            {
+                "select": {"dimensions": ["Country"], "measures": [measure]},
+                "having": [{"field": measure, "op": ">", "value": value}],
+            },
+            date_measures,
+        )
+        assert "DATE '" not in sql and "TIMESTAMP '" not in sql, sql
+
+    def test_a_time_cast_to_a_date_compares_a_date(self, date_measures: SemanticModel) -> None:
+        sql = _compile(
+            {
+                "select": {"dimensions": ["Country"], "measures": ["Opened On"]},
+                "having": [{"field": "Opened On", "op": "<", "value": "2026-01-01"}],
+            },
+            date_measures,
+        )
+        assert sql.endswith("< DATE '2026-01-01'"), sql
+
+    def test_a_marked_value_is_typed_against_an_untyped_column(self) -> None:
+        """A wrapper compares the filter with a CTE's column, which says no type."""
+        alias = ColumnRef(name="Last Order Overall", table="having_window")
+        marked = Literal(value="2026-01-01", temporal=True)
+        sql = ORACLE.compile_expr(BinaryOp(left=alias, op=">=", right=marked))
+        assert sql.endswith(">= DATE '2026-01-01'"), sql
+        plain = ORACLE.compile_expr(BinaryOp(left=alias, op=">=", right=Literal.string("x")))
+        assert plain.endswith(">= 'x'"), plain
+
+    def test_a_case_of_dates_is_a_date(self) -> None:
+        """What a filtered measure aggregates: the dates its filter keeps."""
+        case = CaseExpr(
+            when_clauses=[(BinaryOp(left=COUNTRY, op="=", right=Literal.string("DE")), ORDER_DATE)]
+        )
+        value = FunctionCall(name="MIN", args=[case])
+        sql = ORACLE.compile_expr(BinaryOp(left=value, op=">", right=Literal.string("2026-01-01")))
+        assert sql.endswith("> DATE '2026-01-01'"), sql
+
+    def test_the_mark_is_not_part_of_a_literal(self) -> None:
+        """Equal, hashed and shown alike: only Oracle reads it."""
+        marked = Literal(value="2026-01-01", temporal=True)
+        assert marked == Literal.string("2026-01-01")
+        assert hash(marked) == hash(Literal.string("2026-01-01"))
+        assert repr(marked) == repr(Literal.string("2026-01-01"))
 
 
 class TestNow:
