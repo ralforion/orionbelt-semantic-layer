@@ -195,6 +195,102 @@ class TestReconcileToDeclared:
         assert [name for name, _ in skipped] == ["bad"]
 
 
+OPAQUE_NUMERIC = pa.opaque(pa.string(), "numeric", "PostgreSQL")
+
+
+def _text_numeric(values: list[str | None]) -> pa.Table:
+    """A Postgres NUMERIC without a width, as ADBC hands it over: text."""
+    return pa.table({"Amount": pa.array(values, pa.string()).cast(OPAQUE_NUMERIC)})
+
+
+class TestTextNumericUnderADeclaredDecimal:
+    """A NUMERIC without a width is the one ``ob_postgres`` leaves as text."""
+
+    def test_it_becomes_the_declared_decimal(self) -> None:
+        from decimal import Decimal
+
+        out, skipped = reconcile_to_declared(
+            _text_numeric(["1.5", None, "2.25"]), {"Amount": pa.decimal128(38, 10)}
+        )
+        assert out.schema.field("Amount").type == pa.decimal128(38, 10)
+        assert out.column("Amount").to_pylist() == [Decimal("1.5"), None, Decimal("2.25")]
+        assert skipped == []
+
+    def test_digits_the_declaration_cannot_hold_are_reported_not_rounded(self) -> None:
+        out, skipped = reconcile_to_declared(
+            _text_numeric(["1.255"]), {"Amount": pa.decimal128(18, 2)}
+        )
+        assert out.column("Amount").to_pylist() == ["1.255"]
+        assert [name for name, _ in skipped] == ["Amount"]
+
+    def test_nan_is_reported_not_rewritten(self) -> None:
+        out, skipped = reconcile_to_declared(
+            _text_numeric(["NaN"]), {"Amount": pa.decimal128(18, 2)}
+        )
+        assert out.column("Amount").to_pylist() == ["NaN"]
+        assert [name for name, _ in skipped] == ["Amount"]
+
+
+class TestADeclaredValueThatArrivesAsTextIsReported:
+    """The guard: a response may not call a column a number and send text.
+
+    From 2.27.0 to 3.3.0 a Postgres NUMERIC reached ``format=arrow`` clients
+    as text under metadata that called it a decimal, and nothing said so.
+    Whatever the next such case is, it is reported - as a warning on the
+    response, and in the log - rather than shipped silently.
+    """
+
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            pa.int64(),
+            pa.float64(),
+            pa.decimal128(18, 2),
+            pa.date32(),
+            pa.timestamp("us"),
+            pa.bool_(),
+        ],
+    )
+    def test_text_under_a_declared_value_is_reported(
+        self, declared: pa.DataType, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        table = pa.table({"Value": pa.array(["x"], pa.string())})
+        with caplog.at_level("WARNING", logger="orionbelt.service.result_schema"):
+            out, skipped = reconcile_to_declared(table, {"Value": declared})
+        assert out.column("Value").to_pylist() == ["x"]
+        assert len(skipped) == 1
+        assert skipped[0][0] == "Value"
+        assert "arrived as text" in skipped[0][1]
+        assert "Value" in caplog.text
+
+    def test_text_numeric_under_a_declared_float_is_reported(self) -> None:
+        """Not cast: a float is narrower than the NUMERIC, so it is only reported."""
+        _, skipped = reconcile_to_declared(_text_numeric(["1.5"]), {"Amount": pa.float64()})
+        assert [name for name, _ in skipped] == ["Amount"]
+
+    def test_text_under_declared_text_is_not_reported(self) -> None:
+        table = pa.table({"Name": pa.array(["x"], pa.string())})
+        assert reconcile_to_declared(table, {"Name": pa.utf8()})[1] == []
+
+    @pytest.mark.parametrize(
+        ("arrow_type", "declared"),
+        [
+            (pa.decimal128(38, 2), pa.float64()),
+            (pa.int32(), pa.int64()),
+            (pa.float64(), pa.decimal128(18, 2)),
+            (pa.timestamp("us"), pa.date32()),
+            (pa.null(), pa.decimal128(18, 2)),
+        ],
+    )
+    def test_a_different_type_of_the_same_kind_is_not_reported(
+        self, arrow_type: pa.DataType, declared: pa.DataType
+    ) -> None:
+        """Only text is judged: a wider number, or an all-NULL column, is no
+        contradiction of a declared number."""
+        table = pa.table({"Value": pa.array([None], arrow_type)})
+        assert reconcile_to_declared(table, {"Value": declared})[1] == []
+
+
 class TestExecutionResultReconciliation:
     def test_reconcile_updates_schema_and_hints(self) -> None:
         from orionbelt.service.db_executor import ColumnMeta, ExecutionResult
@@ -476,6 +572,7 @@ class TestRestOutputDoesNotDependOnCacheHistory:
     def test_a_raw_arrow_hit_will_not_pass_through_a_reconcilable_model(self) -> None:
         assert reconciliation_possible({"flag": pa.bool_()}) is True
         assert reconciliation_possible({"d": pa.date32()}) is True
+        assert reconciliation_possible({"amount": pa.decimal128(18, 2)}) is True
 
     def test_zero_copy_survives_where_nothing_could_need_it(self) -> None:
         """The gate must not cost the common case its passthrough."""

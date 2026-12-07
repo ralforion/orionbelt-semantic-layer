@@ -474,8 +474,10 @@ def test_plain_sql_passthrough() -> None:
 
 def test_cursor_streams_the_native_record_batch_reader() -> None:
     """A large result can be read batch by batch, not only as one table."""
+    import pyarrow as pa
+
     mock_native = _make_mock_native()
-    reader = object()
+    reader = pa.RecordBatchReader.from_batches(pa.schema([pa.field("n", pa.int64())]), [])
     mock_native.cursor().fetch_record_batch.return_value = reader
     cur = Connection(mock_native).cursor()
 
