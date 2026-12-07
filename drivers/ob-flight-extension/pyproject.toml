@@ -22,14 +22,14 @@ dependencies = [
 duckdb      = ["ob-duckdb>=3.2.0"]
 snowflake   = ["ob-snowflake>=3.2.0"]
 postgres    = ["ob-postgres>=3.2.0"]
-clickhouse  = ["ob-clickhouse>=3.2.0"]
+clickhouse  = ["ob-clickhouse>=3.3.1"]
 dremio      = ["ob-dremio>=3.0.0"]
 databricks  = ["ob-databricks>=3.2.0"]
 all = [
     "ob-duckdb>=3.2.0",
     "ob-snowflake>=3.2.0",
     "ob-postgres>=3.2.0",
-    "ob-clickhouse>=3.2.0",
+    "ob-clickhouse>=3.3.1",
     "ob-dremio>=3.0.0",
     "ob-databricks>=3.2.0",
 ]

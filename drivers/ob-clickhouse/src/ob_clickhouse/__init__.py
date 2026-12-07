@@ -42,6 +42,11 @@ apilevel = "2.0"
 threadsafety = 1  # threads may share the module but not connections
 paramstyle = "pyformat"  # clickhouse-connect uses %(name)s placeholders
 
+#: The ``readonly`` level a read-only connection asks for. Level 2 refuses
+#: writes and DDL like level 1, but still lets a query change settings, which
+#: clickhouse-connect sends with queries.
+_READ_ONLY_LEVEL = "2"
+
 
 def connect(
     *,
@@ -51,6 +56,7 @@ def connect(
     password: str = "",
     database: str = "default",
     secure: bool = False,
+    read_only: bool = False,
     # Extra clickhouse-connect kwargs
     settings: dict[str, Any] | None = None,
     client_name: str | None = None,
@@ -74,6 +80,11 @@ def connect(
         Database name (default: ``default``).
     secure : bool
         Use HTTPS (default: ``False``).
+    read_only : bool
+        Have the server refuse writes and DDL on this connection, with the
+        ``readonly`` setting at level 2 (default: ``False``). Left as it is
+        when ``settings`` sets ``readonly`` or the user's profile already
+        does: a read-only profile may not change it.
     settings : dict, optional
         Extra ClickHouse server settings.
     client_name : str, optional
@@ -98,11 +109,27 @@ def connect(
         client_kwargs["client_name"] = client_name
 
     client = clickhouse_connect.get_client(**client_kwargs)
+    if read_only:
+        _refuse_writes(client)
     return Connection(
         client,
         ob_api_url=ob_api_url,
         ob_timeout=ob_timeout,
     )
+
+
+def _refuse_writes(client: Any) -> None:
+    """Set ``readonly`` on ``client``'s queries, unless it is set already.
+
+    A user whose profile sets ``readonly`` may not change it: clickhouse-connect
+    refuses the setting, and the server would refuse every query that sent it.
+    """
+    if client.get_client_setting("readonly") is not None:
+        return
+    profile = client.server_settings.get("readonly")
+    if profile is not None and profile.value != "0":
+        return
+    client.set_client_setting("readonly", _READ_ONLY_LEVEL)
 
 
 __all__ = [

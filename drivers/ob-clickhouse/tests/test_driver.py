@@ -155,6 +155,47 @@ def test_connect_with_settings() -> None:
         assert kwargs["settings"] == {"max_threads": "4"}
 
 
+def _client_with_profile(readonly: str | None) -> MagicMock:
+    """A client whose user's profile sets ``readonly`` to ``readonly``."""
+    client = _make_mock_client()
+    client.get_client_setting.return_value = None
+    client.server_settings = {} if readonly is None else {"readonly": MagicMock(value=readonly)}
+    return client
+
+
+def test_connect_leaves_readonly_alone_by_default() -> None:
+    client = _client_with_profile("0")
+    with patch("clickhouse_connect.get_client", return_value=client):
+        ob_clickhouse.connect()
+    client.set_client_setting.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ["0", None])
+def test_connect_read_only_sets_readonly_2(profile: str | None) -> None:
+    """Level 2 refuses writes and DDL, and still lets a query change settings."""
+    client = _client_with_profile(profile)
+    with patch("clickhouse_connect.get_client", return_value=client):
+        ob_clickhouse.connect(read_only=True)
+    client.set_client_setting.assert_called_once_with("readonly", "2")
+
+
+@pytest.mark.parametrize("profile", ["1", "2"])
+def test_connect_read_only_keeps_a_read_only_profile(profile: str) -> None:
+    """Such a profile may not change ``readonly``: setting it would fail every query."""
+    client = _client_with_profile(profile)
+    with patch("clickhouse_connect.get_client", return_value=client):
+        ob_clickhouse.connect(read_only=True)
+    client.set_client_setting.assert_not_called()
+
+
+def test_connect_read_only_keeps_readonly_from_settings() -> None:
+    client = _client_with_profile("0")
+    client.get_client_setting.return_value = "1"
+    with patch("clickhouse_connect.get_client", return_value=client):
+        ob_clickhouse.connect(read_only=True, settings={"readonly": 1})
+    client.set_client_setting.assert_not_called()
+
+
 def test_connect_context_manager() -> None:
     with patch("clickhouse_connect.get_client") as mock_get_client:
         mock_client = _make_mock_client()
