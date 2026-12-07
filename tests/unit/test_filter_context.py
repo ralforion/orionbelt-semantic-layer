@@ -600,6 +600,7 @@ class TestFilterContextDialects:
         "mysql",
         "databricks",
         "dremio",
+        "oracle",
     ]
 
     def _compile(self, dialect: str) -> str:

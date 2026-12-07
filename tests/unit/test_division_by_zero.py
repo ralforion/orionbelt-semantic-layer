@@ -72,6 +72,16 @@ metrics:
 DIALECTS = sorted(DialectRegistry.available())
 
 
+def _guard(dialect: str, divisor: str = "") -> str:
+    """How *dialect* guards a zero divisor: ``NULLIF`` but on Oracle, whose
+    ``NULLIF`` of an optimizer-folded NULL is ORA-00932."""
+    if dialect == "oracle":
+        return (
+            f"CASE WHEN {divisor} = 0 THEN NULL ELSE {divisor} END" if divisor else "= 0 THEN NULL"
+        )
+    return f"NULLIF({divisor}, 0)" if divisor else "NULLIF("
+
+
 def _sql(measure: str, dialect: str) -> str:
     raw, sm = TrackedLoader().load_string(MODEL_YAML)
     model, result = ReferenceResolver().resolve(raw, sm)
@@ -90,11 +100,11 @@ class TestTheGuardIsEmittedEverywhereADivisionIs:
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     def test_a_metric_expression_is_guarded(self, dialect: str) -> None:
-        assert "NULLIF(" in _sql("AOV", dialect), _sql("AOV", dialect)
+        assert _guard(dialect) in _sql("AOV", dialect), _sql("AOV", dialect)
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     def test_a_measure_expression_is_guarded(self, dialect: str) -> None:
-        assert "NULLIF(" in _sql("Rate Expr", dialect), _sql("Rate Expr", dialect)
+        assert _guard(dialect) in _sql("Rate Expr", dialect), _sql("Rate Expr", dialect)
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     def test_a_generated_division_is_guarded_too(self, dialect: str) -> None:
@@ -105,7 +115,7 @@ class TestTheGuardIsEmittedEverywhereADivisionIs:
         zero divisor exactly as a modeller's is, and would otherwise have
         needed its own guard and its own test to remember it.
         """
-        assert "NULLIF(" in _sql("Amount Total", dialect), _sql("Amount Total", dialect)
+        assert _guard(dialect) in _sql("Amount Total", dialect), _sql("Amount Total", dialect)
 
 
 class TestWhatIsNotGuarded:
@@ -113,12 +123,12 @@ class TestWhatIsNotGuarded:
     def test_a_non_zero_literal_divisor_is_left_alone(self, dialect: str) -> None:
         """There is nothing to guard, and the noise would reach every snapshot."""
         sql = _sql("Halved", dialect)
-        assert "NULLIF(" not in sql, sql
+        assert _guard(dialect) not in sql, sql
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     def test_a_query_without_division_is_untouched(self, dialect: str) -> None:
         sql = _sql("Amount", dialect)
-        assert "NULLIF(" not in sql, sql
+        assert _guard(dialect) not in sql, sql
 
 
 def test_the_guard_survives_nesting() -> None:
@@ -194,7 +204,7 @@ class TestTheStringBuiltDivisionPath:
         dialect cannot reintroduce the hole by overriding the wrong one.
         """
         sql = DialectRegistry.get(dialect).render_decimal_division_sql("cur", "prev")
-        assert "NULLIF(prev, 0)" in sql, f"{dialect} divides by an unguarded divisor: {sql}"
+        assert _guard(dialect, "prev") in sql, f"{dialect} divides by an unguarded divisor: {sql}"
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     def test_the_widening_dialects_still_widen(self, dialect: str) -> None:

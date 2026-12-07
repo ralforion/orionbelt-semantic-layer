@@ -536,6 +536,74 @@ def measure_holds_dates(model: SemanticModel, name: str) -> bool:
     return values == DataType.DATE
 
 
+#: What a metric returns of its base measure's values, so a date stays one: the
+#: aggregations and window functions that return one of them, and a period's
+#: previous value.
+_VALUE_OF_BASE: dict[MetricType, frozenset[str]] = {
+    MetricType.CUMULATIVE: frozenset({CumulativeAggType.MIN, CumulativeAggType.MAX}),
+    MetricType.REAGGREGATE: frozenset(
+        {
+            ReaggregateAggType.MIN,
+            ReaggregateAggType.MAX,
+            ReaggregateAggType.FIRST,
+            ReaggregateAggType.LAST,
+            ReaggregateAggType.PERCENTILE_DISC,
+        }
+    ),
+    MetricType.WINDOW: frozenset(
+        {
+            WindowFunctionKind.LAG,
+            WindowFunctionKind.LEAD,
+            WindowFunctionKind.FIRST_VALUE,
+            WindowFunctionKind.LAST_VALUE,
+            WindowFunctionKind.MIN,
+            WindowFunctionKind.MAX,
+        }
+    ),
+}
+
+#: A period-over-period metric's expression: its base measure, alone.
+_SOLE_REFERENCE = re.compile(r"\s*\{\[([^\]{}\[]+)\]\}\s*")
+
+
+def compares_as_time(model: SemanticModel, name: str, _seen: frozenset[str] = frozenset()) -> bool:
+    """Whether a filter on a measure or a metric compares a date or a time.
+
+    Its values are dates or times, which its ``dataType``, where it has one,
+    keeps. A metric without one returns its base measure's values where it
+    returns one of them (``_VALUE_OF_BASE``, a period's ``previousValue``).
+    """
+    measure = model.effective_measures.get(name)
+    metric = model.metrics.get(name) if measure is None else None
+    declared = measure.data_type if measure is not None else metric.data_type if metric else None
+    if declared:
+        parsed = parse_data_type(declared)
+        return isinstance(parsed, SimpleType) and parsed.name in {
+            kind.value for kind in DATE_BEARING_TYPES
+        }
+    if measure is not None:
+        return measure_holds_times(model, measure)
+    base = _base_of(metric) if metric is not None else None
+    return base is not None and base not in _seen and compares_as_time(model, base, _seen | {name})
+
+
+def _base_of(metric: Metric) -> str | None:
+    """The measure or metric whose values *metric* returns, if it returns one of them."""
+    if metric.period_over_period is not None:
+        if metric.period_over_period.comparison is not PeriodOverPeriodComparison.PREVIOUS_VALUE:
+            return None
+        sole = _SOLE_REFERENCE.fullmatch(metric.expression or "")
+        return sole.group(1) if sole else None
+    function = {
+        MetricType.CUMULATIVE: metric.cumulative_type,
+        MetricType.REAGGREGATE: metric.aggregation,
+        MetricType.WINDOW: metric.window_function,
+    }.get(metric.type)
+    if function is None or function not in _VALUE_OF_BASE[metric.type]:
+        return None
+    return metric.measure
+
+
 def measure_zone(model: SemanticModel, name: str) -> str | None:
     """The zone the clock times of a measure are in: the latest order's, say.
 

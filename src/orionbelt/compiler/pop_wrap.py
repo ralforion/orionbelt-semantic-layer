@@ -1143,9 +1143,7 @@ def _build_pop_base_sql(
 
     # 1. What this CTE projects, as expressions still naming the model's objects.
     dim_entries: list[tuple[str, Expr | None]] = []
-    dim_groups: list[str] = []
-    for d_idx, dim in enumerate(resolved.dimensions, 1):
-        dim_groups.append(str(d_idx))
+    for dim in resolved.dimensions:
         if dim.name == time_dim_name:
             # ``None`` marks the spine's own column: the period's date at the
             # spine's grain and type.
@@ -1408,18 +1406,23 @@ def _build_pop_base_sql(
     # a NULL key there. Its period is the spine's column read from no row, a
     # NULL of the spine's type on every engine, and HAVING keeps the part from
     # yielding a row of its own when there are no such rows.
-    other_groups = [
-        str(position)
+    period = f"{spine_cte}.spine_date"
+    dim_keys = [
+        (position, period if projection is None else dialect.compile_expr(_repoint(projection)))
         for position, (_, projection) in enumerate(dim_entries, 1)
+    ]
+    other_keys = [
+        key
+        for key, (_, projection) in zip(dim_keys, dim_entries, strict=True)
         if projection is not None
     ]
-    undated_group = f"  GROUP BY {', '.join(other_groups)}\n" if other_groups else ""
+    undated_group = f"  GROUP BY {dialect.group_by_keys(other_keys)}\n" if other_keys else ""
     return (
-        _selects(f"{spine_cte}.spine_date") + from_source + f"  JOIN {spine_cte}\n"
-        f"    ON {bucket_ref} = {spine_cte}.spine_date\n"
-        f"  GROUP BY {', '.join(dim_groups)}\n"
+        _selects(period) + from_source + f"  JOIN {spine_cte}\n"
+        f"    ON {bucket_ref} = {period}\n"
+        f"  GROUP BY {dialect.group_by_keys(dim_keys)}\n"
         "UNION ALL\n"
-        + _selects(f"(SELECT spine_date FROM {spine_cte} WHERE 1 = 0)")
+        + _selects(dialect.ungrouped_value(f"(SELECT spine_date FROM {spine_cte} WHERE 1 = 0)"))
         + from_source
         + f"  WHERE {bucket_ref} IS NULL\n"
         + undated_group
