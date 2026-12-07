@@ -895,7 +895,9 @@ def _source_tree_sql(
     """
     root = resolved.base_object or next(iter(resolved.required_objects), "")
     root_obj = model.data_objects[root]
-    clauses = [f"  FROM {qualify_table(root_obj)} AS {dialect.quote_identifier(root)}"]
+    clauses = [
+        f"  FROM {dialect.alias_relation(qualify_table(root_obj), dialect.quote_identifier(root))}"
+    ]
 
     joined = {root}
     for step in resolved.join_steps:
@@ -954,7 +956,8 @@ def _join_clause(
             f"{from_alias}.{dialect.quote_identifier(fc_code)}"
             f" = {to_alias}.{dialect.quote_identifier(tc_code)}"
         )
-    return f"  LEFT JOIN {qualify_table(to_obj)} AS {to_alias} ON {' AND '.join(on_parts)}"
+    joined = dialect.alias_relation(qualify_table(to_obj), to_alias)
+    return f"  LEFT JOIN {joined} ON {' AND '.join(on_parts)}"
 
 
 def _childless_branch_sql(
@@ -977,7 +980,8 @@ def _childless_branch_sql(
     """
     beneath = joined_beneath(resolved.join_steps, leg.parent)
     parent_obj = model.data_objects[leg.parent]
-    clauses = [f"  FROM {qualify_table(parent_obj)} AS {dialect.quote_identifier(leg.parent)}"]
+    parent = dialect.alias_relation(qualify_table(parent_obj), dialect.quote_identifier(leg.parent))
+    clauses = [f"  FROM {parent}"]
     joined = {leg.parent}
     for step in resolved.join_steps:
         to_obj = model.data_objects.get(step.to_object)
@@ -991,9 +995,8 @@ def _childless_branch_sql(
         obj = model.data_objects.get(name)
         if obj is None or name in joined:
             continue
-        clauses.append(
-            f"  LEFT JOIN {qualify_table(obj)} AS {dialect.quote_identifier(name)} ON 1 = 0"
-        )
+        unjoined = dialect.alias_relation(qualify_table(obj), dialect.quote_identifier(name))
+        clauses.append(f"  LEFT JOIN {unjoined} ON 1 = 0")
         joined.add(name)
 
     errors: list[SemanticError] = []
@@ -1063,7 +1066,9 @@ def _buckets_sql(
         [f"{_bucket_sql(time_dim, model, dialect, grain)} AS {bucket_q}"],
         without,
     )
-    return f"{src_q}.{bucket_q}", f"  FROM (\n{indent(source, '    ')}\n  ) AS {src_q}"
+    return f"{src_q}.{bucket_q}", "  FROM " + dialect.alias_relation(
+        f"(\n{indent(source, '    ')}\n  )", src_q
+    )
 
 
 def _build_period_spine_sql(
@@ -1100,7 +1105,7 @@ def _build_period_spine_sql(
     return (
         f"SELECT {period} AS spine_date,\n"
         f"       {_prior_period_sql(prior_of, measure, dialect, model)} AS spine_date_prev\n"
-        f"  FROM (\n{indent(periods, '    ')}\n  ) AS {periods_q}"
+        "  FROM " + dialect.alias_relation(f"(\n{indent(periods, '    ')}\n  )", periods_q)
     )
 
 
@@ -1391,11 +1396,12 @@ def _build_pop_base_sql(
     )
     if flags:
         flag_list = ",\n       ".join(flags)
-        source = (
-            f"SELECT {rows_q}.*,\n       {flag_list}\n"
-            f"  FROM (\n{indent(source, '    ')}\n  ) AS {rows_q}"
+        source = f"SELECT {rows_q}.*,\n       {flag_list}\n  FROM " + dialect.alias_relation(
+            f"(\n{indent(source, '    ')}\n  )", rows_q
         )
-    from_source = f"  FROM (\n{indent(source, '    ')}\n  ) AS {src_q}\n"
+    from_source = (
+        "  FROM " + dialect.alias_relation(f"(\n{indent(source, '    ')}\n  )", src_q) + "\n"
+    )
     # The rows without a period (an order without a date, a customer without
     # orders) are the NULL period, as in a plain query. A part of their own
     # rather than a LEFT JOIN onto the spine: Dremio returns garbage dates for
@@ -1509,7 +1515,9 @@ def _build_pop_compare_sql(
     # compile unchanged and read NULL, typed as in the dated part.
     join_clauses: list[str] = []
     undated_joins: list[str] = [
-        f"  LEFT JOIN (SELECT * FROM {spine_cte} WHERE 1 = 0) AS {spine_cte} ON 1 = 0"
+        "  LEFT JOIN "
+        + dialect.alias_relation(f"(SELECT * FROM {spine_cte} WHERE 1 = 0)", spine_cte)
+        + " ON 1 = 0"
     ]
     # Dated rows only on either side of a prior-period join: Dremio returns
     # garbage dates for a NULL key in it.
@@ -1527,7 +1535,7 @@ def _build_pop_compare_sql(
             # NB: alias is ``pop_prev`` (not ``prev``) — ``prev`` is a reserved
             # word in Dremio and rejects as an unquoted table alias.
             join_clauses.append(
-                f"  LEFT JOIN {dated_prior} AS {alias}\n"
+                f"  LEFT JOIN {dialect.alias_relation(dated_prior, alias)}\n"
                 f"    ON {spine_cte}.spine_date_prev = {alias}.{time_q}{_dim_match(alias)}"
             )
         else:
@@ -1537,11 +1545,13 @@ def _build_pop_compare_sql(
             )
             prior_date_of[alias] = prev_date
             join_clauses.append(
-                f"  LEFT JOIN {dated_prior} AS {alias}\n"
+                f"  LEFT JOIN {dialect.alias_relation(dated_prior, alias)}\n"
                 f"    ON {alias}.{time_q} = {prev_date}{_dim_match(alias)}"
             )
         undated_joins.append(
-            f"  LEFT JOIN (SELECT * FROM {prior_q} WHERE 1 = 0) AS {alias} ON 1 = 0"
+            "  LEFT JOIN "
+            + dialect.alias_relation(f"(SELECT * FROM {prior_q} WHERE 1 = 0)", alias)
+            + " ON 1 = 0"
         )
         alias_by_key[key] = alias
 
@@ -1602,12 +1612,16 @@ def _build_pop_compare_sql(
     select_clause = ",\n       ".join(selects)
     dated = (
         f"SELECT {select_clause}\n"
-        f"  FROM (SELECT * FROM {base_cte} WHERE {time_q} IS NOT NULL) AS {base_cte}\n"
+        "  FROM "
+        + dialect.alias_relation(f"(SELECT * FROM {base_cte} WHERE {time_q} IS NOT NULL)", base_cte)
+        + "\n"
         + "\n".join(join_clauses)
     )
     undated = (
         f"SELECT {select_clause}\n"
-        f"  FROM (SELECT * FROM {base_cte} WHERE {time_q} IS NULL) AS {base_cte}\n"
+        "  FROM "
+        + dialect.alias_relation(f"(SELECT * FROM {base_cte} WHERE {time_q} IS NULL)", base_cte)
+        + "\n"
         + "\n".join(undated_joins)
     )
     return f"{dated}\nUNION ALL\n{undated}"

@@ -130,9 +130,9 @@ def wrap_with_fill(
     )
     # The generator names its column bare, which Snowflake folds to upper
     # case; it is re-exposed under the quoted name the typed nodes use.
+    generated = dialect.alias_relation(f"(\n{spine_sql}\n)", dialect.quote_identifier("spine"))
     spine = RawSQL(
-        sql=f"SELECT spine_date AS {dialect.quote_identifier('spine_date')}\n"
-        f"FROM (\n{spine_sql}\n) AS {dialect.quote_identifier('spine')}"
+        sql=f"SELECT spine_date AS {dialect.quote_identifier('spine_date')}\nFROM {generated}"
     )
     ctes = [
         *ast.ctes,
