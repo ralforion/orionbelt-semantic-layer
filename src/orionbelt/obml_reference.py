@@ -124,7 +124,8 @@ dimensions:
     column: Country               # column within that data object
     resultType: string            # data type of the result (informative only)
     timeGrain: month              # optional: year | quarter | month | week | day | hour
-                                  # | fiscal_quarter | fiscal_year (settings.fiscalYearStartMonth)
+                                  # | fiscal_quarter | fiscal_year (settings.fiscalYearStartMonth,
+                                  # see section 11)
                                   # REQUIRES the underlying column's abstractType to be
                                   # date, timestamp, or timestamp_tz. Setting timeGrain on
                                   # a string/int column is rejected at validation time
@@ -737,6 +738,69 @@ applies to every query and listing that names none.
 - Not a security boundary. Errors: `NOT_IN_PERSPECTIVE`, `UNKNOWN_PERSPECTIVE`, \
 `UNKNOWN_PERSPECTIVE_MEMBER`, `INVALID_PERSPECTIVE_NAME`, `EMPTY_PERSPECTIVE`, \
 `PERSPECTIVE_PARSE_ERROR`.
+
+## 11. settings — model-wide options (optional)
+
+```yaml
+settings:
+  defaultDialect: snowflake       # when a request names none
+  defaultDataSource: warehouse    # configured data source the queries run on
+  defaultTimezone: Europe/Berlin  # zone the timestamp columns without one were written in
+  queryTimezone: Europe/Berlin    # zone queries read and report timestamps in
+                                  # (default: defaultTimezone, else UTC)
+  repeatedDSTHour: merge          # merge | separate (below)
+  weekStart: monday               # monday | sunday
+  fiscalYearStartMonth: 7         # 1-12, default 1 (below)
+  expressionMode: permissive      # permissive | portable
+```
+
+`defaultNumericDataType` and `defaultLocale` are the other settings; \
+`overrideDatabaseTimezone` is deprecated and has no effect.
+
+### Time zones
+
+A query reads and reports the model's timestamps in one zone, written into its \
+SQL: the request's (`?timezone=`, `SET TIME ZONE` on the Postgres wire), else \
+`queryTimezone`, else `defaultTimezone`, else UTC. A `timestamp_tz` is converted \
+to it, a period is cut at its midnight, "today" is its date, and the results are \
+labeled with it. The database session's zone never decides a result.
+
+### repeatedDSTHour — the hour the clocks go back over
+
+In the night Berlin's clocks go back, they show 02:30 twice, at 00:30 and at \
+01:30 UTC. `repeatedDSTHour` says how a `timestamp_tz` is grouped then, without \
+a grain or by the hour, minute or second:
+
+- `merge` (default): one row per clock time, with the first of its two offsets \
+(`02:30+02:00`; by the hour one row, `02:00+02:00`).
+- `separate`: one row per moment (`02:30+02:00` and `02:30+01:00`; by the hour \
+two rows). A filter value with an offset names one of the two, in `where` and \
+`having` (`Order Hour = '2024-10-27T02:00:00+01:00'` is the second 02:00 hour); \
+one without an offset matches both.
+
+A day and longer is one period either way, and a `timestamp` (without a zone) \
+holds no offset to tell its two times apart.
+
+### fiscalYearStartMonth — fiscal years
+
+The month (1 to 12, default 1) the model's fiscal year starts in. A fiscal year \
+is named after the year it ends in: with `fiscalYearStartMonth: 7`, FY2027 runs \
+from 1 July 2026 to 30 June 2027, and its first quarter is July to September \
+2026. With the default January start, `fiscal_quarter` is `quarter` and \
+`fiscal_year` is `year`.
+
+- Grains `fiscal_quarter` and `fiscal_year`: a dimension's `timeGrain`, a \
+query's `"Order Date:fiscal_quarter"`, a cumulative metric's `grainToDate` \
+(fiscal year or quarter to date), and a period-over-period metric \
+(`grain: fiscal_quarter`, `offset: -1`, `offsetGrain: fiscal_year`: the same \
+fiscal quarter a year before). A bucket is the period's first day.
+- A `relative` filter's `unit`: `{unit: fiscal_year, count: 1, calendar: true}` \
+is this fiscal year.
+- Period literals in a filter on a date: `'FY2027'`, `'FY2027-Q1'`.
+- A fiscal quarter is read from a column of months for any start month, but \
+from a column of calendar quarters (`grain: quarter`) only when the fiscal year \
+starts in January, April, July or October (`GRAIN_FINER_THAN_DECLARED`).
+- `date_trunc` in an expression takes no fiscal unit; a dimension's grain does.
 
 {FUNCTION_CATALOG_SECTION}
 
