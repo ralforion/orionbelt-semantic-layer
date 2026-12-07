@@ -124,8 +124,8 @@ def _patch_compiler(sales_model: SemanticModel) -> Any:
 
 
 @pytest.fixture(scope="module")
-def pg_conn(_patch_compiler: Any):
-    """Spin up PostgreSQL, seed data, return ob-postgres driver connection."""
+def pg_server(_patch_compiler: Any):
+    """Spin up PostgreSQL, seed data, return the connection arguments."""
     if not _docker_available():
         pytest.skip("Docker is not running")
 
@@ -149,15 +149,53 @@ def pg_conn(_patch_compiler: Any):
         cur.close()
         raw.close()
 
-        # Connect via ob-postgres driver (ADBC)
-        conn = ob_postgres.connect(
-            host=pg.get_container_host_ip(),
-            port=int(pg.get_exposed_port(5432)),
-            dbname=pg.dbname,
-            user=pg.username,
-            password=pg.password,
-        )
-        yield conn
+        yield {
+            "host": pg.get_container_host_ip(),
+            "port": int(pg.get_exposed_port(5432)),
+            "dbname": pg.dbname,
+            "user": pg.username,
+            "password": pg.password,
+        }
+
+
+@pytest.fixture(scope="module")
+def pg_conn(pg_server: dict[str, Any]):
+    """An ob-postgres driver connection (ADBC)."""
+    conn = ob_postgres.connect(**pg_server)
+    yield conn
+    conn.close()
+
+
+@pytest.mark.parametrize("autocommit", [False, True], ids=["transactions", "autocommit"])
+def test_a_read_only_session_refuses_its_first_write_and_keeps_its_options(
+    pg_server: dict[str, Any], autocommit: bool
+) -> None:
+    """The session is read-only from its start, and a caller's own startup
+    settings survive the ones read_only and schema add."""
+    conn = ob_postgres.connect(
+        **pg_server,
+        schema="public",
+        autocommit=autocommit,
+        read_only=True,
+        options={"options": "-cstatement_timeout=1000"},
+    )
+    try:
+        cursor = conn.cursor()
+        with pytest.raises(Exception, match="read-only transaction"):
+            cursor.execute("CREATE TABLE obsl_read_only_probe (x int)")
+        if not autocommit:
+            conn.rollback()
+        settings = {}
+        for name in ("statement_timeout", "search_path", "default_transaction_read_only"):
+            # Not SHOW: ADBC runs a query inside COPY (...), which SHOW cannot be.
+            cursor.execute(f"SELECT current_setting('{name}')")
+            settings[name] = cursor.fetchone()[0]
+        assert settings == {
+            "statement_timeout": "1s",
+            "search_path": "public",
+            "default_transaction_read_only": "on",
+        }
+    finally:
         conn.close()
 
 

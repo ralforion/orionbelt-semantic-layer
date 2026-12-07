@@ -112,6 +112,16 @@ def test_connect_asks_for_exact_decimals() -> None:
         assert mock_connect.call_args.kwargs["arrow_number_to_decimal"] is True
 
 
+def test_connect_sets_autocommit_only_when_asked() -> None:
+    """Left out, the session keeps the account's or user's AUTOCOMMIT."""
+    with patch("snowflake.connector.connect") as mock_connect:
+        mock_connect.return_value = _make_mock_native()
+        ob_snowflake.connect(account="xy12345", user="u", password="p")
+        assert "autocommit" not in mock_connect.call_args.kwargs
+        ob_snowflake.connect(account="xy12345", user="u", password="p", autocommit=True)
+        assert mock_connect.call_args.kwargs["autocommit"] is True
+
+
 def test_connect_with_all_params() -> None:
     with patch("snowflake.connector.connect") as mock_connect:
         mock_connect.return_value = _make_mock_native()
