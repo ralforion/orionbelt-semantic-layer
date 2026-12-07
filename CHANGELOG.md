@@ -4,6 +4,14 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ## [Unreleased]
 
+### Fixed
+
+- **`format=arrow` sends a Postgres NUMERIC as a decimal, not as text (broken since 2.27.0).** From 2.27.0 to 3.3.0, the Arrow data of `?format=arrow` (and of the `application/vnd.orionbelt.result+arrow` Accept header) carried every Postgres NUMERIC as text, `arrow.opaque[storage_type=string, type_name=numeric]`, while the same response's column metadata called it `decimal(18, 2)`. The values were exact, and JSON and TSV were not affected. But a client that reads the Arrow data, such as a Parquet writer or a dataframe, got a string column, and a `SUM` over it failed or needed a cast. ADBC's PostgreSQL driver returns every NUMERIC as text, even a `NUMERIC(18, 2)`, and records the width Postgres reports in the field's metadata. `ob_postgres` now reads that width, so the column is `decimal128(18, 2)` (`decimal256` past 38 digits) on every surface, as on the other engines. A NUMERIC without a width, an unconstrained column or an expression the SQL does not cast, still arrives as text; where the model declares a decimal for it, REST casts it to that decimal, exactly or with a warning. A column that holds `NaN` stays text, and a streamed result raises a `DataError` naming the column, because no Arrow decimal holds `NaN`. Upgrade `orionbelt-semantic-layer` and `ob-postgres` together.
+
+### Changed
+
+- **A response that calls a column a number, date or boolean and sends text says so.** REST adds a `DECLARED_TYPE_NOT_APPLIED` warning naming the column, and the server logs it, whatever the cause. A new test sends driver tables shaped like each engine's known type quirk through every REST delivery (JSON and Arrow, a miss and its cache hit) and fails where a column's data is not the kind its own metadata names; it runs in every CI run, without a database. A new CI job runs the Postgres live tests on a Postgres container for every pull request, and a new live test checks the types that REST's Arrow data, Flight SQL and the Postgres wire deliver on all eight engines. See [Arrow type fidelity](https://ralforion.com/orionbelt-semantic-layer/reference/type-fidelity/).
+
 ## [3.3.0] - 2026-12-07
 
 ### Upgrading from 3.2

@@ -799,7 +799,7 @@ def _default_format_for_arrow_type(arrow_type: Any) -> str | None:
             return None  # plain str(val) — keeps IDs/keys clean
         if pa.types.is_floating(arrow_type) or pa.types.is_decimal(arrow_type):
             return "#,##0.00"
-        if _is_string_stored_numeric_arrow_type(arrow_type):
+        if is_string_stored_numeric_arrow_type(arrow_type):
             type_name = str(getattr(arrow_type, "type_name", "")).lower()
             return None if "int" in type_name else "#,##0.00"
         return None
@@ -807,7 +807,7 @@ def _default_format_for_arrow_type(arrow_type: Any) -> str | None:
         return None
 
 
-def _is_string_stored_numeric_arrow_type(arrow_type: Any) -> bool:
+def is_string_stored_numeric_arrow_type(arrow_type: Any) -> bool:
     """Detect Arrow extension types that wrap a numeric SQL type as a string.
 
     ADBC's PostgreSQL driver (and similar high-precision-aware ADBC drivers)
@@ -890,7 +890,7 @@ def arrow_to_rows(table: Any, tz: ZoneInfo | None = None) -> list[list[Any]]:
 
     # Pre-compute which columns need string→Decimal parsing.
     string_numeric_cols: set[str] = {
-        field.name for field in table.schema if _is_string_stored_numeric_arrow_type(field.type)
+        field.name for field in table.schema if is_string_stored_numeric_arrow_type(field.type)
     }
     interval_cols: set[str] = {
         field.name for field in table.schema if _is_interval_arrow_type(field.type)

@@ -220,13 +220,14 @@ def test_a_declared_width_is_stable_across_result_sets() -> None:
         assert decoded.schema.field("Amount").type == schema.field("Amount").type
 
 
-def test_an_adbc_opaque_numeric_survives_the_round_trip() -> None:
-    """PostgreSQL NUMERIC under ADBC, which carries no width to read.
+def test_a_numeric_without_a_width_survives_the_round_trip() -> None:
+    """The codec keeps the type it is given, text NUMERIC included.
 
-    It used to be inferred - ``decimal128`` where the column had values and
-    ``null`` where it did not - because the extension type never reached the
-    blob. It does now, and the executor parses its cells back to ``Decimal``
-    on the way out exactly as it does on a miss.
+    ``ob_postgres`` reads a NUMERIC as the decimal Postgres reports, so text
+    reaches the codec only for one without a width: an unconstrained column.
+    Turning it into a decimal is the reconciliation's job, against the type the
+    model declares (``result_schema._recoverable``); the codec storing what it
+    was handed is what lets a hit be reconciled as its miss was.
     """
     opaque = pa.opaque(pa.string(), "numeric", "PostgreSQL")
     table = pa.table({"Amount": pa.array(["1.50", None], pa.string()).cast(opaque)})
