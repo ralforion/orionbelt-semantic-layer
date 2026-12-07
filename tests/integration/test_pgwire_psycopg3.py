@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import psycopg
@@ -31,7 +32,9 @@ from tests.conftest import SAMPLE_MODEL_YAML
 
 
 @pytest.fixture
-def pgwire_with_router_psycopg(monkeypatch: pytest.MonkeyPatch) -> tuple[PgWireServer, int]:
+def pgwire_with_router_psycopg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[PgWireServer, int]]:
     """Spin up a pgwire server in a dedicated background event loop.
 
     psycopg3's sync API blocks the asyncio loop, so we can't reuse the
@@ -39,10 +42,6 @@ def pgwire_with_router_psycopg(monkeypatch: pytest.MonkeyPatch) -> tuple[PgWireS
     background thread runs the server's event loop; the test thread
     drives psycopg3 against the bound port.
     """
-
-    mgr = SessionManager()
-    store = mgr.get_or_create_named("commerce")
-    store.load_model(SAMPLE_MODEL_YAML)
 
     def fake_execute(sql: str, **_: Any) -> ExecutionResult:
         return ExecutionResult(
@@ -54,7 +53,21 @@ def pgwire_with_router_psycopg(monkeypatch: pytest.MonkeyPatch) -> tuple[PgWireS
             row_count=2,
         )
 
-    monkeypatch.setattr("orionbelt.pgwire.router.execute_sql", fake_execute)
+    yield from serve_pgwire(monkeypatch, SAMPLE_MODEL_YAML, fake_execute)
+
+
+def serve_pgwire(
+    monkeypatch: pytest.MonkeyPatch,
+    model_yaml: str,
+    execute: Callable[..., ExecutionResult],
+) -> Iterator[tuple[PgWireServer, int]]:
+    """A pgwire server for *model_yaml* (database ``commerce``), its warehouse
+    answered by *execute*, on a background event loop; yields it and its port."""
+
+    mgr = SessionManager()
+    store = mgr.get_or_create_named("commerce")
+    store.load_model(model_yaml)
+    monkeypatch.setattr("orionbelt.pgwire.router.execute_sql", execute)
 
     loop = asyncio.new_event_loop()
     server = PgWireServer(

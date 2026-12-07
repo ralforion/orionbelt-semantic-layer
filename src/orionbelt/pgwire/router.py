@@ -63,7 +63,12 @@ from orionbelt.dialect.registry import UnsupportedDialectError
 from orionbelt.models.semantic import SemanticModel
 from orionbelt.pgwire import protocol
 from orionbelt.pgwire.canned import match_canned
-from orionbelt.pgwire.catalog import CATALOG_SCHEMA, CatalogEmulator
+from orionbelt.pgwire.catalog import (
+    CATALOG_SCHEMA,
+    UNDECLARED_DECIMAL,
+    CatalogEmulator,
+    model_column_types,
+)
 from orionbelt.pgwire.catalog_guard import catalog_rejection, qualify_bare_names
 from orionbelt.pgwire.session import connection_settings
 from orionbelt.pgwire.statements import without_leading_comments
@@ -71,6 +76,7 @@ from orionbelt.pgwire.types import (
     can_encode_binary,
     can_encode_binary_value,
     encode_value,
+    hint_for_sql_type,
     oid_for_type_hint,
 )
 from orionbelt.service import gap_log
@@ -535,6 +541,7 @@ class SemanticRouter:
         # the artefact label (``Total Sales``), which a user alias
         # (``sum:Total Sales:ok``) would otherwise hide.
         _decorate_decimal_columns(result, target.model)
+        _decorate_declared_columns(result, target.model)
         zoned = _decorate_utc_time_columns(result, utc_time_labels(target.model, query, str(tz)))
         result = _apply_user_aliases(sql, result)
 
@@ -1500,6 +1507,70 @@ def _decorate_decimal_columns(result: ExecutionResult, model: SemanticModel) -> 
             continue
         col.type_hint = "decimal"
         col.precision, col.scale = parsed
+
+
+def _decorate_declared_columns(result: ExecutionResult, model: SemanticModel) -> None:
+    """Type each model column as the catalog's ``model`` table does.
+
+    BI tools learn a column's type from ``information_schema.columns`` /
+    ``pg_attribute`` and from the result, and the two disagreed: the catalog
+    said BIGINT, DATE and DECIMAL for an integer measure, a date and a decimal
+    dimension, the result FLOAT8, TIMESTAMP and FLOAT8 (losing the scale, the
+    failure issue #116 fixed for governed decimals, which keep their own width
+    from :func:`_decorate_decimal_columns`).
+
+    Decided from the column's type in the result, never from its values: a
+    statement is described from a run that returns no rows, and the type it
+    was described with has to be the one its execution sends. Where that type
+    cannot hold what the catalog's can, the result's own is sent: ClickHouse
+    and Dremio sum integers in a decimal (#338), so their totals are NUMERIC, as is
+    an unsigned 64-bit integer, which reaches past INT8; a date
+    column the engine returns as a timestamp stays TIMESTAMP. A decimal takes
+    its declared width, else the result's, so no digit is rounded away.
+    """
+    import pyarrow as pa
+
+    declared = model_column_types(model)
+    schema = result.arrow_schema
+    arrow_types = {field.name: field.type for field in schema} if schema is not None else {}
+    for col in result.columns:
+        if col.type_hint == "decimal" or col.name not in declared:
+            continue
+        sql_type = declared[col.name]
+        hint = hint_for_sql_type(sql_type)
+        # The result's type, where it has one: a row-backed result of no rows
+        # may carry NULL columns, which say nothing.
+        arrow = arrow_types.get(col.name)
+        if arrow is not None and pa.types.is_null(arrow):
+            arrow = None
+        width: tuple[int, int] | None = None
+        if hint in ("int8", "int4"):
+            if arrow is not None and pa.types.is_decimal(arrow) and arrow.scale == 0:
+                hint, width = "decimal", (arrow.precision, 0)
+            elif arrow is not None and pa.types.is_integer(arrow):
+                # An unsigned type needs a bit more than its width as a signed
+                # one: a UBIGINT past 2**63 is no INT8, and an empty result
+                # has the same type, so it is NUMERIC whatever the values.
+                bits = arrow.bit_width + (1 if pa.types.is_unsigned_integer(arrow) else 0)
+                if bits > 64:
+                    hint, width = "decimal", (20, 0)
+                else:
+                    hint = "int8" if hint == "int8" or bits > 32 else "int4"
+            elif arrow is not None:
+                continue
+        elif hint == "date":
+            if arrow is not None and not pa.types.is_date(arrow):
+                continue
+        elif hint == "decimal":
+            if sql_type != UNDECLARED_DECIMAL:
+                width = parse_decimal_type(sql_type)
+            elif arrow is not None and pa.types.is_decimal(arrow):
+                width = (arrow.precision, arrow.scale)
+        else:
+            continue
+        col.type_hint = hint
+        if width is not None:
+            col.precision, col.scale = width
 
 
 def _decorate_utc_time_columns(result: ExecutionResult, labels: frozenset[str]) -> bool:

@@ -430,9 +430,11 @@ class TestExecuteSql:
         assert _duckdb_desc_to_hint(("v", "INTERVAL")) == "datetime"
 
         # Genuine integers still read as numbers despite sharing the "int"
-        # substring that used to swallow INTERVAL.
-        for name in ("INTEGER", "BIGINT", "TINYINT", "HUGEINT"):
-            assert _duckdb_desc_to_hint(("v", name)) == "number"
+        # substring that used to swallow INTERVAL: BIGINT and INTEGER as the
+        # INT8 and INT4 the catalog's pg_attribute reports for them.
+        expected = {"INTEGER": "int4", "BIGINT": "int8", "TINYINT": "number", "HUGEINT": "number"}
+        for name, hint in expected.items():
+            assert _duckdb_desc_to_hint(("v", name)) == hint
 
     @_needs_ob_flight
     def test_db_error_raises_execution_error(self) -> None:
