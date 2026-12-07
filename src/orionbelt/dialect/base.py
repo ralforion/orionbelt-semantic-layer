@@ -856,12 +856,13 @@ class Dialect(ABC):
         return None
 
     def wrap_leg(self, sql: str, projection: list[tuple[str, Expr]], alias: str) -> str:
-        """``SELECT projection FROM (sql) AS alias``: a leg with rewritten columns."""
+        """``SELECT projection FROM (sql) alias``: a leg with rewritten columns."""
         items = ",\n       ".join(
             f"{self.compile_expr(expr)} AS {self.quote_identifier(name)}"
             for name, expr in projection
         )
-        return f"SELECT {items}\nFROM (\n{sql}\n) AS {self.quote_identifier(alias)}"
+        source = self.alias_relation(f"(\n{sql}\n)", self.quote_identifier(alias))
+        return f"SELECT {items}\nFROM {source}"
 
     def maps_key(self, sql_type: str | None) -> bool:
         """Whether a fact leg's key column, declared of *sql_type* (``sqlType``,
@@ -1445,11 +1446,12 @@ class Dialect(ABC):
         function, so the unnest goes in the SELECT list of a derived table -
         and refuses here rather than emitting something that will not parse.
         """
-        source = f"UNNEST({self.unnest_path(node)})"
-        alias = self.quote_identifier(node.alias)
+        source = self.alias_relation(
+            f"UNNEST({self.unnest_path(node)})", self.quote_identifier(node.alias)
+        )
         if node.outer:
-            return f"LEFT JOIN {source} AS {alias} ON TRUE"
-        return f", {source} AS {alias}"
+            return f"LEFT JOIN {source} ON TRUE"
+        return f", {source}"
 
     def nested_field(self, alias: str, field: str, sql_type: str | None = None) -> Expr:
         """How a column of an unnested element is addressed.
@@ -2933,17 +2935,11 @@ class Dialect(ABC):
         q = self.quote_identifier
         parts = [self._compile_with(node)] if node.ctes else []
         keyword = "SELECT DISTINCT" if node.distinct else "SELECT"
-        parts.append(
-            f"{keyword} {', '.join(map(q, aliases))}\nFROM (\n"
-            + "\nUNION ALL\n".join(queries)
-            + f"\n) AS {q('__cube')}"
-        )
+        union = self.alias_relation("(\n" + "\nUNION ALL\n".join(queries) + "\n)", q("__cube"))
+        parts.append(f"{keyword} {', '.join(map(q, aliases))}\nFROM {union}")
         if order:
             parts.append("ORDER BY " + ", ".join(self.compile_order_by(o) for o in order))
-        if node.limit is not None:
-            parts.append(f"LIMIT {node.limit}")
-        if node.offset is not None:
-            parts.append(f"OFFSET {node.offset}")
+        parts.extend(self.limit_clauses(node.limit, node.offset))
         return "\n".join(parts)
 
     def compile_grouping_sets(self, sets: list[list[Expr]]) -> str:
@@ -2997,13 +2993,8 @@ class Dialect(ABC):
             orders = ", ".join(self.compile_order_by(o) for o in node.order_by)
             parts.append(f"ORDER BY {orders}")
 
-        # LIMIT
-        if node.limit is not None:
-            parts.append(f"LIMIT {node.limit}")
-
-        # OFFSET
-        if node.offset is not None:
-            parts.append(f"OFFSET {node.offset}")
+        # LIMIT / OFFSET
+        parts.extend(self.limit_clauses(node.limit, node.offset))
 
         return "\n".join(parts)
 
@@ -3039,6 +3030,30 @@ class Dialect(ABC):
         groups = ", ".join(self.compile_expr(g) for g in group_by)
         return f"GROUP BY {groups}"
 
+    def alias_relation(self, relation: str, alias: str) -> str:
+        """*relation*, a table or a parenthesised query, named *alias* (quoted).
+
+        ``relation AS alias``, as every engine but Oracle writes it; Oracle
+        refuses ``AS`` before a table or subquery alias (ORA-03048) and
+        overrides with ``relation alias``. A column alias and a ``WITH name
+        AS (...)`` keep their ``AS`` on every engine.
+        """
+        return f"{relation} AS {alias}"
+
+    def limit_clauses(self, limit: int | None, offset: int | None) -> list[str]:
+        """The clauses after ``ORDER BY`` that keep *limit* rows past the first *offset*.
+
+        ``LIMIT n`` and ``OFFSET m``, each where given. Oracle has neither
+        keyword (ORA-03049) and overrides with ``OFFSET m ROWS`` and ``FETCH
+        NEXT n ROWS ONLY``.
+        """
+        clauses = []
+        if limit is not None:
+            clauses.append(f"LIMIT {limit}")
+        if offset is not None:
+            clauses.append(f"OFFSET {offset}")
+        return clauses
+
     def compile_from(self, node: From) -> str:
         if isinstance(node.source, Select):
             sub = self.compile_select(node.source)
@@ -3046,7 +3061,7 @@ class Dialect(ABC):
         else:
             result = self._render_source_string(node.source)
         if node.alias:
-            result += f" AS {self.quote_identifier(node.alias)}"
+            result = self.alias_relation(result, self.quote_identifier(node.alias))
         if node.sample_percent is not None:
             clause = self.table_sample_clause(node.sample_percent)
             if clause is None:
@@ -3060,7 +3075,7 @@ class Dialect(ABC):
         else:
             source = self._render_source_string(node.source)
         if node.alias:
-            source += f" AS {self.quote_identifier(node.alias)}"
+            source = self.alias_relation(source, self.quote_identifier(node.alias))
 
         parts = [f"{node.join_type.value} JOIN {source}"]
         if node.on:

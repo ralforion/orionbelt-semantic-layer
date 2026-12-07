@@ -456,9 +456,9 @@ def _select_sql(
 
 
 def _select_star(dialect: Any, obj: DataObject) -> str:
-    """``SELECT * FROM <table> LIMIT 0`` for *obj*."""
+    """``SELECT * FROM <table> LIMIT 0`` for *obj*, limited as the dialect writes it."""
     table = dialect.format_table_ref(obj.database, obj.schema_name, obj.code)
-    return f"SELECT * FROM {table} LIMIT 0"
+    return " ".join([f"SELECT * FROM {table}", *dialect.limit_clauses(0, None)])
 
 
 def _refutes(dialect: Any, declared: str, actual: _Kind) -> bool:
