@@ -635,6 +635,21 @@ class TestCatalog:
         sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[lagged]))
         assert "'TM9'" in sql, sql
 
+    @pytest.mark.parametrize("function", ["LAG", "LEAD"])
+    @pytest.mark.parametrize("kind", ["string", "date"])
+    def test_a_window_of_text_or_dates_is_not_a_number(self, function: str, kind: str) -> None:
+        """Its offset is a number, not its value: ``LAG(text, 1)`` as a number
+        raised ORA-01722, of dates ORA-01821, where the answer is NULL."""
+        value = ColumnRef(name="v", abstract_type=kind)
+        window = WindowFunction(func_name=function, args=[value, Literal.number(1)])
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[window]))
+        assert "'TM9'" not in sql, sql
+
+    def test_a_coalesce_of_a_number_is_a_number(self) -> None:
+        value = FunctionCall(name="coalesce", args=[ColumnRef(name="v"), Literal.number(0)])
+        sql = ORACLE.compile_expr(FunctionCall(name="to_number", args=[value]))
+        assert "'TM9'" in sql, sql
+
     @pytest.mark.parametrize("aggregate", ["MEDIAN", "PERCENTILE_CONT"])
     def test_a_median_of_dates_is_not_a_number(self, aggregate: str) -> None:
         """A median of dates is a date: as a number, ``TO_CHAR(.., 'TM9')`` raised

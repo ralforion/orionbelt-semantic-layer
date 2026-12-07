@@ -172,6 +172,15 @@ _PASSING_FUNCTIONS = frozenset(
     }
 )
 
+#: Of those, the ones whose every argument is a value; the others' first is, and
+#: the rest are an offset (``LAG(x, 1)``), a default or a value to compare with.
+_ALL_VALUE_FUNCTIONS = frozenset({"coalesce", "greatest", "least"})
+
+
+def _value_arguments(name: str, args: list[Expr]) -> list[Expr]:
+    """The arguments of a call of *name* whose type the call returns."""
+    return args if name.lower() in _ALL_VALUE_FUNCTIONS else args[:1]
+
 
 def _is_whole_date(expr: Expr) -> bool:
     """Whether *expr* is a midnight already: a truncation to a day or longer."""
@@ -395,7 +404,9 @@ class OracleDialect(Dialect):
             case FunctionCall(name=name, args=args) | WindowFunction(func_name=name, args=args):
                 if name.lower() in _TEMPORAL_FUNCTIONS:
                     return True
-                return name.lower() in _PASSING_FUNCTIONS and any(map(self._is_temporal, args))
+                return name.lower() in _PASSING_FUNCTIONS and any(
+                    map(self._is_temporal, _value_arguments(name, args))
+                )
         return False
 
     # -- dates and times -----------------------------------------------------
@@ -723,7 +734,7 @@ class OracleDialect(Dialect):
         if name.upper() in _NUMERIC_AGGREGATES:
             return True
         if name.lower() in _PASSING_FUNCTIONS:
-            return any(map(self._is_numeric, args))
+            return any(map(self._is_numeric, _value_arguments(name, args)))
         spec = lookup_function(name)
         if spec is None:
             return False
