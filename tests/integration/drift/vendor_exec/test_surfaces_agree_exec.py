@@ -235,7 +235,8 @@ class Surfaces:
         self.rest_port, self.flight_port, self.pg_port = _port(), _port(), _port()
         self.env = dict(os.environ, **target.connection_env)
 
-    def start(self, schema: str) -> Iterator[Surfaces]:
+    def models(self, schema: str) -> list[Path]:
+        """Write the models the server loads, over tables in *schema*."""
         self.model_file.write_text(_model(schema, self.target.dialect))
         self.santiago_file.write_text(
             _model(schema, self.target.dialect, "santiago", "America/Santiago")
@@ -243,11 +244,15 @@ class Surfaces:
         self.apart_file.write_text(
             _model(schema, self.target.dialect, "apart", repeated="separate")
         )
+        return [self.model_file, self.santiago_file, self.apart_file]
+
+    def start(self, schema: str) -> Iterator[Surfaces]:
+        model_files = self.models(schema)
         if self.target.dialect == "snowflake":
             self.env["SNOWFLAKE_SCHEMA"] = self.env.get("SNOWFLAKE_SCHEMA") or "PUBLIC"
         self.env.update(
             DB_VENDOR=self.target.dialect,
-            MODEL_FILES=f"{self.model_file},{self.santiago_file},{self.apart_file}",
+            MODEL_FILES=",".join(str(path) for path in model_files),
             QUERY_EXECUTE="true",
             FLIGHT_ENABLED="true",
             FLIGHT_PORT=str(self.flight_port),
@@ -414,13 +419,24 @@ def surfaces(
         ("amount", 1),
     ]
     rows = [(row_id, f"{at}{zoned}", at, amount) for row_id, at, amount in ROWS]
-    schema = SCHEMAS.get(target.dialect, "")
     server = Surfaces(target, workdir)
+    schema = create_served(server, TABLE, columns, rows)
+    yield from server.start(schema)
+
+
+def create_served(
+    server: Surfaces,
+    table: str,
+    columns: list[tuple[str, int | str]],
+    rows: list[tuple[Any, ...]],
+) -> str:
+    """Create *table* where *server* reaches it; the schema its models name."""
+    target = server.target
     if target.dialect == "duckdb":
         # The engine's in-memory database is out of the server's reach: a file.
         import duckdb
 
-        path = workdir / "surfaces.duckdb"
+        path = server.workdir / f"{table}.duckdb"
         conn = duckdb.connect(str(path))
 
         class File:
@@ -434,13 +450,12 @@ def surfaces(
                 names = [d[0] for d in cursor.description]
                 return [dict(zip(names, r, strict=True)) for r in cursor.fetchall()]
 
-        _create(File, TABLE, columns, rows)  # type: ignore[arg-type]
+        _create(File, table, columns, rows)  # type: ignore[arg-type]
         conn.close()
         server.env["DUCKDB_DATABASE"] = str(path)
-        schema = ""
-    else:
-        _create(target, TABLE, columns, rows)
-    yield from server.start(schema)
+        return ""
+    _create(target, table, columns, rows)
+    return SCHEMAS.get(target.dialect, "")
 
 
 @pytest.mark.parametrize("dimension", list(DIMENSIONS))

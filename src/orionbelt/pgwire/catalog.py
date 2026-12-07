@@ -48,6 +48,7 @@ from orionbelt.models.semantic import (
 )
 from orionbelt.models.types import decimal_width
 from orionbelt.pgwire.statements import scan
+from orionbelt.pgwire.types import hint_for_sql_type
 from orionbelt.service.db_executor import ColumnMeta, ExecutionResult, parse_decimal_type
 from orionbelt.service.session_manager import SessionManager
 
@@ -1531,6 +1532,17 @@ def _build_table_ddl(
     return f'CREATE TABLE "{CATALOG_SCHEMA}"."{qschema}"."{table}" ({", ".join(columns)})'
 
 
+#: The type the catalog gives a decimal whose width the model does not declare.
+UNDECLARED_DECIMAL = _DATATYPE_TO_DUCKDB[DataType.DECIMAL]
+
+
+def model_column_types(model: SemanticModel) -> dict[str, str]:
+    """Each column of the model's ``model`` table, and the SQL type the catalog
+    gives it (DuckDB's spelling): what ``information_schema.columns`` and
+    ``pg_attribute`` report, which a query result's types have to agree with."""
+    return dict(_model_columns(model))
+
+
 def _model_columns(
     model: SemanticModel, perspective: str | None = None
 ) -> Iterator[tuple[str, str]]:
@@ -1840,12 +1852,19 @@ def _duckdb_desc_to_hint(description_row: tuple[Any, ...]) -> str:
         # ``_arrow_type_to_hint`` and ADBC's ``coarse_hint_from_type_name``
         # all agree on it.
         return "datetime"
+    # BIGINT, INTEGER and DATE as the catalog's ``pg_attribute`` reports them,
+    # so a column-discovery probe agrees with it and with the query result.
+    exact = hint_for_sql_type(name)
+    if exact is not None:
+        return exact
     if any(token in name for token in ("int", "float", "double", "real")):
         return "number"
     if any(token in name for token in ("timestamp", "date", "time")):
         return "datetime"
     if name == "boolean" or name == "bool":
-        return "string"  # text-format bool encoder picks 't'/'f' from python bool
+        # BOOL, as pg_attribute and a query result report it: TEXT here made a
+        # probe of a boolean model column contradict both.
+        return "boolean"
     if "blob" in name or "binary" in name:
         return "binary"
     return "string"

@@ -138,18 +138,26 @@ class Cursor:
         ADBC provides zero-copy Arrow results directly from the PostgreSQL
         wire protocol.  Significantly more memory-efficient than materialising
         Python row objects and enables efficient Arrow Flight SQL streaming.
+
+        A NUMERIC whose width Postgres reports arrives as that decimal, where
+        ADBC hands it over as text (see :mod:`ob_postgres.numeric`).
         """
         self._check_open()
-        return self._native.fetch_arrow_table()
+        from ob_postgres.numeric import decimal_table
+
+        return decimal_table(self._native.fetch_arrow_table())
 
     def fetch_record_batch(self) -> Any:
         """Stream the remaining rows as a ``pyarrow.RecordBatchReader`` (ADBC native).
 
         The rows arrive batch by batch rather than as one table, so a caller
         can write a large result to disk without holding all of it in memory.
+        A NUMERIC is read as :meth:`fetch_arrow_table` reads it.
         """
         self._check_open()
-        return self._native.fetch_record_batch()
+        from ob_postgres.numeric import decimal_batches
+
+        return decimal_batches(self._native.fetch_record_batch())
 
     def close(self) -> None:
         """Close the cursor."""

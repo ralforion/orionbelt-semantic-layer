@@ -91,11 +91,13 @@ class TestAHitEqualsItsMiss:
         assert rows[0] == [1, Decimal("1.50"), "2024-01-02T03:04:05", "2024-01-02", "AAE=", None]
 
     def test_an_adbc_opaque_numeric_matches_too(self) -> None:
-        """PostgreSQL NUMERIC under ADBC: a string in Arrow, a Decimal in a row.
+        """A Postgres NUMERIC without a width: text in Arrow, a Decimal in a row.
 
-        The executor parses it on the way out, so a hit only agrees with its
-        miss if the hit goes through the executor - which is what holding the
-        table, rather than pre-serialising it, buys.
+        ``ob_postgres`` reads one with a width as its decimal, so only an
+        unconstrained column arrives as text. The executor parses it on the way
+        out, so a hit only agrees with its miss if the hit goes through the
+        executor - which is what holding the table, rather than pre-serialising
+        it, buys.
         """
         opaque = pa.opaque(pa.string(), "numeric", "PostgreSQL")
         table = pa.table({"Amount": pa.array(["1.50", None], pa.string()).cast(opaque)})
