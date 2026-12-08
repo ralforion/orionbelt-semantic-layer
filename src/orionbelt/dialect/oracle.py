@@ -488,32 +488,33 @@ class OracleDialect(Dialect):
         """The first moment *zone*'s clock shows the date *day_sql* or later.
 
         Never ``FROM_TZ`` of the date's midnight in *zone*: where the clocks skip
-        that midnight (Santiago, Beirut) it raises ORA-01878. The midnight read
-        as UTC, less the zone's offset a day before or the one a day after,
-        whichever is earlier and shows the date: the moment the clocks jump past
-        a midnight they skip, the first of two where they show it twice. Probed
-        against a search over the zone's clock on 14 dates in 7 zones. Its
-        clock times are cast, which compares right; only grouping does not
-        (:meth:`_render_clock_in`).
+        that midnight (Santiago, Beirut) it raises ORA-01878. Two candidates
+        instead: the midnight at the zone's offset a day before, and at its
+        offset a day after, each read with ``TO_CHAR(..., 'TZH:TZM')`` and given
+        to ``FROM_TZ``. The earlier one that shows the date wins: the moment the
+        clocks jump past a midnight they skip, the first of two where they show
+        it twice. Probed against a search over the zone's clock on 14 dates in 7
+        zones. Its clock times are cast, which compares right; only grouping
+        does not (:meth:`_render_clock_in`).
+
+        Each candidate writes the date twice and each check three times, 14 in
+        all: this is applied to every bound of a relative range, whose date
+        may be long already.
         """
         quoted = self._quote_zone(zone)
         midnight = f"CAST({day_sql} AS TIMESTAMP)"
-        as_utc = f"FROM_TZ({midnight}, 'UTC')"
 
-        def offset(sign: str) -> str:
-            then = f"FROM_TZ({midnight} {sign} INTERVAL '1' DAY, 'UTC')"
-            return (
-                f"(CAST({then} AT TIME ZONE {quoted} AS TIMESTAMP) "
-                f"- CAST({then} AT TIME ZONE 'UTC' AS TIMESTAMP))"
-            )
+        def candidate(sign: str) -> str:
+            then = f"FROM_TZ({midnight} {sign} INTERVAL '1' DAY, 'UTC') AT TIME ZONE {quoted}"
+            return f"(FROM_TZ({midnight}, TO_CHAR({then}, 'TZH:TZM')) AT TIME ZONE 'UTC')"
 
-        before = f"({as_utc} - {offset('-')})"
-        after = f"({as_utc} - {offset('+')})"
-        shows_before = f"CAST({before} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
-        shows_after = f"CAST({after} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
+        def shows(moment: str) -> str:
+            return f"CAST({moment} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
+
+        before, after = candidate("-"), candidate("+")
         return (
-            f"CASE WHEN {shows_before} AND {shows_after} THEN LEAST({before}, {after}) "
-            f"WHEN {shows_before} THEN {before} ELSE {after} END"
+            f"CASE WHEN {shows(before)} AND (NOT {shows(after)} OR {before} <= {after}) "
+            f"THEN {before} ELSE {after} END"
         )
 
     def date_add_sql(self, date_sql: str, unit: str, count: int) -> str:

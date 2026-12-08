@@ -599,10 +599,15 @@ class TestTimeZones:
         assert sql == "FROM_TZ(CAST(\"t\" AS TIMESTAMP), '+00:00')"
 
     def test_a_dates_first_moment_never_builds_a_skipped_midnight(self) -> None:
-        """``FROM_TZ`` of a midnight the clocks skip is ORA-01878: only UTC is built."""
+        """``FROM_TZ`` of a midnight the clocks skip is ORA-01878: the midnight is
+        built at a numeric offset only, which ``TO_CHAR`` reads, never in the zone."""
         sql = ORACLE._render_date_moment("d", "America/Santiago")
-        assert "FROM_TZ(CAST(d AS TIMESTAMP), 'UTC')" in sql
+        assert "FROM_TZ(CAST(d AS TIMESTAMP), TO_CHAR(" in sql
         assert "'America/Santiago')" not in sql.replace("AT TIME ZONE 'America/Santiago'", "")
+
+    def test_a_dates_first_moment_writes_the_date_14_times(self) -> None:
+        """It was 24, applied to each bound of a relative range."""
+        assert ORACLE._render_date_moment("d", "America/Santiago").count("CAST(d AS") == 14
 
 
 class TestDivision:
