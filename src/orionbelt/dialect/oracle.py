@@ -201,6 +201,14 @@ def _month_interval(n_sql: str) -> str:
     return f"NUMTOYMINTERVAL({n_sql}, 'MONTH')"
 
 
+def _days_to_month_end(start_sql: str) -> str:
+    """The days from *start_sql*, the first of a month, to the month's last day,
+    with *start_sql* written once. Thirty days on is the month's 31st, or a day
+    or three into the next month, which ``MOD(day, 31)`` takes back. Never the
+    next month's first, which December 9999 has none of (ORA-01841)."""
+    return f"(30 - MOD(EXTRACT(DAY FROM {start_sql} + 30), 31))"
+
+
 def _month_number(date_sql: str) -> str:
     """The months from year 0 to the month of *date_sql*, Gregorian."""
     return f"(EXTRACT(YEAR FROM {date_sql}) * 12 + EXTRACT(MONTH FROM {date_sql}))"
@@ -573,28 +581,24 @@ class OracleDialect(Dialect):
         2026-02-28 plus a month 2026-03-28).
 
         The first of the value's month moves by an interval (:func:`_months`),
-        never onto a missing day, and the value's days into its month are added
-        back; where they overflow, the target month's last day (the next
-        month's first, less a day) is the earlier. *keep_fraction* adds the
-        days as a ``TIMESTAMP``: a ``DATE`` plus an interval drops the fraction
-        of a second.
+        never onto a missing day; the value's day of the month comes back, or
+        the target month's last (:func:`_days_to_month_end`) where it is
+        earlier, then its time of day. The value is written five times.
+        *keep_fraction* adds the time as a ``TIMESTAMP``: a ``DATE`` plus an
+        interval drops the fraction of a second.
         """
-        start = f"TRUNC({value_sql}, 'MM')"
-        target = f"{start} + {_month_interval(months_sql)}"
-        last = f"{target} + {_month_interval('1')} - 1"
+        target = f"TRUNC({value_sql}, 'MM') + {_month_interval(months_sql)}"
+        day = f"EXTRACT(DAY FROM CAST({value_sql} AS TIMESTAMP)) - 1"
+        moved = f"{target} + LEAST({day}, {_days_to_month_end(target)})"
         if keep_fraction:
-            same_day = f"CAST({target} AS TIMESTAMP) + ({value_sql} - CAST({start} AS TIMESTAMP))"
             day_time = f"({value_sql} - CAST(TRUNC({value_sql}) AS TIMESTAMP))"
-            last_day = f"CAST({last} AS TIMESTAMP) + {day_time}"
-        else:
-            same_day = f"{target} + ({value_sql} - {start})"
-            last_day = f"{last} + ({value_sql} - TRUNC({value_sql}))"
-        return f"LEAST({same_day}, {last_day})"
+            return f"(CAST({moved} AS TIMESTAMP) + {day_time})"
+        return f"({moved} + ({value_sql} - TRUNC({value_sql})))"
 
     def period_start_add_sql(self, start_sql: str, unit: str, count: int) -> str:
         """A month interval alone (:func:`_months`): *start_sql* is the first of a
         month, which every month has, at midnight, so :meth:`date_add_sql`'s
-        guard for a day the month lacks (which writes it six times) changes
+        guard for a day the month lacks (which writes it five times) changes
         nothing. A ``DATE``, as :meth:`date_add_sql` gives, from a fiscal floor's
         ``TIMESTAMP`` too: compared with a ``DATE`` column, a ``TIMESTAMP`` bound
         converts the column, which no index on it serves."""
@@ -606,8 +610,8 @@ class OracleDialect(Dialect):
     def _fiscal_floor(self, value: Expr, grain: TimeGrain) -> Expr:
         """The base's floor with a month interval alone for both of its moves.
 
-        The catalog's ``date_add`` writes its operand six times (:meth:`_added`),
-        and the floor nests two: 36 copies of the value, which a relative range
+        The catalog's ``date_add`` writes its operand five times (:meth:`_added`),
+        and the floor nests two: 25 copies of the value, which a relative range
         nests again, into tens of megabytes of SQL. The floor reads the value's
         month alone, so the value is truncated to its month first, written once:
         the first of a month at midnight, which every month has, moved back and
@@ -680,25 +684,28 @@ class OracleDialect(Dialect):
         range ends before it starts.
 
         *min_date* starts a period, so a month (quarter, year) is an interval
-        (:func:`_months`) from it, a ``DATE`` as every other period is, and the
-        rows go on while it is not past *max_date*.
+        (:func:`_months`) from it, a ``DATE`` as every other period is. The rows
+        are counted before they are made, from the Gregorian months between the
+        bounds (:func:`_month_number`) or the days: a condition on the next
+        period would make it, and the one after December 9999 is past the last
+        date Oracle has (ORA-01841).
         """
         per = _MONTHS[grain] if grain in _MONTHS else _DAY_UNITS[grain][0]
         n = "LEVEL - 1" if per == 1 else f"(LEVEL - 1) * {per}"
         if grain in _MONTHS:
-            moved = f"{min_date} + {_month_interval(n)}"
-            step, more = f"CAST({moved} AS DATE)", f"{moved} <= {max_date}"
+            step = f"CAST({min_date} + {_month_interval(n)} AS DATE)"
+            between = f"({_month_number(max_date)} - {_month_number(min_date)})"
         else:
+            step = f"({min_date} + {n})"
             between = f"({max_date} - {min_date})"
-            last = between if per == 1 else f"{between} / {per}"
-            step, more = f"({min_date} + {n})", f"LEVEL <= FLOOR({last}) + 1"
+        last = between if per == 1 else f"{between} / {per}"
         prev = self.date_add_sql("spine_date", offset_grain, offset)
         source = self.alias_relation(
             f"(\n"
             f"  SELECT {step} AS spine_date\n"
             f"  FROM dual\n"
             f"  WHERE {min_date} <= {max_date}\n"
-            f"  CONNECT BY {more}\n"
+            f"  CONNECT BY LEVEL <= FLOOR({last}) + 1\n"
             f")",
             "spine",
         )
@@ -866,10 +873,11 @@ class OracleDialect(Dialect):
         return f"(TRUNC({rendered}) - TRUNC({rendered}, 'IW') + 1)"
 
     def _render_last_day(self, value: Expr) -> str:
-        """The next month's first, less a day: a ``DATE``, the day alone.
-        ``LAST_DAY`` counts the session's ``NLS_CALENDAR`` (:func:`_months`)."""
+        """The first of the month and the days to its end
+        (:func:`_days_to_month_end`): a ``DATE``, the day alone. ``LAST_DAY``
+        counts the session's ``NLS_CALENDAR`` (:func:`_months`)."""
         start = f"TRUNC({self.compile_expr(value)}, 'MM')"
-        return f"({start} + {_month_interval('1')} - 1)"
+        return f"({start} + {_days_to_month_end(start)})"
 
     def _render_current_time(self) -> str:
         """No ``TIME`` type: ``'HH24:MI:SS'`` text, as on Databricks and ClickHouse."""

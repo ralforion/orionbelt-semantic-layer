@@ -123,7 +123,11 @@ class TestGroupingByPeriod:
         )
         assert not re.search(r"GROUP BY \d", sql), sql
         assert 'MAX((SELECT spine_date FROM "date_spine" WHERE 1 = 0))' in sql
-        assert "NUMTOYMINTERVAL(LEVEL - 1, 'MONTH') <= " in sql
+        assert (
+            "CAST((SELECT min_date FROM \"date_range\") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH')"
+            in sql
+        )
+        assert "CONNECT BY LEVEL <= FLOOR(((EXTRACT(YEAR FROM (SELECT max_date" in sql
         assert '\n  ) "__ob_pop_src"' in sql and "\n) spine" in sql
 
 
@@ -257,11 +261,11 @@ class TestDates:
         """``ADD_MONTHS`` takes 2026-02-28 to 2026-03-31; every other engine to
         03-28. The first of the month moves by an interval, and the days into the
         month come back, the target month's last day where they overflow."""
-        start = "TRUNC(d, 'MM')"
-        target = f"{start} + NUMTOYMINTERVAL(1, 'MONTH')"
-        last = f"{target} + NUMTOYMINTERVAL(1, 'MONTH') - 1"
+        target = "TRUNC(d, 'MM') + NUMTOYMINTERVAL(1, 'MONTH')"
+        days_left = f"(30 - MOD(EXTRACT(DAY FROM {target} + 30), 31))"
+        day = "EXTRACT(DAY FROM CAST(d AS TIMESTAMP)) - 1"
         assert ORACLE.date_add_sql("d", "month", 1) == (
-            f"LEAST({target} + (d - {start}), {last} + (d - TRUNC(d)))"
+            f"({target} + LEAST({day}, {days_left}) + (d - TRUNC(d)))"
         )
         assert ORACLE.date_add_sql("d", "day", -3) == "(d + NUMTODSINTERVAL(-3, 'DAY'))"
         assert ORACLE.date_add_sql("d", "week", 2) == "(d + NUMTODSINTERVAL(14, 'DAY'))"
@@ -361,7 +365,11 @@ class TestDates:
         sql = ORACLE.render_date_spine_cte_sql("mn", "mx", "quarter", -1, "year")
         moved = "mn + NUMTOYMINTERVAL((LEVEL - 1) * 3, 'MONTH')"
         assert f"CAST({moved} AS DATE) AS spine_date" in sql
-        assert f"CONNECT BY {moved} <= mx" in sql
+        months = (
+            "((EXTRACT(YEAR FROM mx) * 12 + EXTRACT(MONTH FROM mx))"
+            " - (EXTRACT(YEAR FROM mn) * 12 + EXTRACT(MONTH FROM mn)))"
+        )
+        assert f"CONNECT BY LEVEL <= FLOOR({months} / 3) + 1" in sql
         assert "WITH" not in sql
         assert sql.endswith("\n) spine")
         days = ORACLE.render_date_spine_cte_sql("mn", "mx", "week", -1, "week")
@@ -827,8 +835,9 @@ class TestCatalog:
         assert _call(f"extract('{unit}', DATE '2026-08-15')") == f"CAST({number} AS NUMBER(10))"
 
     def test_last_day_is_a_date(self) -> None:
+        start = "TRUNC(DATE '2026-08-15', 'MM')"
         assert _call("last_day(DATE '2026-08-15')") == (
-            "(TRUNC(DATE '2026-08-15', 'MM') + NUMTOYMINTERVAL(1, 'MONTH') - 1)"
+            f"({start} + (30 - MOD(EXTRACT(DAY FROM {start} + 30), 31)))"
         )
 
     def test_current_time_is_text(self) -> None:
@@ -1010,3 +1019,35 @@ class TestSessionCalendar:
             )
         )
         assert not _CALENDAR_BOUND.search(sql), sql
+
+
+class TestDecember9999:
+    """9999-12-31 is the last date Oracle has: SQL that makes a later one fails
+    (ORA-01841), though the value it gives is earlier. A month's last day is
+    counted from its first, and a spine counts its periods, so neither makes
+    the month after December 9999."""
+
+    @pytest.mark.parametrize(
+        ("sql", "months"),
+        [
+            *(
+                pytest.param(ORACLE.date_add_sql("d", unit, 5), str(5 * per), id=f"date {unit}")
+                for unit, per in (("month", 1), ("quarter", 3), ("year", 12))
+            ),
+            pytest.param(ORACLE.timestamp_add_sql("t", "month", 5), "5", id="timestamp"),
+            pytest.param(_call("date_add('month', 5, DATE '9999-07-15')"), "5", id="date_add"),
+        ],
+    )
+    def test_a_month_move_makes_its_target_month_alone(self, sql: str, months: str) -> None:
+        moves = re.findall(r"NUMTOYMINTERVAL\(([^,]+), 'MONTH'\)", sql)
+        assert moves and set(moves) == {months}, sql
+
+    def test_last_day_makes_no_other_month(self) -> None:
+        assert "INTERVAL" not in _call("last_day(DATE '9999-12-15')")
+
+    @pytest.mark.parametrize("unit", ["month", "quarter", "year"])
+    def test_a_spine_counts_its_periods(self, unit: str) -> None:
+        """A condition on the period after the last would make it."""
+        sql = ORACLE.render_date_spine_cte_sql("mn", "mx", unit, -1, unit)
+        condition = sql.split("CONNECT BY ", 1)[1].split("\n", 1)[0]
+        assert condition.startswith("LEVEL <= FLOOR(") and "INTERVAL" not in condition, condition
