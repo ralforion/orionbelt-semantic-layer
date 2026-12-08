@@ -29,6 +29,7 @@ from orionbelt.ast.nodes import (
     InTimeZone,
     Literal,
     OrderByItem,
+    RelativeDateRange,
     UnaryOp,
     Unnest,
     UtcMoment,
@@ -255,6 +256,77 @@ class TestDates:
         )
         assert ORACLE.date_add_sql("d", "day", -3) == "(d + NUMTODSINTERVAL(-3, 'DAY'))"
         assert ORACLE.date_add_sql("d", "week", 2) == "(d + NUMTODSINTERVAL(14, 'DAY'))"
+
+    def test_a_period_start_moves_by_a_month_interval_alone(self) -> None:
+        """The first of a month has no day another month lacks: no guard, one copy."""
+        assert (
+            ORACLE.period_start_add_sql("p", "quarter", -2)
+            == "CAST(p + NUMTOYMINTERVAL(-6, 'MONTH') AS DATE)"
+        )
+        assert ORACLE.period_start_add_sql("p", "week", 1) == ORACLE.date_add_sql("p", "week", 1)
+
+    def test_every_other_dialect_moves_a_period_start_as_any_date(self) -> None:
+        for name in DialectRegistry.available():
+            dialect = DialectRegistry.get(name)
+            if name != "oracle":
+                assert dialect.period_start_add_sql("p", "month", 1) == dialect.date_add_sql(
+                    "p", "month", 1
+                )
+
+    @pytest.mark.parametrize(
+        ("grain", "rendered"),
+        [
+            (TimeGrain.FISCAL_YEAR, ("YYYY", 7)),
+            (TimeGrain.FISCAL_QUARTER, ("Q", 1)),
+        ],
+    )
+    def test_a_fiscal_floor_writes_its_value_once(
+        self, grain: TimeGrain, rendered: tuple[str, int]
+    ) -> None:
+        """Two catalog ``date_add`` calls wrote the value 36 times."""
+        unit, shift = rendered
+        months = f"NUMTOYMINTERVAL({shift}, 'MONTH')"
+        dialect = OracleDialect()
+        dialect.fiscal_year_start_month = 8
+        sql = dialect.compile_expr(dialect.render_time_grain(ColumnRef(name="x"), grain))
+        assert sql == (
+            f"""CAST(TRUNC(TRUNC("x", 'MM') - {months}, '{unit}') + {months} AS TIMESTAMP(9))"""
+        )
+
+    @pytest.mark.parametrize("start", range(2, 13))
+    def test_a_fiscal_period_counts_gregorian_months_in_any_session(self, start: int) -> None:
+        """``ADD_MONTHS`` and ``LAST_DAY`` count the months of the session's
+        ``NLS_CALENDAR``: under ``PERSIAN``, ``ADD_MONTHS`` takes 2026-01-01 three
+        months on to 2026-03-31, and a fiscal year from April put 2026-03-31 in
+        the next. ``TRUNC`` and interval arithmetic are Gregorian in every
+        session; so is a fiscal period's floor, and a range of fiscal periods."""
+        dialect = OracleDialect()
+        dialect.fiscal_year_start_month = start
+        x = ColumnRef(name="x")
+        floors = [
+            dialect.compile_expr(dialect.render_time_grain(x, grain))
+            for grain in (TimeGrain.FISCAL_QUARTER, TimeGrain.FISCAL_YEAR)
+        ]
+        units = ("fiscal_quarter", "fiscal_year", "month", "quarter", "year")
+        ranges = [
+            dialect.compile_expr(
+                RelativeDateRange(
+                    column=x,
+                    unit=unit,
+                    count=2,
+                    direction="past",
+                    include_current=False,
+                    calendar=True,
+                    zone=zone,
+                    grain=unit if zone else None,
+                )
+            )
+            for unit in units
+            for zone in (None, "Europe/Vienna")
+        ]
+        for sql in floors + ranges:
+            assert "ADD_MONTHS" not in sql
+            assert "LAST_DAY" not in sql
 
     @pytest.mark.parametrize(
         ("unit", "fragment"),
@@ -499,6 +571,49 @@ class TestNow:
             assert session not in sql
 
 
+FISCAL_EVENTS_YAML = """
+version: 1.0
+settings: {queryTimezone: America/Santiago, fiscalYearStartMonth: 2}
+dataObjects:
+  Events:
+    code: EVENTS
+    columns:
+      Event: {code: ID, abstractType: int, primaryKey: true}
+      At: {code: STAMP, abstractType: timestamp_tz}
+dimensions:
+  Period: {dataObject: Events, column: At, resultType: timestamp_tz, timeGrain: fiscal_year}
+"""
+
+
+def test_a_relative_range_on_a_fiscal_period_stays_small() -> None:
+    """A month moved inside a fiscal floor, inside a range's bounds, each writing
+    its operand several times over: this query was 56 MB on Oracle, 3.6 KB on
+    DuckDB, and took sqlglot's check some 20 seconds."""
+    raw, source_map = TrackedLoader().load_string(FISCAL_EVENTS_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    query = QueryObject.model_validate(
+        {
+            "select": {"fields": ["Events.Event"]},
+            "where": [
+                {
+                    "field": "Period",
+                    "op": "relative",
+                    "value": {
+                        "unit": "fiscal_quarter",
+                        "count": 1,
+                        "calendar": True,
+                        "direction": "future",
+                    },
+                }
+            ],
+        }
+    )
+    oracle = CompilationPipeline().compile(query, model, "oracle").sql
+    duckdb = CompilationPipeline().compile(query, model, "duckdb").sql
+    assert len(oracle) < 10 * len(duckdb)
+
+
 class TestTimeZones:
     def test_a_naive_time_is_declared_then_read(self) -> None:
         sql = ORACLE.compile_expr(
@@ -529,10 +644,15 @@ class TestTimeZones:
         assert sql == "FROM_TZ(CAST(\"t\" AS TIMESTAMP), '+00:00')"
 
     def test_a_dates_first_moment_never_builds_a_skipped_midnight(self) -> None:
-        """``FROM_TZ`` of a midnight the clocks skip is ORA-01878: only UTC is built."""
+        """``FROM_TZ`` of a midnight the clocks skip is ORA-01878: the midnight is
+        built at a numeric offset only, which ``TO_CHAR`` reads, never in the zone."""
         sql = ORACLE._render_date_moment("d", "America/Santiago")
-        assert "FROM_TZ(CAST(d AS TIMESTAMP), 'UTC')" in sql
+        assert "FROM_TZ(CAST(d AS TIMESTAMP), TO_CHAR(" in sql
         assert "'America/Santiago')" not in sql.replace("AT TIME ZONE 'America/Santiago'", "")
+
+    def test_a_dates_first_moment_writes_the_date_14_times(self) -> None:
+        """It was 24, applied to each bound of a relative range."""
+        assert ORACLE._render_date_moment("d", "America/Santiago").count("CAST(d AS") == 14
 
 
 class TestDivision:

@@ -58,7 +58,7 @@ from orionbelt.dialect.base import (
 )
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.functions import lookup_function
-from orionbelt.models.semantic import TimeGrain
+from orionbelt.models.semantic import TimeGrain, calendar_grain, fiscal_shift
 from orionbelt.models.types import DecimalType, SimpleType
 
 #: ``TRUNC`` format per grain. ``IW`` is the ISO week, Monday first; ``D`` and
@@ -73,7 +73,7 @@ _TRUNC_FORMATS: dict[str, str] = {
     "minute": "MI",
 }
 
-#: Months per calendar unit, for ``ADD_MONTHS``.
+#: Months per calendar unit.
 _MONTHS: dict[str, int] = {"year": 12, "quarter": 3, "month": 1}
 
 #: Day-to-second units, for ``NUMTODSINTERVAL``; a week is seven days.
@@ -180,6 +180,14 @@ _ALL_VALUE_FUNCTIONS = frozenset({"coalesce", "greatest", "least"})
 def _value_arguments(name: str, args: list[Expr]) -> list[Expr]:
     """The arguments of a call of *name* whose type the call returns."""
     return args if name.lower() in _ALL_VALUE_FUNCTIONS else args[:1]
+
+
+def _months(n: int) -> FunctionCall:
+    """An interval of *n* months. Interval arithmetic counts Gregorian months in
+    every session; ``ADD_MONTHS`` and ``LAST_DAY`` count the months of the
+    session's ``NLS_CALENDAR`` (Persian, Hijrah). Added to the first of a month,
+    the interval lands on a day every month has."""
+    return FunctionCall(name="NUMTOYMINTERVAL", args=[Literal.number(n), Literal.string("MONTH")])
 
 
 def _is_whole_date(expr: Expr) -> bool:
@@ -487,32 +495,33 @@ class OracleDialect(Dialect):
         """The first moment *zone*'s clock shows the date *day_sql* or later.
 
         Never ``FROM_TZ`` of the date's midnight in *zone*: where the clocks skip
-        that midnight (Santiago, Beirut) it raises ORA-01878. The midnight read
-        as UTC, less the zone's offset a day before or the one a day after,
-        whichever is earlier and shows the date: the moment the clocks jump past
-        a midnight they skip, the first of two where they show it twice. Probed
-        against a search over the zone's clock on 14 dates in 7 zones. Its
-        clock times are cast, which compares right; only grouping does not
-        (:meth:`_render_clock_in`).
+        that midnight (Santiago, Beirut) it raises ORA-01878. Two candidates
+        instead: the midnight at the zone's offset a day before, and at its
+        offset a day after, each read with ``TO_CHAR(..., 'TZH:TZM')`` and given
+        to ``FROM_TZ``. The earlier one that shows the date wins: the moment the
+        clocks jump past a midnight they skip, the first of two where they show
+        it twice. Probed against a search over the zone's clock on 14 dates in 7
+        zones. Its clock times are cast, which compares right; only grouping
+        does not (:meth:`_render_clock_in`).
+
+        Each candidate writes the date twice and each check three times, 14 in
+        all: this is applied to every bound of a relative range, whose date
+        may be long already.
         """
         quoted = self._quote_zone(zone)
         midnight = f"CAST({day_sql} AS TIMESTAMP)"
-        as_utc = f"FROM_TZ({midnight}, 'UTC')"
 
-        def offset(sign: str) -> str:
-            then = f"FROM_TZ({midnight} {sign} INTERVAL '1' DAY, 'UTC')"
-            return (
-                f"(CAST({then} AT TIME ZONE {quoted} AS TIMESTAMP) "
-                f"- CAST({then} AT TIME ZONE 'UTC' AS TIMESTAMP))"
-            )
+        def candidate(sign: str) -> str:
+            then = f"FROM_TZ({midnight} {sign} INTERVAL '1' DAY, 'UTC') AT TIME ZONE {quoted}"
+            return f"(FROM_TZ({midnight}, TO_CHAR({then}, 'TZH:TZM')) AT TIME ZONE 'UTC')"
 
-        before = f"({as_utc} - {offset('-')})"
-        after = f"({as_utc} - {offset('+')})"
-        shows_before = f"CAST({before} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
-        shows_after = f"CAST({after} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
+        def shows(moment: str) -> str:
+            return f"CAST({moment} AT TIME ZONE {quoted} AS TIMESTAMP) >= {midnight}"
+
+        before, after = candidate("-"), candidate("+")
         return (
-            f"CASE WHEN {shows_before} AND {shows_after} THEN LEAST({before}, {after}) "
-            f"WHEN {shows_before} THEN {before} ELSE {after} END"
+            f"CASE WHEN {shows(before)} AND (NOT {shows(after)} OR {before} <= {after}) "
+            f"THEN {before} ELSE {after} END"
         )
 
     def date_add_sql(self, date_sql: str, unit: str, count: int) -> str:
@@ -554,6 +563,40 @@ class OracleDialect(Dialect):
         day_time = f"({value_sql} - CAST(TRUNC({value_sql}) AS TIMESTAMP))"
         last_day = f"CAST(LAST_DAY({target}) AS TIMESTAMP) + {day_time}"
         return f"LEAST({same_day}, {last_day})"
+
+    def period_start_add_sql(self, start_sql: str, unit: str, count: int) -> str:
+        """A month interval alone (:func:`_months`): *start_sql* is the first of a
+        month, which every month has, at midnight, so :meth:`date_add_sql`'s
+        guard for a day the month lacks (which writes it four times) changes
+        nothing. A ``DATE``, as :meth:`date_add_sql` gives, from a fiscal floor's
+        ``TIMESTAMP`` too: compared with a ``DATE`` column, a ``TIMESTAMP`` bound
+        converts the column, which no index on it serves."""
+        if unit not in _MONTHS:
+            return self.date_add_sql(start_sql, unit, count)
+        months = self.compile_expr(_months(count * _MONTHS[unit]))
+        return f"CAST({start_sql} + {months} AS DATE)"
+
+    def _fiscal_floor(self, value: Expr, grain: TimeGrain) -> Expr:
+        """The base's floor with a month interval alone for both of its moves.
+
+        The catalog's ``date_add`` writes its operand six times (:meth:`_added`),
+        and the floor nests two: 36 copies of the value, which a relative range
+        nests again, into tens of megabytes of SQL. The floor reads the value's
+        month alone, so the value is truncated to its month first, written once:
+        the first of a month at midnight, which every month has, moved back and
+        on by :func:`_months`. The cast gives the ``TIMESTAMP(9)`` the catalog's
+        ``date_add`` does (its interval arithmetic carries nine digits of a
+        second).
+        """
+        shift = fiscal_shift(grain, self.fiscal_year_start_month)
+        if shift == 0:
+            return super()._fiscal_floor(value, grain)
+        month = FunctionCall(name="date_trunc", args=[Literal.string("month"), value])
+        back = BinaryOp(left=month, op="-", right=_months(shift))
+        calendar = Literal.string(calendar_grain(grain).value)
+        floor = FunctionCall(name="date_trunc", args=[calendar, back])
+        moved = BinaryOp(left=floor, op="+", right=_months(shift))
+        return Cast(expr=moved, type_name="TIMESTAMP(9)")
 
     def _days_added(self, value_sql: str, unit: str, n_sql: str) -> str:
         """A day-to-second interval added: a ``DATE`` stays one, a ``TIMESTAMP`` too."""
