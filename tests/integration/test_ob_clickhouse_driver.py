@@ -17,6 +17,7 @@ Skipped automatically when:
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -219,11 +220,10 @@ class TestOBClickHouseDriver:
         rows = _rows_to_dicts(cur)
         cur.close()
 
-        # A ratio without a declared result type divides in Float64 on
-        # ClickHouse, so the share comes back a float, not a Decimal.
+        # A ratio without a declared result type is a decimal(18, 6), the type
+        # a division is given, so the driver returns a Decimal.
         by_country = {r["Customer Country"]: r["Revenue Share"] for r in rows}
-        assert by_country["US"] == pytest.approx(200 / 240, rel=1e-3)
-        assert by_country["UK"] == pytest.approx(40 / 240, rel=1e-3)
+        assert by_country == {"US": Decimal("0.833333"), "UK": Decimal("0.166667")}
 
     def test_plain_sql_passthrough(self, ch_conn) -> None:
         """Plain SQL bypasses OBML compilation."""

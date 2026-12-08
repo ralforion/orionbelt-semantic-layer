@@ -47,6 +47,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import (
     CTE,
@@ -65,6 +66,9 @@ from orionbelt.compiler.metric_resolution import _GRAIN_RANK
 from orionbelt.compiler.resolution import ResolutionError, ResolvedQuery
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.semantic import SemanticModel
+
+if TYPE_CHECKING:
+    from orionbelt.dialect.base import Dialect
 
 
 def _unbindable(unbound: list[str]) -> ResolutionError:
@@ -181,7 +185,9 @@ def _alias_of(column: Expr) -> str | None:
     return column.alias if isinstance(column, AliasedExpr) else None
 
 
-def hoisted_predicates(resolved: ResolvedQuery, model: SemanticModel) -> list[Expr]:
+def hoisted_predicates(
+    resolved: ResolvedQuery, model: SemanticModel, dialect: Dialect | None
+) -> list[Expr]:
     """The HAVING predicates that must be evaluated after the window functions.
 
     A predicate may also constrain a dimension, which the planner resolved to a
@@ -197,10 +203,12 @@ def hoisted_predicates(resolved: ResolvedQuery, model: SemanticModel) -> list[Ex
     months.
     """
     windowed = windowed_aliases(resolved)
-    return _alias_predicates(resolved, model, lambda fields: bool(fields & windowed))
+    return _alias_predicates(resolved, model, dialect, lambda fields: bool(fields & windowed))
 
 
-def grouped_predicates(resolved: ResolvedQuery, model: SemanticModel | None) -> list[Expr]:
+def grouped_predicates(
+    resolved: ResolvedQuery, model: SemanticModel | None, dialect: Dialect | None
+) -> list[Expr]:
     """The HAVING predicates the planner left in the grouped query.
 
     The complement of :func:`hoisted_predicates`, over output aliases, for a
@@ -208,23 +216,27 @@ def grouped_predicates(resolved: ResolvedQuery, model: SemanticModel | None) -> 
     own output instead (``total_wrap``).
     """
     windowed = windowed_aliases(resolved)
-    return _alias_predicates(resolved, model, lambda fields: not fields & windowed)
+    return _alias_predicates(resolved, model, dialect, lambda fields: not fields & windowed)
 
 
 def _alias_predicates(
     resolved: ResolvedQuery,
     model: SemanticModel | None,
+    dialect: Dialect | None,
     select: Callable[[frozenset[str]], bool],
 ) -> list[Expr]:
     """The HAVING predicates *select* picks by their fields, over output aliases."""
-    to_aliases = dimensions_to_aliases(resolved, model)
+    to_aliases = dimensions_to_aliases(resolved, model, dialect)
     return [
         to_aliases(hf.expression) for hf in resolved.having_filters if select(hf.referenced_fields)
     ]
 
 
 def dimensions_to_aliases(
-    resolved: ResolvedQuery, model: SemanticModel | None, table: str | None = None
+    resolved: ResolvedQuery,
+    model: SemanticModel | None,
+    dialect: Dialect | None,
+    table: str | None = None,
 ) -> Callable[[Expr], Expr]:
     """Rewrite a predicate's dimension references to the dimensions' output
     aliases, qualified with *table* when given.
@@ -235,12 +247,20 @@ def dimensions_to_aliases(
     refs left the table reference behind, out of scope past the grouped query.
     A plain column maps by its physical column, at the finest grain the query
     has.
+
+    A time the *dialect* projects as its clock time (:class:`WallClock`, on
+    ClickHouse and Snowflake) is that clock time in its column already, so a
+    predicate reading the same clock time reads the column as it is. Read
+    again, ClickHouse's moved by the offset a second time, and a ``having`` on
+    the time beside a total kept no row.
     """
-    from orionbelt.compiler.resolution import make_column_expr
+    from orionbelt.compiler.resolution import make_column_expr, make_dimension_expr
 
     # AST nodes hold lists, so they compare by value but do not hash. Each with
     # whether the dimension is a period, whose values are clock times.
     computed: list[tuple[Expr, str, bool]] = []
+    # Each time projected as its clock time, with that projection.
+    clocks: list[tuple[Expr, str]] = []
     # Finest first; a dimension with no grain is the column itself.
     finest = sorted(resolved.dimensions, key=lambda d: _GRAIN_RANK[d.grain] if d.grain else -1)
     if model is not None:
@@ -256,8 +276,16 @@ def dimensions_to_aliases(
                 and (not dim.source_column or not isinstance(expr, ColumnRef))
             ):
                 computed.append((expr, dim.name, dim.grain is not None))
+            if dim.grain is None:
+                projected = make_dimension_expr(model, dim, dialect)
+                if isinstance(projected, WallClock):
+                    clocks.append((projected, dim.name))
 
     def computed_to_alias(node: Expr) -> Expr | None:
+        if isinstance(node, WallClock):
+            for projected, name in clocks:
+                if projected == node:
+                    return ColumnRef(name=name, table=table)
         read = node.expr if isinstance(node, WallClock) else node
         for expr, name, period in computed:
             if expr == read:
