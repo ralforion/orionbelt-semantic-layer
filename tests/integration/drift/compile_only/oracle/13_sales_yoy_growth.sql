@@ -8,8 +8,8 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
 ),
 "date_spine" AS (
 SELECT spine_date,
-       CASE WHEN (TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + LEAST(EXTRACT(DAY FROM CAST(spine_date AS TIMESTAMP)) - 1, (30 - MOD(EXTRACT(DAY FROM TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + 30), 31))) + (spine_date - TRUNC(spine_date))) >= (SELECT min_date FROM "date_range")
-            THEN (TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + LEAST(EXTRACT(DAY FROM CAST(spine_date AS TIMESTAMP)) - 1, (30 - MOD(EXTRACT(DAY FROM TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + 30), 31))) + (spine_date - TRUNC(spine_date))) END AS spine_date_prev
+       CASE WHEN (TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + LEAST(EXTRACT(DAY FROM CAST(spine_date AS TIMESTAMP(9))) - 1, (30 - MOD(EXTRACT(DAY FROM TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + 30), 31))) + (spine_date - TRUNC(spine_date))) >= (SELECT min_date FROM "date_range")
+            THEN (TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + LEAST(EXTRACT(DAY FROM CAST(spine_date AS TIMESTAMP(9))) - 1, (30 - MOD(EXTRACT(DAY FROM TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + 30), 31))) + (spine_date - TRUNC(spine_date))) END AS spine_date_prev
 FROM (
   SELECT CAST((SELECT min_date FROM "date_range") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH') AS DATE) AS spine_date
   FROM dual

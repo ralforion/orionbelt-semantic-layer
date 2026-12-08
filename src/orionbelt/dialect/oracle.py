@@ -209,6 +209,13 @@ def _days_to_month_end(start_sql: str) -> str:
     return f"(30 - MOD(EXTRACT(DAY FROM {start_sql} + 30), 31))"
 
 
+def _as_timestamp(value_sql: str) -> str:
+    """*value_sql* as a ``TIMESTAMP(9)``, with every digit of its second. A plain
+    ``TIMESTAMP`` keeps six and rounds the rest, which takes 2026-01-31
+    23:59:59.999999999 into February (probed)."""
+    return f"CAST({value_sql} AS TIMESTAMP(9))"
+
+
 def _month_number(date_sql: str) -> str:
     """The months from year 0 to the month of *date_sql*, Gregorian."""
     return f"(EXTRACT(YEAR FROM {date_sql}) * 12 + EXTRACT(MONTH FROM {date_sql}))"
@@ -486,7 +493,7 @@ class OracleDialect(Dialect):
         is read from the instant (:meth:`_render_clock_in`)."""
         rendered = self.compile_expr(value)
         if from_zone is not None:
-            rendered = f"FROM_TZ(CAST({rendered} AS TIMESTAMP), {self._quote_zone(from_zone)})"
+            rendered = f"FROM_TZ({_as_timestamp(rendered)}, {self._quote_zone(from_zone)})"
         return self._render_clock_in(rendered, zone)
 
     def _render_moment_value(self, moment: Moment) -> str:
@@ -513,7 +520,7 @@ class OracleDialect(Dialect):
         """A UTC time as the instant it is, at the offset ``+00:00``: the region
         ``'UTC'`` is the same instant, but python-oracledb's thin mode cannot
         fetch a value with a named zone (DPY-3022)."""
-        return f"FROM_TZ(CAST({self.compile_expr(node.expr)} AS TIMESTAMP), '+00:00')"
+        return f"FROM_TZ({_as_timestamp(self.compile_expr(node.expr))}, '+00:00')"
 
     def _render_date_moment(self, day_sql: str, zone: str) -> str:
         """The first moment *zone*'s clock shows the date *day_sql* or later.
@@ -588,7 +595,7 @@ class OracleDialect(Dialect):
         interval drops the fraction of a second.
         """
         target = f"TRUNC({value_sql}, 'MM') + {_month_interval(months_sql)}"
-        day = f"EXTRACT(DAY FROM CAST({value_sql} AS TIMESTAMP)) - 1"
+        day = f"EXTRACT(DAY FROM {_as_timestamp(value_sql)}) - 1"
         moved = f"{target} + LEAST({day}, {_days_to_month_end(target)})"
         if keep_fraction:
             day_time = f"({value_sql} - CAST(TRUNC({value_sql}) AS TIMESTAMP))"
@@ -846,7 +853,8 @@ class OracleDialect(Dialect):
         """An integer, from the value's own clock fields.
 
         ``EXTRACT`` reads a zoned value in UTC and takes no hour from a
-        ``DATE`` (ORA-30076), so it reads the value cast to a ``TIMESTAMP``.
+        ``DATE`` (ORA-30076), so it reads the value as a ``TIMESTAMP``
+        (:func:`_as_timestamp`).
         There is no ``QUARTER`` or ISO week field. A quarter is the month's:
         ``TO_CHAR(x, 'Q')`` counts the session's ``NLS_CALENDAR`` (Arabic
         Hijrah puts 2026-03-31 in the fourth). An ISO week is ``'IW'``, which
@@ -856,15 +864,15 @@ class OracleDialect(Dialect):
         rendered = self.compile_expr(value)
         match unit:
             case "quarter":
-                number = f"CEIL(EXTRACT(MONTH FROM CAST({rendered} AS TIMESTAMP)) / 3)"
+                number = f"CEIL(EXTRACT(MONTH FROM {_as_timestamp(rendered)}) / 3)"
             case "week":
                 number = f"TO_NUMBER(TO_CHAR({rendered}, 'IW'))"
             case "day_of_week":
                 number = self._render_iso_day_of_week(value)
             case "second":
-                number = f"TRUNC(EXTRACT(SECOND FROM CAST({rendered} AS TIMESTAMP)))"
+                number = f"TRUNC(EXTRACT(SECOND FROM {_as_timestamp(rendered)}))"
             case _:
-                number = f"EXTRACT({self._SQL_UNITS[unit]} FROM CAST({rendered} AS TIMESTAMP))"
+                number = f"EXTRACT({self._SQL_UNITS[unit]} FROM {_as_timestamp(rendered)})"
         return f"CAST({number} AS {self._resolve_type_name('int')})"
 
     def _render_iso_day_of_week(self, value: Expr) -> str:
@@ -993,8 +1001,7 @@ class OracleDialect(Dialect):
         if self._is_zoned(value):
             return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), {_KEY_TIME_FORMAT}, {_GREGORIAN})"
         if self._is_temporal(value):
-            # TIMESTAMP(9): a plain TIMESTAMP keeps six digits of a second.
-            return f"TO_CHAR(CAST({rendered} AS TIMESTAMP(9)), {_KEY_TIME_FORMAT}, {_GREGORIAN})"
+            return f"TO_CHAR({_as_timestamp(rendered)}, {_KEY_TIME_FORMAT}, {_GREGORIAN})"
         return f"TO_CHAR({rendered})"
 
     def _is_zoned(self, expr: Expr) -> bool:

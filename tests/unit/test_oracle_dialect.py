@@ -263,7 +263,7 @@ class TestDates:
         month come back, the target month's last day where they overflow."""
         target = "TRUNC(d, 'MM') + NUMTOYMINTERVAL(1, 'MONTH')"
         days_left = f"(30 - MOD(EXTRACT(DAY FROM {target} + 30), 31))"
-        day = "EXTRACT(DAY FROM CAST(d AS TIMESTAMP)) - 1"
+        day = "EXTRACT(DAY FROM CAST(d AS TIMESTAMP(9))) - 1"
         assert ORACLE.date_add_sql("d", "month", 1) == (
             f"({target} + LEAST({day}, {days_left}) + (d - TRUNC(d)))"
         )
@@ -642,7 +642,7 @@ class TestTimeZones:
         sql = ORACLE.compile_expr(
             InTimeZone(expr=ColumnRef(name="t"), zone="Europe/Berlin", from_zone="UTC")
         )
-        read = "(FROM_TZ(CAST(\"t\" AS TIMESTAMP), 'UTC') AT TIME ZONE 'Europe/Berlin')"
+        read = "(FROM_TZ(CAST(\"t\" AS TIMESTAMP(9)), 'UTC') AT TIME ZONE 'Europe/Berlin')"
         assert sql.startswith(f"(SYS_EXTRACT_UTC({read}) + NUMTODSINTERVAL(")
 
     def test_an_aware_times_clock_is_its_utc_time_and_offset(self) -> None:
@@ -664,7 +664,7 @@ class TestTimeZones:
         """The region ``'UTC'`` is the same instant, which thin mode cannot fetch
         (DPY-3022)."""
         sql = ORACLE.render_utc_moment(UtcMoment(expr=ColumnRef(name="t"), zone="Europe/Berlin"))
-        assert sql == "FROM_TZ(CAST(\"t\" AS TIMESTAMP), '+00:00')"
+        assert sql == "FROM_TZ(CAST(\"t\" AS TIMESTAMP(9)), '+00:00')"
 
     def test_a_dates_first_moment_never_builds_a_skipped_midnight(self) -> None:
         """``FROM_TZ`` of a midnight the clocks skip is ORA-01878: the midnight is
@@ -821,16 +821,16 @@ class TestCatalog:
     @pytest.mark.parametrize(
         ("unit", "number"),
         [
-            ("year", "EXTRACT(YEAR FROM CAST(DATE '2026-08-15' AS TIMESTAMP))"),
-            ("quarter", "CEIL(EXTRACT(MONTH FROM CAST(DATE '2026-08-15' AS TIMESTAMP)) / 3)"),
+            ("year", "EXTRACT(YEAR FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9)))"),
+            ("quarter", "CEIL(EXTRACT(MONTH FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9))) / 3)"),
             ("week", "TO_NUMBER(TO_CHAR(DATE '2026-08-15', 'IW'))"),
             ("day_of_week", "(TRUNC(DATE '2026-08-15') - TRUNC(DATE '2026-08-15', 'IW') + 1)"),
-            ("hour", "EXTRACT(HOUR FROM CAST(DATE '2026-08-15' AS TIMESTAMP))"),
-            ("second", "TRUNC(EXTRACT(SECOND FROM CAST(DATE '2026-08-15' AS TIMESTAMP)))"),
+            ("hour", "EXTRACT(HOUR FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9)))"),
+            ("second", "TRUNC(EXTRACT(SECOND FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9))))"),
         ],
     )
     def test_extract_reads_the_values_own_fields(self, unit: str, number: str) -> None:
-        """Through a ``TIMESTAMP``: a zoned value's ``EXTRACT`` is UTC's, and a
+        """Through a ``TIMESTAMP(9)``: a zoned value's ``EXTRACT`` is UTC's, and a
         ``DATE`` has no hour field (ORA-30076); never the territory's ``'D'``."""
         assert _call(f"extract('{unit}', DATE '2026-08-15')") == f"CAST({number} AS NUMBER(10))"
 
@@ -1051,3 +1051,35 @@ class TestDecember9999:
         sql = ORACLE.render_date_spine_cte_sql("mn", "mx", unit, -1, unit)
         condition = sql.split("CONNECT BY ", 1)[1].split("\n", 1)[0]
         assert condition.startswith("LEVEL <= FLOOR(") and "INTERVAL" not in condition, condition
+
+
+_T = ColumnRef(name="t")
+
+
+class TestNanoseconds:
+    """A ``TIMESTAMP(9)`` keeps nine digits of a second, and a cast to a plain
+    ``TIMESTAMP`` rounds them to six: 2026-01-31 23:59:59.999999999 became
+    February 1, so a month later was March 1, its day February. Every cast of
+    a value keeps all nine."""
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            pytest.param(ORACLE.timestamp_add_sql('"t"', "month", 1), id="timestamp_add"),
+            pytest.param(ORACLE.date_add_sql('"t"', "quarter", 1), id="date_add"),
+            *(
+                pytest.param(ORACLE._render_extract(unit, _T), id=f"extract {unit}")
+                for unit in ("year", "quarter", "month", "day", "hour", "minute", "second")
+            ),
+            pytest.param(
+                ORACLE.compile_expr(InTimeZone(expr=_T, zone="Europe/Berlin", from_zone="UTC")),
+                id="in a zone",
+            ),
+            pytest.param(
+                ORACLE.render_utc_moment(UtcMoment(expr=_T, zone="Europe/Berlin")), id="utc"
+            ),
+        ],
+    )
+    def test_a_value_is_cast_with_every_digit(self, sql: str) -> None:
+        casts = re.findall(r'CAST\("t" AS ([A-Z]+(?:\(\d\))?)\)', sql)
+        assert casts and set(casts) == {"TIMESTAMP(9)"}, sql
