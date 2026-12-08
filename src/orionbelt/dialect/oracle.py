@@ -129,6 +129,11 @@ _POINT_AS_DECIMAL = "'NLS_NUMERIC_CHARACTERS = ''.,'''"
 #: A time in a key: every field of a ``TIMESTAMP``, the year signed.
 _KEY_TIME_FORMAT = "'SYYYY-MM-DD HH24:MI:SS.FF9'"
 
+#: ``TO_CHAR``'s language argument for a time's fields as Gregorian ones. The
+#: session's ``NLS_CALENDAR`` gives others: an era's year under Japanese
+#: Imperial, which writes 1989-05-01 and 2019-05-01 alike.
+_GREGORIAN = "'NLS_CALENDAR = GREGORIAN'"
+
 
 #: The largest power of ten a ``NUMBER`` holds (it ends below 1e126), and a
 #: ``BINARY_DOUBLE`` (1.8e308).
@@ -183,11 +188,37 @@ def _value_arguments(name: str, args: list[Expr]) -> list[Expr]:
 
 
 def _months(n: int) -> FunctionCall:
-    """An interval of *n* months. Interval arithmetic counts Gregorian months in
-    every session; ``ADD_MONTHS`` and ``LAST_DAY`` count the months of the
-    session's ``NLS_CALENDAR`` (Persian, Hijrah). Added to the first of a month,
-    the interval lands on a day every month has."""
+    """An interval of *n* months. Interval arithmetic and ``TRUNC`` count
+    Gregorian months in every session; ``ADD_MONTHS``, ``LAST_DAY`` and
+    ``MONTHS_BETWEEN`` count the months of the session's ``NLS_CALENDAR``
+    (Persian, Hijrah, Ethiopian), so the dialect writes none of them. Added to
+    the first of a month, the interval lands on a day every month has."""
     return FunctionCall(name="NUMTOYMINTERVAL", args=[Literal.number(n), Literal.string("MONTH")])
+
+
+def _month_interval(n_sql: str) -> str:
+    """:func:`_months` for a count that is SQL already."""
+    return f"NUMTOYMINTERVAL({n_sql}, 'MONTH')"
+
+
+def _days_to_month_end(start_sql: str) -> str:
+    """The days from *start_sql*, the first of a month, to the month's last day,
+    with *start_sql* written once. Thirty days on is the month's 31st, or a day
+    or three into the next month, which ``MOD(day, 31)`` takes back. Never the
+    next month's first, which December 9999 has none of (ORA-01841)."""
+    return f"(30 - MOD(EXTRACT(DAY FROM {start_sql} + 30), 31))"
+
+
+def _as_timestamp(value_sql: str) -> str:
+    """*value_sql* as a ``TIMESTAMP(9)``, with every digit of its second. A plain
+    ``TIMESTAMP`` keeps six and rounds the rest, which takes 2026-01-31
+    23:59:59.999999999 into February (probed)."""
+    return f"CAST({value_sql} AS TIMESTAMP(9))"
+
+
+def _month_number(date_sql: str) -> str:
+    """The months from year 0 to the month of *date_sql*, Gregorian."""
+    return f"(EXTRACT(YEAR FROM {date_sql}) * 12 + EXTRACT(MONTH FROM {date_sql}))"
 
 
 def _is_whole_date(expr: Expr) -> bool:
@@ -462,7 +493,7 @@ class OracleDialect(Dialect):
         is read from the instant (:meth:`_render_clock_in`)."""
         rendered = self.compile_expr(value)
         if from_zone is not None:
-            rendered = f"FROM_TZ(CAST({rendered} AS TIMESTAMP), {self._quote_zone(from_zone)})"
+            rendered = f"FROM_TZ({_as_timestamp(rendered)}, {self._quote_zone(from_zone)})"
         return self._render_clock_in(rendered, zone)
 
     def _render_moment_value(self, moment: Moment) -> str:
@@ -489,7 +520,7 @@ class OracleDialect(Dialect):
         """A UTC time as the instant it is, at the offset ``+00:00``: the region
         ``'UTC'`` is the same instant, but python-oracledb's thin mode cannot
         fetch a value with a named zone (DPY-3022)."""
-        return f"FROM_TZ(CAST({self.compile_expr(node.expr)} AS TIMESTAMP), '+00:00')"
+        return f"FROM_TZ({_as_timestamp(self.compile_expr(node.expr))}, '+00:00')"
 
     def _render_date_moment(self, day_sql: str, zone: str) -> str:
         """The first moment *zone*'s clock shows the date *day_sql* or later.
@@ -525,18 +556,10 @@ class OracleDialect(Dialect):
         )
 
     def date_add_sql(self, date_sql: str, unit: str, count: int) -> str:
-        """*count* units after *date_sql*, a ``DATE``.
-
-        A month (quarter, year) is ``ADD_MONTHS``, except that it moves the last
-        day of a month to the last day of the next: 2026-02-28 plus a month is
-        2026-03-31 there, and 2026-03-28 on every other engine. The same day of
-        the month, where it exists, is the earlier of the two.
-        """
+        """*count* units after *date_sql*, a ``DATE``; a month (quarter, year)
+        as :meth:`_months_moved` moves it."""
         if unit in _MONTHS:
-            months = count * _MONTHS[unit]
-            start = f"TRUNC({date_sql}, 'MM')"
-            same_day = f"ADD_MONTHS({start}, {months}) + ({date_sql} - {start})"
-            return f"LEAST(ADD_MONTHS({date_sql}, {months}), {same_day})"
+            return self._months_moved(date_sql, str(count * _MONTHS[unit]), keep_fraction=False)
         per, interval = _DAY_UNITS[unit]
         return f"({date_sql} + NUMTODSINTERVAL({count * per}, '{interval}'))"
 
@@ -552,35 +575,50 @@ class OracleDialect(Dialect):
 
     def _added(self, value_sql: str, unit: str, n_sql: str) -> str:
         """*n_sql* units after *value_sql*, a ``TIMESTAMP`` with its fraction of a
-        second, which ``ADD_MONTHS`` (a ``DATE``) drops: as :meth:`date_add_sql`,
-        the same day of the month, or the last day where that does not exist."""
+        second; a month (quarter, year) as :meth:`_months_moved` moves it."""
         if unit not in _MONTHS:
             return self._days_added(value_sql, unit, n_sql)
         months = n_sql if _MONTHS[unit] == 1 else f"{n_sql} * {_MONTHS[unit]}"
-        start = f"TRUNC({value_sql}, 'MM')"
-        target = f"ADD_MONTHS({start}, {months})"
-        same_day = f"CAST({target} AS TIMESTAMP) + ({value_sql} - CAST({start} AS TIMESTAMP))"
-        day_time = f"({value_sql} - CAST(TRUNC({value_sql}) AS TIMESTAMP))"
-        last_day = f"CAST(LAST_DAY({target}) AS TIMESTAMP) + {day_time}"
-        return f"LEAST({same_day}, {last_day})"
+        return self._months_moved(value_sql, months, keep_fraction=True)
+
+    def _months_moved(self, value_sql: str, months_sql: str, *, keep_fraction: bool) -> str:
+        """*months_sql* Gregorian months after *value_sql*, at its time of day:
+        the same day of the month, or the last day where that does not exist,
+        as on every other engine (2026-01-31 plus a month is 2026-02-28, and
+        2026-02-28 plus a month 2026-03-28).
+
+        The first of the value's month moves by an interval (:func:`_months`),
+        never onto a missing day; the value's day of the month comes back, or
+        the target month's last (:func:`_days_to_month_end`) where it is
+        earlier, then its time of day. The value is written five times.
+        *keep_fraction* adds the time as a ``TIMESTAMP``: a ``DATE`` plus an
+        interval drops the fraction of a second.
+        """
+        target = f"TRUNC({value_sql}, 'MM') + {_month_interval(months_sql)}"
+        day = f"EXTRACT(DAY FROM {_as_timestamp(value_sql)}) - 1"
+        moved = f"{target} + LEAST({day}, {_days_to_month_end(target)})"
+        if keep_fraction:
+            day_time = f"({value_sql} - CAST(TRUNC({value_sql}) AS TIMESTAMP))"
+            return f"(CAST({moved} AS TIMESTAMP) + {day_time})"
+        return f"({moved} + ({value_sql} - TRUNC({value_sql})))"
 
     def period_start_add_sql(self, start_sql: str, unit: str, count: int) -> str:
         """A month interval alone (:func:`_months`): *start_sql* is the first of a
         month, which every month has, at midnight, so :meth:`date_add_sql`'s
-        guard for a day the month lacks (which writes it four times) changes
+        guard for a day the month lacks (which writes it five times) changes
         nothing. A ``DATE``, as :meth:`date_add_sql` gives, from a fiscal floor's
         ``TIMESTAMP`` too: compared with a ``DATE`` column, a ``TIMESTAMP`` bound
         converts the column, which no index on it serves."""
         if unit not in _MONTHS:
             return self.date_add_sql(start_sql, unit, count)
-        months = self.compile_expr(_months(count * _MONTHS[unit]))
+        months = _month_interval(str(count * _MONTHS[unit]))
         return f"CAST({start_sql} + {months} AS DATE)"
 
     def _fiscal_floor(self, value: Expr, grain: TimeGrain) -> Expr:
         """The base's floor with a month interval alone for both of its moves.
 
-        The catalog's ``date_add`` writes its operand six times (:meth:`_added`),
-        and the floor nests two: 36 copies of the value, which a relative range
+        The catalog's ``date_add`` writes its operand five times (:meth:`_added`),
+        and the floor nests two: 25 copies of the value, which a relative range
         nests again, into tens of megabytes of SQL. The floor reads the value's
         month alone, so the value is truncated to its month first, written once:
         the first of a month at midnight, which every month has, moved back and
@@ -606,13 +644,13 @@ class OracleDialect(Dialect):
 
     def _render_date_diff(self, unit: str, start: Expr, end: Expr) -> str:
         """Boundaries crossed, as the catalog counts them: both ends truncated to
-        *unit*, then the months between them, or the days (``DATE`` minus
-        ``DATE`` is a number of days) in the unit, rounded off the last digit of
-        a third or a seventh."""
+        *unit*, then the Gregorian months between them (:func:`_month_number`),
+        or the days (``DATE`` minus ``DATE`` is a number of days) in the unit,
+        rounded off the last digit of a third or a seventh."""
         left = self._render_date_trunc_sql(self.compile_expr(start), unit)
         right = self._render_date_trunc_sql(self.compile_expr(end), unit)
         if unit in _MONTHS:
-            count = f"MONTHS_BETWEEN({right}, {left})"
+            count = f"({_month_number(right)} - {_month_number(left)})"
             if _MONTHS[unit] != 1:
                 count = f"{count} / {_MONTHS[unit]}"
         else:
@@ -651,15 +689,22 @@ class OracleDialect(Dialect):
         ``CONNECT BY`` takes the scalar subqueries the bounds are. A plain
         ``WITH`` nests in a CTE's body. No rows where the bounds are NULL or the
         range ends before it starts.
+
+        *min_date* starts a period, so a month (quarter, year) is an interval
+        (:func:`_months`) from it, a ``DATE`` as every other period is. The rows
+        are counted before they are made, from the Gregorian months between the
+        bounds (:func:`_month_number`) or the days: a condition on the next
+        period would make it, and the one after December 9999 is past the last
+        date Oracle has (ORA-01841).
         """
-        if grain in _MONTHS:
-            per = _MONTHS[grain]
-            between = f"MONTHS_BETWEEN({max_date}, {min_date})"
-        else:
-            per = _DAY_UNITS[grain][0]
-            between = f"({max_date} - {min_date})"
+        per = _MONTHS[grain] if grain in _MONTHS else _DAY_UNITS[grain][0]
         n = "LEVEL - 1" if per == 1 else f"(LEVEL - 1) * {per}"
-        step = f"ADD_MONTHS({min_date}, {n})" if grain in _MONTHS else f"({min_date} + {n})"
+        if grain in _MONTHS:
+            step = f"CAST({min_date} + {_month_interval(n)} AS DATE)"
+            between = f"({_month_number(max_date)} - {_month_number(min_date)})"
+        else:
+            step = f"({min_date} + {n})"
+            between = f"({max_date} - {min_date})"
         last = between if per == 1 else f"{between} / {per}"
         prev = self.date_add_sql("spine_date", offset_grain, offset)
         source = self.alias_relation(
@@ -808,21 +853,26 @@ class OracleDialect(Dialect):
         """An integer, from the value's own clock fields.
 
         ``EXTRACT`` reads a zoned value in UTC and takes no hour from a
-        ``DATE`` (ORA-30076), so it reads the value cast to a ``TIMESTAMP``.
-        There is no ``QUARTER`` or ISO week field: ``TO_CHAR`` gives both
-        (``'Q'``, ``'IW'``), never the ``NLS_TERRITORY``-dependent ``'D'``.
+        ``DATE`` (ORA-30076), so it reads the value as a ``TIMESTAMP``
+        (:func:`_as_timestamp`).
+        There is no ``QUARTER`` or ISO week field. A quarter is the month's:
+        ``TO_CHAR(x, 'Q')`` counts the session's ``NLS_CALENDAR`` (Arabic
+        Hijrah puts 2026-03-31 in the fourth). An ISO week is ``'IW'``, which
+        is Gregorian in every session, never the ``NLS_TERRITORY``-dependent
+        ``'D'``.
         """
         rendered = self.compile_expr(value)
         match unit:
-            case "quarter" | "week":
-                fmt = "Q" if unit == "quarter" else "IW"
-                number = f"TO_NUMBER(TO_CHAR({rendered}, '{fmt}'))"
+            case "quarter":
+                number = f"CEIL(EXTRACT(MONTH FROM {_as_timestamp(rendered)}) / 3)"
+            case "week":
+                number = f"TO_NUMBER(TO_CHAR({rendered}, 'IW'))"
             case "day_of_week":
                 number = self._render_iso_day_of_week(value)
             case "second":
-                number = f"TRUNC(EXTRACT(SECOND FROM CAST({rendered} AS TIMESTAMP)))"
+                number = f"TRUNC(EXTRACT(SECOND FROM {_as_timestamp(rendered)}))"
             case _:
-                number = f"EXTRACT({self._SQL_UNITS[unit]} FROM CAST({rendered} AS TIMESTAMP))"
+                number = f"EXTRACT({self._SQL_UNITS[unit]} FROM {_as_timestamp(rendered)})"
         return f"CAST({number} AS {self._resolve_type_name('int')})"
 
     def _render_iso_day_of_week(self, value: Expr) -> str:
@@ -831,8 +881,11 @@ class OracleDialect(Dialect):
         return f"(TRUNC({rendered}) - TRUNC({rendered}, 'IW') + 1)"
 
     def _render_last_day(self, value: Expr) -> str:
-        """``LAST_DAY`` keeps the time of day; the date is the day alone."""
-        return f"TRUNC(LAST_DAY({self.compile_expr(value)}))"
+        """The first of the month and the days to its end
+        (:func:`_days_to_month_end`): a ``DATE``, the day alone. ``LAST_DAY``
+        counts the session's ``NLS_CALENDAR`` (:func:`_months`)."""
+        start = f"TRUNC({self.compile_expr(value)}, 'MM')"
+        return f"({start} + {_days_to_month_end(start)})"
 
     def _render_current_time(self) -> str:
         """No ``TIME`` type: ``'HH24:MI:SS'`` text, as on Databricks and ClickHouse."""
@@ -946,10 +999,9 @@ class OracleDialect(Dialect):
         """
         rendered = self.compile_expr(value)
         if self._is_zoned(value):
-            return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), {_KEY_TIME_FORMAT})"
+            return f"TO_CHAR(SYS_EXTRACT_UTC({rendered}), {_KEY_TIME_FORMAT}, {_GREGORIAN})"
         if self._is_temporal(value):
-            # TIMESTAMP(9): a plain TIMESTAMP keeps six digits of a second.
-            return f"TO_CHAR(CAST({rendered} AS TIMESTAMP(9)), {_KEY_TIME_FORMAT})"
+            return f"TO_CHAR({_as_timestamp(rendered)}, {_KEY_TIME_FORMAT}, {_GREGORIAN})"
         return f"TO_CHAR({rendered})"
 
     def _is_zoned(self, expr: Expr) -> bool:

@@ -47,6 +47,11 @@ from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
 
 ORACLE = OracleDialect()
+
+#: The Gregorian months from year 0 to a truncated date: a format, a column.
+_MONTH_NUMBER = (
+    """(EXTRACT(YEAR FROM TRUNC("{1}", '{0}')) * 12 + EXTRACT(MONTH FROM TRUNC("{1}", '{0}')))"""
+)
 ORDER_DATE = ColumnRef(name="ORDER_DATE", table="Orders", abstract_type="date")
 COUNTRY = ColumnRef(name="COUNTRY", table="Customers", abstract_type="string")
 
@@ -118,7 +123,11 @@ class TestGroupingByPeriod:
         )
         assert not re.search(r"GROUP BY \d", sql), sql
         assert 'MAX((SELECT spine_date FROM "date_spine" WHERE 1 = 0))' in sql
-        assert "CONNECT BY LEVEL" in sql
+        assert (
+            "CAST((SELECT min_date FROM \"date_range\") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH')"
+            in sql
+        )
+        assert "CONNECT BY LEVEL <= FLOOR(((EXTRACT(YEAR FROM (SELECT max_date" in sql
         assert '\n  ) "__ob_pop_src"' in sql and "\n) spine" in sql
 
 
@@ -249,10 +258,14 @@ class TestDates:
         assert sql == """(TRUNC("x" + 1, 'IW') - 1)"""
 
     def test_a_month_later_keeps_the_day_of_the_month(self) -> None:
-        """``ADD_MONTHS`` takes 2026-02-28 to 2026-03-31; every other engine to 03-28."""
-        sql = ORACLE.date_add_sql("d", "month", 1)
-        assert (
-            sql == "LEAST(ADD_MONTHS(d, 1), ADD_MONTHS(TRUNC(d, 'MM'), 1) + (d - TRUNC(d, 'MM')))"
+        """``ADD_MONTHS`` takes 2026-02-28 to 2026-03-31; every other engine to
+        03-28. The first of the month moves by an interval, and the days into the
+        month come back, the target month's last day where they overflow."""
+        target = "TRUNC(d, 'MM') + NUMTOYMINTERVAL(1, 'MONTH')"
+        days_left = f"(30 - MOD(EXTRACT(DAY FROM {target} + 30), 31))"
+        day = "EXTRACT(DAY FROM CAST(d AS TIMESTAMP(9))) - 1"
+        assert ORACLE.date_add_sql("d", "month", 1) == (
+            f"({target} + LEAST({day}, {days_left}) + (d - TRUNC(d)))"
         )
         assert ORACLE.date_add_sql("d", "day", -3) == "(d + NUMTODSINTERVAL(-3, 'DAY'))"
         assert ORACLE.date_add_sql("d", "week", 2) == "(d + NUMTODSINTERVAL(14, 'DAY'))"
@@ -331,8 +344,11 @@ class TestDates:
     @pytest.mark.parametrize(
         ("unit", "fragment"),
         [
-            ("month", "MONTHS_BETWEEN(TRUNC(\"e\", 'MM'), TRUNC(\"s\", 'MM'))"),
-            ("year", "MONTHS_BETWEEN(TRUNC(\"e\", 'YYYY'), TRUNC(\"s\", 'YYYY')) / 12"),
+            ("month", f"({_MONTH_NUMBER.format('MM', 'e')} - {_MONTH_NUMBER.format('MM', 's')})"),
+            (
+                "year",
+                f"({_MONTH_NUMBER.format('YYYY', 'e')} - {_MONTH_NUMBER.format('YYYY', 's')}) / 12",
+            ),
             ("day", "ROUND((TRUNC(\"e\", 'DD') - TRUNC(\"s\", 'DD')) * 1)"),
             ("hour", "ROUND((TRUNC(\"e\", 'HH24') - TRUNC(\"s\", 'HH24')) * 24)"),
         ],
@@ -345,12 +361,19 @@ class TestDates:
         assert ORACLE.compile_expr(call) == f"CAST({fragment} AS NUMBER(10))"
 
     def test_the_date_spine_connects_by_level(self) -> None:
-        """A ``WITH`` cannot nest in a CTE's body (ORA-32034)."""
+        """A recursive ``WITH`` cannot nest in a CTE's body (ORA-32034)."""
         sql = ORACLE.render_date_spine_cte_sql("mn", "mx", "quarter", -1, "year")
-        assert "ADD_MONTHS(mn, (LEVEL - 1) * 3) AS spine_date" in sql
-        assert "CONNECT BY LEVEL <= FLOOR(MONTHS_BETWEEN(mx, mn) / 3) + 1" in sql
+        moved = "mn + NUMTOYMINTERVAL((LEVEL - 1) * 3, 'MONTH')"
+        assert f"CAST({moved} AS DATE) AS spine_date" in sql
+        months = (
+            "((EXTRACT(YEAR FROM mx) * 12 + EXTRACT(MONTH FROM mx))"
+            " - (EXTRACT(YEAR FROM mn) * 12 + EXTRACT(MONTH FROM mn)))"
+        )
+        assert f"CONNECT BY LEVEL <= FLOOR({months} / 3) + 1" in sql
         assert "WITH" not in sql
         assert sql.endswith("\n) spine")
+        days = ORACLE.render_date_spine_cte_sql("mn", "mx", "week", -1, "week")
+        assert "CONNECT BY LEVEL <= FLOOR((mx - mn) / 7) + 1" in days
 
 
 DATE_MEASURES_YAML = """
@@ -619,7 +642,7 @@ class TestTimeZones:
         sql = ORACLE.compile_expr(
             InTimeZone(expr=ColumnRef(name="t"), zone="Europe/Berlin", from_zone="UTC")
         )
-        read = "(FROM_TZ(CAST(\"t\" AS TIMESTAMP), 'UTC') AT TIME ZONE 'Europe/Berlin')"
+        read = "(FROM_TZ(CAST(\"t\" AS TIMESTAMP(9)), 'UTC') AT TIME ZONE 'Europe/Berlin')"
         assert sql.startswith(f"(SYS_EXTRACT_UTC({read}) + NUMTODSINTERVAL(")
 
     def test_an_aware_times_clock_is_its_utc_time_and_offset(self) -> None:
@@ -641,7 +664,7 @@ class TestTimeZones:
         """The region ``'UTC'`` is the same instant, which thin mode cannot fetch
         (DPY-3022)."""
         sql = ORACLE.render_utc_moment(UtcMoment(expr=ColumnRef(name="t"), zone="Europe/Berlin"))
-        assert sql == "FROM_TZ(CAST(\"t\" AS TIMESTAMP), '+00:00')"
+        assert sql == "FROM_TZ(CAST(\"t\" AS TIMESTAMP(9)), '+00:00')"
 
     def test_a_dates_first_moment_never_builds_a_skipped_midnight(self) -> None:
         """``FROM_TZ`` of a midnight the clocks skip is ORA-01878: the midnight is
@@ -798,21 +821,24 @@ class TestCatalog:
     @pytest.mark.parametrize(
         ("unit", "number"),
         [
-            ("year", "EXTRACT(YEAR FROM CAST(DATE '2026-08-15' AS TIMESTAMP))"),
-            ("quarter", "TO_NUMBER(TO_CHAR(DATE '2026-08-15', 'Q'))"),
+            ("year", "EXTRACT(YEAR FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9)))"),
+            ("quarter", "CEIL(EXTRACT(MONTH FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9))) / 3)"),
             ("week", "TO_NUMBER(TO_CHAR(DATE '2026-08-15', 'IW'))"),
             ("day_of_week", "(TRUNC(DATE '2026-08-15') - TRUNC(DATE '2026-08-15', 'IW') + 1)"),
-            ("hour", "EXTRACT(HOUR FROM CAST(DATE '2026-08-15' AS TIMESTAMP))"),
-            ("second", "TRUNC(EXTRACT(SECOND FROM CAST(DATE '2026-08-15' AS TIMESTAMP)))"),
+            ("hour", "EXTRACT(HOUR FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9)))"),
+            ("second", "TRUNC(EXTRACT(SECOND FROM CAST(DATE '2026-08-15' AS TIMESTAMP(9))))"),
         ],
     )
     def test_extract_reads_the_values_own_fields(self, unit: str, number: str) -> None:
-        """Through a ``TIMESTAMP``: a zoned value's ``EXTRACT`` is UTC's, and a
+        """Through a ``TIMESTAMP(9)``: a zoned value's ``EXTRACT`` is UTC's, and a
         ``DATE`` has no hour field (ORA-30076); never the territory's ``'D'``."""
         assert _call(f"extract('{unit}', DATE '2026-08-15')") == f"CAST({number} AS NUMBER(10))"
 
     def test_last_day_is_a_date(self) -> None:
-        assert _call("last_day(DATE '2026-08-15')") == "TRUNC(LAST_DAY(DATE '2026-08-15'))"
+        start = "TRUNC(DATE '2026-08-15', 'MM')"
+        assert _call("last_day(DATE '2026-08-15')") == (
+            f"({start} + (30 - MOD(EXTRACT(DAY FROM {start} + 30), 31)))"
+        )
 
     def test_current_time_is_text(self) -> None:
         assert _call("current_time()") == "TO_CHAR(CAST(SYSTIMESTAMP AS TIMESTAMP), 'HH24:MI:SS')"
@@ -922,6 +948,138 @@ class TestAggregates:
     )
     def test_a_time_in_a_count_key_keeps_all_of_it(self, value: Expr, text: str) -> None:
         """A computed date or a time read in a zone too, not only a column: in the
-        session's ``DD-MON-RR`` 1926 and 2026 are one key."""
+        session's ``DD-MON-RR`` 1926 and 2026 are one key. Gregorian fields: a
+        Japanese Imperial session writes 1989-05-01 and 2019-05-01 alike, each
+        the first year of an era."""
         sql = ORACLE.compile_expr(FunctionCall(name="COUNT", args=[COUNTRY, value], distinct=True))
-        assert f"{text}'SYYYY-MM-DD HH24:MI:SS.FF9')" in sql, sql
+        fields = "'SYYYY-MM-DD HH24:MI:SS.FF9', 'NLS_CALENDAR = GREGORIAN')"
+        assert f"{text}{fields}" in sql, sql
+
+
+#: The functions that count the session's ``NLS_CALENDAR``: a quarter by
+#: ``TO_CHAR``'s ``'Q'``, as ``TRUNC``'s is Gregorian.
+_CALENDAR_BOUND = re.compile(
+    r"ADD_MONTHS|LAST_DAY|MONTHS_BETWEEN|TO_CHAR\((?:[^()]|\([^()]*\))*, 'Q'\)"
+)
+
+
+class TestSessionCalendar:
+    """``ADD_MONTHS``, ``LAST_DAY``, ``MONTHS_BETWEEN`` and ``TO_CHAR``'s year,
+    month and quarter count the months of the session's ``NLS_CALENDAR``: under
+    ``PERSIAN``, ``ADD_MONTHS`` takes 2026-03-01 a month on to 2026-03-30, and
+    under Arabic Hijrah 2026-03-31 is in the fourth quarter. ``TRUNC``,
+    ``EXTRACT`` and interval arithmetic are Gregorian in every session, so the
+    SQL counts months with them alone."""
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            *(
+                pytest.param(ORACLE.date_add_sql("d", unit, -2), id=f"date_add_sql {unit}")
+                for unit in ("month", "quarter", "year")
+            ),
+            *(
+                pytest.param(ORACLE.timestamp_add_sql("t", unit, 5), id=f"timestamp_add_sql {unit}")
+                for unit in ("month", "quarter", "year")
+            ),
+            *(
+                pytest.param(
+                    ORACLE.render_date_spine_cte_sql("mn", "mx", unit, -1, unit), id=f"spine {unit}"
+                )
+                for unit in ("month", "quarter", "year")
+            ),
+            pytest.param(_call("date_add('month', 1, DATE '2026-01-31')"), id="date_add"),
+            *(
+                pytest.param(
+                    _call(f"date_diff('{unit}', DATE '2026-01-31', DATE '2026-08-15')"),
+                    id=f"date_diff {unit}",
+                )
+                for unit in ("month", "quarter", "year")
+            ),
+            pytest.param(_call("last_day(DATE '2026-08-15')"), id="last_day"),
+            pytest.param(_call("extract('quarter', DATE '2026-08-15')"), id="extract quarter"),
+        ],
+    )
+    def test_no_month_is_the_sessions(self, sql: str) -> None:
+        assert not _CALENDAR_BOUND.search(sql), sql
+
+    @pytest.mark.parametrize("calendar", [False, True])
+    @pytest.mark.parametrize("unit", ["month", "quarter", "year", "fiscal_quarter", "fiscal_year"])
+    def test_a_relative_range_counts_gregorian_months(self, unit: str, calendar: bool) -> None:
+        """Rolling (the last three months to today) and whole periods."""
+        sql = ORACLE.compile_expr(
+            RelativeDateRange(
+                column=ColumnRef(name="x"),
+                unit=unit,
+                count=3,
+                direction="past",
+                calendar=calendar,
+                zone="Europe/Vienna",
+                grain=unit,
+            )
+        )
+        assert not _CALENDAR_BOUND.search(sql), sql
+
+
+class TestDecember9999:
+    """9999-12-31 is the last date Oracle has: SQL that makes a later one fails
+    (ORA-01841), though the value it gives is earlier. A month's last day is
+    counted from its first, and a spine counts its periods, so neither makes
+    the month after December 9999."""
+
+    @pytest.mark.parametrize(
+        ("sql", "months"),
+        [
+            *(
+                pytest.param(ORACLE.date_add_sql("d", unit, 5), str(5 * per), id=f"date {unit}")
+                for unit, per in (("month", 1), ("quarter", 3), ("year", 12))
+            ),
+            pytest.param(ORACLE.timestamp_add_sql("t", "month", 5), "5", id="timestamp"),
+            pytest.param(_call("date_add('month', 5, DATE '9999-07-15')"), "5", id="date_add"),
+        ],
+    )
+    def test_a_month_move_makes_its_target_month_alone(self, sql: str, months: str) -> None:
+        moves = re.findall(r"NUMTOYMINTERVAL\(([^,]+), 'MONTH'\)", sql)
+        assert moves and set(moves) == {months}, sql
+
+    def test_last_day_makes_no_other_month(self) -> None:
+        assert "INTERVAL" not in _call("last_day(DATE '9999-12-15')")
+
+    @pytest.mark.parametrize("unit", ["month", "quarter", "year"])
+    def test_a_spine_counts_its_periods(self, unit: str) -> None:
+        """A condition on the period after the last would make it."""
+        sql = ORACLE.render_date_spine_cte_sql("mn", "mx", unit, -1, unit)
+        condition = sql.split("CONNECT BY ", 1)[1].split("\n", 1)[0]
+        assert condition.startswith("LEVEL <= FLOOR(") and "INTERVAL" not in condition, condition
+
+
+_T = ColumnRef(name="t")
+
+
+class TestNanoseconds:
+    """A ``TIMESTAMP(9)`` keeps nine digits of a second, and a cast to a plain
+    ``TIMESTAMP`` rounds them to six: 2026-01-31 23:59:59.999999999 became
+    February 1, so a month later was March 1, its day February. Every cast of
+    a value keeps all nine."""
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            pytest.param(ORACLE.timestamp_add_sql('"t"', "month", 1), id="timestamp_add"),
+            pytest.param(ORACLE.date_add_sql('"t"', "quarter", 1), id="date_add"),
+            *(
+                pytest.param(ORACLE._render_extract(unit, _T), id=f"extract {unit}")
+                for unit in ("year", "quarter", "month", "day", "hour", "minute", "second")
+            ),
+            pytest.param(
+                ORACLE.compile_expr(InTimeZone(expr=_T, zone="Europe/Berlin", from_zone="UTC")),
+                id="in a zone",
+            ),
+            pytest.param(
+                ORACLE.render_utc_moment(UtcMoment(expr=_T, zone="Europe/Berlin")), id="utc"
+            ),
+        ],
+    )
+    def test_a_value_is_cast_with_every_digit(self, sql: str) -> None:
+        casts = re.findall(r'CAST\("t" AS ([A-Z]+(?:\(\d\))?)\)', sql)
+        assert casts and set(casts) == {"TIMESTAMP(9)"}, sql
