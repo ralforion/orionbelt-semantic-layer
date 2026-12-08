@@ -4,6 +4,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ## [Unreleased]
 
+### Added
+
+- **`ob-oracle`, a DB-API driver for Oracle Database 23ai and later.** The OrionBelt server does not run queries through it yet; that comes with a later release. It reads Oracle through python-oracledb in thin mode, so no Oracle Instant Client is needed, and it fetches every query as Arrow, batch by batch, with `fetch_arrow_table()` and `fetch_record_batch()`. Results come in the types the other engines give. A `NUMBER(p, s)` is the exact decimal it is, not a double. A whole `NUMBER` of up to 19 digits, which is how the dialect writes an integer, a `BIGINT` and a count, is `int64`; a value past `int64` raises a `DataError` naming the column. Text is `string`, and a `DATE` or `TIMESTAMP` is `timestamp[us]`, whatever its precision. A `NUMBER` declared without a precision arrives as a double, as python-oracledb reads it. Every session sets ISO date and timestamp formats, a point as the decimal character and `BINARY` sort and comparison, so a value without a type of its own does not depend on the client machine's language settings. `connect()` takes `schema`, `client_name` (the session's `PROGRAM`), `autocommit` and `read_only` (`ALTER SESSION SET READ_ONLY = TRUE`), and refuses a server older than 23ai, naming its version. It requires `oracledb>=26.0.1`, the release that fixed Arrow fetches misreading a value repeated from the row before. Through the driver, on Oracle AI Database 26ai Free 23.26, the 21 drift corpus queries, 31 other query shapes and 20 time zone shapes, with and without a query time zone, return the DuckDB rows.
+
 ## [3.3.1] - 2026-12-08
 
 ### Upgrading from 3.3.0

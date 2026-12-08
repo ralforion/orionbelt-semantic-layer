@@ -603,9 +603,10 @@ class OracleDialect(Dialect):
     def render_date_spine_cte_sql(
         self, min_date: str, max_date: str, grain: str, offset: int, offset_grain: str
     ) -> str:
-        """One row per period by ``CONNECT BY LEVEL``: a ``WITH`` cannot nest in a
-        CTE's body here (ORA-32034), and ``CONNECT BY`` takes the scalar
-        subqueries the bounds are. No rows where the bounds are NULL or the
+        """One row per period by ``CONNECT BY LEVEL``: a recursive ``WITH`` cannot
+        nest in a CTE's body here, not even in a subquery of it (ORA-32034), and
+        ``CONNECT BY`` takes the scalar subqueries the bounds are. A plain
+        ``WITH`` nests in a CTE's body. No rows where the bounds are NULL or the
         range ends before it starts.
         """
         if grain in _MONTHS:

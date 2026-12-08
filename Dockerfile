@@ -17,8 +17,8 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 #   - flight-duckdb-only (default) — pyarrow + ob-flight-extension + ob-duckdb
 #     only. Smallest image; used by the Cloud Run demo which only needs
 #     the baked-in DuckDB seed.
-#   - flight — pyarrow + ob-flight-extension + all 8 vendor drivers
-#     (BigQuery, ClickHouse, Databricks, Dremio, DuckDB, MySQL, Postgres,
+#   - flight — pyarrow + ob-flight-extension + every vendor driver
+#     (BigQuery, ClickHouse, Databricks, Dremio, DuckDB, MySQL, Oracle, Postgres,
 #     Snowflake). Required for integration tests that execute against a
 #     non-DuckDB backend (e.g. the Dremio Stage-2 suite).
 #   - hardcharger: the driver for DuckDB sources whose queries run on
