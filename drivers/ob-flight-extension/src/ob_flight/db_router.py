@@ -145,11 +145,14 @@ def connect(source: DataSource | str, **overrides: Any) -> Any:
 #: Read-only where the engine has a session setting for it; elsewhere what OBSL
 #: may write is what the role it logs in as may write. Dremio's driver already
 #: opens with autocommit on; BigQuery, Databricks and ClickHouse hold no
-#: transaction open across these reads. DuckDB: open read-only to avoid
+#: transaction open across these reads. ClickHouse's ``readonly`` setting is
+#: per query, and the driver leaves it to a user's profile that sets it already.
+#: DuckDB: open read-only to avoid
 #: cross-process file lock conflicts. MotherDuck is remote, so no local file
 #: lock exists to conflict over -- but read-only is still correct for a
 #: semantic layer that only reads, and a `md:` connection accepts it.
 _SESSION_DEFAULTS: dict[str, dict[str, Any]] = {
+    "clickhouse": {"read_only": True},
     "duckdb": {"read_only": True},
     "mysql": {"autocommit": True, "read_only": True},
     "postgres": {"autocommit": True, "read_only": True},

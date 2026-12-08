@@ -116,16 +116,26 @@ jobs:
   # The live tests run against real engines, and the jobs above reach none, so
   # a type that one engine's driver gets wrong was invisible to CI. From 2.27.0
   # to 3.3.0 a Postgres NUMERIC reached format=arrow clients as text and every
-  # run here passed. Postgres needs no credentials: testcontainers starts it on
-  # the runner's Docker, as it does locally.
-  postgres:
-    name: live tests (Postgres)
+  # run here passed. Postgres and ClickHouse need no credentials:
+  # testcontainers starts them on the runner's Docker, as it does locally.
+  live:
+    name: live tests (${{ matrix.name }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.tier != 'prose' && needs.changes.outputs.tier != 'docs' }}
     runs-on: ubuntu-latest
     # A live test that waits on a lock waits forever; fail it well before the
     # six hours GitHub would otherwise give it.
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Postgres
+            tests: tests/integration/drift/vendor_exec -k postgres
+          # ClickHouse's read-only sessions; the rest of its live suite is not
+          # run here yet.
+          - name: ClickHouse
+            tests: tests/integration/drift/vendor_exec/test_read_only_sessions_exec.py -k clickhouse
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -145,8 +155,8 @@ jobs:
       - name: Build the seed database
         run: uv run python scripts/build_demo_duckdb.py
 
-      - name: Run the Postgres live tests
-        run: uv run pytest -m docker tests/integration/drift/vendor_exec -k postgres --tb=short -q
+      - name: Run the ${{ matrix.name }} live tests
+        run: uv run pytest -m docker ${{ matrix.tests }} --tb=short -q
 
   coverage:
     needs: changes

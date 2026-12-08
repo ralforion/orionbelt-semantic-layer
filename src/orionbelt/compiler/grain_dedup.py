@@ -1074,7 +1074,7 @@ def wrap_with_grain_dedup(
     }
     # A selected dimension the predicate also tests is a column out here too:
     # of ``main``, or of the group list when the groups are read from it.
-    to_dimensions = dimensions_to_aliases(resolved, model, dims_table)
+    to_dimensions = dimensions_to_aliases(resolved, model, dialect, dims_table)
     moved = [_substitute_aliases(to_dimensions(hf.expression), outer_exprs) for hf in outer_having]
     _reject_unmovable_having(moved, model.data_objects)
     outer_where = _combine(moved)
