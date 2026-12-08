@@ -29,10 +29,10 @@ SELECT MAX("Sales Month") AS "as_of"
 FROM "cumulative_as_of_shown" "cumulative_as_of_shown"
 ),
 "cumulative_as_of" AS (
-SELECT "cumulative_as_of_periods"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN CAST(MONTHS_BETWEEN(TRUNC("cumulative_as_of_point"."as_of", 'YYYY'), TRUNC("cumulative_as_of_periods"."Sales Month", 'YYYY')) / 12 AS NUMBER(10)) = 0 THEN "cumulative_as_of_periods"."Total Sales" END) AS "YTD Sales", SUM("cumulative_as_of_periods"."Total Sales") AS "Cumulative Sales"
+SELECT "cumulative_as_of_periods"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN CAST(((EXTRACT(YEAR FROM TRUNC("cumulative_as_of_point"."as_of", 'YYYY')) * 12 + EXTRACT(MONTH FROM TRUNC("cumulative_as_of_point"."as_of", 'YYYY'))) - (EXTRACT(YEAR FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'YYYY')) * 12 + EXTRACT(MONTH FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'YYYY')))) / 12 AS NUMBER(10)) = 0 THEN "cumulative_as_of_periods"."Total Sales" END) AS "YTD Sales", SUM("cumulative_as_of_periods"."Total Sales") AS "Cumulative Sales"
 FROM "cumulative_as_of_periods" "cumulative_as_of_periods"
 CROSS JOIN "cumulative_as_of_point" "cumulative_as_of_point"
-WHERE CAST(MONTHS_BETWEEN(TRUNC("cumulative_as_of_point"."as_of", 'MM'), TRUNC("cumulative_as_of_periods"."Sales Month", 'MM')) AS NUMBER(10)) >= 0
+WHERE CAST(((EXTRACT(YEAR FROM TRUNC("cumulative_as_of_point"."as_of", 'MM')) * 12 + EXTRACT(MONTH FROM TRUNC("cumulative_as_of_point"."as_of", 'MM'))) - (EXTRACT(YEAR FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'MM')) * 12 + EXTRACT(MONTH FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'MM')))) AS NUMBER(10)) >= 0
 GROUP BY "cumulative_as_of_periods"."Sales Region Name"
 ),
 "cumulative_joined" AS (

@@ -9,13 +9,13 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
 ),
 "date_spine" AS (
 SELECT spine_date,
-       CASE WHEN LEAST(ADD_MONTHS(spine_date, -1), ADD_MONTHS(TRUNC(spine_date, 'MM'), -1) + (spine_date - TRUNC(spine_date, 'MM'))) >= (SELECT min_date FROM "date_range")
-            THEN LEAST(ADD_MONTHS(spine_date, -1), ADD_MONTHS(TRUNC(spine_date, 'MM'), -1) + (spine_date - TRUNC(spine_date, 'MM'))) END AS spine_date_prev
+       CASE WHEN LEAST(TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + (spine_date - TRUNC(spine_date, 'MM')), TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + NUMTOYMINTERVAL(1, 'MONTH') - 1 + (spine_date - TRUNC(spine_date))) >= (SELECT min_date FROM "date_range")
+            THEN LEAST(TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + (spine_date - TRUNC(spine_date, 'MM')), TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + NUMTOYMINTERVAL(1, 'MONTH') - 1 + (spine_date - TRUNC(spine_date))) END AS spine_date_prev
 FROM (
-  SELECT ADD_MONTHS((SELECT min_date FROM "date_range"), LEVEL - 1) AS spine_date
+  SELECT CAST((SELECT min_date FROM "date_range") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH') AS DATE) AS spine_date
   FROM dual
   WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
-  CONNECT BY LEVEL <= FLOOR(MONTHS_BETWEEN((SELECT max_date FROM "date_range"), (SELECT min_date FROM "date_range"))) + 1
+  CONNECT BY (SELECT min_date FROM "date_range") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH') <= (SELECT max_date FROM "date_range")
 ) spine
 ),
 "pop_base" AS (
@@ -52,13 +52,13 @@ SELECT MIN("__ob_pop_src"."__ob_bucket") AS min_date,
 ),
 "date_spine_lookback" AS (
 SELECT spine_date,
-       CASE WHEN LEAST(ADD_MONTHS(spine_date, -1), ADD_MONTHS(TRUNC(spine_date, 'MM'), -1) + (spine_date - TRUNC(spine_date, 'MM'))) >= (SELECT min_date FROM "date_range_lookback")
-            THEN LEAST(ADD_MONTHS(spine_date, -1), ADD_MONTHS(TRUNC(spine_date, 'MM'), -1) + (spine_date - TRUNC(spine_date, 'MM'))) END AS spine_date_prev
+       CASE WHEN LEAST(TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + (spine_date - TRUNC(spine_date, 'MM')), TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + NUMTOYMINTERVAL(1, 'MONTH') - 1 + (spine_date - TRUNC(spine_date))) >= (SELECT min_date FROM "date_range_lookback")
+            THEN LEAST(TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + (spine_date - TRUNC(spine_date, 'MM')), TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-1, 'MONTH') + NUMTOYMINTERVAL(1, 'MONTH') - 1 + (spine_date - TRUNC(spine_date))) END AS spine_date_prev
 FROM (
-  SELECT ADD_MONTHS((SELECT min_date FROM "date_range_lookback"), LEVEL - 1) AS spine_date
+  SELECT CAST((SELECT min_date FROM "date_range_lookback") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH') AS DATE) AS spine_date
   FROM dual
   WHERE (SELECT min_date FROM "date_range_lookback") <= (SELECT max_date FROM "date_range_lookback")
-  CONNECT BY LEVEL <= FLOOR(MONTHS_BETWEEN((SELECT max_date FROM "date_range_lookback"), (SELECT min_date FROM "date_range_lookback"))) + 1
+  CONNECT BY (SELECT min_date FROM "date_range_lookback") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH') <= (SELECT max_date FROM "date_range_lookback")
 ) spine
 ),
 "pop_lookback" AS (

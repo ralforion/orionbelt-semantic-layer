@@ -15,9 +15,9 @@ LEFT JOIN "orionbelt_1"."regions" "Regions" ON "Countries"."region" = "Regions".
 GROUP BY "Regions"."regionname", CAST(TRUNC("Sales"."salesdate", 'MM') AS DATE)
 ),
 "cumulative_as_of" AS (
-SELECT "cumulative_as_of_periods"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN CAST(MONTHS_BETWEEN(TRUNC(CAST(TRUNC(DATE '2022-03-18', 'MM') AS DATE), 'YYYY'), TRUNC("cumulative_as_of_periods"."Sales Month", 'YYYY')) / 12 AS NUMBER(10)) = 0 THEN "cumulative_as_of_periods"."Total Sales" END) AS "YTD Sales", SUM("cumulative_as_of_periods"."Total Sales") AS "Cumulative Sales"
+SELECT "cumulative_as_of_periods"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN CAST(((EXTRACT(YEAR FROM TRUNC(CAST(TRUNC(DATE '2022-03-18', 'MM') AS DATE), 'YYYY')) * 12 + EXTRACT(MONTH FROM TRUNC(CAST(TRUNC(DATE '2022-03-18', 'MM') AS DATE), 'YYYY'))) - (EXTRACT(YEAR FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'YYYY')) * 12 + EXTRACT(MONTH FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'YYYY')))) / 12 AS NUMBER(10)) = 0 THEN "cumulative_as_of_periods"."Total Sales" END) AS "YTD Sales", SUM("cumulative_as_of_periods"."Total Sales") AS "Cumulative Sales"
 FROM "cumulative_as_of_periods" "cumulative_as_of_periods"
-WHERE CAST(MONTHS_BETWEEN(TRUNC(CAST(TRUNC(DATE '2022-03-18', 'MM') AS DATE), 'MM'), TRUNC("cumulative_as_of_periods"."Sales Month", 'MM')) AS NUMBER(10)) >= 0
+WHERE CAST(((EXTRACT(YEAR FROM TRUNC(CAST(TRUNC(DATE '2022-03-18', 'MM') AS DATE), 'MM')) * 12 + EXTRACT(MONTH FROM TRUNC(CAST(TRUNC(DATE '2022-03-18', 'MM') AS DATE), 'MM'))) - (EXTRACT(YEAR FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'MM')) * 12 + EXTRACT(MONTH FROM TRUNC("cumulative_as_of_periods"."Sales Month", 'MM')))) AS NUMBER(10)) >= 0
 GROUP BY "cumulative_as_of_periods"."Sales Region Name"
 ),
 "cumulative_as_of_periods_2" AS (
@@ -29,7 +29,7 @@ LEFT JOIN "orionbelt_1"."regions" "Regions" ON "Countries"."region" = "Regions".
 GROUP BY "Regions"."regionname", CAST(TRUNC("Sales"."salesdate", 'DD') AS DATE)
 ),
 "cumulative_as_of_2" AS (
-SELECT "cumulative_as_of_periods_2"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN CAST(MONTHS_BETWEEN(TRUNC(DATE '2022-03-18', 'MM'), TRUNC("cumulative_as_of_periods_2"."Sales Date", 'MM')) AS NUMBER(10)) = 0 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "MTD Sales", AVG(CASE WHEN CAST(ROUND((TRUNC(DATE '2022-03-18', 'DD') - TRUNC("cumulative_as_of_periods_2"."Sales Date", 'DD')) * 1) AS NUMBER(10)) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Rolling 30 Day Sales", MAX(CASE WHEN CAST(ROUND((TRUNC(DATE '2022-03-18', 'DD') - TRUNC("cumulative_as_of_periods_2"."Sales Date", 'DD')) * 1) AS NUMBER(10)) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Peak Daily Sales 30D"
+SELECT "cumulative_as_of_periods_2"."Sales Region Name" AS "Sales Region Name", SUM(CASE WHEN CAST(((EXTRACT(YEAR FROM TRUNC(DATE '2022-03-18', 'MM')) * 12 + EXTRACT(MONTH FROM TRUNC(DATE '2022-03-18', 'MM'))) - (EXTRACT(YEAR FROM TRUNC("cumulative_as_of_periods_2"."Sales Date", 'MM')) * 12 + EXTRACT(MONTH FROM TRUNC("cumulative_as_of_periods_2"."Sales Date", 'MM')))) AS NUMBER(10)) = 0 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "MTD Sales", AVG(CASE WHEN CAST(ROUND((TRUNC(DATE '2022-03-18', 'DD') - TRUNC("cumulative_as_of_periods_2"."Sales Date", 'DD')) * 1) AS NUMBER(10)) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Rolling 30 Day Sales", MAX(CASE WHEN CAST(ROUND((TRUNC(DATE '2022-03-18', 'DD') - TRUNC("cumulative_as_of_periods_2"."Sales Date", 'DD')) * 1) AS NUMBER(10)) <= 29 THEN "cumulative_as_of_periods_2"."Total Sales" END) AS "Peak Daily Sales 30D"
 FROM "cumulative_as_of_periods_2" "cumulative_as_of_periods_2"
 WHERE CAST(ROUND((TRUNC(DATE '2022-03-18', 'DD') - TRUNC("cumulative_as_of_periods_2"."Sales Date", 'DD')) * 1) AS NUMBER(10)) >= 0
 GROUP BY "cumulative_as_of_periods_2"."Sales Region Name"
