@@ -256,6 +256,33 @@ class TestDates:
         assert ORACLE.date_add_sql("d", "day", -3) == "(d + NUMTODSINTERVAL(-3, 'DAY'))"
         assert ORACLE.date_add_sql("d", "week", 2) == "(d + NUMTODSINTERVAL(14, 'DAY'))"
 
+    def test_a_period_start_moves_by_add_months_alone(self) -> None:
+        """The first of a month has no day another month lacks: no guard, one copy."""
+        assert ORACLE.period_start_add_sql("p", "quarter", -2) == "ADD_MONTHS(p, -6)"
+        assert ORACLE.period_start_add_sql("p", "week", 1) == ORACLE.date_add_sql("p", "week", 1)
+
+    def test_every_other_dialect_moves_a_period_start_as_any_date(self) -> None:
+        for name in DialectRegistry.available():
+            dialect = DialectRegistry.get(name)
+            if name != "oracle":
+                assert dialect.period_start_add_sql("p", "month", 1) == dialect.date_add_sql(
+                    "p", "month", 1
+                )
+
+    @pytest.mark.parametrize(
+        ("grain", "rendered"),
+        [
+            (TimeGrain.FISCAL_YEAR, """CAST(ADD_MONTHS(TRUNC(ADD_MONTHS("x", -7), 'YYYY'), 7)"""),
+            (TimeGrain.FISCAL_QUARTER, """CAST(ADD_MONTHS(TRUNC(ADD_MONTHS("x", -1), 'Q'), 1)"""),
+        ],
+    )
+    def test_a_fiscal_floor_writes_its_value_once(self, grain: TimeGrain, rendered: str) -> None:
+        """Two catalog ``date_add`` calls wrote the value 36 times."""
+        dialect = OracleDialect()
+        dialect.fiscal_year_start_month = 8
+        sql = dialect.compile_expr(dialect.render_time_grain(ColumnRef(name="x"), grain))
+        assert sql == f"{rendered} AS TIMESTAMP(9))"
+
     @pytest.mark.parametrize(
         ("unit", "fragment"),
         [
@@ -497,6 +524,49 @@ class TestNow:
         assert "SYSTIMESTAMP AT TIME ZONE" in sql
         for session in ("CURRENT_DATE", "CURRENT_TIMESTAMP", "LOCALTIMESTAMP", "SESSIONTIMEZONE"):
             assert session not in sql
+
+
+FISCAL_EVENTS_YAML = """
+version: 1.0
+settings: {queryTimezone: America/Santiago, fiscalYearStartMonth: 2}
+dataObjects:
+  Events:
+    code: EVENTS
+    columns:
+      Event: {code: ID, abstractType: int, primaryKey: true}
+      At: {code: STAMP, abstractType: timestamp_tz}
+dimensions:
+  Period: {dataObject: Events, column: At, resultType: timestamp_tz, timeGrain: fiscal_year}
+"""
+
+
+def test_a_relative_range_on_a_fiscal_period_stays_small() -> None:
+    """A month moved inside a fiscal floor, inside a range's bounds, each writing
+    its operand several times over: this query was 56 MB on Oracle, 3.6 KB on
+    DuckDB, and took sqlglot's check some 20 seconds."""
+    raw, source_map = TrackedLoader().load_string(FISCAL_EVENTS_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    query = QueryObject.model_validate(
+        {
+            "select": {"fields": ["Events.Event"]},
+            "where": [
+                {
+                    "field": "Period",
+                    "op": "relative",
+                    "value": {
+                        "unit": "fiscal_quarter",
+                        "count": 1,
+                        "calendar": True,
+                        "direction": "future",
+                    },
+                }
+            ],
+        }
+    )
+    oracle = CompilationPipeline().compile(query, model, "oracle").sql
+    duckdb = CompilationPipeline().compile(query, model, "duckdb").sql
+    assert len(oracle) < 10 * len(duckdb)
 
 
 class TestTimeZones:

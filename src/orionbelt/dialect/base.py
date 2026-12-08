@@ -1563,6 +1563,17 @@ class Dialect(ABC):
         """
         return self.date_add_sql(timestamp_sql, unit, count)
 
+    def period_start_add_sql(self, start_sql: str, unit: str, count: int) -> str:
+        """*count* units after *start_sql*, a date that starts a period of *unit*.
+
+        For a month, quarter or year: the first of a month, which every month
+        has. An engine whose month arithmetic guards against a day the month
+        lacks needs no guard here; one that writes its operand more than once
+        for it would otherwise multiply a nested period start. Default:
+        :meth:`date_add_sql`.
+        """
+        return self.date_add_sql(start_sql, unit, count)
+
     def render_date_trunc_sql(self, column_sql: str, grain: str) -> str:
         """Truncate a date/timestamp to the given grain, as a SQL string.
 
@@ -3509,7 +3520,7 @@ class Dialect(ABC):
             current = self.render_date_trunc_sql(base, unit)
 
             def shifted(periods: int) -> str:
-                return self.date_add_sql(current, step, periods) if periods else current
+                return self.period_start_add_sql(current, step, periods) if periods else current
 
             # The first period taken, counted from the current one (0).
             first = (0 if include_current else 1) if direction == "future" else -count
@@ -3539,7 +3550,7 @@ class Dialect(ABC):
         if grain is None or grain in _DAY_OR_SHORTER:
             return day_sql
         floor = self.render_date_trunc_sql(self.date_add_sql(day_sql, "day", -1), grain)
-        return self.date_add_sql(floor, calendar_unit(grain), 1)
+        return self.period_start_add_sql(floor, calendar_unit(grain), 1)
 
     def _date_moment(self, day_sql: str, zone: str, stored_in: str | None) -> str:
         """The first moment the clock in *zone* shows the date *day_sql* or later,

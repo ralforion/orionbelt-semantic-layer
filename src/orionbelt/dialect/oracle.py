@@ -43,6 +43,7 @@ from orionbelt.ast.nodes import (
     NestedField,
     OffsetShift,
     PeriodOffset,
+    RawSQL,
     UnaryOp,
     Unnest,
     UtcMoment,
@@ -58,7 +59,7 @@ from orionbelt.dialect.base import (
 )
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.functions import lookup_function
-from orionbelt.models.semantic import TimeGrain
+from orionbelt.models.semantic import TimeGrain, calendar_grain, fiscal_shift
 from orionbelt.models.types import DecimalType, SimpleType
 
 #: ``TRUNC`` format per grain. ``IW`` is the ISO week, Monday first; ``D`` and
@@ -554,6 +555,33 @@ class OracleDialect(Dialect):
         day_time = f"({value_sql} - CAST(TRUNC({value_sql}) AS TIMESTAMP))"
         last_day = f"CAST(LAST_DAY({target}) AS TIMESTAMP) + {day_time}"
         return f"LEAST({same_day}, {last_day})"
+
+    def period_start_add_sql(self, start_sql: str, unit: str, count: int) -> str:
+        """``ADD_MONTHS`` alone: *start_sql* is the first of a month, which every
+        month has, at midnight, so :meth:`date_add_sql`'s guard for a day the
+        month lacks (which writes it four times) changes nothing."""
+        if unit not in _MONTHS:
+            return self.date_add_sql(start_sql, unit, count)
+        return f"ADD_MONTHS({start_sql}, {count * _MONTHS[unit]})"
+
+    def _fiscal_floor(self, value: Expr, grain: TimeGrain) -> Expr:
+        """The base's floor with ``ADD_MONTHS`` alone for both of its moves.
+
+        The catalog's ``date_add`` writes its operand six times (:meth:`_added`),
+        and the floor nests two: 36 copies of the value, which a relative range
+        nests again, into tens of megabytes of SQL. Neither move needs the guard
+        for a day the month lacks. Moved back, the value is truncated to its
+        quarter or year at once, which reads its month alone, and both land in
+        the same month. Moved on, the floor is the first of a month at midnight,
+        and the cast gives the ``TIMESTAMP(9)`` the catalog's ``date_add`` does
+        (its interval arithmetic carries nine digits of a second).
+        """
+        shift = fiscal_shift(grain, self.fiscal_year_start_month)
+        if shift == 0:
+            return super()._fiscal_floor(value, grain)
+        back = f"ADD_MONTHS({self.compile_expr(value)}, {-shift})"
+        floor = self._render_date_trunc_sql(back, calendar_grain(grain).value)
+        return RawSQL(sql=f"CAST(ADD_MONTHS({floor}, {shift}) AS TIMESTAMP(9))")
 
     def _days_added(self, value_sql: str, unit: str, n_sql: str) -> str:
         """A day-to-second interval added: a ``DATE`` stays one, a ``TIMESTAMP`` too."""
