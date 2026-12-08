@@ -43,7 +43,6 @@ from orionbelt.ast.nodes import (
     NestedField,
     OffsetShift,
     PeriodOffset,
-    RawSQL,
     UnaryOp,
     Unnest,
     UtcMoment,
@@ -580,9 +579,11 @@ class OracleDialect(Dialect):
         shift = fiscal_shift(grain, self.fiscal_year_start_month)
         if shift == 0:
             return super()._fiscal_floor(value, grain)
-        back = f"ADD_MONTHS({self.compile_expr(value)}, {-shift})"
-        floor = self._render_date_trunc_sql(back, calendar_grain(grain).value)
-        return RawSQL(sql=f"CAST(ADD_MONTHS({floor}, {shift}) AS TIMESTAMP(9))")
+        back = FunctionCall(name="ADD_MONTHS", args=[value, Literal.number(-shift)])
+        calendar = Literal.string(calendar_grain(grain).value)
+        floor = FunctionCall(name="date_trunc", args=[calendar, back])
+        moved = FunctionCall(name="ADD_MONTHS", args=[floor, Literal.number(shift)])
+        return Cast(expr=moved, type_name="TIMESTAMP(9)")
 
     def _days_added(self, value_sql: str, unit: str, n_sql: str) -> str:
         """A day-to-second interval added: a ``DATE`` stays one, a ``TIMESTAMP`` too."""
