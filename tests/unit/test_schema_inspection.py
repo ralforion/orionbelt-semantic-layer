@@ -163,13 +163,14 @@ class TestCatalogs:
             "dremio",
             "duckdb",
             "mysql",
+            "oracle",
             "postgres",
             "snowflake",
         }
 
     def test_an_unknown_dialect_is_refused(self) -> None:
         with pytest.raises(InspectionNotSupportedError, match="supported: bigquery"):
-            catalog_for("oracle")
+            catalog_for("sqlserver")
 
     def test_snowflake_reads_keys_from_show(self) -> None:
         run = _Catalog(
@@ -355,6 +356,78 @@ class TestCatalogs:
         events = info.tables[1]
         assert [(c.name, c.nullable) for c in events.columns] == [("ts", False), ("note", True)]
         assert events.primary_key == ["ts"]
+
+    def test_oracle_reads_the_all_views(self) -> None:
+        """Run on Oracle 23.26 too, over a schema of every kind of table, key
+        and comment; here, what the reader makes of the rows it answers."""
+        run = _Catalog(
+            {
+                "FROM all_tables": [
+                    {"table_name": "SALES", "table_type": "BASE TABLE", "comment": "Sales"},
+                    {"table_name": "BY_REGION", "table_type": "MATERIALIZED VIEW", "comment": None},
+                    {"table_name": "BIG_SALES", "table_type": "VIEW", "comment": None},
+                ],
+                "FROM all_tab_columns": [
+                    {
+                        "table_name": "SALES",
+                        "column_name": "STORE_NO",
+                        "data_type": "NUMBER(5)",
+                        "is_nullable": "N",
+                        "ordinal": 2,
+                    },
+                    {
+                        "table_name": "SALES",
+                        "column_name": "REGION_ID",
+                        "data_type": "NUMBER(10)",
+                        "is_nullable": "N",
+                        "ordinal": 1,
+                    },
+                    {
+                        "table_name": "SALES",
+                        "column_name": "AMOUNT",
+                        "data_type": "NUMBER(12,2)",
+                        "is_nullable": "Y",
+                        "ordinal": 3,
+                        "comment": "Net, EUR",
+                    },
+                ],
+                "constraint_type = 'R'": [
+                    {
+                        "constraint_name": "SALES_STORE_FK",
+                        "table_name": "SALES",
+                        "column_name": column,
+                        "ordinal": position,
+                        "referred_schema": "SHOP",
+                        "referred_table": "STORES",
+                        "referred_column": column,
+                    }
+                    for position, column in ((2, "STORE_NO"), (1, "REGION_ID"))
+                ],
+                "constraint_type = 'P'": [
+                    {"table_name": "SALES", "column_name": "STORE_NO", "ordinal": 2},
+                    {"table_name": "SALES", "column_name": "REGION_ID", "ordinal": 1},
+                ],
+            }
+        )
+
+        info = inspect_schema(_source("oracle"), "O'Brien", run=run)
+
+        assert info is not None
+        assert [(t.name, t.kind) for t in info.tables] == [
+            ("BIG_SALES", "view"),
+            ("BY_REGION", "materialized_view"),
+            ("SALES", "table"),
+        ]
+        sales = info.tables[2]
+        assert [(c.name, c.data_type, c.nullable) for c in sales.columns] == [
+            ("REGION_ID", "NUMBER(10)", False),
+            ("STORE_NO", "NUMBER(5)", False),
+            ("AMOUNT", "NUMBER(12,2)", True),
+        ]
+        assert sales.primary_key == ["REGION_ID", "STORE_NO"]
+        assert sales.foreign_keys[0].columns == ("REGION_ID", "STORE_NO")
+        assert sales.columns[2].comment == "Net, EUR"
+        assert all("owner = 'O''Brien'" in sql for sql in run.statements)
 
     def test_dremio_asks_for_no_keys(self) -> None:
         run = _Catalog(

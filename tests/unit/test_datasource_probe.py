@@ -814,6 +814,8 @@ class TestSample:
             ("databricks", "rand()"),
             ("dremio", "RANDOM()"),
             ("postgres", "random()"),
+            # Without ROWNUM, Oracle draws once for the whole query: all or none.
+            ("oracle", "CASE WHEN ROWNUM > 0 THEN DBMS_RANDOM.VALUE END"),
         ],
     )
     def test_each_engine_draws_its_own_random_number(

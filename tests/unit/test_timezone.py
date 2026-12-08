@@ -347,10 +347,21 @@ class TestDetectDbTimezone:
         result = _detect_db_timezone(cursor, "bigquery")
         assert result == ZoneInfo("UTC")
 
-    def test_unsupported_dialect_returns_none(self) -> None:
-        cursor = self.MockCursor("UTC")
-        result = _detect_db_timezone(cursor, "databricks")
+    @pytest.mark.parametrize("dialect", ["databricks", "dremio", "oracle"])
+    def test_unsupported_dialect_returns_none(self, dialect: str) -> None:
+        """Oracle's SESSIONTIMEZONE is the client's offset (``+01:00``), which
+        python-oracledb sets from the machine OBSL runs on: no zone the data
+        was written in. A zone is declared with DB_TIMEZONE instead."""
+        cursor = self.MockCursor("+01:00")
+        result = _detect_db_timezone(cursor, dialect)
         assert result is None
+
+    def test_every_routed_vendor_says_how_its_zone_is_found(self) -> None:
+        """A missing entry silently means "no zone to detect"; say so on purpose."""
+        db_router = pytest.importorskip("ob_flight.db_router")
+        from orionbelt.service.db_executor import _TZ_QUERIES
+
+        assert set(_TZ_QUERIES) == set(db_router.VENDOR_MAP)
 
     class MySQLCursor:
         """``@@session.time_zone`` and ``@@system_time_zone``."""

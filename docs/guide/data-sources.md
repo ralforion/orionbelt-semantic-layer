@@ -52,7 +52,7 @@ Tables](files-and-lakehouse.md) for its setup statements and memory settings.
 |---|---|
 | `OBSL_DATABASES` | Comma-separated names. Their order is the order sources are listed in |
 | Prefix | `DB_` + the name upper-cased, every run of other characters turned into `_`: `shop-eu` reads `DB_SHOP_EU_*` |
-| `DB_<NAME>_TYPE` | Required. One of `bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mysql`, `postgres`, `snowflake` (`postgresql` is accepted for `postgres`) |
+| `DB_<NAME>_TYPE` | Required. One of `bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mysql`, `oracle`, `postgres`, `snowflake` (`postgresql` is accepted for `postgres`) |
 | `DB_<NAME>_DESCRIPTION` | Optional. What the source holds, shown wherever sources are listed |
 | `DB_<NAME>_POOL_SIZE` | Optional. Idle connections kept for the source; falls back to `DB_POOL_SIZE`, then 5 |
 | `DB_<NAME>_MAX_CONNECTIONS` | Optional. Connections of the source in use at once, by REST, pgwire, Flight SQL and federated legs together; falls back to `DB_MAX_CONNECTIONS`, then 10. `0` means no limit. A query past it waits its turn, in order of arrival |

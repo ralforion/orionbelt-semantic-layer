@@ -550,6 +550,10 @@ _TZ_QUERIES: dict[str, str | None] = {
     "clickhouse": "SELECT timezone()",
     "databricks": None,
     "dremio": None,
+    # SESSIONTIMEZONE is the client's offset (python-oracledb sets it from the
+    # machine OBSL runs on) and DBTIMEZONE only stores TIMESTAMP WITH LOCAL
+    # TIME ZONE: neither is the zone a TIMESTAMP or DATE was written in.
+    "oracle": None,
 }
 
 
@@ -625,9 +629,9 @@ def declared_timezone(target: DataSource | str) -> ZoneInfo | None:
 
     ``DB_<NAME>_TIMEZONE``, then ``DB_TIMEZONE``, which a dialect's implicit
     source (*target* a dialect name) reads alone. It stands for the zone
-    detection would find, where there is none to find (Databricks, Dremio, a
-    MySQL session in its server's zone where that is not UTC) or the naive
-    timestamps a database returns were written in another.
+    detection would find, where there is none to find (Databricks, Dremio,
+    Oracle, a MySQL session in its server's zone where that is not UTC) or the
+    naive timestamps a database returns were written in another.
 
     Raises:
         ExecutionUnavailableError: The variable names no time zone.

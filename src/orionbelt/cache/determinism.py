@@ -8,8 +8,8 @@ The result cache (``cache/key.py``) hashes entries on the compiled SQL
 string. That makes the cache content-addressable only when the SQL is
 deterministic. Two classes of non-determinism violate the invariant:
 
-1. **Random / sampling**: ``RAND()``, ``UUID()``, ``TABLESAMPLE`` —
-   different rows every run.
+1. **Random / sampling**: ``RAND()``, ``UUID()``, ``TABLESAMPLE``,
+   Oracle's ``DBMS_RANDOM.VALUE`` — different rows every run.
 2. **Clock reads**: ``NOW()``, ``CURRENT_DATE`` — same SQL produces a
    different answer over time. ``WHERE date >= CURRENT_DATE - 7`` is
    the canonical trap: cache the first run today, serve the same stale
@@ -80,7 +80,10 @@ _BARE_CLOCK_KEYWORDS: frozenset[str] = frozenset(
         "CURRENT_TIME",
         "LOCALTIME",
         "LOCALTIMESTAMP",
+        # Oracle reads both clocks without parentheses: the date, and the
+        # moment a model's queryTimezone reads its today and now in.
         "SYSDATE",
+        "SYSTIMESTAMP",
     }
 )
 
@@ -97,6 +100,10 @@ _BARE_KEYWORD_RE = re.compile(
 # Sampling clauses: SQL standard ``TABLESAMPLE`` only. ClickHouse's bare
 # ``FROM t SAMPLE 0.1`` slips through — documented limitation.
 _SAMPLE_RE = re.compile(r"\bTABLESAMPLE\b", re.IGNORECASE)
+
+# Oracle's random numbers are a package's, called without parentheses
+# (``DBMS_RANDOM.VALUE``): any member of it draws anew.
+_RANDOM_PACKAGE_RE = re.compile(r"\bDBMS_RANDOM\s*\.", re.IGNORECASE)
 
 
 def _strip_literals(sql: str) -> str:
@@ -147,7 +154,8 @@ def is_nondeterministic_sql(sql: str) -> tuple[bool, str | None]:
     deterministic SQL.
 
     Conservative by design: only flags entries in :data:`_NONDETERMINISTIC_FNS`,
-    :data:`_BARE_CLOCK_KEYWORDS`, or matching :data:`_SAMPLE_RE`.
+    :data:`_BARE_CLOCK_KEYWORDS`, or matching :data:`_SAMPLE_RE` or
+    :data:`_RANDOM_PACKAGE_RE`.
     """
     if not sql or not sql.strip():
         return False, None
@@ -169,6 +177,10 @@ def is_nondeterministic_sql(sql: str) -> tuple[bool, str | None]:
     sample = _SAMPLE_RE.search(cleaned)
     if sample:
         return True, sample.group(0).upper()
+
+    # 4. Oracle's random package.
+    if _RANDOM_PACKAGE_RE.search(cleaned):
+        return True, "DBMS_RANDOM"
 
     return False, None
 

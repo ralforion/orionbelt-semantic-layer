@@ -136,6 +136,18 @@ _CREDENTIAL_KEYS: dict[str, list[str]] = {
         "MYSQL_USER",
         "MYSQL_PASSWORD",
     ],
+    # ORACLE_DSN (an Easy Connect string, a descriptor or a tnsnames alias)
+    # stands in for host, port and service name; ORACLE_SCHEMA is the
+    # session's CURRENT_SCHEMA, where an unqualified table name is read.
+    "oracle": [
+        "ORACLE_HOST",
+        "ORACLE_PORT",
+        "ORACLE_SERVICE_NAME",
+        "ORACLE_DSN",
+        "ORACLE_USER",
+        "ORACLE_PASSWORD",
+        "ORACLE_SCHEMA",
+    ],
 }
 
 # Alternate spellings accepted for a credential env var, tried in order when
@@ -167,6 +179,7 @@ _ENV_ALIASES: dict[str, tuple[str, ...]] = {
     "POSTGRES_DBNAME": ("POSTGRES_DATABASE",),
     "POSTGRES_USER": ("POSTGRES_USERNAME",),
     "MYSQL_USER": ("MYSQL_USERNAME",),
+    "ORACLE_USER": ("ORACLE_USERNAME",),
     "SNOWFLAKE_USER": ("SNOWFLAKE_USERNAME",),
     "BIGQUERY_PROJECT": ("BIGQUERY_PROJECT_ID",),
     "BIGQUERY_CREDENTIALS_FILE": ("BIGQUERY_CREDENTIALS_PATH",),
@@ -245,6 +258,13 @@ _ENV_TO_KWARG: dict[str, str] = {
     "MYSQL_DATABASE": "database",
     "MYSQL_USER": "user",
     "MYSQL_PASSWORD": "password",
+    "ORACLE_HOST": "host",
+    "ORACLE_PORT": "port",
+    "ORACLE_SERVICE_NAME": "service_name",
+    "ORACLE_DSN": "dsn",
+    "ORACLE_USER": "user",
+    "ORACLE_PASSWORD": "password",
+    "ORACLE_SCHEMA": "schema",
 }
 
 # The variable whose presence means a dialect is configured without a name.
@@ -257,6 +277,7 @@ _PRESENCE_VARIABLES: dict[str, tuple[str, ...]] = {
     "dremio": ("DREMIO_HOST",),
     "databricks": ("DATABRICKS_SERVER_HOSTNAME",),
     "mysql": ("MYSQL_HOST",),
+    "oracle": ("ORACLE_HOST", "ORACLE_DSN"),
 }
 
 # What may be shown about a source: where it points, never how it signs in.
@@ -273,6 +294,7 @@ _DISPLAY_VARIABLES: dict[str, tuple[str, ...]] = {
     "dremio": (),
     "databricks": ("DATABRICKS_CATALOG", "DATABRICKS_SCHEMA"),
     "mysql": ("MYSQL_DATABASE",),
+    "oracle": ("ORACLE_SERVICE_NAME", "ORACLE_SCHEMA"),
 }
 
 DIALECTS: tuple[str, ...] = tuple(_CREDENTIAL_KEYS)

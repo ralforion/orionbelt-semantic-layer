@@ -14,6 +14,9 @@ from __future__ import annotations
 import pytest
 
 from orionbelt.cache.determinism import is_nondeterministic_sql
+from orionbelt.dialect import DialectRegistry
+
+ORACLE = DialectRegistry.get("oracle")
 
 
 class TestRandomFunctions:
@@ -67,6 +70,7 @@ class TestClockFunctions:
             "LOCALTIME",
             "LOCALTIMESTAMP",
             "SYSDATE",
+            "SYSTIMESTAMP",
         ],
     )
     def test_bare_clock_keyword_detected(self, kw: str) -> None:
@@ -94,6 +98,36 @@ class TestSamplingClauses:
         nondet, name = is_nondeterministic_sql(sql)
         assert nondet
         assert name == "TABLESAMPLE"
+
+
+class TestOracle:
+    """Oracle reads its clock and draws random numbers without parentheses."""
+
+    @pytest.mark.parametrize(
+        ("clock_sql", "clock"),
+        [
+            (ORACLE.current_date_sql(), "SYSDATE"),
+            (ORACLE._render_today_in_zone("Europe/Berlin"), "SYSTIMESTAMP"),
+            (ORACLE._render_now_in_zone("Europe/Berlin"), "SYSTIMESTAMP"),
+        ],
+        ids=["today", "today in a zone", "now in a zone"],
+    )
+    def test_a_clock_read_is_never_cached(self, clock_sql: str, clock: str) -> None:
+        """In a model's queryTimezone, today is ``SYSTIMESTAMP`` read in the
+        zone: cached as deterministic, yesterday's rows came back today."""
+        assert is_nondeterministic_sql(f"SELECT 1 FROM t WHERE d >= {clock_sql}") == (
+            True,
+            clock,
+        )
+
+    def test_a_random_sample_is_never_cached(self) -> None:
+        draw = ORACLE.random_fraction_sql()
+        sql = f'SELECT "x" FROM t WHERE {draw} < 0.01'
+        assert is_nondeterministic_sql(sql) == (True, "DBMS_RANDOM")
+
+    def test_a_name_like_the_package_is_not_a_draw(self) -> None:
+        sql = 'SELECT "DBMS_RANDOM"."VALUE", \'DBMS_RANDOM.VALUE\' FROM t'
+        assert is_nondeterministic_sql(sql) == (False, None)
 
 
 class TestCaseInsensitive:

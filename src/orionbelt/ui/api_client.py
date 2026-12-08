@@ -29,6 +29,8 @@ _FALLBACK_DIALECTS = [
     "databricks",
     "dremio",
     "duckdb",
+    "mysql",
+    "oracle",
     "postgres",
     "snowflake",
 ]

@@ -83,6 +83,22 @@ class TestTheRegistry:
         assert (source.name, source.dialect, source.named) == ("postgres", "postgres", False)
         assert source.describe() == {"name": "postgres", "dialect": "postgres", "dbname": "crm"}
 
+    @pytest.mark.parametrize(
+        "env",
+        [
+            {"ORACLE_HOST": "ora.internal", "ORACLE_SERVICE_NAME": "SALESPDB"},
+            {"ORACLE_DSN": "ora.internal:1521/SALESPDB", "ORACLE_SERVICE_NAME": "SALESPDB"},
+        ],
+    )
+    def test_oracle_is_configured_by_a_host_or_a_dsn(self, env: dict[str, str]) -> None:
+        (source,) = configured_datasources({**env, "ORACLE_PASSWORD": "s3cret-pw"})
+
+        assert source.describe() == {
+            "name": "oracle",
+            "dialect": "oracle",
+            "service_name": "SALESPDB",
+        }
+
     def test_once_a_dialect_has_named_sources_its_variables_are_only_defaults(self) -> None:
         sources = configured_datasources({**SHOPS, "POSTGRES_HOST": "crm.internal"})
 
@@ -116,7 +132,7 @@ class TestTheRegistry:
         ("env", "message"),
         [
             ({"OBSL_DATABASES": "hr"}, "has no type"),
-            ({"OBSL_DATABASES": "hr", "DB_HR_TYPE": "oracle"}, "unsupported type 'oracle'"),
+            ({"OBSL_DATABASES": "hr", "DB_HR_TYPE": "sqlserver"}, "unsupported type 'sqlserver'"),
             ({"OBSL_DATABASES": "hr,HR", "DB_HR_TYPE": "duckdb"}, "appears twice"),
             (
                 {"OBSL_DATABASES": "sales.eu,sales/eu", "DB_SALES_EU_TYPE": "duckdb"},
