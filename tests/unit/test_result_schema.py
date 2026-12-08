@@ -168,6 +168,32 @@ class TestReconcileToDeclared:
         assert out.column("d").to_pylist() == [datetime.date(2026, 8, 15)]
         assert skipped == []
 
+    @pytest.mark.parametrize("rows", [0, 2], ids=["no rows", "rows"])
+    def test_an_oracle_date_arrives_as_a_timestamp_and_is_read_as_the_date(self, rows: int) -> None:
+        """Oracle has no type for a day alone; its dialect reads a declared date
+        as its day, so the timestamp is a midnight. Decided by the type alone:
+        the Postgres wire describes a statement from a run without rows."""
+        import datetime
+
+        days = [datetime.datetime(2021, 1, 1), None][:rows]
+        table = pa.table({"d": pa.array(days, type=pa.timestamp("us"))})
+        out, skipped = reconcile_to_declared(table, {"d": pa.date32()}, dates_as_timestamps=True)
+        assert out.schema.field("d").type == pa.date32()
+        assert out.column("d").to_pylist() == [datetime.date(2021, 1, 1), None][:rows]
+        assert skipped == []
+
+    def test_another_engines_timestamp_under_a_declared_date_is_left_alone(self) -> None:
+        """Its time of day is the data's, not the engine's way of writing a day."""
+        import datetime
+
+        moment = datetime.datetime(2024, 3, 1, 13, 5)
+        table = pa.table({"d": pa.array([moment], type=pa.timestamp("us"))})
+        out, _ = reconcile_to_declared(table, {"d": pa.date32()})
+        assert out.column("d").to_pylist() == [moment]
+        zoned = pa.table({"d": pa.array([moment], type=pa.timestamp("us", tz="UTC"))})
+        out, _ = reconcile_to_declared(zoned, {"d": pa.date32()}, dates_as_timestamps=True)
+        assert out.schema.field("d").type == pa.timestamp("us", tz="UTC")
+
     def test_a_column_the_model_does_not_name_is_untouched(self) -> None:
         table = pa.table({"raw": pa.array([1, 2], type=pa.int64())})
         out, skipped = reconcile_to_declared(table, {})
@@ -923,3 +949,14 @@ def test_a_zone_leaves_a_wall_clock_its_clock() -> None:
     out, _ = reconcile_to_declared(table, {"Wall": pa.timestamp("us")}, "Europe/Berlin")
     assert out.schema.field("Wall").type == pa.timestamp("us")
     assert out.column("Wall").to_pylist() == [skipped]
+
+
+@pytest.mark.parametrize(("dialect", "marked"), [("oracle", True), ("duckdb", False)])
+def test_a_result_says_whether_its_engine_returns_dates_as_timestamps(
+    monkeypatch: pytest.MonkeyPatch, dialect: str, marked: bool
+) -> None:
+    from orionbelt.service import db_executor
+
+    ran = db_executor.ExecutionResult(columns=[])
+    monkeypatch.setattr(db_executor, "_execute_sql", lambda sql, **_: ran)
+    assert db_executor.execute_sql("SELECT 1", dialect=dialect).dates_as_timestamps is marked

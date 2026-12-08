@@ -131,8 +131,12 @@ class ExecutionResult:
         execution_time_ms: float = 0.0,
         tz: ZoneInfo | None = None,
         arrow_schema: Any = None,
+        dates_as_timestamps: bool = False,
     ) -> None:
         self.columns = columns
+        #: Whether its engine returns a date as a timestamp (set by
+        #: :func:`execute_sql`): a declared date is then read back by its type.
+        self.dates_as_timestamps = dates_as_timestamps
         self.row_count = row_count
         self.execution_time_ms = execution_time_ms
         self._arrow_table = arrow_table
@@ -194,7 +198,12 @@ class ExecutionResult:
             return []
         from orionbelt.service.result_schema import reconcile_to_declared
 
-        table, skipped = reconcile_to_declared(self._arrow_table, declared, self.timezone)
+        table, skipped = reconcile_to_declared(
+            self._arrow_table,
+            declared,
+            self.timezone,
+            dates_as_timestamps=self.dates_as_timestamps,
+        )
         self._arrow_table = table
         self._arrow_schema = table.schema
         by_name = {c.name: c for c in self.columns}
@@ -977,6 +986,7 @@ def execute_sql(
         raise
     else:
         outcome = "ok"
+        result.dates_as_timestamps = _dates_as_timestamps(dialect)
         return result
     finally:
         metrics.observe_query(
@@ -985,6 +995,17 @@ def execute_sql(
             outcome=outcome,
             seconds=time.monotonic() - started,
         )
+
+
+def _dates_as_timestamps(dialect: str) -> bool:
+    """Whether *dialect*'s dates come back as timestamps (Oracle's ``DATE``)."""
+    from orionbelt.dialect import DialectRegistry
+    from orionbelt.dialect.registry import UnsupportedDialectError
+
+    try:
+        return DialectRegistry.get(dialect).dates_as_timestamps
+    except UnsupportedDialectError:
+        return False
 
 
 def _execute_sql(
