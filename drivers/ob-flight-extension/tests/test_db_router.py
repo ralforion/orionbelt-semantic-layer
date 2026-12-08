@@ -27,6 +27,7 @@ class TestVendorMap:
             "databricks",
             "bigquery",
             "mysql",
+            "oracle",
         }
         assert set(VENDOR_MAP) == expected
 
@@ -77,11 +78,34 @@ class TestGetCredentials:
         creds = get_credentials("duckdb")
         assert creds["database"] == "/tmp/test.duckdb"
 
+    def test_oracle_from_env(self, monkeypatch):
+        """ob_oracle.connect() names: a service name, a port as a number, the
+        session's schema, and Analytics' ``ORACLE_USERNAME`` for the user."""
+        monkeypatch.setenv("ORACLE_HOST", "ora.example.com")
+        monkeypatch.setenv("ORACLE_PORT", "1522")
+        monkeypatch.setenv("ORACLE_SERVICE_NAME", "SALESPDB")
+        monkeypatch.setenv("ORACLE_USERNAME", "reporting")
+        monkeypatch.setenv("ORACLE_PASSWORD", "secret")
+        monkeypatch.setenv("ORACLE_SCHEMA", "SALES")
+        assert get_credentials("oracle") == {
+            "host": "ora.example.com",
+            "port": 1522,
+            "service_name": "SALESPDB",
+            "user": "reporting",
+            "password": "secret",
+            "schema": "SALES",
+        }
+
+    def test_an_oracle_dsn_is_passed_as_one(self, monkeypatch):
+        """An Easy Connect string, a descriptor or a tnsnames alias."""
+        monkeypatch.setenv("ORACLE_DSN", "ora.example.com:1522/SALESPDB")
+        assert get_credentials("oracle") == {"dsn": "ora.example.com:1522/SALESPDB"}
+
 
 class TestConnect:
     def test_unsupported_dialect(self):
         with pytest.raises(KeyError, match="Unsupported dialect"):
-            connect("oracle")
+            connect("sqlserver")
 
     def test_connect_duckdb(self, monkeypatch):
         monkeypatch.delenv("DUCKDB_DATABASE", raising=False)
@@ -138,6 +162,7 @@ class TestConnect:
             ("clickhouse", {"read_only": True}),
             ("databricks", {}),
             ("dremio", {}),
+            ("oracle", {"read_only": True}),
         ],
     )
     def test_each_session_reads_one_statement_at_a_time(self, dialect, expected):

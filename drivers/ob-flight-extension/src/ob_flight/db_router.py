@@ -32,6 +32,7 @@ from ob_flight.datasources import (
     _MOTHERDUCK_URI_TOKEN_PARAMS,
     USER_LOGIN,
     DataSource,
+    DataSourceConfigError,
     MotherDuckTokenMissingError,
     _apply_motherduck_token,
     implicit_datasource,
@@ -69,11 +70,14 @@ VENDOR_MAP: dict[str, str] = {
     "dremio": "ob_dremio",
     "databricks": "ob_databricks",
     "mysql": "ob_mysql",
+    "oracle": "ob_oracle",
 }
 
 # The drivers that name OBSL to their database, by ``client_name``. Snowflake
 # and Dremio are left out: see ``orionbelt.service.client_name``.
-_CLIENT_NAMED = frozenset({"bigquery", "clickhouse", "databricks", "duckdb", "mysql", "postgres"})
+_CLIENT_NAMED = frozenset(
+    {"bigquery", "clickhouse", "databricks", "duckdb", "mysql", "oracle", "postgres"}
+)
 
 # The name ``orionbelt.service.client_name`` gives OBSL, built here from the
 # version rather than imported: this package does not require an OBSL release
@@ -145,9 +149,9 @@ def connect(source: DataSource | str, **overrides: Any) -> Any:
 #: Read-only where the engine has a session setting for it; elsewhere what OBSL
 #: may write is what the role it logs in as may write. Dremio's driver already
 #: opens with autocommit on; BigQuery, Databricks and ClickHouse hold no
-#: transaction open across these reads. ClickHouse's ``readonly`` setting is
-#: per query, and the driver leaves it to a user's profile that sets it already.
-#: DuckDB: open read-only to avoid
+#: transaction open across these reads, and an Oracle query opens none.
+#: ClickHouse's ``readonly`` setting is per query, and the driver leaves it to
+#: a user's profile that sets it already. DuckDB: open read-only to avoid
 #: cross-process file lock conflicts. MotherDuck is remote, so no local file
 #: lock exists to conflict over -- but read-only is still correct for a
 #: semantic layer that only reads, and a `md:` connection accepts it.
@@ -155,6 +159,7 @@ _SESSION_DEFAULTS: dict[str, dict[str, Any]] = {
     "clickhouse": {"read_only": True},
     "duckdb": {"read_only": True},
     "mysql": {"autocommit": True, "read_only": True},
+    "oracle": {"read_only": True},
     "postgres": {"autocommit": True, "read_only": True},
     "snowflake": {"autocommit": True},
 }
@@ -473,8 +478,14 @@ def get_connection(
     Raises:
         DataSourceBusyError: Every connection the source allows stayed in use
             for its ``ACQUIRE_TIMEOUT_SECONDS``.
+        DataSourceConfigError: The source says where its database is in two
+            ways (:meth:`~ob_flight.datasources.DataSource.endpoint`).
     """
     datasource = _source(source)
+    # Refused before it takes a slot, or another source's pooled connection.
+    _, conflict = datasource.endpoint()
+    if conflict is not None:
+        raise DataSourceConfigError(conflict)
     pool = _get_pool(datasource)
     # A source that logs in as the caller never shares a connection with
     # another user: its idle connections are kept per user (see

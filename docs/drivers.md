@@ -335,6 +335,7 @@ POSTGRES_PASSWORD=secret
 | `databricks` | ob-databricks | `DATABRICKS_SERVER_HOSTNAME`, `DATABRICKS_HTTP_PATH`, `DATABRICKS_ACCESS_TOKEN` (or `DATABRICKS_TOKEN`), `DATABRICKS_CATALOG`, `DATABRICKS_SCHEMA` |
 | `bigquery`   | ob-bigquery   | `BIGQUERY_PROJECT`, `BIGQUERY_LOCATION`, `BIGQUERY_CREDENTIALS_FILE`                                                         |
 | `mysql`      | ob-mysql      | `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`                                                  |
+| `oracle`     | ob-oracle     | `ORACLE_HOST`, `ORACLE_PORT`, `ORACLE_SERVICE_NAME` (or `ORACLE_DSN` for all three, not both), `ORACLE_USER`, `ORACLE_PASSWORD`, `ORACLE_SCHEMA` |
 
 These variables configure one database per dialect. To reach several, two
 Postgres databases for instance, declare them as

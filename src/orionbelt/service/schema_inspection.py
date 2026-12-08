@@ -725,6 +725,113 @@ class BigQueryCatalog(_InformationSchemaCatalog):
         )
 
 
+#: An Oracle column's type as its DDL writes it, from ``ALL_TAB_COLUMNS``:
+#: ``DATA_TYPE`` alone drops a ``NUMBER``'s precision and a string's length.
+#: A ``NUMBER(*,s)`` has a scale and no precision (38 digits, as Oracle
+#: describes it), and a ``NUMBER`` neither. Its timestamps and intervals
+#: carry their precision already.
+_ORACLE_COLUMN_TYPE = (
+    "CASE WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL "
+    "THEN 'NUMBER(' || c.data_precision "
+    "|| CASE WHEN c.data_scale <> 0 THEN ',' || c.data_scale END || ')' "
+    "WHEN c.data_type = 'NUMBER' AND c.data_scale IS NOT NULL "
+    "THEN 'NUMBER(*,' || c.data_scale || ')' "
+    "WHEN c.data_type = 'FLOAT' THEN 'FLOAT(' || c.data_precision || ')' "
+    "WHEN c.data_type IN ('VARCHAR2', 'CHAR') THEN c.data_type || '(' || c.char_length "
+    "|| CASE c.char_used WHEN 'C' THEN ' CHAR' ELSE ' BYTE' END || ')' "
+    "WHEN c.data_type IN ('NVARCHAR2', 'NCHAR') THEN c.data_type || '(' || c.char_length || ')' "
+    "WHEN c.data_type = 'RAW' THEN 'RAW(' || c.data_length || ')' "
+    "ELSE c.data_type END"
+)
+
+
+@_register
+class OracleCatalog(Catalog):
+    """Oracle's ``ALL_*`` dictionary views: what the user may see, in any schema.
+
+    A schema is a user. Oracle's own (``ALL_USERS.ORACLE_MAINTAINED``) are
+    left out, and so are users with nothing this one may read, but for itself.
+    A materialized view is also a table of the same name in ``ALL_TABLES``,
+    reported once, as a materialized view; nested tables, an index-organized
+    table's overflow segment and a dropped table in the recycle bin are no
+    tables of the schema. A view's text is a ``LONG``, read whole.
+    """
+
+    dialect = "oracle"
+
+    def schemas(self) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT u.username AS schema_name FROM all_users u "
+            "WHERE u.oracle_maintained = 'N' AND (u.username = USER OR EXISTS ("
+            "SELECT 1 FROM all_objects o WHERE o.owner = u.username "
+            "AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW'))) "
+            "ORDER BY u.username"
+        )
+
+    def tables(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        owner = self.lit(schema)
+        return CatalogQuery(
+            "SELECT t.table_name AS table_name, CASE WHEN m.mview_name IS NULL "
+            "THEN 'BASE TABLE' ELSE 'MATERIALIZED VIEW' END AS table_type, "
+            'COALESCE(mc.comments, c.comments) AS "comment" FROM all_tables t '
+            "LEFT JOIN all_mviews m ON m.owner = t.owner AND m.mview_name = t.table_name "
+            "LEFT JOIN all_mview_comments mc "
+            "ON mc.owner = t.owner AND mc.mview_name = t.table_name "
+            "LEFT JOIN all_tab_comments c ON c.owner = t.owner AND c.table_name = t.table_name "
+            f"WHERE t.owner = {owner} AND t.nested = 'NO' AND t.secondary = 'N' "
+            "AND t.dropped = 'NO' AND (t.iot_type IS NULL OR t.iot_type = 'IOT')"
+            f"{self.only('t.table_name', tables)} "
+            "UNION ALL SELECT v.view_name, 'VIEW', c.comments FROM all_views v "
+            "LEFT JOIN all_tab_comments c ON c.owner = v.owner AND c.table_name = v.view_name "
+            f"WHERE v.owner = {owner}{self.only('v.view_name', tables)} ORDER BY 1"
+        )
+
+    def columns(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT c.table_name AS table_name, c.column_name AS column_name, "
+            f"{_ORACLE_COLUMN_TYPE} AS data_type, c.nullable AS is_nullable, "
+            'c.column_id AS ordinal, cc.comments AS "comment" FROM all_tab_columns c '
+            "LEFT JOIN all_col_comments cc ON cc.owner = c.owner "
+            "AND cc.table_name = c.table_name AND cc.column_name = c.column_name "
+            f"WHERE c.owner = {self.lit(schema)}{self.only('c.table_name', tables)} "
+            "ORDER BY c.table_name, c.column_id"
+        )
+
+    def primary_keys(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT k.table_name AS table_name, k.column_name AS column_name, "
+            "k.position AS ordinal FROM all_constraints c "
+            "JOIN all_cons_columns k ON k.owner = c.owner "
+            "AND k.constraint_name = c.constraint_name AND k.table_name = c.table_name "
+            f"WHERE c.constraint_type = 'P' AND c.owner = {self.lit(schema)}"
+            f"{self.only('c.table_name', tables)}"
+        )
+
+    def foreign_keys(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        # The referred key's columns pair with the foreign key's by position.
+        return CatalogQuery(
+            "SELECT c.constraint_name AS constraint_name, k.table_name AS table_name, "
+            "k.column_name AS column_name, k.position AS ordinal, "
+            "r.owner AS referred_schema, r.table_name AS referred_table, "
+            "r.column_name AS referred_column FROM all_constraints c "
+            "JOIN all_cons_columns k ON k.owner = c.owner "
+            "AND k.constraint_name = c.constraint_name "
+            "JOIN all_cons_columns r ON r.owner = c.r_owner "
+            "AND r.constraint_name = c.r_constraint_name AND r.position = k.position "
+            f"WHERE c.constraint_type = 'R' AND c.owner = {self.lit(schema)}"
+            f"{self.only('c.table_name', tables)}"
+        )
+
+    def views(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        owner = self.lit(schema)
+        return CatalogQuery(
+            "SELECT view_name AS table_name, text AS definition FROM all_views "
+            f"WHERE owner = {owner}{self.only('view_name', tables)} "
+            "UNION ALL SELECT mview_name, query FROM all_mviews "
+            f"WHERE owner = {owner}{self.only('mview_name', tables)}"
+        )
+
+
 #: The dialects whose catalogs can be read.
 SUPPORTED_DIALECTS: tuple[str, ...] = tuple(sorted(_CATALOGS))
 
@@ -834,7 +941,8 @@ def inspect_schema(
     Args:
         source: The data source to read.
         schema: The schema (a database on MySQL and ClickHouse, a dataset on
-            BigQuery), spelled as :func:`list_schemas` returns it.
+            BigQuery, a user on Oracle), spelled as :func:`list_schemas`
+            returns it.
         tables: Only these tables; all when ``None`` or empty.
         include_views: Whether views and materialized views are listed.
         view_definitions: Whether a view's SQL is read too.

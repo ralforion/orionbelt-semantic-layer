@@ -127,6 +127,13 @@ class TestConnectionLimit:
         finally:
             db_router.close_all_pools()
 
+    def test_a_source_set_up_two_ways_is_unavailable_not_failed(self) -> None:
+        """A configuration to fix, not a warehouse that failed: 503, not 502."""
+        (source,) = configured_datasources({"ORACLE_DSN": "a/B", "ORACLE_HOST": "h"})
+
+        with pytest.raises(ExecutionUnavailableError, match="ORACLE_DSN and ORACLE_HOST"):
+            execute_sql("SELECT 1 FROM dual", dialect="oracle", source=source)
+
     def test_the_timezone_warm_up_does_not_wait_for_a_busy_source(self, tmp_path: Any) -> None:
         """A best-effort probe: it skips a source with no connection free and
         tries again later, rather than waiting out the acquire timeout."""

@@ -334,6 +334,18 @@ class OracleDialect(Dialect):
             clauses.append(f"FETCH NEXT {limit} ROWS ONLY")
         return clauses
 
+    def random_fraction_sql(self) -> str:
+        """``DBMS_RANDOM.VALUE``, drawn for each row by asking for ``ROWNUM``.
+
+        A filter that reads no column is evaluated once per query: ``WHERE
+        DBMS_RANDOM.VALUE < 0.5`` kept all of a table's 10,000 rows or none,
+        on a table, an inline view and a ``CONNECT BY`` row source alike.
+        ``ROWNUM`` is there in every query block, and with it the draw is the
+        row's: about 100 rows of the 10,000 at 1 percent, on those and on a
+        join (probed).
+        """
+        return "CASE WHEN ROWNUM > 0 THEN DBMS_RANDOM.VALUE END"
+
     def render_unnest(self, node: Unnest) -> str:
         """Oracle has no ``UNNEST``; a nested object is read through its ``code``."""
         raise UnsupportedNestedAccessError(self.name, node.alias)

@@ -83,6 +83,23 @@ class TestTheRegistry:
         assert (source.name, source.dialect, source.named) == ("postgres", "postgres", False)
         assert source.describe() == {"name": "postgres", "dialect": "postgres", "dbname": "crm"}
 
+    @pytest.mark.parametrize(
+        ("env", "target"),
+        [
+            ({"ORACLE_HOST": "ora.internal", "ORACLE_SERVICE_NAME": "SALESPDB"}, "SALESPDB"),
+            # A DSN may carry a host, which is never shown.
+            ({"ORACLE_DSN": "ora.internal:1521/SALESPDB"}, None),
+        ],
+        ids=["host", "dsn"],
+    )
+    def test_oracle_is_configured_by_a_host_or_a_dsn(
+        self, env: dict[str, str], target: str | None
+    ) -> None:
+        (source,) = configured_datasources({**env, "ORACLE_PASSWORD": "s3cret-pw"})
+
+        assert source.describe().get("service_name") == target
+        assert "ora.internal" not in str(source.describe())
+
     def test_once_a_dialect_has_named_sources_its_variables_are_only_defaults(self) -> None:
         sources = configured_datasources({**SHOPS, "POSTGRES_HOST": "crm.internal"})
 
@@ -116,7 +133,7 @@ class TestTheRegistry:
         ("env", "message"),
         [
             ({"OBSL_DATABASES": "hr"}, "has no type"),
-            ({"OBSL_DATABASES": "hr", "DB_HR_TYPE": "oracle"}, "unsupported type 'oracle'"),
+            ({"OBSL_DATABASES": "hr", "DB_HR_TYPE": "sqlserver"}, "unsupported type 'sqlserver'"),
             ({"OBSL_DATABASES": "hr,HR", "DB_HR_TYPE": "duckdb"}, "appears twice"),
             (
                 {"OBSL_DATABASES": "sales.eu,sales/eu", "DB_SALES_EU_TYPE": "duckdb"},
@@ -128,6 +145,121 @@ class TestTheRegistry:
     def test_a_broken_declaration_is_reported(self, env: dict[str, str], message: str) -> None:
         with pytest.raises(DataSourceConfigError, match=message):
             configured_datasources(env)
+
+
+class TestOracleEndpoint:
+    """ORACLE_DSN says where the database is in place of host, port and
+    service name; a source's own variables decide which way it is said."""
+
+    def test_a_shared_dsn_never_replaces_a_sources_own_host(self) -> None:
+        """The driver takes a DSN over a host, so the shared one had been the
+        database a source naming its own was connected to."""
+        env = {
+            "OBSL_DATABASES": "reports",
+            "DB_REPORTS_TYPE": "oracle",
+            "DB_REPORTS_ORACLE_HOST": "reports.internal",
+            "DB_REPORTS_ORACLE_SERVICE_NAME": "REPORTSPDB",
+            "ORACLE_DSN": "shared.internal:1521/SHAREDPDB",
+            "ORACLE_USER": "reporting",
+        }
+        (source,) = configured_datasources(env)
+
+        assert source.credentials() == {
+            "host": "reports.internal",
+            "service_name": "REPORTSPDB",
+            "user": "reporting",
+        }
+        assert source.describe()["service_name"] == "REPORTSPDB"
+
+    def test_a_sources_own_service_name_shares_the_host_but_not_the_dsn(self) -> None:
+        env = {
+            "OBSL_DATABASES": "reports",
+            "DB_REPORTS_TYPE": "oracle",
+            "DB_REPORTS_ORACLE_SERVICE_NAME": "REPORTSPDB",
+            "ORACLE_HOST": "ora.internal",
+            "ORACLE_PORT": "1522",
+        }
+        (source,) = configured_datasources(env)
+
+        assert source.credentials() == {
+            "host": "ora.internal",
+            "port": 1522,
+            "service_name": "REPORTSPDB",
+        }
+
+    def test_a_sources_own_dsn_replaces_a_shared_host_and_service(self) -> None:
+        env = {
+            "OBSL_DATABASES": "reports",
+            "DB_REPORTS_TYPE": "oracle",
+            "DB_REPORTS_ORACLE_DSN": "reports.internal/REPORTSPDB",
+            "ORACLE_HOST": "ora.internal",
+            "ORACLE_SERVICE_NAME": "SHAREDPDB",
+        }
+        (source,) = configured_datasources(env)
+
+        assert source.credentials() == {"dsn": "reports.internal/REPORTSPDB"}
+        assert "service_name" not in source.describe()
+
+    @pytest.mark.parametrize(
+        ("env", "named"),
+        [
+            ({"ORACLE_DSN": "a/B", "ORACLE_HOST": "h"}, "ORACLE_DSN and ORACLE_HOST"),
+            (
+                {
+                    "OBSL_DATABASES": "reports",
+                    "DB_REPORTS_TYPE": "oracle",
+                    "DB_REPORTS_ORACLE_DSN": "a/B",
+                    "DB_REPORTS_ORACLE_SERVICE_NAME": "C",
+                },
+                "DB_REPORTS_ORACLE_DSN and DB_REPORTS_ORACLE_SERVICE_NAME",
+            ),
+        ],
+        ids=["shared", "a source's own"],
+    )
+    def test_both_ways_in_one_place_are_refused_on_connecting(
+        self, env: dict[str, str], named: str
+    ) -> None:
+        (source,) = configured_datasources(env)
+
+        assert len(source.fingerprint()) == 16
+        with pytest.raises(DataSourceConfigError, match=f"sets {named}, which each say"):
+            source.credentials()
+
+    @pytest.mark.parametrize("first", ["valid", "invalid"])
+    def test_a_source_set_up_two_ways_never_shares_a_valid_ones_pool(self, first: str) -> None:
+        """Without the host its fingerprint was the valid source's: queried
+        second it took that one's pooled connection, queried first it left
+        its settings in the pool the valid one then connected from."""
+        env = {
+            "OBSL_DATABASES": "valid,invalid",
+            "DB_VALID_TYPE": "oracle",
+            "DB_VALID_ORACLE_DSN": "ora.internal/PDB",
+            "DB_INVALID_TYPE": "oracle",
+            "DB_INVALID_ORACLE_DSN": "ora.internal/PDB",
+            "DB_INVALID_ORACLE_HOST": "elsewhere.internal",
+            "ORACLE_USER": "reporting",
+        }
+        valid, invalid = configured_datasources(env)
+        assert valid.fingerprint() != invalid.fingerprint()
+        driver = MagicMock()
+        db_router.close_all_pools()
+        try:
+            with patch("importlib.import_module", return_value=driver):
+                for source in (valid, invalid) if first == "valid" else (invalid, valid):
+                    if source is invalid:
+                        with (
+                            pytest.raises(DataSourceConfigError, match="DB_INVALID_ORACLE_DSN"),
+                            db_router.get_connection(source),
+                        ):
+                            pass
+                    else:
+                        with db_router.get_connection(source) as conn:
+                            assert conn is driver.connect.return_value
+        finally:
+            db_router.close_all_pools()
+        driver.connect.assert_called_once()
+        assert driver.connect.call_args.kwargs["dsn"] == "ora.internal/PDB"
+        assert "host" not in driver.connect.call_args.kwargs
 
 
 class TestSpellings:
