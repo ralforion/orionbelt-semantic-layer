@@ -1406,6 +1406,10 @@ def _unavailable_errors() -> tuple[type[BaseException], ...]:
         from ob_flight.db_router import MotherDuckTokenMissingError
 
         found.append(MotherDuckTokenMissingError)
+    with contextlib.suppress(ImportError):
+        from ob_flight.datasources import DataSourceConfigError
+
+        found.append(DataSourceConfigError)
     # Not in an ob-flight-extension older than the connection slots.
     with contextlib.suppress(ImportError):
         from ob_flight.db_router import DataSourceBusyError

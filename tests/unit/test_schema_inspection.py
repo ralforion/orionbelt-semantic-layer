@@ -429,6 +429,15 @@ class TestCatalogs:
         assert sales.columns[2].comment == "Net, EUR"
         assert all("owner = 'O''Brien'" in sql for sql in run.statements)
 
+    def test_oracle_keeps_a_scale_without_a_precision(self) -> None:
+        """``NUMBER(*,2)`` has a scale and no precision in ``ALL_TAB_COLUMNS``,
+        and had been reported as a bare ``NUMBER``. On Oracle 23.26: NUMBER,
+        NUMBER(*,2), NUMBER(*,-2), NUMBER(5,-2), NUMBER(*,0) (and INTEGER),
+        NUMBER(38,2), NUMBER(10), NUMBER(12,2) each as declared."""
+        sql = catalog_for("oracle").columns("SHOP", None).sql
+
+        assert "c.data_scale IS NOT NULL THEN 'NUMBER(*,' || c.data_scale || ')'" in sql
+
     def test_dremio_asks_for_no_keys(self) -> None:
         run = _Catalog(
             {

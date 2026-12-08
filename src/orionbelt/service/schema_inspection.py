@@ -727,12 +727,15 @@ class BigQueryCatalog(_InformationSchemaCatalog):
 
 #: An Oracle column's type as its DDL writes it, from ``ALL_TAB_COLUMNS``:
 #: ``DATA_TYPE`` alone drops a ``NUMBER``'s precision and a string's length.
-#: Its timestamps and intervals carry their precision already.
+#: A ``NUMBER(*,s)`` has a scale and no precision (38 digits, as Oracle
+#: describes it), and a ``NUMBER`` neither. Its timestamps and intervals
+#: carry their precision already.
 _ORACLE_COLUMN_TYPE = (
     "CASE WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL "
     "THEN 'NUMBER(' || c.data_precision "
     "|| CASE WHEN c.data_scale <> 0 THEN ',' || c.data_scale END || ')' "
-    "WHEN c.data_type = 'NUMBER' AND c.data_scale = 0 THEN 'NUMBER(*,0)' "
+    "WHEN c.data_type = 'NUMBER' AND c.data_scale IS NOT NULL "
+    "THEN 'NUMBER(*,' || c.data_scale || ')' "
     "WHEN c.data_type = 'FLOAT' THEN 'FLOAT(' || c.data_precision || ')' "
     "WHEN c.data_type IN ('VARCHAR2', 'CHAR') THEN c.data_type || '(' || c.char_length "
     "|| CASE c.char_used WHEN 'C' THEN ' CHAR' ELSE ' BYTE' END || ')' "

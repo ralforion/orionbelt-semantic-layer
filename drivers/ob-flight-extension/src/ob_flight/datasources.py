@@ -137,8 +137,9 @@ _CREDENTIAL_KEYS: dict[str, list[str]] = {
         "MYSQL_PASSWORD",
     ],
     # ORACLE_DSN (an Easy Connect string, a descriptor or a tnsnames alias)
-    # stands in for host, port and service name; ORACLE_SCHEMA is the
-    # session's CURRENT_SCHEMA, where an unqualified table name is read.
+    # stands in for host, port and service name (_ENDPOINT_FORMS);
+    # ORACLE_SCHEMA is the session's CURRENT_SCHEMA, where an unqualified
+    # table name is read.
     "oracle": [
         "ORACLE_HOST",
         "ORACLE_PORT",
@@ -148,6 +149,13 @@ _CREDENTIAL_KEYS: dict[str, list[str]] = {
         "ORACLE_PASSWORD",
         "ORACLE_SCHEMA",
     ],
+}
+
+#: The ways a dialect's variables can say where its database is, when it has
+#: more than one. A source uses one of them, the one set where its settings
+#: are most specific (:meth:`DataSource.endpoint`).
+_ENDPOINT_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "oracle": (("ORACLE_DSN",), ("ORACLE_HOST", "ORACLE_PORT", "ORACLE_SERVICE_NAME")),
 }
 
 # Alternate spellings accepted for a credential env var, tried in order when
@@ -300,6 +308,11 @@ _DISPLAY_VARIABLES: dict[str, tuple[str, ...]] = {
 DIALECTS: tuple[str, ...] = tuple(_CREDENTIAL_KEYS)
 
 
+def _listed(names: list[str]) -> str:
+    """``A``, ``A and B``, ``A, B and C``."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def env_key(name: str) -> str:
     """The variable prefix part for a source name: ``shop-eu`` -> ``SHOP_EU``."""
     return re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
@@ -415,10 +428,56 @@ class DataSource:
                     return value
         return None
 
+    def endpoint(self) -> tuple[frozenset[str], str | None]:
+        """The endpoint variables this source leaves unused, and a conflict, if any.
+
+        Where a dialect can be told where its database is in more than one way
+        (:data:`_ENDPOINT_FORMS`), the source's own variables decide which, and
+        the shared ones only where it sets none: a shared ``ORACLE_DSN`` never
+        replaces a named source's own ``DB_<NAME>_ORACLE_HOST``, which the
+        driver would otherwise have ignored for it. Within the form chosen, a
+        variable the source does not set falls back to the shared one as ever,
+        so sources can share a host and differ in service name.
+
+        Two forms set where the choice is made are a conflict: the message
+        :meth:`credentials` refuses to connect with. Until then the first form
+        is taken, so a fingerprint is still the same for the same settings.
+        """
+        forms = _ENDPOINT_FORMS.get(self.dialect)
+        if not forms:
+            return frozenset(), None
+        for scope in (self.prefix, "") if self.prefix else ("",):
+            given = [
+                (form, names)
+                for form in forms
+                if (names := [v for v in form if self._set_in(scope, v)])
+            ]
+            if not given:
+                continue
+            chosen = given[0][0]
+            unused = frozenset(v for form in forms if form is not chosen for v in form)
+            if len(given) == 1:
+                return unused, None
+            settings = _listed([f"{scope}{v}" for _, names in given for v in names])
+            ways = " or ".join(_listed(list(form)) for form in forms)
+            return unused, (
+                f"Data source '{self.name}' sets {settings}, which each say where its "
+                f"database is. Use either {ways}."
+            )
+        return frozenset(), None
+
+    def _set_in(self, scope: str, variable: str) -> bool:
+        """Whether *variable*, in any spelling, is set under *scope* itself."""
+        spellings = (variable, *_ENV_ALIASES.get(variable, ()))
+        return any(self.environ.get(f"{scope}{spelling}") is not None for spelling in spellings)
+
     def _raw_credentials(self) -> dict[str, Any]:
         """The ``connect()`` kwargs the environment sets, before any override."""
         creds: dict[str, Any] = {}
+        unused, _ = self.endpoint()
         for variable in _CREDENTIAL_KEYS.get(self.dialect, []):
+            if variable in unused:
+                continue
             raw = self.getenv(variable)
             if raw is not None:
                 kwarg_name = _ENV_TO_KWARG.get(variable, variable.lower())
@@ -437,7 +496,14 @@ class DataSource:
         when the caller supplied one.
 
         Only variables that are set are included.
+
+        Raises:
+            DataSourceConfigError: The source says where its database is in
+                two ways (:meth:`endpoint`).
         """
+        _, conflict = self.endpoint()
+        if conflict is not None:
+            raise DataSourceConfigError(conflict)
         creds = self._raw_credentials()
         creds.update(overrides)
         if self.dialect == "duckdb":
@@ -524,7 +590,10 @@ class DataSource:
         shown = {"name": self.name, "dialect": self.dialect}
         if self.description:
             shown["description"] = self.description
+        unused, _ = self.endpoint()
         for variable in _DISPLAY_VARIABLES.get(self.dialect, ()):
+            if variable in unused:
+                continue
             value = self.getenv(variable)
             if value:
                 # POSTGRES_DBNAME -> dbname
