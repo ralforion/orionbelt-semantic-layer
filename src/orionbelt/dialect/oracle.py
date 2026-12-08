@@ -73,7 +73,7 @@ _TRUNC_FORMATS: dict[str, str] = {
     "minute": "MI",
 }
 
-#: Months per calendar unit, for ``ADD_MONTHS``.
+#: Months per calendar unit.
 _MONTHS: dict[str, int] = {"year": 12, "quarter": 3, "month": 1}
 
 #: Day-to-second units, for ``NUMTODSINTERVAL``; a week is seven days.
@@ -180,6 +180,14 @@ _ALL_VALUE_FUNCTIONS = frozenset({"coalesce", "greatest", "least"})
 def _value_arguments(name: str, args: list[Expr]) -> list[Expr]:
     """The arguments of a call of *name* whose type the call returns."""
     return args if name.lower() in _ALL_VALUE_FUNCTIONS else args[:1]
+
+
+def _months(n: int) -> FunctionCall:
+    """An interval of *n* months. Interval arithmetic counts Gregorian months in
+    every session; ``ADD_MONTHS`` and ``LAST_DAY`` count the months of the
+    session's ``NLS_CALENDAR`` (Persian, Hijrah). Added to the first of a month,
+    the interval lands on a day every month has."""
+    return FunctionCall(name="NUMTOYMINTERVAL", args=[Literal.number(n), Literal.string("MONTH")])
 
 
 def _is_whole_date(expr: Expr) -> bool:
@@ -557,32 +565,37 @@ class OracleDialect(Dialect):
         return f"LEAST({same_day}, {last_day})"
 
     def period_start_add_sql(self, start_sql: str, unit: str, count: int) -> str:
-        """``ADD_MONTHS`` alone: *start_sql* is the first of a month, which every
-        month has, at midnight, so :meth:`date_add_sql`'s guard for a day the
-        month lacks (which writes it four times) changes nothing."""
+        """A month interval alone (:func:`_months`): *start_sql* is the first of a
+        month, which every month has, at midnight, so :meth:`date_add_sql`'s
+        guard for a day the month lacks (which writes it four times) changes
+        nothing. A ``DATE``, as :meth:`date_add_sql` gives, from a fiscal floor's
+        ``TIMESTAMP`` too: compared with a ``DATE`` column, a ``TIMESTAMP`` bound
+        converts the column, which no index on it serves."""
         if unit not in _MONTHS:
             return self.date_add_sql(start_sql, unit, count)
-        return f"ADD_MONTHS({start_sql}, {count * _MONTHS[unit]})"
+        months = self.compile_expr(_months(count * _MONTHS[unit]))
+        return f"CAST({start_sql} + {months} AS DATE)"
 
     def _fiscal_floor(self, value: Expr, grain: TimeGrain) -> Expr:
-        """The base's floor with ``ADD_MONTHS`` alone for both of its moves.
+        """The base's floor with a month interval alone for both of its moves.
 
         The catalog's ``date_add`` writes its operand six times (:meth:`_added`),
         and the floor nests two: 36 copies of the value, which a relative range
-        nests again, into tens of megabytes of SQL. Neither move needs the guard
-        for a day the month lacks. Moved back, the value is truncated to its
-        quarter or year at once, which reads its month alone, and both land in
-        the same month. Moved on, the floor is the first of a month at midnight,
-        and the cast gives the ``TIMESTAMP(9)`` the catalog's ``date_add`` does
-        (its interval arithmetic carries nine digits of a second).
+        nests again, into tens of megabytes of SQL. The floor reads the value's
+        month alone, so the value is truncated to its month first, written once:
+        the first of a month at midnight, which every month has, moved back and
+        on by :func:`_months`. The cast gives the ``TIMESTAMP(9)`` the catalog's
+        ``date_add`` does (its interval arithmetic carries nine digits of a
+        second).
         """
         shift = fiscal_shift(grain, self.fiscal_year_start_month)
         if shift == 0:
             return super()._fiscal_floor(value, grain)
-        back = FunctionCall(name="ADD_MONTHS", args=[value, Literal.number(-shift)])
+        month = FunctionCall(name="date_trunc", args=[Literal.string("month"), value])
+        back = BinaryOp(left=month, op="-", right=_months(shift))
         calendar = Literal.string(calendar_grain(grain).value)
         floor = FunctionCall(name="date_trunc", args=[calendar, back])
-        moved = FunctionCall(name="ADD_MONTHS", args=[floor, Literal.number(shift)])
+        moved = BinaryOp(left=floor, op="+", right=_months(shift))
         return Cast(expr=moved, type_name="TIMESTAMP(9)")
 
     def _days_added(self, value_sql: str, unit: str, n_sql: str) -> str:
