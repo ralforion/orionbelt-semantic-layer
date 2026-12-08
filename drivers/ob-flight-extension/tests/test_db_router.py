@@ -135,7 +135,7 @@ class TestConnect:
             ("snowflake", {"autocommit": True}),
             ("duckdb", {"read_only": True}),
             ("bigquery", {}),
-            ("clickhouse", {}),
+            ("clickhouse", {"read_only": True}),
             ("databricks", {}),
             ("dremio", {}),
         ],

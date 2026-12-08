@@ -1,6 +1,6 @@
 [project]
 name = "orionbelt-semantic-layer"
-version = "3.3.0"
+version = "3.3.1"
 description = "OrionBelt Semantic Layer - Compiles and executes YAML semantic models as analytical SQL"
 # The wheel ships the JSON Schemas (schema/, force-included below), which are
 # Apache-2.0, so the expression names that licence and license-files its text.
@@ -151,10 +151,10 @@ osi = [
 ]
 flight = [
     "pyarrow>=16.0,<27.0",
-    "ob-flight-extension>=3.3.0",
+    "ob-flight-extension>=3.3.1",
     "ob-driver-core>=3.0.0",
     "ob-bigquery>=3.3.0",
-    "ob-clickhouse>=3.2.0",
+    "ob-clickhouse>=3.3.1",
     "ob-databricks>=3.2.0",
     "ob-dremio>=3.0.0",
     "ob-duckdb>=3.2.0",
@@ -163,10 +163,10 @@ flight = [
     # cursor descriptions that name a list's element type. Declared here too
     # so it applies without waiting for an ob-duckdb release.
     "duckdb>=1.5.6,!=2.0.0",
-    "ob-mysql>=3.2.0",
+    "ob-mysql>=3.3.1",
     "ob-oracle>=3.3.0",
-    "ob-postgres>=3.2.0",
-    "ob-snowflake>=3.2.0",
+    "ob-postgres>=3.3.1",
+    "ob-snowflake>=3.3.1",
     "osi-orionbelt>=0.2",
 ]
 # DuckDB sources whose queries run on Hardcharger workers
@@ -182,7 +182,7 @@ hardcharger = [
 # transitives they pull in, shrinking the runtime image substantially.
 flight-duckdb-only = [
     "pyarrow>=16.0,<27.0",
-    "ob-flight-extension>=3.3.0",
+    "ob-flight-extension>=3.3.1",
     "ob-driver-core>=3.0.0",
     "ob-duckdb>=3.2.0",
     "duckdb>=1.5.6,!=2.0.0",  # pgwire catalog emulator, see `flight`
@@ -322,17 +322,17 @@ dev = [
     # Keep in step with the `ui` extra floor (see the note there).
     "gradio>=6.15.1,<7.0",
     "pyarrow>=16.0,<27.0",
-    "ob-flight-extension>=3.3.0",
+    "ob-flight-extension>=3.3.1",
     "ob-driver-core>=3.0.0",
     "ob-bigquery>=3.3.0",
-    "ob-clickhouse>=3.2.0",
+    "ob-clickhouse>=3.3.1",
     "ob-databricks>=3.2.0",
     "ob-dremio>=3.0.0",
     "ob-duckdb>=3.2.0",
-    "ob-mysql>=3.2.0",
+    "ob-mysql>=3.3.1",
     "ob-oracle>=3.3.0",
-    "ob-postgres>=3.2.0",
-    "ob-snowflake>=3.2.0",
+    "ob-postgres>=3.3.1",
+    "ob-snowflake>=3.3.1",
     "osi-orionbelt>=0.2",
     "adbc-driver-flightsql>=1.0",
     "adbc-driver-hardcharger>=2.5.1,<2.8",

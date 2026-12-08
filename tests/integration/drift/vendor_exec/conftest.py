@@ -267,7 +267,11 @@ def vendor_clickhouse() -> VendorTarget:
     clickhouse_connect = pytest.importorskip(
         "clickhouse_connect", reason="clickhouse-connect required for clickhouse vendor exec"
     )
-    with ClickHouseContainer("clickhouse/clickhouse-server:latest") as ch:
+    # Access management lets a test create a user whose profile is read-only.
+    container = ClickHouseContainer("clickhouse/clickhouse-server:latest").with_env(
+        "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1"
+    )
+    with container as ch:
         client = clickhouse_connect.get_client(
             host=ch.get_container_host_ip(),
             port=int(ch.get_exposed_port(8123)),

@@ -273,7 +273,7 @@ warehouse, and a way to try it with a local Keycloak.
 
 Each connection OBSL opens to a data source carries the name
 `orionbelt-semantic-layer/<version>`, for example
-`orionbelt-semantic-layer/3.3.0`. Your database shows it next to the queries
+`orionbelt-semantic-layer/3.3.1`. Your database shows it next to the queries
 OBSL runs, so you can tell them apart from other tools' queries.
 
 | Database | Sent as | Where you see it |
@@ -302,7 +302,12 @@ database itself refuses a write.
 | Snowflake | Yes, also where an account or user turned `AUTOCOMMIT` off | No. What OBSL may write is what its role may write |
 | Dremio | Yes | No. What OBSL may write is what its user may write |
 | DuckDB, MotherDuck | Yes | Yes, the database is opened read-only |
-| BigQuery, Databricks, ClickHouse | No transaction stays open between reads | No. What OBSL may write is what its account may write |
+| ClickHouse | No transaction stays open between reads | Yes, `readonly = 2`, sent with each query. Level 2 still allows the `SETTINGS join_use_nulls = 1` that a query with an outer join ends with; level 1 would refuse it. A user whose profile already sets `readonly` keeps its own level, because ClickHouse doesn't let it be changed |
+| BigQuery, Databricks | No transaction stays open between reads | No. What OBSL may write is what its account may write |
+
+The read-only session is a second guard, against a mistake in OBSL itself.
+What keeps OBSL from writing is the login it uses: give it one that can only
+read, on every database.
 
 Before 3.3.1, Postgres and MySQL connections did not auto-commit. After its
 first query, a pooled connection stayed *idle in transaction* and held a lock on

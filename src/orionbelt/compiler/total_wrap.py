@@ -634,7 +634,9 @@ def wrap_with_totals(
         return outer
     # The rows a later window wrapper sees are the filtered ones, as before:
     # only the total's own window reads past the HAVING.
-    return apply_having_hoist(outer, grouped_predicates(resolved, model), cte_name="totals_having")
+    return apply_having_hoist(
+        outer, grouped_predicates(resolved, model, dialect), cte_name="totals_having"
+    )
 
 
 def _rows_of(ast: Select, resolved: ResolvedQuery) -> Select:
