@@ -546,8 +546,18 @@ class DataSource:
         a pool: the rows they return are the same. For a BigQuery key file
         the file's content counts, not only its path. The hash shows nothing
         of what went into it.
+
+        A source set up two ways (:meth:`endpoint`) counts the way it would
+        not connect too: without it, it was the identity of a source set up
+        the one way alone, and shared that source's pool and cached rows.
         """
         material: dict[str, Any] = dict(self._raw_credentials())
+        unused, conflict = self.endpoint()
+        if conflict is not None:
+            for variable in sorted(unused):
+                value = self.getenv(variable)
+                if value is not None:
+                    material[variable] = value
         if self.login == USER_LOGIN:
             # Never the same pool or cache scope as a service login to the same
             # target. Only added for a user login, so every existing

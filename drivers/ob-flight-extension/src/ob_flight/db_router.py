@@ -32,6 +32,7 @@ from ob_flight.datasources import (
     _MOTHERDUCK_URI_TOKEN_PARAMS,
     USER_LOGIN,
     DataSource,
+    DataSourceConfigError,
     MotherDuckTokenMissingError,
     _apply_motherduck_token,
     implicit_datasource,
@@ -477,8 +478,14 @@ def get_connection(
     Raises:
         DataSourceBusyError: Every connection the source allows stayed in use
             for its ``ACQUIRE_TIMEOUT_SECONDS``.
+        DataSourceConfigError: The source says where its database is in two
+            ways (:meth:`~ob_flight.datasources.DataSource.endpoint`).
     """
     datasource = _source(source)
+    # Refused before it takes a slot, or another source's pooled connection.
+    _, conflict = datasource.endpoint()
+    if conflict is not None:
+        raise DataSourceConfigError(conflict)
     pool = _get_pool(datasource)
     # A source that logs in as the caller never shares a connection with
     # another user: its idle connections are kept per user (see

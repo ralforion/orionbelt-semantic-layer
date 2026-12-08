@@ -225,6 +225,42 @@ class TestOracleEndpoint:
         with pytest.raises(DataSourceConfigError, match=f"sets {named}, which each say"):
             source.credentials()
 
+    @pytest.mark.parametrize("first", ["valid", "invalid"])
+    def test_a_source_set_up_two_ways_never_shares_a_valid_ones_pool(self, first: str) -> None:
+        """Without the host its fingerprint was the valid source's: queried
+        second it took that one's pooled connection, queried first it left
+        its settings in the pool the valid one then connected from."""
+        env = {
+            "OBSL_DATABASES": "valid,invalid",
+            "DB_VALID_TYPE": "oracle",
+            "DB_VALID_ORACLE_DSN": "ora.internal/PDB",
+            "DB_INVALID_TYPE": "oracle",
+            "DB_INVALID_ORACLE_DSN": "ora.internal/PDB",
+            "DB_INVALID_ORACLE_HOST": "elsewhere.internal",
+            "ORACLE_USER": "reporting",
+        }
+        valid, invalid = configured_datasources(env)
+        assert valid.fingerprint() != invalid.fingerprint()
+        driver = MagicMock()
+        db_router.close_all_pools()
+        try:
+            with patch("importlib.import_module", return_value=driver):
+                for source in (valid, invalid) if first == "valid" else (invalid, valid):
+                    if source is invalid:
+                        with (
+                            pytest.raises(DataSourceConfigError, match="DB_INVALID_ORACLE_DSN"),
+                            db_router.get_connection(source),
+                        ):
+                            pass
+                    else:
+                        with db_router.get_connection(source) as conn:
+                            assert conn is driver.connect.return_value
+        finally:
+            db_router.close_all_pools()
+        driver.connect.assert_called_once()
+        assert driver.connect.call_args.kwargs["dsn"] == "ora.internal/PDB"
+        assert "host" not in driver.connect.call_args.kwargs
+
 
 class TestSpellings:
     """Both products read one ``.env``: Analytics' variable names work here."""
