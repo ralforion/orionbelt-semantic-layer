@@ -410,7 +410,7 @@ api POST "/v1/sessions/${SESSION_ID}/query/sql" \
     -H "Content-Type: application/json" \
     -d "{
         \"model_id\": \"${MODEL_ID}\",
-        \"dialect\": \"oracle\",
+        \"dialect\": \"no_such_dialect\",
         \"query\": {
             \"select\": {
                 \"dimensions\": [\"Product Name\"],
