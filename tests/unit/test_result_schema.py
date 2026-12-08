@@ -168,51 +168,6 @@ class TestReconcileToDeclared:
         assert out.column("d").to_pylist() == [datetime.date(2026, 8, 15)]
         assert skipped == []
 
-    def test_an_oracle_date_arrives_as_its_midnight_and_becomes_a_date(self) -> None:
-        """Oracle's DATE has a time of day, and python-oracledb reads every one
-        as a timestamp: a declared date came back as ``2021-01-01T00:00:00``."""
-        import datetime
-
-        days = [datetime.datetime(2021, 1, 1), None, datetime.datetime(1899, 12, 31)]
-        table = pa.table({"d": pa.array(days, type=pa.timestamp("us"))})
-        out, skipped = reconcile_to_declared(table, {"d": pa.date32()})
-        assert out.schema.field("d").type == pa.date32()
-        assert out.column("d").to_pylist() == [
-            datetime.date(2021, 1, 1),
-            None,
-            datetime.date(1899, 12, 31),
-        ]
-        assert skipped == []
-
-    def test_a_time_of_day_under_a_declared_date_is_left_alone(self) -> None:
-        """Arrow's cast would drop 13:05 without a word, and two times of one
-        day would read as the same date twice."""
-        import datetime
-
-        times = [datetime.datetime(2024, 3, 1), datetime.datetime(2024, 3, 1, 13, 5)]
-        table = pa.table(
-            {
-                "d": pa.array(times, type=pa.timestamp("us")),
-                "other": pa.array([datetime.datetime(2024, 3, 2)] * 2, pa.timestamp("us")),
-            }
-        )
-        out, skipped = reconcile_to_declared(table, {"d": pa.date32(), "other": pa.date32()})
-        assert out.schema.field("d").type == pa.timestamp("us")
-        assert out.column("d").to_pylist() == times
-        assert skipped == [
-            ("d", "declared date but the column holds times of day; left as timestamp[us]")
-        ]
-        assert out.schema.field("other").type == pa.date32()
-
-    def test_a_zoned_timestamp_under_a_declared_date_is_left_alone(self) -> None:
-        """Its day depends on the zone it is read in."""
-        import datetime
-
-        moment = datetime.datetime(2024, 3, 1, tzinfo=datetime.UTC)
-        table = pa.table({"d": pa.array([moment], type=pa.timestamp("us", tz="UTC"))})
-        out, _ = reconcile_to_declared(table, {"d": pa.date32()})
-        assert out.schema.field("d").type == pa.timestamp("us", tz="UTC")
-
     def test_a_column_the_model_does_not_name_is_untouched(self) -> None:
         table = pa.table({"raw": pa.array([1, 2], type=pa.int64())})
         out, skipped = reconcile_to_declared(table, {})

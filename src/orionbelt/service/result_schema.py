@@ -515,24 +515,6 @@ def _bool_is_safe(column: Any) -> bool:
         return False
 
 
-def _midnights_only(column: Any) -> bool:
-    """Whether a timestamp column holds only midnights and NULLs.
-
-    Arrow's ``timestamp -> date`` cast drops a time of day without a word, so
-    13:05 would come back as its day alone. A declared date over a time of day
-    is the data contradicting the model, and the column is left as it is.
-    """
-    import pyarrow as pa
-    import pyarrow.compute as pc
-
-    if column.null_count == len(column):
-        return True
-    try:
-        return bool(pc.all(pc.equal(pc.floor_temporal(column, unit="day"), column)).as_py())
-    except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
-        return False
-
-
 def _recoverable(actual: Any, target: Any) -> bool:
     """Whether casting *actual* to *target* recovers the declaration losslessly.
 
@@ -551,11 +533,8 @@ def _recoverable(actual: Any, target: Any) -> bool:
       declared one arrives as ``int64``. The caller additionally checks the
       values are 0/1/NULL before trusting it.
     * a declared date over a wider date - Dremio returns ``date64[ms]`` where
-      the others give ``date32[day]``, and a date has no sub-day part to
+      the other seven give ``date32[day]``, and a date has no sub-day part to
       lose.
-    * a declared date over a timestamp without a zone - Oracle's ``DATE`` has
-      a time of day, so a date arrives as its midnight. The caller
-      additionally checks every value is a midnight before trusting it.
     * a declared decimal over a NUMERIC that arrived as text. ``ob_postgres``
       reads a NUMERIC as the decimal Postgres reports, so the only one that
       still arrives as text is one with no width at all (an unconstrained
@@ -574,8 +553,6 @@ def _recoverable(actual: Any, target: Any) -> bool:
         return True
     if pa.types.is_decimal(target) and is_string_stored_numeric_arrow_type(actual):
         return True
-    if pa.types.is_date(target) and pa.types.is_timestamp(actual):
-        return actual.tz is None
     return bool(pa.types.is_date(target) and pa.types.is_date(actual))
 
 
@@ -670,19 +647,6 @@ def reconcile_to_declared(
                     field.name,
                     f"declared boolean but the column holds values other than "
                     f"0 and 1; left as {field.type}",
-                )
-            )
-            fields.append(field)
-            continue
-        if (
-            pa.types.is_date(target)
-            and pa.types.is_timestamp(field.type)
-            and not _midnights_only(table.column(field.name))
-        ):
-            skipped.append(
-                (
-                    field.name,
-                    f"declared date but the column holds times of day; left as {field.type}",
                 )
             )
             fields.append(field)
