@@ -990,6 +990,7 @@ dataObjects:
       Val: {code: val, abstractType: int}
       Amt: {code: amt, abstractType: decimal, sqlPrecision: 30, sqlScale: 2}
       Loose: {code: loose, abstractType: decimal}
+      Tiny: {code: tiny, abstractType: decimal, sqlPrecision: 4, sqlScale: 40}
       F: {code: f, abstractType: float}
       S: {code: s, abstractType: string}
       D: {code: d, abstractType: date}
@@ -997,6 +998,7 @@ dimensions:
   G: {dataObject: V, column: G, resultType: string}
 measures:
   Max Val: {columns: [{dataObject: V, column: Val}], aggregation: max}
+  Max Tiny: {columns: [{dataObject: V, column: Tiny}], aggregation: max}
   Last Val:
     columns: [{dataObject: V, column: Val}]
     aggregation: last
@@ -1045,10 +1047,11 @@ class TestPassThroughNumbers:
         line = self._column(model, measure)
         assert line.count("CAST(") == 1 and cast in line, line
 
-    @pytest.mark.parametrize("measure", ["Max Loose", "Max F", "Max S", "Max D"])
+    @pytest.mark.parametrize("measure", ["Max Loose", "Max Tiny", "Max F", "Max S", "Max D"])
     def test_anything_else_is_not(self, model: SemanticModel, measure: str) -> None:
-        """A decimal without a width has no type the model knows; a double, text
-        and a date keep theirs through ``MAX``."""
+        """A decimal without a width has no type the model knows, and one wider
+        than 38 digits none a cast could keep: ``NUMBER(4, 40)`` holds 1E-40,
+        which 38 places made 0. A double, text and a date keep theirs."""
         assert "CAST(" not in self._column(model, measure)
 
     def test_another_engine_keeps_the_columns_type(self, model: SemanticModel) -> None:

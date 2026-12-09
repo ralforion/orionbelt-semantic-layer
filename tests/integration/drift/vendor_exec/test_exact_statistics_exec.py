@@ -597,3 +597,28 @@ def test_oracle_exact_paired_statistics(vendor_oracle: VendorTarget) -> None:
     of the limit."""
     groups = {label: group for label, group in _groups().items() if label != "past"}
     _assert_paired(vendor_oracle, groups)
+
+
+def test_oracle_a_negative_scale_is_whole_numbers(vendor_oracle: VendorTarget) -> None:
+    """``NUMBER(10, -3)``: the variance of 1000 and 2000 is 500000. Read at its
+    scale, the multiplier was ``DECIMAL(-2, 0)``, ORA-01727. ``ModelStore``
+    applies no JSON Schema, which refuses a negative ``sqlScale``."""
+    model = """\
+version: 1.0
+dataObjects:
+  Values:
+    code: t
+    columns:
+      Thou: {code: thou, abstractType: decimal, sqlPrecision: 10, sqlScale: -3}
+measures:
+  Thou variance:
+    columns: [{dataObject: Values, column: Thou}]
+    aggregation: variance
+    resultType: float
+"""
+    store = ModelStore()
+    query = QueryObject.model_validate({"select": {"measures": ["Thou variance"]}})
+    sql = store.compile_query(store.load_model(model).model_id, query, "oracle").sql
+    rows = " UNION ALL ".join(f'SELECT CAST({v} AS NUMBER(10, -3)) AS "thou"' for v in (1000, 2000))
+    found = vendor_oracle.execute(f'WITH "t" AS ({rows})\n{sql}')
+    assert found == [{"Thou variance": 500000.0}]

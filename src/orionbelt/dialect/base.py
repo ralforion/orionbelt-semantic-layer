@@ -994,7 +994,8 @@ class Dialect(ABC):
         """*aggregate* from exact moments, shifted by the integer means.
 
         Each value ``x`` becomes ``u``, a whole number of its last place
-        (``x * 10^scale``, exact: the product has no places to round). For a
+        (``x * 10^scale``, exact: the product has no places to round; a value
+        of a negative scale is a whole number already). For a
         pair, only the rows where both values are count. Over them, ``N``, the
         sums ``Sa`` and ``Sb`` and the sums of products are exact in
         :attr:`_MOMENTS_INTEGER`, ``DECIMAL(38, 0)`` unless the engine has a
@@ -1026,6 +1027,10 @@ class Dialect(ABC):
         args = aggregate.args
         if aggregate.distinct or len(args) != len(scales) or len(args) not in (1, 2):
             return None
+        # A negative scale holds whole numbers - ``NUMBER(10, -3)`` rounds to
+        # thousands - which are their own units. Read at it, the multiplier
+        # was ``DECIMAL(-2, 0)``, which Oracle refused (ORA-01727).
+        scales = tuple(max(scale, 0) for scale in scales)
         most_places = min(
             self._MAX_DECIMAL_PRECISION - (self._MOMENTS_ROW_DIGITS or 1), self._MOMENTS_MOST_PLACES
         )

@@ -232,6 +232,41 @@ def test_oracle_sums_in_number_38() -> None:
     assert "AS DOUBLE)" not in sql
 
 
+@pytest.mark.parametrize(
+    ("dialect", "measure"),
+    [
+        ("oracle", "Thou Variance"),
+        ("oracle", "Qty Thou covar_samp"),
+        ("postgres", "Qty Thou covar_samp"),
+    ],
+)
+def test_a_negative_scale_is_read_as_whole_numbers(dialect: str, measure: str) -> None:
+    """``NUMBER(10, -3)`` rounds to thousands: whole numbers, read at no places.
+    At their scale, the multiplier was ``DECIMAL(-2, 0)``: ORA-01727. The OBML
+    schema refuses a negative ``sqlScale``; a loader that skips it does not."""
+    yaml_text = MODEL_YAML.replace(
+        "      Day: {code: day, abstractType: int}\n",
+        "      Day: {code: day, abstractType: int}\n"
+        "      Thou: {code: thou, abstractType: decimal, sqlPrecision: 10, sqlScale: -3}\n",
+    ).replace(
+        "measures:\n",
+        "measures:\n"
+        "  Thou Variance: {columns: [{dataObject: Charges, column: Thou}], "
+        "aggregation: variance, resultType: float}\n"
+        "  Qty Thou covar_samp: {columns: [{dataObject: Charges, column: Qty}, "
+        "{dataObject: Charges, column: Thou}], aggregation: covar_samp, resultType: float}\n",
+        1,
+    )
+    raw, source_map = TrackedLoader().load_string(yaml_text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    select = QuerySelect(dimensions=["Day"], measures=[measure])
+    sql = CompilationPipeline().compile(QueryObject(select=select), model, dialect).sql
+
+    assert EXACT in sql
+    assert "(-" not in sql, sql
+
+
 def test_postgres_keeps_its_own_numeric_variance() -> None:
     """``NUMERIC``, exact: only its covariance family reads doubles."""
     assert EXACT not in _sql("Qty Variance", "postgres")

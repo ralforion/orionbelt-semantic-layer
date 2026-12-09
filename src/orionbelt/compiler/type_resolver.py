@@ -1231,21 +1231,26 @@ def combined_variance(measure: Measure, count: Expr, total: Expr, squares: Expr)
 
 
 def _passthrough_number_type(
-    measure: Measure, settings: ModelSettings | None, model: SemanticModel | None
+    measure: Measure, settings: ModelSettings | None, dialect: Dialect, model: SemanticModel | None
 ) -> OBMLType | None:
     """The type of the numbers *measure* returns as they are: its column's.
 
     ``bigint`` for integers, the declared ``decimal(p, s)`` of a fixed-point
     column. ``None`` for anything else - text, a date, a float, or a decimal
     declaring no width, whose engine type the model does not know - which
-    keeps the value uncast.
+    keeps the value uncast. ``None`` too for a width past the engine's widest
+    decimal, which a cast would narrow: Oracle's ``NUMBER(4, 40)`` holds
+    1E-40, and is ``DECIMAL(40, 40)`` normalized, which a cast to 38 places
+    made 0.
     """
     if model is None:
         return None
     if measure_yields_integers(measure, settings, model):
         return SimpleType(name="bigint")
     width = passthrough_decimal_width(measure, model)
-    return DecimalType(precision=width[0], scale=width[1]) if width else None
+    if width is None or width[0] > dialect.max_decimal_precision:
+        return None
+    return DecimalType(precision=width[0], scale=width[1])
 
 
 def resolve_measure_cast_type(
@@ -1284,7 +1289,7 @@ def resolve_measure_cast_type(
     if resolved is None:
         if dialect is None or not dialect.aggregates_lose_number_width:
             return None
-        return _passthrough_number_type(measure, settings, model)
+        return _passthrough_number_type(measure, settings, dialect, model)
     if _is_integer_sum(measure) and dialect is not None and dialect.integer_sum_is_widened():
         # ClickHouse and Dremio widen the accumulator, so ``bigint`` - which an
         # integer SUM otherwise infers (#315) - would cast the exact 128-bit
