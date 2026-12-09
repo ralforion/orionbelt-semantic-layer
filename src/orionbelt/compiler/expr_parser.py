@@ -74,6 +74,7 @@ from orionbelt.models.expressions import (
     SQL_KEYWORDS,
     substitute_placeholders,
 )
+from orionbelt.models.semantic import DataType
 
 if TYPE_CHECKING:
     from orionbelt.models.semantic import SemanticModel
@@ -89,6 +90,8 @@ class _Token:
     #       carrying ``table\\0source_code\\0abstract_type``
     #   "nestedref" — the same, on a ``nestedIn`` object: a field of an
     #       unnested element rather than a column of a table
+    #   "asdate" — the inlined body of a computed column declaring a date
+    #       follows, read as one (:func:`as_a_date`)
     #   "number" — numeric literal
     #   "string" — string literal ('...')
     #   "ident" — bare identifier (function name or keyword)
@@ -303,7 +306,13 @@ def tokenize_measure_expression(
                         rewritten, model, _seen=_seen | {key}
                     )
                     # Wrap the inlined token stream in parentheses so it
-                    # binds as a single factor in the outer expression.
+                    # binds as a single factor in the outer expression. A
+                    # column declaring a date is read as one here too, as
+                    # ``make_column_expr`` reads it: without that, ``max`` of a
+                    # computed date over a timestamp returned the latest time,
+                    # where the ``columns:`` form returns its day.
+                    if column.abstract_type == DataType.DATE:
+                        tokens.append(_Token(kind="asdate", value=""))
                     tokens.append(_Token(kind="lparen", value="("))
                     tokens.extend(inner_tokens)
                     tokens.append(_Token(kind="rparen", value=")"))
@@ -352,6 +361,20 @@ def _describe(token: _Token) -> str:
         column = rest.split("\0", 1)[0]
         return f"{obj}.{column}"
     return token.value
+
+
+def as_a_date(expr: Expr) -> Expr:
+    """*expr* read as a date: cast to one, unless it already is one.
+
+    What a computed column declaring ``abstractType: date`` stands for, in every
+    form it is referenced in (see ``resolution._as_declared_date``). A date
+    column needs no cast, and neither does a computed date another one names.
+    """
+    if isinstance(expr, ColumnRef | NestedField) and expr.abstract_type == DataType.DATE:
+        return expr
+    if isinstance(expr, Cast) and expr.type_name == DataType.DATE.value:
+        return expr
+    return Cast(expr=expr, type_name=DataType.DATE.value, obml_type=True)
 
 
 def parse_expression(tokens: list[_Token]) -> Expr:
@@ -478,6 +501,9 @@ def parse_expression(tokens: list[_Token]) -> Expr:
             _advance()
             table, column, abstract = tok.value.split("\0", 2)
             return NestedField(alias=table, field=column, abstract_type=abstract or None)
+        if tok.kind == "asdate":
+            _advance()
+            return as_a_date(_parse_factor())
         raise ValueError(f"Unexpected token {_describe(tok)!r} ({tok.kind}) in expression")
 
     def _parse_case() -> Expr:

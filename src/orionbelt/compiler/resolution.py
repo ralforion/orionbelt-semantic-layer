@@ -36,6 +36,7 @@ from orionbelt.compiler import (
     raw_resolution,
 )
 from orionbelt.compiler.expr_parser import (
+    as_a_date,
     parse_expression,
     tokenize_measure_expression,
 )
@@ -208,8 +209,10 @@ def _as_declared_date(parsed: Expr, column: DataObjectColumn) -> Expr:
     from Databricks' ``date_trunc``, where the other engines keep the date. So
     ``abstractType: date`` described the column on four engines and not on the
     other four. The same cast a grained dimension gets keeps the declaration
-    (see :func:`make_dimension_expr`); a body that is already a date column
-    needs none.
+    (see :func:`make_dimension_expr`); a body that is already a date needs
+    none (:func:`~orionbelt.compiler.expr_parser.as_a_date`). A measure or a
+    computed column naming this one in its expression inlines the body and
+    gets the same cast, so ``max`` reads the day either way.
 
     Only a date. A cast to a declared ``timestamp`` would fix a precision the
     body has its own: ClickHouse's ``DateTime64(3)`` merged ``.123456`` and
@@ -217,11 +220,7 @@ def _as_declared_date(parsed: Expr, column: DataObjectColumn) -> Expr:
     all. A date has none to lose, and the target is wide enough on every
     engine for every date it holds.
     """
-    if column.abstract_type != DataType.DATE:
-        return parsed
-    if isinstance(parsed, ColumnRef | NestedField) and parsed.abstract_type == DataType.DATE:
-        return parsed
-    return Cast(expr=parsed, type_name=DataType.DATE.value, obml_type=True)
+    return as_a_date(parsed) if column.abstract_type == DataType.DATE else parsed
 
 
 def _reads_a_number(measure: Measure, model: SemanticModel) -> bool:
@@ -363,6 +362,37 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     ):
         return DataType.TIMESTAMP.value
     return declared.result_type.value
+
+
+def is_date_column(model: SemanticModel, object_name: str | None, column_label: str | None) -> bool:
+    """Whether :func:`make_column_expr` reads *column_label* of *object_name* as a
+    date by its form: a :class:`ColumnRef` of a column stored as one, or the cast
+    a computed column declaring one is given (:func:`_as_declared_date`).
+
+    A field of a nested object is not one by its form, whatever it declares.
+    """
+    try:
+        expr = make_column_expr(model, object_name or "", column_label or "")
+    except ResolutionError:  # a computed column whose body does not parse
+        return False
+    if isinstance(expr, ColumnRef):
+        return expr.abstract_type == DataType.DATE
+    return isinstance(expr, Cast) and expr.type_name == DataType.DATE.value
+
+
+def projected_as_a_date(model: SemanticModel, dim: Dimension, grain: TimeGrain | None) -> bool:
+    """Whether :func:`make_dimension_expr` projects *dim* at *grain* as a date.
+
+    It does where *dim* declares ``resultType: date`` and has a grain, whose
+    period is cast to that date, or reads a date column (:func:`is_date_column`).
+    Without a grain, a timestamp column the dimension calls a date is projected
+    and grouped as its time on every engine: two times of one day are two rows.
+    """
+    if dim.result_type is not DataType.DATE:
+        return False
+    if grain is not None:
+        return not keeps_times_apart(model, dim, grain)
+    return is_date_column(model, dim.view, dim.column)
 
 
 #: The functions whose result is one of their arguments, or one truncated or moved

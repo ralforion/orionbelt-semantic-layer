@@ -165,8 +165,27 @@ class TestTypes:
 class TestDates:
     def test_a_cast_to_a_date_cuts_the_time(self) -> None:
         """A ``DATE`` carries a time of day, which ``CAST`` keeps."""
-        sql = ORACLE.compile_expr(Cast(expr=ORDER_DATE, type_name="date"))
-        assert sql == 'TRUNC(CAST("Orders"."ORDER_DATE" AS DATE))'
+        at = ColumnRef(name="AT", table="Events", abstract_type="timestamp")
+        sql = ORACLE.compile_expr(Cast(expr=at, type_name="date"))
+        assert sql == 'TRUNC(CAST("Events"."AT" AS DATE))'
+
+    def test_a_date_column_is_its_day(self) -> None:
+        """Oracle's ``DATE`` keeps a time of day, an OBML date has none: two
+        times of one day were two groups, and ``COUNT(DISTINCT)`` counted times."""
+        assert ORACLE.compile_expr(ORDER_DATE) == 'TRUNC("Orders"."ORDER_DATE")'
+        assert ORACLE.compile_expr(Cast(expr=ORDER_DATE, type_name="date")) == (
+            'TRUNC("Orders"."ORDER_DATE")'
+        )
+        counted = FunctionCall(name="COUNT", args=[ORDER_DATE], distinct=True)
+        assert ORACLE.compile_expr(counted) == 'COUNT(DISTINCT TRUNC("Orders"."ORDER_DATE"))'
+        untyped = ColumnRef(name="ORDER_DATE", table="Orders")
+        assert ORACLE.compile_expr(untyped) == '"Orders"."ORDER_DATE"'
+
+    def test_a_period_of_a_date_column_is_truncated_once(self) -> None:
+        month = FunctionCall(name="date_trunc", args=[Literal.string("month"), ORDER_DATE])
+        assert ORACLE.compile_expr(month) == """TRUNC("Orders"."ORDER_DATE", 'MM')"""
+        hour = FunctionCall(name="date_trunc", args=[Literal.string("hour"), ORDER_DATE])
+        assert ORACLE.compile_expr(hour) == """TRUNC(TRUNC("Orders"."ORDER_DATE"), 'HH24')"""
 
     def test_a_truncation_to_a_day_or_longer_is_a_date_already(self) -> None:
         month = FunctionCall(name="date_trunc", args=[Literal.string("month"), ORDER_DATE])
@@ -194,13 +213,14 @@ class TestDates:
             )
             == """"Orders"."ORDER_DATE" >= DATE '2026-01-01'"""
         )
+        at = ColumnRef(name="AT", table="Events", abstract_type="timestamp")
         between = Between(
-            expr=ORDER_DATE, low=Literal.string("2026-01-01"), high=Literal.string("2026-03-31")
+            expr=at, low=Literal.string("2026-01-01"), high=Literal.string("2026-03-31")
         )
         assert ORACLE.compile_expr(between).endswith(
             "BETWEEN DATE '2026-01-01' AND DATE '2026-03-31'"
         )
-        listed = InList(expr=ORDER_DATE, values=[Literal.string("2026-01-01")])
+        listed = InList(expr=at, values=[Literal.string("2026-01-01")])
         assert ORACLE.compile_expr(listed).endswith("IN (DATE '2026-01-01')")
 
     def test_text_compared_with_a_time_read_in_a_zone_is_typed(self) -> None:
@@ -931,7 +951,10 @@ class TestAggregates:
     @pytest.mark.parametrize(
         ("value", "text"),
         [
-            (ColumnRef(name="d", abstract_type="date"), 'TO_CHAR(CAST("d" AS TIMESTAMP(9)), '),
+            (
+                ColumnRef(name="d", abstract_type="date"),
+                'TO_CHAR(CAST(TRUNC("d") AS TIMESTAMP(9)), ',
+            ),
             (
                 FunctionCall(
                     name="date_trunc",
@@ -1083,3 +1106,88 @@ class TestNanoseconds:
     def test_a_value_is_cast_with_every_digit(self, sql: str) -> None:
         casts = re.findall(r'CAST\("t" AS ([A-Z]+(?:\(\d\))?)\)', sql)
         assert casts and set(casts) == {"TIMESTAMP(9)"}, sql
+
+
+_D = ColumnRef(name="d", table="T", abstract_type="date")
+
+
+class TestDayBounds:
+    """A date column compared with a day is bounded as stored: what its day
+    would give, where an index on the column still serves the filter. Run on
+    Oracle 23.26 against the answers an OBML date gives, 135 filters over
+    days with and without a time of day, 0001-01-01 to 9999-12-31: all right,
+    and each plan used the column's index where the SQL before did."""
+
+    @pytest.mark.parametrize(
+        ("op", "sql"),
+        [
+            ("=", """("T"."d" >= DATE '2024-03-01' AND "T"."d" < DATE '2024-03-02')"""),
+            ("!=", """(NOT ("T"."d" >= DATE '2024-03-01' AND "T"."d" < DATE '2024-03-02'))"""),
+            ("<", """"T"."d" < DATE '2024-03-01'"""),
+            ("<=", """"T"."d" < DATE '2024-03-02'"""),
+            (">", """"T"."d" >= DATE '2024-03-02'"""),
+            (">=", """"T"."d" >= DATE '2024-03-01'"""),
+        ],
+    )
+    def test_a_comparison_with_a_day(self, op: str, sql: str) -> None:
+        compared = BinaryOp(left=_D, op=op, right=Literal.string("2024-03-01"))
+        assert ORACLE.compile_expr(compared) == sql
+
+    @pytest.mark.parametrize("op", ["=", "!=", "<=", ">"])
+    def test_no_day_after_9999_12_31_is_written(self, op: str) -> None:
+        """Oracle refuses to build one (ORA-01841): the column is read as its day."""
+        compared = BinaryOp(left=_D, op=op, right=Literal.string("9999-12-31"))
+        assert ORACLE.compile_expr(compared) == f"""TRUNC("T"."d") {op} DATE '9999-12-31'"""
+
+    @pytest.mark.parametrize(
+        ("negated", "sql"),
+        [
+            (False, """("T"."d" >= DATE '2024-03-01' AND "T"."d" < DATE '2024-04-01')"""),
+            (True, """(NOT ("T"."d" >= DATE '2024-03-01' AND "T"."d" < DATE '2024-04-01'))"""),
+        ],
+    )
+    def test_between_two_days(self, negated: bool, sql: str) -> None:
+        low, high = Literal.string("2024-03-01"), Literal.string("2024-03-31")
+        assert ORACLE.compile_expr(Between(expr=_D, low=low, high=high, negated=negated)) == sql
+
+    def test_between_up_to_9999_12_31_reads_the_day(self) -> None:
+        low, high = Literal.string("2024-03-01"), Literal.string("9999-12-31")
+        sql = ORACLE.compile_expr(Between(expr=_D, low=low, high=high))
+        assert sql == """TRUNC("T"."d") BETWEEN DATE '2024-03-01' AND DATE '9999-12-31'"""
+
+    @pytest.mark.parametrize(
+        ("negated", "sql"),
+        [
+            (
+                False,
+                """(("T"."d" >= DATE '2024-03-01' AND "T"."d" < DATE '2024-03-02')"""
+                """ OR ("T"."d" >= DATE '2024-05-01' AND "T"."d" < DATE '2024-05-02'))""",
+            ),
+            (
+                True,
+                """(NOT (("T"."d" >= DATE '2024-03-01' AND "T"."d" < DATE '2024-03-02')"""
+                """ OR ("T"."d" >= DATE '2024-05-01' AND "T"."d" < DATE '2024-05-02')))""",
+            ),
+        ],
+    )
+    def test_in_a_list_of_days(self, negated: bool, sql: str) -> None:
+        days = [Literal.string("2024-03-01"), Literal.string("2024-05-01")]
+        assert ORACLE.compile_expr(InList(expr=_D, values=days, negated=negated)) == sql
+
+    def test_a_list_with_another_value_reads_the_day(self) -> None:
+        values = [Literal.string("2024-03-01"), Literal.string("2024-03-01 10:00:00")]
+        sql = ORACLE.compile_expr(InList(expr=_D, values=values))
+        assert sql.startswith('TRUNC("T"."d") IN (')
+
+    def test_a_relative_range_bounds_the_column_as_stored(self) -> None:
+        """Its days start at midnight."""
+        sql = ORACLE.compile_expr(
+            RelativeDateRange(column=_D, unit="day", count=7, direction="past")
+        )
+        assert sql.startswith('("T"."d" >= ') and ' AND "T"."d" < ' in sql
+        assert 'TRUNC("T"."d")' not in sql
+
+    def test_two_date_columns_compare_their_days(self) -> None:
+        other = ColumnRef(name="e", table="U", abstract_type="date")
+        sql = ORACLE.compile_expr(BinaryOp(left=_D, op="=", right=other))
+        assert sql == 'TRUNC("T"."d") = TRUNC("U"."e")'

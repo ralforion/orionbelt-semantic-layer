@@ -11,7 +11,9 @@ section 3). What sets it apart from the other engines:
   (ORA-03049): :meth:`OracleDialect.alias_relation` and
   :meth:`OracleDialect.limit_clauses`;
 * no ``BIGINT``, ``TEXT``, bare ``VARCHAR`` or ``TIME``: the type maps;
-* a ``DATE`` carries a time of day, which a cast to it keeps;
+* a ``DATE`` carries a time of day, which a cast to it keeps: a column
+  declared a ``date`` is read as ``TRUNC(col)``, and compared with a day
+  through bounds on the column itself (:meth:`OracleDialect.compile_expr`);
 * no ``DATE_TRUNC``: ``TRUNC(x, 'MM')`` and its kin;
 * a text value becomes a date through the session's ``NLS_DATE_FORMAT``,
   so a literal is written as the ANSI ``DATE '...'`` / ``TIMESTAMP '...'``,
@@ -23,6 +25,7 @@ section 3). What sets it apart from the other engines:
 
 from __future__ import annotations
 
+import datetime
 import re
 from dataclasses import replace
 from decimal import Decimal
@@ -221,8 +224,29 @@ def _month_number(date_sql: str) -> str:
     return f"(EXTRACT(YEAR FROM {date_sql}) * 12 + EXTRACT(MONTH FROM {date_sql}))"
 
 
+def _is_date_column(expr: Expr) -> bool:
+    """Whether *expr* names a column the model declares a ``date``."""
+    return isinstance(expr, ColumnRef) and expr.abstract_type == "date"
+
+
+def _day_of(value: Expr) -> datetime.date | None:
+    """The day an ISO date literal (``'2024-03-01'``) names, else ``None``."""
+    if not (isinstance(value, Literal) and isinstance(value.value, str)):
+        return None
+    text = value.value.strip()
+    if not _DATE_LITERAL_RE.match(text):
+        return None
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 def _is_whole_date(expr: Expr) -> bool:
-    """Whether *expr* is a midnight already: a truncation to a day or longer."""
+    """Whether *expr* is a midnight already: a truncation to a day or longer,
+    or a column declared a date, which is read as its day."""
+    if _is_date_column(expr):
+        return True
     if not isinstance(expr, FunctionCall) or expr.name.lower() != "date_trunc" or not expr.args:
         return False
     unit = expr.args[0]
@@ -236,6 +260,8 @@ def _is_whole_date(expr: Expr) -> bool:
 @DialectRegistry.register
 class OracleDialect(Dialect):
     """Oracle 23ai+: ``OFFSET ... FETCH``, ``TRUNC`` grains, aliases without ``AS``."""
+
+    dates_as_timestamps = True
 
     _OBML_SIMPLE_TYPE_MAP: dict[str, str] = {
         # 19 digits hold every 64-bit integer; 10 every 32-bit one.
@@ -367,6 +393,8 @@ class OracleDialect(Dialect):
         typed = self._typed_literal(inner, resolved)
         if typed is not None:
             return typed
+        if resolved.upper() == "DATE" and _is_date_column(inner):
+            return self.compile_expr(inner)  # its day, a DATE already
         cast = f"CAST({self.compile_expr(inner)} AS {resolved})"
         if resolved.upper() == "DATE" and not _is_whole_date(inner):
             return f"TRUNC({cast})"
@@ -397,7 +425,20 @@ class OracleDialect(Dialect):
     # -- text compared with a date ------------------------------------------
 
     def compile_expr(self, expr: Expr, _parent_prec: int = 0) -> str:
+        """A column declared a ``date`` is its day: ``TRUNC(col)``.
+
+        Oracle's ``DATE`` has a time of day, and an OBML date has none. Read as
+        stored, two times of one day were two groups, ``COUNT(DISTINCT)``
+        counted times, and ``= DATE '2024-03-01'`` missed 13:05; the other
+        engines' ``DATE`` holds no time to keep apart. Compared with a day, the
+        column is bounded instead (:meth:`_day_bounds`), so an index on it
+        still serves the filter.
+        """
+        if _is_date_column(expr):
+            return f"TRUNC({super().compile_expr(expr)})"
         if isinstance(expr, Between):
+            if (bounded := self._between_days(expr)) is not None:
+                return self._wrap_if_lower(bounded, self._PREC_CMP, _parent_prec)
             expr = replace(
                 expr,
                 low=self._as_compared(expr.low, expr.expr),
@@ -407,10 +448,99 @@ class OracleDialect(Dialect):
 
     def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
         if op.strip() in _COMPARISONS:
+            day = _day_of(right) if _is_date_column(left) else None
+            if day is not None and (bounded := self._day_bounds(left, op.strip(), day)):
+                return bounded
             left, right = self._as_compared(left, right), self._as_compared(right, left)
         return super()._compile_binary_op(left, op, right)
 
+    def _day_bounds(self, column: Expr, op: str, day: datetime.date) -> str | None:
+        """*column* compared with *day* as its day would be, through bounds on
+        the column as stored: ``= day`` is ``>= day AND < next day``, ``<= day``
+        is ``< next day``. ``None`` where the next day would be past
+        9999-12-31, which Oracle refuses to build (ORA-01841)."""
+        raw = super().compile_expr(column)
+        if op in ("<", ">="):
+            return f"{raw} {op} {self._day_literal(day)}"
+        if day == datetime.date.max:
+            return None
+        if op == "=":
+            return self._days_range(raw, day, day)
+        if op in ("<>", "!="):
+            return f"(NOT {self._days_range(raw, day, day)})"
+        end = self._day_literal(day + datetime.timedelta(days=1))
+        return f"{raw} < {end}" if op == "<=" else f"{raw} >= {end}"
+
+    def _between_days(self, node: Between) -> str | None:
+        """A date column between two days, as bounds on the column as stored."""
+        low, high = _day_of(node.low), _day_of(node.high)
+        if not _is_date_column(node.expr) or low is None or high is None:
+            return None
+        if high == datetime.date.max:
+            return None
+        ranged = self._days_range(super().compile_expr(node.expr), low, high)
+        return f"(NOT {ranged})" if node.negated else ranged
+
+    def _days_in(self, node: InList) -> str | None:
+        """A date column in a list of days, as one range on the column as
+        stored for each day, so an index on it still serves the filter."""
+        days = [_day_of(value) for value in node.values]
+        if not _is_date_column(node.expr) or not days:
+            return None
+        whole = [day for day in days if day is not None and day != datetime.date.max]
+        if len(whole) != len(days):
+            return None
+        raw = super().compile_expr(node.expr)
+        ranges = f"({' OR '.join(self._days_range(raw, day, day) for day in whole)})"
+        return f"(NOT {ranges})" if node.negated else ranges
+
+    def _days_range(self, raw: str, first: datetime.date, last: datetime.date) -> str:
+        """*raw*, a date column as stored, on a day from *first* to *last*;
+        *last* is before 9999-12-31, whose next day Oracle cannot build."""
+        start = self._day_literal(first)
+        end = self._day_literal(last + datetime.timedelta(days=1))
+        return f"({raw} >= {start} AND {raw} < {end})"
+
+    def _day_literal(self, day: datetime.date) -> str:
+        return f"DATE {self.quote_string_literal(day.isoformat())}"
+
+    def compile_relative_date_range(
+        self,
+        column: Expr,
+        unit: str,
+        count: int,
+        direction: str,
+        include_current: bool,
+        calendar: bool = False,
+        to_date: bool = False,
+        zone: str | None = None,
+        stored_in: str | None = None,
+        grain: str | None = None,
+    ) -> str:
+        """The range's days start at midnight, so a date column is bounded as
+        stored, where an index on it still serves the filter."""
+        if zone is None and _is_date_column(column):
+            raw = super().compile_expr(column)
+            start, end = self._relative_dates(
+                unit, count, direction, include_current, calendar, to_date
+            )
+            return f"({raw} >= {start} AND {raw} < {end})"
+        return super().compile_relative_date_range(
+            column,
+            unit,
+            count,
+            direction,
+            include_current,
+            calendar,
+            to_date,
+            zone,
+            stored_in,
+            grain,
+        )
+
     def _compile_in_list(self, node: InList, _parent_prec: int) -> str:
+        if (ranges := self._days_in(node)) is not None:
+            return ranges
         node = replace(node, values=[self._as_compared(v, node.expr) for v in node.values])
         return super()._compile_in_list(node, _parent_prec)
 
@@ -466,7 +596,13 @@ class OracleDialect(Dialect):
         return FunctionCall(name="date_trunc", args=[Literal.string(grain.value), column])
 
     def _render_date_trunc(self, unit: str, value: Expr) -> str:
-        """``TRUNC(x, 'MM')`` and its kin; there is no ``DATE_TRUNC`` (ORA-00904)."""
+        """``TRUNC(x, 'MM')`` and its kin; there is no ``DATE_TRUNC`` (ORA-00904).
+
+        A date column's day or a longer period is truncated from the column as
+        stored: ``TRUNC(TRUNC(d), 'MM')`` is ``TRUNC(d, 'MM')``.
+        """
+        if _is_date_column(value) and unit not in ("hour", "minute", "second"):
+            return self._render_date_trunc_sql(super().compile_expr(value), unit)
         return self._render_date_trunc_sql(self.compile_expr(value), unit)
 
     def _render_date_trunc_sql(self, column_sql: str, grain: str) -> str:

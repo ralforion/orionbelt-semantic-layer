@@ -293,6 +293,40 @@ def test_a_prepared_statement_keeps_the_type_it_was_described_with(
     assert kinds.count(b"D") == 1
 
 
+def test_an_oracle_date_is_described_and_sent_as_a_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Oracle's driver returns a date as a timestamp at its midnight. Read back
+    as the date by its type alone, the statement described from the run with
+    no rows is a ``date``, and so is the run with them."""
+    midnight = _table(Day=pa.array([datetime.datetime(2026, 12, 1)], pa.timestamp("us")))
+
+    def execute(sql: str, **kwargs: Any) -> ExecutionResult:
+        shaped = midnight.slice(0, 0) if "LIMIT 0" in sql else midnight
+        result = _arrow_result(shaped, time.monotonic(), tz=kwargs.get("tz"))
+        result.dates_as_timestamps = True
+        return result
+
+    monkeypatch.setattr("orionbelt.pgwire.router.execute_sql", execute)
+    manager = SessionManager()
+    manager.get_or_create_named("commerce").load_model(MODEL_YAML)
+    session = ExtendedSession(
+        handler=SemanticRouter(session_manager=manager, default_dialect="duckdb").handle,
+        database="commerce",
+    )
+
+    async def run() -> tuple[bytes, bytes]:
+        await session.parse(protocol.ParseMessage("s1", PREPARED, (OID_BOOL,)))
+        described = await session.describe(protocol.DescribeMessage(target=b"S", name="s1"))
+        await session.bind(protocol.BindMessage("", "s1", (), (b"t",), (1,)))
+        return described, session.execute(protocol.ExecuteMessage(portal_name="", max_rows=0))
+
+    described, executed = asyncio.run(run())
+
+    assert _described_oids(dict(_frames(described))[b"T"])[COLUMNS.index("Day")] == 1082
+    kinds = [kind for kind, _ in _frames(executed)]
+    assert b"E" not in kinds, _frames(executed)
+    assert kinds.count(b"D") == 1
+
+
 @pytest.mark.parametrize(
     ("arrow_type", "value", "oid"),
     [

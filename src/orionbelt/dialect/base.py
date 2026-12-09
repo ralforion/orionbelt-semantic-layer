@@ -806,6 +806,14 @@ class Dialect(ABC):
     #: values a query returns.
     booleans_as_integers: bool = False
 
+    #: Whether a date comes back as a timestamp. Oracle has no type for a day
+    #: alone and python-oracledb reads every ``DATE`` as a timestamp, so a
+    #: declared ``date`` arrives as its midnight: the dialect reads such a
+    #: column as its day (``TRUNC``), and a result column whose SQL makes a day
+    #: is read back as the date, by the query alone
+    #: (:func:`~orionbelt.service.result_schema.day_labels`).
+    dates_as_timestamps: bool = False
+
     def integer_avg_is_exact(self) -> bool:
         """Whether an integer ``AVG`` ends up exact here, natively or rewritten.
 

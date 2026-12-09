@@ -472,6 +472,26 @@ def passthrough_source_column(measure: Measure, model: SemanticModel) -> DataObj
     return data_object.columns.get(ref.column) if data_object and ref.column else None
 
 
+def value_source(measure: Measure) -> tuple[str, str] | None:
+    """The ``(data object, column)`` whose values *measure* returns as they are.
+
+    A ``min``, ``max`` or other aggregate that answers one of its input values,
+    over one ``columns`` entry or an ``expression`` that is one ``{[Data
+    Object].[Column]}`` and nothing else. ``None`` for any other measure. A
+    ``dataType`` cast is the caller's to weigh, unlike in
+    :func:`passthrough_source_column`.
+    """
+    if measure.aggregation.upper() not in _VALUE_PRESERVING_AGGREGATIONS:
+        return None
+    if measure.expression:
+        ref = QUALIFIED_COLUMN_REF.fullmatch(measure.expression.strip())
+        return (ref.group(1).strip(), ref.group(2).strip()) if ref else None
+    if len(measure.columns) != 1:
+        return None
+    column = measure.columns[0]
+    return (column.view, column.column) if column.view and column.column else None
+
+
 def passthrough_decimal_width(measure: Measure, model: SemanticModel) -> tuple[int, int] | None:
     """The ``(precision, scale)`` of the values *measure* returns as they are.
 
