@@ -106,6 +106,7 @@ TYPES = {
     "dremio": ("BIGINT", "VARCHAR", "DECIMAL(10,2)"),
     "databricks": ("BIGINT", "STRING", "DECIMAL(10,2)"),
     "duckdb": ("BIGINT", "VARCHAR", "DECIMAL(10,2)"),
+    "oracle": ("NUMBER(19)", "VARCHAR2(10)", "NUMBER(10,2)"),
 }
 
 
@@ -221,6 +222,10 @@ def test_duckdb_total_apart(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_total_apart(vendor_postgres: VendorTarget) -> None:
     _assert_apart(vendor_postgres)
+
+
+def test_oracle_total_apart(vendor_oracle: VendorTarget) -> None:
+    _assert_apart(vendor_oracle)
 
 
 def test_mysql_total_apart(vendor_mysql: VendorTarget) -> None:

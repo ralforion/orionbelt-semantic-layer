@@ -1058,6 +1058,106 @@ class TestPassThroughNumbers:
         assert "CAST(" not in self._column(model, "Max Val", "postgres")
 
 
+INHERITED_YAML = """
+version: 1.0
+dataObjects:
+  V:
+    code: v
+    columns:
+      C: {code: c, abstractType: string}
+      D: {code: d, abstractType: date}
+      A: {code: a, abstractType: int}
+      M: {code: m, abstractType: decimal, sqlPrecision: 12, sqlScale: 2}
+dimensions:
+  C: {dataObject: V, column: C, resultType: string}
+  D: {dataObject: V, column: D, resultType: date}
+measures:
+  Sum A: {columns: [{dataObject: V, column: A}], aggregation: sum, resultType: int}
+  Max M: {columns: [{dataObject: V, column: M}], aggregation: max}
+metrics:
+  M Change:
+    type: period_over_period
+    expression: '{[Max M]}'
+    periodOverPeriod: {timeDimension: D, grain: day, offset: -1, offsetGrain: day,
+                       comparison: difference}
+  Daily Avg: {type: reaggregate, measure: Sum A, per: [D], aggregation: avg}
+  Best Daily Avg: {type: reaggregate, measure: Daily Avg, per: [C], aggregation: max}
+  Running A: {type: cumulative, measure: Sum A, timeDimension: D, cumulativeType: sum}
+  Running Max M: {type: cumulative, measure: Max M, timeDimension: D, cumulativeType: max}
+  Running Avg A: {type: cumulative, measure: Sum A, timeDimension: D, cumulativeType: avg}
+  Lag A: {type: window, windowFunction: lag, measure: Sum A, timeDimension: D, offset: 1}
+  Moving M:
+    {type: window, windowFunction: sum, measure: Max M, timeDimension: D, frame: {preceding: 1}}
+  Per C Sum: {type: reaggregate, measure: Sum A, per: [C], aggregation: sum}
+  Per C Median: {type: reaggregate, measure: Sum A, per: [C], aggregation: median}
+  A Change:
+    type: period_over_period
+    expression: '{[Sum A]}'
+    periodOverPeriod: {timeDimension: D, grain: day, offset: -1, offsetGrain: day,
+                       comparison: difference}
+"""
+
+
+class TestInheritedMetricTypes:
+    """A metric that returns its measure's values declares no type of its own,
+    and Oracle's window or second aggregate over the measure is a ``NUMBER``
+    without a precision, read as a double: a running sum of 9007199254740993
+    and 2 came back 9007199254740996. It is cast to the measure's type, and a
+    sum of the values to 38 digits at its scale."""
+
+    @pytest.fixture(scope="class")
+    def model(self) -> SemanticModel:
+        raw, source_map = TrackedLoader().load_string(INHERITED_YAML)
+        model, result = ReferenceResolver().resolve(raw, source_map)
+        assert result.valid, result.errors
+        return model
+
+    @staticmethod
+    def _sql(model: SemanticModel, metric: str, dialect: str = "oracle") -> str:
+        dimension = {
+            "Per C Sum": [],
+            "Per C Median": [],
+            "Best Daily Avg": [],
+            "A Change": ["D:day"],
+            "M Change": ["D:day"],
+        }.get(metric, ["D"])
+        query = QueryObject.model_validate(
+            {"select": {"dimensions": dimension, "measures": [metric]}}
+        )
+        return CompilationPipeline().compile(query, model, dialect).sql
+
+    @pytest.mark.parametrize(
+        ("metric", "cast"),
+        [
+            ("Running A", "AS DECIMAL(38, 0)) AS"),
+            ("Running Max M", "AS DECIMAL(12, 2)) AS"),
+            ("Lag A", "AS NUMBER(19)) AS"),
+            ("Moving M", "AS DECIMAL(38, 2)) AS"),
+            ("Per C Sum", "AS DECIMAL(38, 0)) AS"),
+            ("A Change", "AS NUMBER(19)) AS"),
+            # A difference has room for one more integer digit: -90 to 90 is 180.
+            ("M Change", "AS DECIMAL(13, 2)) AS"),
+            # The average of integers is written wider than the default decimal.
+            ("Best Daily Avg", "AS DECIMAL(21, 2)) AS"),
+        ],
+    )
+    def test_its_measures_type(self, model: SemanticModel, metric: str, cast: str) -> None:
+        sql = self._sql(model, metric)
+        assert f'{cast} "{metric}"' in sql, sql
+
+    @pytest.mark.parametrize("metric", ["Running Avg A", "Per C Median"])
+    def test_a_new_value_is_not_its_measures(self, model: SemanticModel, metric: str) -> None:
+        """An average and a median interpolate: the measure's integer type would
+        round them."""
+        sql = self._sql(model, metric)
+        for cast in ("AS NUMBER(19))", "AS DECIMAL(38, 0))"):
+            assert f'{cast} AS "{metric}"' not in sql, sql
+
+    def test_another_engine_keeps_the_windows_type(self, model: SemanticModel) -> None:
+        sql = self._sql(model, "Running A", "postgres")
+        assert 'CURRENT ROW) AS "Running A"' in sql, sql
+
+
 #: The functions that count the session's ``NLS_CALENDAR``: a quarter by
 #: ``TO_CHAR``'s ``'Q'``, as ``TRUNC``'s is Gregorian.
 _CALENDAR_BOUND = re.compile(

@@ -49,6 +49,7 @@ from orionbelt.compiler.filters import (
 from orionbelt.compiler.graph import JoinGraph, JoinStep, joined_beneath, path_overrides
 from orionbelt.compiler.null_rejection import can_hold_without
 from orionbelt.compiler.type_resolver import (
+    SOLE_REFERENCE,
     combined_average,
     combined_average_counts,
     combined_variance,
@@ -592,9 +593,6 @@ _VALUE_OF_BASE: dict[MetricType, frozenset[str]] = {
     ),
 }
 
-#: A period-over-period metric's expression: its base measure, alone.
-_SOLE_REFERENCE = re.compile(r"\s*\{\[([^\]{}\[]+)\]\}\s*")
-
 
 def compares_as_time(model: SemanticModel, name: str, _seen: frozenset[str] = frozenset()) -> bool:
     """Whether a filter on a measure or a metric compares a date or a time.
@@ -622,7 +620,7 @@ def _base_of(metric: Metric) -> str | None:
     if metric.period_over_period is not None:
         if metric.period_over_period.comparison is not PeriodOverPeriodComparison.PREVIOUS_VALUE:
             return None
-        sole = _SOLE_REFERENCE.fullmatch(metric.expression or "")
+        sole = SOLE_REFERENCE.fullmatch(metric.expression or "")
         return sole.group(1) if sole else None
     function = {
         MetricType.CUMULATIVE: metric.cumulative_type,

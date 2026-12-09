@@ -157,6 +157,10 @@ def test_postgres_total_beside_filter_context(vendor_postgres: VendorTarget) -> 
     _assert_totals(vendor_postgres)
 
 
+def test_oracle_total_beside_filter_context(vendor_oracle: VendorTarget) -> None:
+    _assert_totals(vendor_oracle)
+
+
 def test_mysql_total_beside_filter_context(vendor_mysql: VendorTarget) -> None:
     _assert_totals(vendor_mysql)
 

@@ -42,6 +42,7 @@ from orionbelt.models.semantic import (
     PeriodOverPeriodComparison,
     ReaggregateAggType,
     SemanticModel,
+    WindowFunctionKind,
 )
 from orionbelt.models.types import (
     BUILTIN_DEFAULT,
@@ -243,6 +244,148 @@ def resolve_metric_data_type(
     return None
 
 
+#: The functions of a metric that return one of its base's values, and those
+#: that add them up, per metric type: such a metric has its base's type.
+_ONE_OF_THE_BASE: dict[MetricType, frozenset[str]] = {
+    MetricType.CUMULATIVE: frozenset({CumulativeAggType.MIN, CumulativeAggType.MAX}),
+    MetricType.WINDOW: frozenset(
+        {
+            WindowFunctionKind.LAG,
+            WindowFunctionKind.LEAD,
+            WindowFunctionKind.FIRST_VALUE,
+            WindowFunctionKind.LAST_VALUE,
+            WindowFunctionKind.MIN,
+            WindowFunctionKind.MAX,
+        }
+    ),
+    MetricType.REAGGREGATE: frozenset(
+        {
+            ReaggregateAggType.MIN,
+            ReaggregateAggType.MAX,
+            ReaggregateAggType.FIRST,
+            ReaggregateAggType.LAST,
+            ReaggregateAggType.PERCENTILE_DISC,
+        }
+    ),
+}
+_SUM_OF_THE_BASE: dict[MetricType, frozenset[str]] = {
+    MetricType.CUMULATIVE: frozenset({CumulativeAggType.SUM}),
+    MetricType.WINDOW: frozenset({WindowFunctionKind.SUM}),
+    MetricType.REAGGREGATE: frozenset({ReaggregateAggType.SUM}),
+}
+
+#: A period-over-period metric's expression: its base, alone.
+SOLE_REFERENCE = re.compile(r"\s*\{\[([^\]{}\[]+)\]\}\s*")
+
+
+def _carried_base(metric: Metric) -> tuple[str, str] | None:
+    """The measure or metric whose values *metric* returns, and how: ``"value"``
+    for one of them, ``"difference"`` for two of them subtracted, ``"sum"`` for
+    them added up; ``None`` for any other metric.
+    """
+    pop = metric.period_over_period
+    if pop is not None:
+        sole = SOLE_REFERENCE.fullmatch(metric.expression or "")
+        if sole is None:
+            return None
+        if pop.comparison is PeriodOverPeriodComparison.PREVIOUS_VALUE:
+            return sole.group(1), "value"
+        if pop.comparison is PeriodOverPeriodComparison.DIFFERENCE:
+            return sole.group(1), "difference"
+        return None
+    function = {
+        MetricType.CUMULATIVE: metric.cumulative_type,
+        MetricType.REAGGREGATE: metric.aggregation,
+        MetricType.WINDOW: metric.window_function,
+    }.get(metric.type)
+    if metric.measure is None or function is None:
+        return None
+    if function in _ONE_OF_THE_BASE[metric.type]:
+        return metric.measure, "value"
+    if function in _SUM_OF_THE_BASE[metric.type]:
+        return metric.measure, "sum"
+    return None
+
+
+def _written_type(
+    name: str, settings: ModelSettings | None, dialect: Dialect, model: SemanticModel
+) -> OBMLType | None:
+    """The type measure or metric *name*'s column is written with on *dialect*.
+
+    A reaggregate average of integers is the exception to the metric's resolved
+    type: :func:`exact_reaggregate_avg` widens it to hold a 64-bit integer part,
+    and an outer metric over it narrowed 100000000000000003 back into the
+    default's 16 integer digits (ORA-01438).
+    """
+    measure = model.effective_measures.get(name)
+    if measure is not None:
+        return resolve_measure_cast_type(measure, settings, dialect, model)
+    metric = model.metrics.get(name)
+    if metric is None:
+        return None
+    if (
+        metric.type is MetricType.REAGGREGATE
+        and metric.aggregation is ReaggregateAggType.AVG
+        and metric.measure is not None
+        and dialect.integer_avg_is_exact()
+        and reaggregated_values_are_integers(model, metric.measure)
+    ):
+        widened = _reaggregate_avg_target(metric, settings)
+        if widened is not None:
+            return widened
+    return resolve_metric_cast_type(metric, settings, dialect, model)
+
+
+def resolve_metric_cast_type(
+    metric: Metric,
+    settings: ModelSettings | None,
+    dialect: Dialect | None,
+    model: SemanticModel | None,
+) -> OBMLType | None:
+    """The type a metric is cast to on *dialect*.
+
+    :func:`resolve_metric_data_type`, which leaves a metric that returns its
+    base's values - a running sum, a previous value, the ``max`` of a measure
+    per customer - uncast, to keep the base's type. Where the dialect's
+    aggregates lose a number's width
+    (:attr:`~orionbelt.dialect.base.Dialect.aggregates_lose_number_width`),
+    the window or the second aggregate over the base does not keep it: on
+    Oracle a running sum of 9007199254740993 and 2 came back a double,
+    9007199254740996. There such a metric is cast to the type its base is
+    written with (:func:`_written_type`), as the other engines type it:
+
+    * one of the base's values keeps the base's type;
+    * a difference of two has room for one more integer digit, as DuckDB's
+      ``DECIMAL(4, 2)`` less one is ``DECIMAL(5, 2)``: -90 to 90 is 180; an
+      integer stays one, as DuckDB's bigint less a bigint does;
+    * a sum is the widest decimal at the base's scale, which a total of
+      19-digit integers outgrows, as DuckDB's ``SUM`` of a ``BIGINT`` is a
+      128-bit integer and PostgreSQL's a ``NUMERIC``.
+
+    A base of any other type stays uncast.
+    """
+    resolved = resolve_metric_data_type(metric, settings)
+    if resolved is not None or dialect is None or model is None:
+        return resolved
+    if not dialect.aggregates_lose_number_width:
+        return None
+    carried = _carried_base(metric)
+    if carried is None:
+        return None
+    name, how = carried
+    base = _written_type(name, settings, dialect, model)
+    widest = dialect.max_decimal_precision
+    if isinstance(base, SimpleType) and base.name in _INTEGER_NAMES:
+        return DecimalType(precision=widest, scale=0) if how == "sum" else base
+    if not isinstance(base, DecimalType):
+        return None
+    if how == "sum":
+        return DecimalType(precision=widest, scale=base.scale)
+    if how == "difference":
+        return DecimalType(precision=min(base.precision + 1, widest), scale=base.scale)
+    return base
+
+
 def governed_measure_data_type(
     measure: Measure, settings: ModelSettings | None, model: SemanticModel | None
 ) -> str | None:
@@ -401,6 +544,17 @@ def _declared_width(measure: Measure, model: SemanticModel | None) -> DecimalTyp
     return DecimalType(precision=integer_digits + scale, scale=scale)
 
 
+def _reaggregate_avg_target(metric: Metric, settings: ModelSettings | None) -> DecimalType | None:
+    """The type :func:`exact_reaggregate_avg` casts an average of integers to:
+    the metric's declared decimal, else the default widened to hold a 64-bit
+    integer part; ``None`` for a declared type that is not a decimal."""
+    declared = parse_data_type(metric.data_type) if metric.data_type else None
+    if declared is not None:
+        return declared if isinstance(declared, DecimalType) else None
+    default = _get_default(settings)
+    return _widen_to_integer_range(default) if isinstance(default, DecimalType) else None
+
+
 def exact_reaggregate_avg(
     metric: Metric,
     integer_values: bool,
@@ -422,16 +576,9 @@ def exact_reaggregate_avg(
     """
     if not integer_values:
         return None
-    declared = parse_data_type(metric.data_type) if metric.data_type else None
-    if declared is not None and not isinstance(declared, DecimalType):
+    target = _reaggregate_avg_target(metric, settings)
+    if target is None:
         return None
-    if declared is not None:
-        target: OBMLType = declared
-    else:
-        default = _get_default(settings)
-        if not isinstance(default, DecimalType):
-            return None
-        target = _widen_to_integer_range(default)
     exact = dialect.exact_integer_avg(arg, target)
     if exact is not None:
         return exact, target

@@ -83,6 +83,7 @@ TYPES = {
     "dremio": ("BIGINT", "VARCHAR"),
     "databricks": ("BIGINT", "STRING"),
     "duckdb": ("BIGINT", "VARCHAR"),
+    "oracle": ("NUMBER(19)", "VARCHAR2(10)"),
 }
 
 
@@ -183,6 +184,10 @@ def test_duckdb_rollup_filter_context(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_rollup_filter_context(vendor_postgres: VendorTarget) -> None:
     _assert_subtotals(vendor_postgres)
+
+
+def test_oracle_rollup_filter_context(vendor_oracle: VendorTarget) -> None:
+    _assert_subtotals(vendor_oracle)
 
 
 def test_mysql_rollup_filter_context(vendor_mysql: VendorTarget) -> None:
