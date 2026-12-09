@@ -80,6 +80,10 @@ def test_postgres_operators(vendor_postgres: VendorTarget) -> None:
     _assert_operators(vendor_postgres)
 
 
+def test_oracle_operators(vendor_oracle: VendorTarget) -> None:
+    _assert_operators(vendor_oracle)
+
+
 def test_mysql_operators(vendor_mysql: VendorTarget) -> None:
     _assert_operators(vendor_mysql)
 

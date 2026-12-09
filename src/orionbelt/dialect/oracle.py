@@ -151,6 +151,8 @@ _DATE_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIMESTAMP_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?$")
 #: The operators a text value is compared to a date with.
 _COMPARISONS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">="})
+#: The NULL-safe comparisons Oracle has no syntax for.
+_DISTINCT_FROM = frozenset({"IS DISTINCT FROM", "IS NOT DISTINCT FROM"})
 #: The abstract column types that are a date or a time.
 _TEMPORAL_TYPES = frozenset({"date", "timestamp", "timestamp_tz"})
 #: Catalog functions that return a date or a time, and the functions and
@@ -451,12 +453,27 @@ class OracleDialect(Dialect):
         return super().compile_expr(expr, _parent_prec)
 
     def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
+        if op.strip().upper() in _DISTINCT_FROM:
+            return self._compile_distinct_from(left, op.strip().upper(), right)
         if op.strip() in _COMPARISONS:
             day = _day_of(right) if _is_date_column(left) else None
             if day is not None and (bounded := self._day_bounds(left, op.strip(), day)):
                 return bounded
             left, right = self._as_compared(left, right), self._as_compared(right, left)
         return super()._compile_binary_op(left, op, right)
+
+    def _compile_distinct_from(self, left: Expr, op: str, right: Expr) -> str:
+        """``IS [NOT] DISTINCT FROM``, which Oracle does not have (ORA-00908).
+
+        ``DECODE`` compares two NULLs as one value, so ``DECODE(a, b, 0, 1)``
+        is 1 exactly where *a* and *b* are distinct, and never NULL: a NULL
+        against 1 is distinct, where ``NOT (a = b OR ...)`` would be unknown.
+        Probed on numbers, text, dates and booleans, in a ``SELECT`` and a
+        ``WHERE``.
+        """
+        left, right = self._as_compared(left, right), self._as_compared(right, left)
+        distinct = 1 if op == "IS DISTINCT FROM" else 0
+        return f"DECODE({self.compile_expr(left)}, {self.compile_expr(right)}, 0, 1) = {distinct}"
 
     def _day_bounds(self, column: Expr, op: str, day: datetime.date) -> str | None:
         """*column* compared with *day* as its day would be, through bounds on

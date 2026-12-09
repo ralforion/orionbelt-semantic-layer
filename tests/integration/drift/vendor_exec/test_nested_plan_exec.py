@@ -27,8 +27,9 @@ without deduplication. Its two credits are byte-identical, so the same
 deduplication applied to a nested-side ``SUM`` would lose one. ``c3`` has
 neither array, so it only survives because the unnest is an outer one.
 
-Dremio is absent: it has no FROM-clause unnest and reads the ``code`` fallback,
-which is an ordinary join and needs no evidence of its own here.
+Dremio and Oracle are absent: neither has a FROM-clause unnest, and each reads
+the ``code`` fallback, which is an ordinary join and needs no evidence of its
+own here.
 
 **ClickHouse fills an unmatched row with the type's default rather than NULL** -
 ``''`` for a String, ``0`` for a Float - which ``DataObjectJoin.required``

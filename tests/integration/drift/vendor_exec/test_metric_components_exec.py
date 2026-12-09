@@ -156,6 +156,10 @@ def test_postgres_metric_components(vendor_postgres: VendorTarget) -> None:
     _assert_exact_components(vendor_postgres)
 
 
+def test_oracle_metric_components(vendor_oracle: VendorTarget) -> None:
+    _assert_exact_components(vendor_oracle)
+
+
 def test_mysql_metric_components(vendor_mysql: VendorTarget) -> None:
     _assert_exact_components(vendor_mysql)
 

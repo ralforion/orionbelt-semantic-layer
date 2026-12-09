@@ -905,6 +905,37 @@ class TestCatalog:
         assert sql == """"x" LIKE '50\\%%' ESCAPE '\\'"""
 
 
+class TestDistinctFrom:
+    """Oracle has no ``IS [NOT] DISTINCT FROM`` (ORA-00908). ``DECODE`` compares
+    two NULLs as one value, so it is 1 exactly where the two are distinct, and
+    never NULL."""
+
+    A, B = ColumnRef(name="a"), ColumnRef(name="b")
+
+    @pytest.mark.parametrize(
+        ("op", "rendered"),
+        [
+            ("IS DISTINCT FROM", 'DECODE("a", "b", 0, 1) = 1'),
+            ("IS NOT DISTINCT FROM", 'DECODE("a", "b", 0, 1) = 0'),
+        ],
+    )
+    def test_decode_compares_nulls_as_one_value(self, op: str, rendered: str) -> None:
+        assert ORACLE.compile_expr(BinaryOp(self.A, op, self.B)) == rendered
+
+    def test_a_day_is_compared_as_a_date(self) -> None:
+        """A text day against a date column is a date literal, as with ``=``."""
+        compared = BinaryOp(ORDER_DATE, "IS DISTINCT FROM", Literal.string("2024-01-01"))
+        assert ORACLE.compile_expr(compared) == (
+            """DECODE(TRUNC("Orders"."ORDER_DATE"), DATE '2024-01-01', 0, 1) = 1"""
+        )
+
+    def test_it_binds_as_a_comparison(self) -> None:
+        """``NOT`` reads the whole comparison, as Oracle evaluates comparisons
+        before ``NOT``."""
+        negated = UnaryOp(op="NOT", operand=BinaryOp(self.A, "IS DISTINCT FROM", self.B))
+        assert ORACLE.compile_expr(negated) == 'NOT DECODE("a", "b", 0, 1) = 1'
+
+
 class TestAggregates:
     def test_mode_is_stats_mode(self) -> None:
         """Whose tie was the smallest value in 200 of 200 groups; ``MODE()`` is

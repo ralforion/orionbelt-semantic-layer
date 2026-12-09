@@ -48,6 +48,7 @@ TIMESTAMP = {
     "bigquery": "DATETIME",
     "databricks": "TIMESTAMP_NTZ",
     "dremio": "TIMESTAMP",
+    "oracle": "TIMESTAMP",
 }
 
 MODEL_YAML = """
@@ -230,9 +231,10 @@ def _assert_all(target: VendorTarget) -> None:
         periods = [row[0] for row in _filled(target, model, ["Order Time Month"], before)]
         assert periods[-1] == last, f"{target.name} < {value}"
     weeks = [{"field": "Order Week", "op": "between", "value": ["2024-02-20", "2024-03-10"]}]
+    # A week as the driver returns a date: Oracle's DATE at its midnight.
     assert [(r[0], r[3]) for r in _filled(target, model, ["Order Week"], weeks)] == [
-        (date(2024, 2, 26), 1),
-        (date(2024, 3, 4), 1),
+        (target.day(date(2024, 2, 26)), 1),
+        (target.day(date(2024, 3, 4)), 1),
     ], target.name
     by_region = _filled(
         target,
@@ -338,6 +340,10 @@ def test_postgres_fill(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_fill(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_fill(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 
@@ -368,6 +374,10 @@ def test_duckdb_fill_cumulative(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_fill_cumulative(vendor_postgres: VendorTarget) -> None:
     _assert_cumulative(vendor_postgres)
+
+
+def test_oracle_fill_cumulative(vendor_oracle: VendorTarget) -> None:
+    _assert_cumulative(vendor_oracle)
 
 
 def test_mysql_fill_cumulative(vendor_mysql: VendorTarget) -> None:

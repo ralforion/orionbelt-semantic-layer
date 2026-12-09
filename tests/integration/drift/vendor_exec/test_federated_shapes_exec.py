@@ -194,6 +194,7 @@ TYPES = {
     "dremio": ("BIGINT", "DECIMAL(18,2)", "VARCHAR", "DATE"),
     "databricks": ("BIGINT", "DECIMAL(18,2)", "STRING", "DATE"),
     "duckdb": ("BIGINT", "DECIMAL(18,2)", "VARCHAR", "DATE"),
+    "oracle": ("NUMBER(19)", "NUMBER(18,2)", "VARCHAR2(20)", "DATE"),
 }
 
 

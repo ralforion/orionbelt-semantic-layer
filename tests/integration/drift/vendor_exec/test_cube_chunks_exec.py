@@ -9,7 +9,7 @@ dimensions), BigQuery and PostgreSQL 4096 (12): past that, the dialect
 renders the cube as one query per chunk of its grouping sets
 (``Dialect.compile_select``). Each engine's answer is compared with DuckDB's
 own cube of the same rows; the engines without a limit answer theirs with a
-``CUBE``. MySQL has none.
+``CUBE``, Oracle among them (16,384 grouping sets probed). MySQL has none.
 """
 
 from __future__ import annotations
@@ -106,7 +106,8 @@ def _assert_cube(target: VendorTarget, duckdb: VendorTarget) -> None:
 
 
 @pytest.mark.parametrize(
-    "vendor", ["duckdb", "postgres", "clickhouse", "snowflake", "bigquery", "databricks", "dremio"]
+    "vendor",
+    ["duckdb", "postgres", "clickhouse", "snowflake", "bigquery", "databricks", "dremio", "oracle"],
 )
 def test_a_cube_past_the_limit_answers_as_duckdb(
     vendor: str, request: pytest.FixtureRequest, vendor_duckdb: VendorTarget

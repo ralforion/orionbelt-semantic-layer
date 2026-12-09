@@ -129,6 +129,10 @@ def test_postgres_unmatched_join(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_unmatched_join(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_unmatched_join(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 
