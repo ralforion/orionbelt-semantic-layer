@@ -95,6 +95,10 @@ def test_postgres_numeric_text_casts_to_its_value(vendor_postgres: VendorTarget)
     _assert_numeric_text_casts_to_its_value(vendor_postgres)
 
 
+def test_oracle_numeric_text_casts_to_its_value(vendor_oracle: VendorTarget) -> None:
+    _assert_numeric_text_casts_to_its_value(vendor_oracle)
+
+
 def test_mysql_numeric_text_casts_to_its_value(vendor_mysql: VendorTarget) -> None:
     _assert_numeric_text_casts_to_its_value(vendor_mysql)
 
@@ -121,6 +125,10 @@ def test_duckdb_every_cast_target_executes(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_every_cast_target_executes(vendor_postgres: VendorTarget) -> None:
     _assert_every_target_executes(vendor_postgres)
+
+
+def test_oracle_every_cast_target_executes(vendor_oracle: VendorTarget) -> None:
+    _assert_every_target_executes(vendor_oracle)
 
 
 def test_mysql_every_cast_target_executes(vendor_mysql: VendorTarget) -> None:

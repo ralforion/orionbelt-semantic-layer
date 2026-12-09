@@ -67,6 +67,10 @@ def test_postgres_inferred_integer_sum(vendor_postgres: VendorTarget) -> None:
     _assert_exact_total(vendor_postgres)
 
 
+def test_oracle_inferred_integer_sum(vendor_oracle: VendorTarget) -> None:
+    _assert_exact_total(vendor_oracle)
+
+
 def test_mysql_inferred_integer_sum(vendor_mysql: VendorTarget) -> None:
     _assert_exact_total(vendor_mysql)
 
