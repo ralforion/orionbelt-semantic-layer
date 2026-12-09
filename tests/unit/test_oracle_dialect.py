@@ -979,6 +979,85 @@ class TestAggregates:
         assert f"{text}{fields}" in sql, sql
 
 
+PASSTHROUGH_YAML = """
+version: 1.0
+dataObjects:
+  V:
+    code: v
+    columns:
+      G: {code: g, abstractType: string}
+      Seq: {code: seq, abstractType: int}
+      Val: {code: val, abstractType: int}
+      Amt: {code: amt, abstractType: decimal, sqlPrecision: 30, sqlScale: 2}
+      Loose: {code: loose, abstractType: decimal}
+      Tiny: {code: tiny, abstractType: decimal, sqlPrecision: 4, sqlScale: 40}
+      F: {code: f, abstractType: float}
+      S: {code: s, abstractType: string}
+      D: {code: d, abstractType: date}
+dimensions:
+  G: {dataObject: V, column: G, resultType: string}
+measures:
+  Max Val: {columns: [{dataObject: V, column: Val}], aggregation: max}
+  Max Tiny: {columns: [{dataObject: V, column: Tiny}], aggregation: max}
+  Last Val:
+    columns: [{dataObject: V, column: Val}]
+    aggregation: last
+    withinGroup: {column: {dataObject: V, column: Seq}}
+  Max Expr: {expression: "{[V].[Val]}", aggregation: max, resultType: int}
+  Max Amt: {columns: [{dataObject: V, column: Amt}], aggregation: max}
+  Mode Amt: {columns: [{dataObject: V, column: Amt}], aggregation: mode}
+  Max Loose: {columns: [{dataObject: V, column: Loose}], aggregation: max}
+  Max F: {columns: [{dataObject: V, column: F}], aggregation: max}
+  Max S: {columns: [{dataObject: V, column: S}], aggregation: max}
+  Max D: {columns: [{dataObject: V, column: D}], aggregation: max}
+"""
+
+
+class TestPassThroughNumbers:
+    """``MAX`` of a ``NUMBER(19)`` is a ``NUMBER`` without a precision here, which
+    python-oracledb reads as a double: 2^53 + 1 came back as 2^53. A measure
+    that returns its column's numbers as they are is cast back to its type."""
+
+    @pytest.fixture(scope="class")
+    def model(self) -> SemanticModel:
+        raw, source_map = TrackedLoader().load_string(PASSTHROUGH_YAML)
+        model, result = ReferenceResolver().resolve(raw, source_map)
+        assert result.valid, result.errors
+        return model
+
+    @staticmethod
+    def _column(model: SemanticModel, measure: str, dialect: str = "oracle") -> str:
+        query = QueryObject.model_validate({"select": {"dimensions": ["G"], "measures": [measure]}})
+        sql = CompilationPipeline().compile(query, model, dialect).sql
+        return next(line for line in sql.splitlines() if f'AS "{measure}"' in line)
+
+    @pytest.mark.parametrize(
+        ("measure", "cast"),
+        [
+            ("Max Val", "AS NUMBER(19)) AS"),
+            ("Last Val", "AS NUMBER(19)) AS"),
+            ("Max Expr", "AS NUMBER(19)) AS"),
+            ("Max Amt", "AS DECIMAL(30, 2)) AS"),
+            ("Mode Amt", "AS DECIMAL(30, 2)) AS"),
+        ],
+    )
+    def test_an_integer_or_a_declared_decimal_is_cast(
+        self, model: SemanticModel, measure: str, cast: str
+    ) -> None:
+        line = self._column(model, measure)
+        assert line.count("CAST(") == 1 and cast in line, line
+
+    @pytest.mark.parametrize("measure", ["Max Loose", "Max Tiny", "Max F", "Max S", "Max D"])
+    def test_anything_else_is_not(self, model: SemanticModel, measure: str) -> None:
+        """A decimal without a width has no type the model knows, and one wider
+        than 38 digits none a cast could keep: ``NUMBER(4, 40)`` holds 1E-40,
+        which 38 places made 0. A double, text and a date keep theirs."""
+        assert "CAST(" not in self._column(model, measure)
+
+    def test_another_engine_keeps_the_columns_type(self, model: SemanticModel) -> None:
+        assert "CAST(" not in self._column(model, "Max Val", "postgres")
+
+
 #: The functions that count the session's ``NLS_CALENDAR``: a quarter by
 #: ``TO_CHAR``'s ``'Q'``, as ``TRUNC``'s is Gregorian.
 _CALENDAR_BOUND = re.compile(

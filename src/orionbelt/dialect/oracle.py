@@ -263,6 +263,10 @@ class OracleDialect(Dialect):
 
     dates_as_timestamps = True
 
+    #: ``MAX``, ``KEEP`` and ``STATS_MODE`` of a ``NUMBER(p, s)`` are described
+    #: as a ``NUMBER`` without a precision (probed), read as a double.
+    aggregates_lose_number_width = True
+
     _OBML_SIMPLE_TYPE_MAP: dict[str, str] = {
         # 19 digits hold every 64-bit integer; 10 every 32-bit one.
         "bigint": "NUMBER(19)",
@@ -1091,13 +1095,42 @@ class OracleDialect(Dialect):
         """A standard deviation or variance over the values as ``NUMBER``.
 
         Over ``BINARY_DOUBLE`` the sums of squares cancel far from zero: 10^9 +
-        0.25..9.25 had a variance of 0 (probed). ``NUMBER`` keeps 38 digits, and
-        the integer and decimal columns were exact; a double past 1e126 raises
+        0.25..9.25 had a variance of 0 (probed). ``NUMBER`` keeps 38 digits,
+        which held integers and decimals near 10^9 but not near 10^17; there
+        :meth:`exact_statistic` computes them. A double past 1e126 raises
         (ORA-01426) rather than answer 0.
         """
         if name in _SPREADS and len(args) == 1:
             args = [Cast(expr=args[0], type_name="NUMBER")]
         return super()._compile_statistic(name, args, distinct=distinct)
+
+    #: :meth:`_statistic_from_moments` in Oracle's types: ``DOUBLE PRECISION``
+    #: is a decimal ``NUMBER`` here, the double ``BINARY_DOUBLE``.
+    _MOMENTS_INTEGER = "NUMBER(38)"
+    _MOMENTS_COUNT = "NUMBER(19)"
+    _MOMENTS_DOUBLE = "BINARY_DOUBLE"
+    _MOMENTS_DECIMAL = "NUMBER(38, {scale})"
+    #: Oracle computes the aggregates' arguments for every row, whichever branch
+    #: the ``CASE`` around them takes, and a value past ``NUMBER(38)`` raises
+    #: there (ORA-01438): an integer expression of 1e39 did. A value of 19
+    #: digits or more in units is left out of the sums, and its group keeps
+    #: Oracle's own; one of 19 digits squared already passes the 10^37 limit.
+    _MOMENTS_ROW_DIGITS = 19
+
+    def exact_statistic(self, aggregate: FunctionCall, scales: tuple[int, ...]) -> Expr | None:
+        """Every statistic from exact moments (:meth:`Dialect._statistic_from_moments`).
+
+        Oracle's own variances, deviations, covariances, correlation and
+        regressions of integers and decimals round in a ``NUMBER`` of 38
+        digits, and subtract sums of squares far from zero: over values out to
+        10^17, a variance of 7.5708502e-13 was 7.5708421e-13, and correlations
+        and regression slopes were wrong from their 6th digit too. Past 10^37
+        units squared, which ``NUMBER(38)`` cannot hold exactly, the group
+        keeps Oracle's own, as does a group with a value of 19 digits or more
+        in units (:attr:`_MOMENTS_ROW_DIGITS`) and a decimal of more than 19
+        places.
+        """
+        return self._statistic_from_moments(aggregate, scales)
 
     def _compile_mode(self, args: list[Expr]) -> str:
         """``STATS_MODE``, whose tie was the smallest value in 200 of 200 tied

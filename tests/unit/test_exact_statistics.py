@@ -169,7 +169,9 @@ def test_a_metric_reads_the_exact_statistics() -> None:
     assert sql.count('ELSE VARIANCE("Charges"."price")') == 4
 
 
-@pytest.mark.parametrize("dialect", sorted(set(DialectRegistry.available()) - {"dremio", "mysql"}))
+@pytest.mark.parametrize(
+    "dialect", sorted(set(DialectRegistry.available()) - {"dremio", "mysql", "oracle"})
+)
 def test_the_other_engines_keep_their_own(dialect: str) -> None:
     """Right far from zero there, measured: ``test_statistics_exec``."""
     assert EXACT not in _sql("Qty Variance", dialect)
@@ -187,7 +189,12 @@ def test_mysql_sums_in_decimal_65() -> None:
 
 @pytest.mark.parametrize(
     ("dialect", "rewritten"),
-    [("snowflake", PAIRED), ("dremio", ("covar_samp", "covar_pop")), ("postgres", PAIRED)],
+    [
+        ("snowflake", PAIRED),
+        ("dremio", ("covar_samp", "covar_pop")),
+        ("postgres", PAIRED),
+        ("oracle", PAIRED),
+    ],
 )
 def test_a_pair_is_computed_from_exact_moments(dialect: str, rewritten: tuple[str, ...]) -> None:
     for aggregation in rewritten:
@@ -202,11 +209,79 @@ def test_a_pair_is_computed_from_exact_moments(dialect: str, rewritten: tuple[st
 
 @pytest.mark.parametrize(
     "dialect",
-    sorted(set(DialectRegistry.available()) - {"snowflake", "dremio", "postgres", "mysql"}),
+    sorted(
+        set(DialectRegistry.available()) - {"snowflake", "dremio", "postgres", "mysql", "oracle"}
+    ),
 )
 def test_the_other_engines_keep_their_own_covariance(dialect: str) -> None:
     """MySQL has none to keep."""
     assert EXACT not in _sql("Qty Price covar_samp", dialect)
+
+
+def test_oracle_sums_in_number_38() -> None:
+    """Its own rounds in 38 digits and subtracts; the exact sums are ``NUMBER(38)``,
+    and the double the statistic is rounded to ``BINARY_DOUBLE``."""
+    sql = _sql("Price Variance", "oracle")
+
+    # A value of 19 digits in units, at two places 10^17, is in no sum: Oracle
+    # computes the aggregates' arguments whichever branch the CASE takes, and
+    # one past NUMBER(38) raised (ORA-01438). Its group keeps Oracle's own.
+    guarded = (
+        """CASE WHEN ABS(CAST("Charges"."price" AS BINARY_DOUBLE))"""
+        """ < CAST('1E17' AS BINARY_DOUBLE) THEN "Charges"."price" END"""
+    )
+    assert f"MOD(SUM(CAST(CAST({guarded} AS NUMBER(38, 2))" in sql, sql
+    assert """MAX(ABS(CAST("Charges"."price" AS BINARY_DOUBLE))) < CAST('1E17'""" in sql
+    assert "AS NUMBER(38))" in sql
+    # Its limit: sums of squares under 10^37 units, at two places 10^33.
+    assert "< CAST('1E33' AS BINARY_DOUBLE)" in sql
+    # Past it Oracle's own, the sample variance over NUMBER.
+    assert 'ELSE VAR_SAMP(CAST("Charges"."price" AS NUMBER))' in sql
+    assert "AS DOUBLE)" not in sql
+
+
+@pytest.mark.parametrize(
+    ("dialect", "measure"),
+    [
+        ("oracle", "Thou Variance"),
+        ("oracle", "Qty Thou covar_samp"),
+        ("postgres", "Qty Thou covar_samp"),
+    ],
+)
+def test_a_negative_scale_is_read_as_whole_numbers(dialect: str, measure: str) -> None:
+    """``NUMBER(10, -3)`` rounds to thousands: whole numbers, read at no places.
+    At their scale, the multiplier was ``DECIMAL(-2, 0)``: ORA-01727. The OBML
+    schema refuses a negative ``sqlScale``; a loader that skips it does not."""
+    yaml_text = MODEL_YAML.replace(
+        "      Day: {code: day, abstractType: int}\n",
+        "      Day: {code: day, abstractType: int}\n"
+        "      Thou: {code: thou, abstractType: decimal, sqlPrecision: 10, sqlScale: -3}\n",
+    ).replace(
+        "measures:\n",
+        "measures:\n"
+        "  Thou Variance: {columns: [{dataObject: Charges, column: Thou}], "
+        "aggregation: variance, resultType: float}\n"
+        "  Qty Thou covar_samp: {columns: [{dataObject: Charges, column: Qty}, "
+        "{dataObject: Charges, column: Thou}], aggregation: covar_samp, resultType: float}\n",
+        1,
+    )
+    raw, source_map = TrackedLoader().load_string(yaml_text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    select = QuerySelect(dimensions=["Day"], measures=[measure])
+    sql = CompilationPipeline().compile(QueryObject(select=select), model, dialect).sql
+
+    assert EXACT in sql
+    assert "(-" not in sql, sql
+
+
+@pytest.mark.parametrize("measure", ["Fine Variance", "Finest Variance"])
+def test_oracle_keeps_its_own_past_19_places(measure: str) -> None:
+    """38 digits less the 19 a value may have in units: a decimal of 37 or 38
+    places keeps Oracle's own."""
+    sql = _sql(measure, "oracle")
+    assert EXACT not in sql
+    assert "VAR_SAMP(CAST(" in sql
 
 
 def test_postgres_keeps_its_own_numeric_variance() -> None:

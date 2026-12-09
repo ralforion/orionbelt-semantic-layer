@@ -21,9 +21,12 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from typing import Any
 
 import pytest
+
+from orionbelt.dialect.registry import DialectRegistry
 
 # Each container library is optional — skip the corresponding tests
 # rather than failing collection if the import is missing.
@@ -110,6 +113,19 @@ class VendorTarget:
     # fixtures connect with the variables already in the environment, and
     # DuckDB's database is in-memory, out of the driver's reach.
     connection_env: dict[str, str] = field(default_factory=dict)
+
+    def day(self, value: date) -> date | datetime:
+        """*value* as this engine's driver returns a date.
+
+        Oracle has no type for a day alone: a ``DATE`` is a timestamp, and a
+        date the SQL makes a day arrives as its midnight. OBSL reads it back as
+        the date by the query's types (``result_schema.day_labels``); a test
+        reading the driver's rows expects the midnight, so a time of day left
+        in the value still fails.
+        """
+        if DialectRegistry.get(self.dialect).dates_as_timestamps:
+            return datetime.combine(value, time())
+        return value
 
     def rows_of(self, alias: str, column: str, values: list[int | None]) -> str:
         """A FROM-able source of one integer column holding *values*."""

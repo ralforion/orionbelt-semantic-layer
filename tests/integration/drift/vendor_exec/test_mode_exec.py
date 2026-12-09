@@ -10,8 +10,9 @@ please: DuckDB's ``MODE`` answered one or the other from one run to the next
 too, and 0 for a group of NULLs only. PostgreSQL answers the smallest, and so
 do Databricks, DuckDB and ClickHouse as OBSL renders them. Snowflake's
 ``MODE`` and BigQuery's approximate ``APPROX_TOP_COUNT`` answer one of the most
-frequent values, and are held to that. Ties are inserted in either order, for
-integers, strings, decimals and dates.
+frequent values, and are held to that. Oracle's ``STATS_MODE`` answered the
+smallest in 200 of 200 tied groups, and is held to that too. Ties are inserted
+in either order, for integers, strings, decimals and dates.
 """
 
 from __future__ import annotations
@@ -102,7 +103,7 @@ TYPES = {
 }
 
 #: The engines whose ``mode`` OBSL settles on the smallest of the most frequent.
-SMALLEST = {"postgres", "databricks", "duckdb", "clickhouse"}
+SMALLEST = {"postgres", "databricks", "duckdb", "clickhouse", "oracle"}
 
 
 def _typed(column: str, value: Any) -> Any:
@@ -152,6 +153,8 @@ def _wrong(target: VendorTarget) -> list[str]:
                 if isinstance(got, str) and column in ("D", "T"):
                     got = _typed(column, got)
                 frequent = {_typed(column, v) for v in _most_frequent(group[column])}
+                if column == "T":
+                    frequent = {v if v is None else target.day(v) for v in frequent}
                 if target.dialect in SMALLEST:
                     present = sorted(v for v in frequent if v is not None)
                     want: set[Any] = {present[0] if present else None}
@@ -168,6 +171,10 @@ def test_duckdb_mode(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_mode(vendor_postgres: VendorTarget) -> None:
     assert _wrong(vendor_postgres) == []
+
+
+def test_oracle_mode(vendor_oracle: VendorTarget) -> None:
+    assert _wrong(vendor_oracle) == []
 
 
 def test_clickhouse_mode(vendor_clickhouse: VendorTarget) -> None:
