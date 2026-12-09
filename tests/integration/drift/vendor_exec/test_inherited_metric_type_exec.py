@@ -21,6 +21,7 @@ import pytest
 
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.models.query import QueryObject
+from orionbelt.models.semantic import SemanticModel
 from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
 
@@ -89,14 +90,83 @@ CASES = [
 ]
 
 
-def _wrong(target: VendorTarget) -> list[str]:
-    _create(target, TABLE, [("customer", 0), ("day", 3), ("amount", 2)], ROWS)
-    yaml_text = MODEL_YAML.format(table=TABLE, schema=SCHEMAS.get(target.dialect, ""))
+WIDTHS = "inherited_widths"
+
+#: (customer, day, amount, price): a price of DECIMAL(4, 2) from -90 to 90, and
+#: one customer whose daily amounts average 100000000000000003.
+WIDTH_ROWS = [
+    ("x", "2024-01-01", 100000000000000003, "-90"),
+    ("x", "2024-01-02", 100000000000000003, "90"),
+]
+
+WIDTH_MODEL_YAML = """
+version: "1.0"
+dataObjects:
+  Sales:
+    code: {table}
+    schema: '{schema}'
+    columns:
+      Customer: {{code: customer, abstractType: string}}
+      Day: {{code: day, abstractType: date}}
+      Amount: {{code: amount, abstractType: int}}
+      Price: {{code: price, abstractType: decimal, sqlPrecision: 4, sqlScale: 2}}
+dimensions:
+  Customer: {{dataObject: Sales, column: Customer, resultType: string}}
+  Day: {{dataObject: Sales, column: Day, resultType: date}}
+measures:
+  Amount Sum:
+    columns: [{{dataObject: Sales, column: Amount}}]
+    aggregation: sum
+    resultType: int
+  Top Price: {{columns: [{{dataObject: Sales, column: Price}}], aggregation: max}}
+metrics:
+  Price Change:
+    type: period_over_period
+    expression: '{{[Top Price]}}'
+    periodOverPeriod: {{timeDimension: Day, grain: day, offset: -1, offsetGrain: day,
+                       comparison: difference}}
+  Daily Average: {{type: reaggregate, measure: Amount Sum, per: [Day], aggregation: avg}}
+  Best Daily Average:
+    {{type: reaggregate, measure: Daily Average, per: [Customer], aggregation: max}}
+"""
+
+#: A difference has an integer digit more than its values: 180 does not fit
+#: DECIMAL(4, 2). An average of integers is wider than the default decimal,
+#: and a ``max`` over it keeps that width.
+WIDTH_CASES = [
+    (["Day:day"], "Price Change", 180),
+    ([], "Best Daily Average", 100000000000000003),
+]
+
+
+#: DECIMAL(4, 2) as each engine spells it in a CAST, where not so.
+PRICE = {"clickhouse": "Nullable(Decimal(4, 2))", "bigquery": "NUMERIC", "oracle": "NUMBER(4, 2)"}
+
+
+def _model(target: VendorTarget, table: str, yaml_template: str) -> SemanticModel:
+    yaml_text = yaml_template.format(table=table, schema=SCHEMAS.get(target.dialect, ""))
     raw, source_map = TrackedLoader().load_string(yaml_text)
     model, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
+    return model
+
+
+def _wrong(target: VendorTarget) -> list[str]:
+    _create(target, TABLE, [("customer", 0), ("day", 3), ("amount", 2)], ROWS)
+    price = PRICE.get(target.dialect, "DECIMAL(4, 2)")
+    _create(
+        target, WIDTHS, [("customer", 0), ("day", 3), ("amount", 2), ("price", price)], WIDTH_ROWS
+    )
+    return _wrong_in(target, _model(target, TABLE, MODEL_YAML), CASES) + _wrong_in(
+        target, _model(target, WIDTHS, WIDTH_MODEL_YAML), WIDTH_CASES
+    )
+
+
+def _wrong_in(
+    target: VendorTarget, model: SemanticModel, cases: list[tuple[list[str], str, int]]
+) -> list[str]:
     wrong = []
-    for dimensions, metric, want in CASES:
+    for dimensions, metric, want in cases:
         query: dict[str, Any] = {"select": {"dimensions": dimensions, "measures": [metric]}}
         if dimensions:
             query["orderBy"] = [{"field": "Day"}]

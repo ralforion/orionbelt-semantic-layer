@@ -1075,6 +1075,13 @@ measures:
   Sum A: {columns: [{dataObject: V, column: A}], aggregation: sum, resultType: int}
   Max M: {columns: [{dataObject: V, column: M}], aggregation: max}
 metrics:
+  M Change:
+    type: period_over_period
+    expression: '{[Max M]}'
+    periodOverPeriod: {timeDimension: D, grain: day, offset: -1, offsetGrain: day,
+                       comparison: difference}
+  Daily Avg: {type: reaggregate, measure: Sum A, per: [D], aggregation: avg}
+  Best Daily Avg: {type: reaggregate, measure: Daily Avg, per: [C], aggregation: max}
   Running A: {type: cumulative, measure: Sum A, timeDimension: D, cumulativeType: sum}
   Running Max M: {type: cumulative, measure: Max M, timeDimension: D, cumulativeType: max}
   Running Avg A: {type: cumulative, measure: Sum A, timeDimension: D, cumulativeType: avg}
@@ -1107,7 +1114,13 @@ class TestInheritedMetricTypes:
 
     @staticmethod
     def _sql(model: SemanticModel, metric: str, dialect: str = "oracle") -> str:
-        dimension = {"Per C Sum": [], "Per C Median": [], "A Change": ["D:day"]}.get(metric, ["D"])
+        dimension = {
+            "Per C Sum": [],
+            "Per C Median": [],
+            "Best Daily Avg": [],
+            "A Change": ["D:day"],
+            "M Change": ["D:day"],
+        }.get(metric, ["D"])
         query = QueryObject.model_validate(
             {"select": {"dimensions": dimension, "measures": [metric]}}
         )
@@ -1122,6 +1135,10 @@ class TestInheritedMetricTypes:
             ("Moving M", "AS DECIMAL(38, 2)) AS"),
             ("Per C Sum", "AS DECIMAL(38, 0)) AS"),
             ("A Change", "AS NUMBER(19)) AS"),
+            # A difference has room for one more integer digit: -90 to 90 is 180.
+            ("M Change", "AS DECIMAL(13, 2)) AS"),
+            # The average of integers is written wider than the default decimal.
+            ("Best Daily Avg", "AS DECIMAL(21, 2)) AS"),
         ],
     )
     def test_its_measures_type(self, model: SemanticModel, metric: str, cast: str) -> None:
