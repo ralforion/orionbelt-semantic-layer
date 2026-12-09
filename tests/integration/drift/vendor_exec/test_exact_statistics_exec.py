@@ -622,3 +622,44 @@ measures:
     rows = " UNION ALL ".join(f'SELECT CAST({v} AS NUMBER(10, -3)) AS "thou"' for v in (1000, 2000))
     found = vendor_oracle.execute(f'WITH "t" AS ({rows})\n{sql}')
     assert found == [{"Thou variance": 500000.0}]
+
+
+@pytest.mark.parametrize(
+    ("measure", "values"),
+    [
+        # Squared, 1e39 and 2e39: past NUMBER(38), which raised ORA-01438.
+        ("Squared variance", [31622776601683793319, 44721359549995793928]),
+        # Each under 19 digits, but their squares sum past 10^38.
+        ("X variance", [9 * 10**18 + i for i in range(40)]),
+    ],
+)
+def test_oracle_keeps_its_own_past_number_38(
+    vendor_oracle: VendorTarget, measure: str, values: list[int]
+) -> None:
+    """Oracle computes the aggregates' arguments for every row, whichever branch
+    the ``CASE`` takes: a value of 19 digits or more is left out of the exact
+    sums, and the group answers what Oracle's own answers."""
+    model = """\
+version: 1.0
+dataObjects:
+  Values:
+    code: t
+    columns:
+      X: {code: x, abstractType: int}
+measures:
+  Squared variance: {expression: "{[Values].[X]} * {[Values].[X]}", aggregation: variance,
+                     resultType: float}
+  X variance: {columns: [{dataObject: Values, column: X}], aggregation: variance,
+               resultType: float}
+"""
+    store = ModelStore()
+    query = QueryObject.model_validate({"select": {"measures": [measure]}})
+    sql = store.compile_query(store.load_model(model).model_id, query, "oracle").sql
+    rows = " UNION ALL ".join(f'SELECT CAST({v} AS NUMBER(38)) AS "x"' for v in values)
+    found = vendor_oracle.execute(f'WITH "t" AS ({rows})\n{sql}')
+    argument = '"x" * "x"' if measure.startswith("Squared") else '"x"'
+    own = vendor_oracle.execute(
+        f'WITH "t" AS ({rows})\nSELECT CAST(VAR_SAMP(CAST({argument} AS NUMBER)) '
+        'AS BINARY_DOUBLE) AS "own" FROM "t"'
+    )
+    assert found == [{measure: own[0]["own"]}]

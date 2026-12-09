@@ -1110,6 +1110,12 @@ class OracleDialect(Dialect):
     _MOMENTS_COUNT = "NUMBER(19)"
     _MOMENTS_DOUBLE = "BINARY_DOUBLE"
     _MOMENTS_DECIMAL = "NUMBER(38, {scale})"
+    #: Oracle computes the aggregates' arguments for every row, whichever branch
+    #: the ``CASE`` around them takes, and a value past ``NUMBER(38)`` raises
+    #: there (ORA-01438): an integer expression of 1e39 did. A value of 19
+    #: digits or more in units is left out of the sums, and its group keeps
+    #: Oracle's own; one of 19 digits squared already passes the 10^37 limit.
+    _MOMENTS_ROW_DIGITS = 19
 
     def exact_statistic(self, aggregate: FunctionCall, scales: tuple[int, ...]) -> Expr | None:
         """Every statistic from exact moments (:meth:`Dialect._statistic_from_moments`).
@@ -1120,7 +1126,9 @@ class OracleDialect(Dialect):
         10^17, a variance of 7.5708502e-13 was 7.5708421e-13, and correlations
         and regression slopes were wrong from their 6th digit too. Past 10^37
         units squared, which ``NUMBER(38)`` cannot hold exactly, the group
-        keeps Oracle's own.
+        keeps Oracle's own, as does a group with a value of 19 digits or more
+        in units (:attr:`_MOMENTS_ROW_DIGITS`) and a decimal of more than 19
+        places.
         """
         return self._statistic_from_moments(aggregate, scales)
 

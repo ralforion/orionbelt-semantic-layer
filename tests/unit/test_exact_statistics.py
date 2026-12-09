@@ -223,7 +223,15 @@ def test_oracle_sums_in_number_38() -> None:
     and the double the statistic is rounded to ``BINARY_DOUBLE``."""
     sql = _sql("Price Variance", "oracle")
 
-    assert 'MOD(SUM(CAST(CAST("Charges"."price" AS NUMBER(38, 2))' in sql, sql
+    # A value of 19 digits in units, at two places 10^17, is in no sum: Oracle
+    # computes the aggregates' arguments whichever branch the CASE takes, and
+    # one past NUMBER(38) raised (ORA-01438). Its group keeps Oracle's own.
+    guarded = (
+        """CASE WHEN ABS(CAST("Charges"."price" AS BINARY_DOUBLE))"""
+        """ < CAST('1E17' AS BINARY_DOUBLE) THEN "Charges"."price" END"""
+    )
+    assert f"MOD(SUM(CAST(CAST({guarded} AS NUMBER(38, 2))" in sql, sql
+    assert """MAX(ABS(CAST("Charges"."price" AS BINARY_DOUBLE))) < CAST('1E17'""" in sql
     assert "AS NUMBER(38))" in sql
     # Its limit: sums of squares under 10^37 units, at two places 10^33.
     assert "< CAST('1E33' AS BINARY_DOUBLE)" in sql
@@ -265,6 +273,15 @@ def test_a_negative_scale_is_read_as_whole_numbers(dialect: str, measure: str) -
 
     assert EXACT in sql
     assert "(-" not in sql, sql
+
+
+@pytest.mark.parametrize("measure", ["Fine Variance", "Finest Variance"])
+def test_oracle_keeps_its_own_past_19_places(measure: str) -> None:
+    """38 digits less the 19 a value may have in units: a decimal of 37 or 38
+    places keeps Oracle's own."""
+    sql = _sql(measure, "oracle")
+    assert EXACT not in sql
+    assert "VAR_SAMP(CAST(" in sql
 
 
 def test_postgres_keeps_its_own_numeric_variance() -> None:
