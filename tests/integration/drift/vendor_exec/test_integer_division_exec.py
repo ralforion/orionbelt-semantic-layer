@@ -55,6 +55,7 @@ FINE_DECIMAL = {
     "bigquery": "BIGNUMERIC",
     "databricks": "DECIMAL(38, 12)",
     "dremio": "DECIMAL(38, 12)",
+    "oracle": "NUMBER(38, 12)",
 }
 
 MODEL_YAML = """
@@ -115,6 +116,7 @@ POINT_DECIMAL = {
     "bigquery": "BIGNUMERIC",
     "databricks": "DECIMAL(38, 38)",
     "dremio": "DECIMAL(38, 38)",
+    "oracle": "NUMBER(38, 38)",
 }
 
 POINTS = "intdiv_points"
@@ -275,6 +277,10 @@ def test_duckdb_integer_division(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_integer_division(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
+
+
+def test_oracle_integer_division(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
 
 
 def test_mysql_integer_division(vendor_mysql: VendorTarget) -> None:

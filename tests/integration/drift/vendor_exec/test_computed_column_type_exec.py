@@ -81,8 +81,10 @@ def _assert_dates(target: VendorTarget) -> None:
     )
     row = target.execute(f"SELECT {match.group(1).strip()} FROM {source}")[0]
     got = {name: row[name] for name in EXPECTED}
-    assert got == EXPECTED, f"{target.name}: {got}"
-    assert all(type(v) is datetime.date for v in got.values()), f"{target.name}: {got}"
+    # A date as the driver returns one: Oracle's DATE at its midnight.
+    want = {name: target.day(day) for name, day in EXPECTED.items()}
+    assert got == want, f"{target.name}: {got}"
+    assert all(type(v) is type(want[name]) for name, v in got.items()), f"{target.name}: {got}"
 
 
 def test_duckdb_computed_date_column(vendor_duckdb: VendorTarget) -> None:
@@ -91,6 +93,10 @@ def test_duckdb_computed_date_column(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_computed_date_column(vendor_postgres: VendorTarget) -> None:
     _assert_dates(vendor_postgres)
+
+
+def test_oracle_computed_date_column(vendor_oracle: VendorTarget) -> None:
+    _assert_dates(vendor_oracle)
 
 
 def test_mysql_computed_date_column(vendor_mysql: VendorTarget) -> None:

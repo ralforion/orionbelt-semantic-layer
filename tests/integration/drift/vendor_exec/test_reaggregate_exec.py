@@ -76,6 +76,7 @@ TYPES: dict[str, tuple[str, str, str, str]] = {
     "bigquery": ("STRING", "FLOAT64", "INT64", "DATE"),
     "databricks": ("STRING", "DOUBLE", "BIGINT", "DATE"),
     "dremio": ("VARCHAR", "DOUBLE", "BIGINT", "DATE"),
+    "oracle": ("VARCHAR2(40)", "BINARY_DOUBLE", "NUMBER(19)", "DATE"),
 }
 
 ORDER_ROWS: list[tuple[str, str | None, int, str]] = [

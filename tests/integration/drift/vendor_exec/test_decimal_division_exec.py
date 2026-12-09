@@ -357,6 +357,10 @@ def test_postgres_decimal_division(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_decimal_division(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_decimal_division(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
     _assert_grouped_quotient_fits(vendor_mysql)
