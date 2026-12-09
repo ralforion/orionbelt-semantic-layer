@@ -42,6 +42,7 @@ from orionbelt.models.semantic import (
     PeriodOverPeriodComparison,
     ReaggregateAggType,
     SemanticModel,
+    WindowFunctionKind,
 )
 from orionbelt.models.types import (
     BUILTIN_DEFAULT,
@@ -241,6 +242,117 @@ def resolve_metric_data_type(
 
     # Cumulative/PoP metrics inherit from their underlying measure
     return None
+
+
+#: The functions of a metric that return one of its base's values, and those
+#: that add them up, per metric type: such a metric has its base's type.
+_ONE_OF_THE_BASE: dict[MetricType, frozenset[str]] = {
+    MetricType.CUMULATIVE: frozenset({CumulativeAggType.MIN, CumulativeAggType.MAX}),
+    MetricType.WINDOW: frozenset(
+        {
+            WindowFunctionKind.LAG,
+            WindowFunctionKind.LEAD,
+            WindowFunctionKind.FIRST_VALUE,
+            WindowFunctionKind.LAST_VALUE,
+            WindowFunctionKind.MIN,
+            WindowFunctionKind.MAX,
+        }
+    ),
+    MetricType.REAGGREGATE: frozenset(
+        {
+            ReaggregateAggType.MIN,
+            ReaggregateAggType.MAX,
+            ReaggregateAggType.FIRST,
+            ReaggregateAggType.LAST,
+            ReaggregateAggType.PERCENTILE_DISC,
+        }
+    ),
+}
+_SUM_OF_THE_BASE: dict[MetricType, frozenset[str]] = {
+    MetricType.CUMULATIVE: frozenset({CumulativeAggType.SUM}),
+    MetricType.WINDOW: frozenset({WindowFunctionKind.SUM}),
+    MetricType.REAGGREGATE: frozenset({ReaggregateAggType.SUM}),
+}
+
+#: A period-over-period metric's expression: its base, alone.
+SOLE_REFERENCE = re.compile(r"\s*\{\[([^\]{}\[]+)\]\}\s*")
+
+
+def _carried_base(metric: Metric) -> tuple[str, bool] | None:
+    """The measure or metric whose values *metric* returns, and whether it adds
+    them up rather than returning one of them or their difference; ``None`` for
+    any other metric.
+    """
+    pop = metric.period_over_period
+    if pop is not None:
+        sole = SOLE_REFERENCE.fullmatch(metric.expression or "")
+        if sole is None or pop.comparison not in (
+            PeriodOverPeriodComparison.PREVIOUS_VALUE,
+            PeriodOverPeriodComparison.DIFFERENCE,
+        ):
+            return None
+        # A difference of two of the base's values is one of its type, as the
+        # other engines subtract them: DuckDB's bigint less a bigint is one.
+        return sole.group(1), False
+    function = {
+        MetricType.CUMULATIVE: metric.cumulative_type,
+        MetricType.REAGGREGATE: metric.aggregation,
+        MetricType.WINDOW: metric.window_function,
+    }.get(metric.type)
+    if metric.measure is None or function is None:
+        return None
+    if function in _ONE_OF_THE_BASE[metric.type]:
+        return metric.measure, False
+    if function in _SUM_OF_THE_BASE[metric.type]:
+        return metric.measure, True
+    return None
+
+
+def resolve_metric_cast_type(
+    metric: Metric,
+    settings: ModelSettings | None,
+    dialect: Dialect | None,
+    model: SemanticModel | None,
+) -> OBMLType | None:
+    """The type a metric is cast to on *dialect*.
+
+    :func:`resolve_metric_data_type`, which leaves a metric that returns its
+    base's values - a running sum, a previous value, the ``max`` of a measure
+    per customer - uncast, to keep the base's type. Where the dialect's
+    aggregates lose a number's width
+    (:attr:`~orionbelt.dialect.base.Dialect.aggregates_lose_number_width`),
+    the window or the second aggregate over the base does not keep it: on
+    Oracle a running sum of 9007199254740993 and 2 came back a double,
+    9007199254740996. There such a metric is cast to its base's type, and one
+    that adds the values up to the widest decimal at the base's scale, which a
+    total of 19-digit integers outgrows, as DuckDB's ``SUM`` of a ``BIGINT`` is
+    a 128-bit integer and PostgreSQL's a ``NUMERIC``. A base of any other type
+    stays uncast.
+    """
+    resolved = resolve_metric_data_type(metric, settings)
+    if resolved is not None or dialect is None or model is None:
+        return resolved
+    if not dialect.aggregates_lose_number_width:
+        return None
+    carried = _carried_base(metric)
+    if carried is None:
+        return None
+    name, adds_up = carried
+    measure = model.effective_measures.get(name)
+    base_metric = model.metrics.get(name)
+    if measure is not None:
+        base = resolve_measure_cast_type(measure, settings, dialect, model)
+    elif base_metric is not None:
+        base = resolve_metric_cast_type(base_metric, settings, dialect, model)
+    else:
+        return None
+    if isinstance(base, SimpleType) and base.name in _INTEGER_NAMES:
+        scale = 0
+    elif isinstance(base, DecimalType):
+        scale = base.scale
+    else:
+        return None
+    return DecimalType(precision=dialect.max_decimal_precision, scale=scale) if adds_up else base
 
 
 def governed_measure_data_type(

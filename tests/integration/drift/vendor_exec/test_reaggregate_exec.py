@@ -1308,6 +1308,10 @@ def test_postgres_reaggregate(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_reaggregate(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_reaggregate(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

@@ -90,6 +90,7 @@ from orionbelt.compiler.type_resolver import (
     exact_reaggregate_avg,
     reaggregated_data_type,
     reaggregated_values_are_integers,
+    resolve_metric_cast_type,
     resolve_metric_data_type,
 )
 from orionbelt.compiler.window_wrap import partition_keys
@@ -981,7 +982,9 @@ def _stage_two(
                 fraction=fraction,
                 order_by=_time_order(m, metric, per_columns, inner, model, arg),
             )
-            target = resolve_metric_data_type(metric, model.settings) if metric else None
+            target = (
+                resolve_metric_cast_type(metric, model.settings, dialect, model) if metric else None
+            )
         if target is not None:
             expr = dialect.cast_to_obml_type(expr, target)
         columns.append(AliasedExpr(expr=expr, alias=m.name))

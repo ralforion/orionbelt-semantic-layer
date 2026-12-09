@@ -69,7 +69,7 @@ from orionbelt.compiler.span_window import span_value_ctes
 from orionbelt.compiler.time_lookback import lookback_query, null_safe_eq, time_filters
 from orionbelt.compiler.type_resolver import (
     cast_measure_to_resolved_type,
-    resolve_metric_data_type,
+    resolve_metric_cast_type,
 )
 from orionbelt.compiler.window_wrap import (
     axis_dimensions,
@@ -937,7 +937,7 @@ def _apply_metric_cast(
     metric = model.metrics.get(metric_name)
     if metric is None:
         return expr
-    resolved_type = resolve_metric_data_type(metric, model.settings)
+    resolved_type = resolve_metric_cast_type(metric, model.settings, dialect, model)
     if resolved_type is None:
         return expr
     return dialect.cast_to_obml_type(expr, resolved_type)

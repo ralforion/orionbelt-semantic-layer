@@ -41,6 +41,7 @@ from orionbelt.compiler.outer_order_by import outer_order_by
 from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery
 from orionbelt.compiler.type_resolver import (
     cast_measure_to_resolved_type,
+    resolve_metric_cast_type,
     resolve_metric_data_type,
 )
 from orionbelt.models.semantic import FRAME_WINDOW_FUNCTIONS, DataType, WindowFunctionKind
@@ -326,7 +327,7 @@ def _apply_metric_cast(
     metric = model.metrics.get(metric_name)
     if metric is None:
         return expr
-    resolved_type = resolve_metric_data_type(metric, model.settings)
+    resolved_type = resolve_metric_cast_type(metric, model.settings, dialect, model)
     if resolved_type is None:
         return expr
     return dialect.cast_to_obml_type(expr, resolved_type)
