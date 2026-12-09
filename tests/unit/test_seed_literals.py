@@ -18,8 +18,11 @@ is a golden comparison that happens to include an affected value.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from tests.integration.drift.vendor_exec import _seed
 from tests.integration.drift.vendor_exec._seed import _SPECS, VENDORS, _lit
 
 # Measured per engine, not assumed. Postgres, MySQL, ClickHouse, DuckDB and
@@ -46,3 +49,26 @@ def test_an_apostrophe_is_escaped_rather_than_dropped(vendor: str) -> None:
 def test_a_backslash_is_escaped_before_the_quote() -> None:
     """Order matters: escape backslashes first or they consume the quote escape."""
     assert _lit("a\\'b", backslash_escape=True) == "'a\\\\\\'b'"
+
+
+def test_an_oracle_schema_is_a_user_the_tests_can_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Oracle has no CREATE SCHEMA: the seed creates a user, and grants the reader.
+
+    One table stands in for the commerce seed, which is generated rather than
+    committed (``scripts/build_demo_duckdb.py``).
+    """
+    columns = [("date", "DATE"), ("ym", "VARCHAR")]
+    source = {"calendar": {"columns": columns, "rows": [(date(2024, 3, 1), "2024-03")]}}
+    monkeypatch.setattr(_seed, "get_source", lambda: source)
+
+    seed_plan = _seed.plan("oracle", grant_user="obsl")
+    assert seed_plan.ddl == [
+        'DROP USER IF EXISTS "orionbelt_1" CASCADE',
+        'CREATE USER "orionbelt_1" NO AUTHENTICATION QUOTA UNLIMITED ON USERS',
+        'CREATE TABLE "orionbelt_1"."calendar" ("date" DATE, "ym" VARCHAR2(4000))',
+    ]
+    assert seed_plan.grants == ['GRANT SELECT ANY TABLE ON SCHEMA "orionbelt_1" TO obsl']
+    # A plain string would reach a DATE through the session's date format.
+    assert seed_plan.dml == [
+        "INSERT INTO \"orionbelt_1\".\"calendar\" VALUES (DATE '2024-03-01', '2024-03')"
+    ]

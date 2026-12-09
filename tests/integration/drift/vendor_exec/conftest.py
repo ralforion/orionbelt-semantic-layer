@@ -4,8 +4,8 @@
 
 """Vendor-execution fixtures (Phase A — local testcontainers).
 
-Spins up Postgres, MySQL, and ClickHouse containers once per session
-and seeds each with the bundled commerce dataset. Each fixture
+Spins up Postgres, MySQL, ClickHouse and Oracle containers once per
+session and seeds each with the bundled commerce dataset. Each fixture
 yields a ``VendorTarget`` — a small dataclass the parametrized
 test consumes uniformly regardless of which engine is underneath.
 
@@ -48,6 +48,7 @@ from ._seed import (  # noqa: E402
     seed_clickhouse,
     seed_duckdb,
     seed_mysql,
+    seed_oracle,
     seed_postgres,
 )
 
@@ -298,6 +299,76 @@ def vendor_clickhouse() -> VendorTarget:
             )
         finally:
             client.close()
+
+
+# ---------------------------------------------------------------------------
+# Oracle
+# ---------------------------------------------------------------------------
+
+#: Oracle AI Database Free, the release line the dialect is written for (23ai,
+#: renamed 26ai). ``slim`` leaves out features no test needs.
+ORACLE_IMAGE = "gvenzl/oracle-free:23-slim"
+
+
+@pytest.fixture(scope="session")
+def vendor_oracle() -> VendorTarget:
+    """Oracle Free in a container, read through ``ob-oracle`` as OBSL reads it.
+
+    The image creates the app user the tests query as; the seed runs as
+    ``SYSTEM``, which can create the ``orionbelt_1`` schema (a user) and grant
+    the app user ``SELECT`` on it. Reading through the driver gives the tests
+    the values and the session OBSL gets: exact decimals, ISO date formats and
+    a binary sort, whatever the machine's language settings.
+    """
+    oracledb = pytest.importorskip("oracledb", reason="oracledb required for oracle vendor exec")
+    ob_oracle = pytest.importorskip("ob_oracle", reason="ob-oracle required for oracle vendor exec")
+    # Here rather than at the top, so that a testcontainers without the module
+    # skips Oracle alone and not every vendor.
+    oracle_containers = pytest.importorskip(
+        "testcontainers.community.oracle", reason="testcontainers' Oracle module required"
+    )
+    container = oracle_containers.OracleDbContainer(
+        ORACLE_IMAGE, username="obsl", password="obsl_vendor_exec"
+    )
+    with container as ora:
+        host = ora.get_container_host_ip()
+        port = int(ora.get_exposed_port(1521))
+        admin = oracledb.connect(
+            user="system", password=ora.oracle_password, dsn=f"{host}:{port}/FREEPDB1"
+        )
+        try:
+            seed_oracle(admin, grant_user=ora.username)
+        finally:
+            admin.close()
+
+        conn = ob_oracle.connect(
+            host=host,
+            port=port,
+            service_name="FREEPDB1",
+            user=ora.username,
+            password=ora.password,
+            autocommit=True,
+        )
+
+        def _execute(sql: str) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+
+        env = {
+            "ORACLE_HOST": host,
+            "ORACLE_PORT": str(port),
+            "ORACLE_SERVICE_NAME": "FREEPDB1",
+            "ORACLE_USER": ora.username,
+            "ORACLE_PASSWORD": ora.password,
+        }
+        try:
+            yield VendorTarget(
+                name="oracle", dialect="oracle", execute=_execute, connection_env=env
+            )
+        finally:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------

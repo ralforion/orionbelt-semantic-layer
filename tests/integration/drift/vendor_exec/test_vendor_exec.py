@@ -9,7 +9,8 @@ For each ``(corpus_entry, vendor)`` pair this test:
 1. compiles the corpus query through the OBSL pipeline for the
    vendor's dialect;
 2. executes the resulting SQL against a freshly-seeded testcontainer
-   (or in-memory DuckDB);
+   (Postgres, MySQL, ClickHouse, Oracle), a seeded cloud account, or
+   in-memory DuckDB;
 3. normalises the row set (string-coerced values, canonical sort);
 4. compares it byte-for-byte to the DuckDB golden snapshot at
    ``tests/integration/drift/duckdb/<id>.yaml``.
@@ -259,6 +260,17 @@ def test_clickhouse_vendor_exec(
 ) -> None:
     """ClickHouse latest testcontainer."""
     _assert_matches_golden(entry, vendor_clickhouse, commerce_model, pipeline)
+
+
+@pytest.mark.parametrize("entry", CORPUS, ids=lambda e: e.id)
+def test_oracle_vendor_exec(
+    entry: CorpusEntry,
+    vendor_oracle: VendorTarget,
+    commerce_model: SemanticModel,
+    pipeline: CompilationPipeline,
+) -> None:
+    """Oracle Free testcontainer, read through ob-oracle."""
+    _assert_matches_golden(entry, vendor_oracle, commerce_model, pipeline)
 
 
 @pytest.mark.parametrize("entry", CORPUS, ids=lambda e: e.id)
