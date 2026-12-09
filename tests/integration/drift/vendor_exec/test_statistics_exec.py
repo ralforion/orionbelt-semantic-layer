@@ -220,6 +220,10 @@ def test_postgres_statistics(vendor_postgres: VendorTarget) -> None:
     assert _mismatches(vendor_postgres) == []
 
 
+def test_oracle_statistics(vendor_oracle: VendorTarget) -> None:
+    assert _mismatches(vendor_oracle) == []
+
+
 def test_mysql_statistics(vendor_mysql: VendorTarget) -> None:
     assert _mismatches(vendor_mysql) == []
 

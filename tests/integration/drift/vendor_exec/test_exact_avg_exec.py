@@ -191,6 +191,10 @@ def test_postgres_exact_avg(vendor_postgres: VendorTarget) -> None:
     _assert_exact_average(vendor_postgres)
 
 
+def test_oracle_exact_avg(vendor_oracle: VendorTarget) -> None:
+    _assert_exact_average(vendor_oracle)
+
+
 def test_mysql_exact_avg(vendor_mysql: VendorTarget) -> None:
     _assert_exact_average(vendor_mysql)
 

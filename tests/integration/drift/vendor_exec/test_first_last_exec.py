@@ -426,6 +426,11 @@ def test_postgres_first_last(vendor_postgres: VendorTarget) -> None:
     _assert_key_types(vendor_postgres)
 
 
+def test_oracle_first_last(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+    _assert_key_types(vendor_oracle)
+
+
 def test_mysql_refuses_first_last(vendor_mysql: VendorTarget) -> None:
     model = _prepare(vendor_mysql)
     with pytest.raises(UnsupportedAggregationError, match="LAST"):

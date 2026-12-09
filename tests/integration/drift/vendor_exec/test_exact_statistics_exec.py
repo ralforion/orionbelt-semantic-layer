@@ -8,7 +8,8 @@ Dremio's variance and covariance and Snowflake's covariance, correlation and
 regression subtract sums of squares or products as doubles and cancel far from
 zero (``test_statistics_exec``); PostgreSQL's covariance family and MySQL's
 variance read a value past a double's 53 bits as a double, and lose its last
-digits. ``Dialect.exact_statistic`` computes them from exact moments instead.
+digits; Oracle's round in a ``NUMBER`` of 38 digits and subtract.
+``Dialect.exact_statistic`` computes them from exact moments instead.
 Seeded random groups - far from zero, negative, of one value, constant, with
 NULLs, and near the limit past which the engine's own is kept - are each held
 to the exact statistic of their values, within the few
@@ -22,6 +23,7 @@ import math
 import random
 from decimal import Decimal
 from fractions import Fraction
+from typing import Any
 
 import pytest
 
@@ -199,6 +201,7 @@ PAIRED = {
     "dremio": ("covar_samp", "covar_pop"),
     "snowflake": ("covar_samp", "covar_pop", "corr", "regr_slope", "regr_intercept"),
     "postgres": ("covar_samp", "covar_pop", "corr", "regr_slope", "regr_intercept"),
+    "oracle": ("covar_samp", "covar_pop", "corr", "regr_slope", "regr_intercept"),
 }
 PAIRS = (("X", "D"), ("D", "E"))
 
@@ -271,6 +274,8 @@ def _paired_exact(a: list[int | None], b: list[int | None], places: tuple[int, i
 
 def _paired_rows(dialect: str, groups: dict[str, Group]) -> str:
     """``WITH paired_values AS (VALUES ...)``, in this engine's types."""
+    if dialect == "oracle":
+        return _oracle_rows("paired_values", groups)
     rows = ", ".join(
         f"(CAST('{label}' AS VARCHAR), {', '.join(_literal(group[c][i], c) for c in COLUMNS)})"
         for label, group in groups.items()
@@ -340,7 +345,7 @@ UNPAIRED: dict[str, Group] = {
 }
 
 
-@pytest.mark.parametrize("vendor", ["vendor_dremio", "vendor_snowflake"])
+@pytest.mark.parametrize("vendor", ["vendor_dremio", "vendor_snowflake", "vendor_oracle"])
 def test_a_value_without_its_pair_counts_nowhere(
     vendor: str, request: pytest.FixtureRequest
 ) -> None:
@@ -505,14 +510,28 @@ def test_mysql_exact_variance(vendor_mysql: VendorTarget) -> None:
     query = QueryObject.model_validate({"select": {"dimensions": ["Label"], "measures": measures}})
     sql = store.compile_query(store.load_model(model).model_id, query, "mysql").sql
     found = vendor_mysql.execute(f"WITH t AS ({rows})\n{sql}")
+    assert _variance_mismatches(found, groups, measures) == []
+
+
+def _variance_mismatches(
+    found: list[dict[str, Any]],
+    groups: dict[str, Group],
+    measures: list[str],
+    own: dict[str, Any] | None = None,
+) -> list[str]:
+    """Each group's variance or deviation held to its exact value, to 12 digits;
+    the ``past`` group's to *own*, the engine's own statistic of it."""
     rows_by_label = {row["Label"]: row for row in found}
     assert set(rows_by_label) == set(groups)
-
     wrong = []
     for label, group in groups.items():
         for measure in measures:
             column, aggregation = measure.split()
             got = rows_by_label[label][measure]
+            if label == "past" and own is not None:
+                if got != own[measure]:
+                    wrong.append(f"{label} {measure}: {got}, the engine's own {own[measure]}")
+                continue
             exact = _exact(group[column], COLUMNS[column][1], aggregation)
             if exact is None or got is None:
                 if exact is not None or got is not None:
@@ -523,4 +542,58 @@ def test_mysql_exact_variance(vendor_mysql: VendorTarget) -> None:
                 value *= value
             if abs(value - exact) > abs(exact) / 10**12:
                 wrong.append(f"{label} {measure}: {got}, exact {float(exact)}")
-    assert wrong == []
+    return wrong
+
+
+#: Oracle's ``NUMBER`` types for the three columns, written as number literals
+#: so the session's decimal character plays no part.
+ORACLE_KINDS = {"X": "NUMBER(19)", "D": "NUMBER(18, 2)", "E": "NUMBER(24, 6)"}
+
+
+def _oracle_rows(table: str, groups: dict[str, Group]) -> str:
+    """``WITH <table> AS (SELECT ... UNION ALL ...)``: Oracle has no ``AS`` before
+    a table alias, and no ``VARCHAR`` without a length."""
+
+    def literal(units: int | None, column: str) -> str:
+        value = "NULL" if units is None else f"{Decimal(units).scaleb(-COLUMNS[column][1]):f}"
+        return f"CAST({value} AS {ORACLE_KINDS[column]})"
+
+    rows = " UNION ALL ".join(
+        f"SELECT CAST('{label}' AS VARCHAR2(8)) AS \"l\", "
+        + ", ".join(f'{literal(group[c][i], c)} AS "{c.lower()}"' for c in COLUMNS)
+        for label, group in groups.items()
+        for i in range(len(group["X"]))
+    )
+    return f'WITH "{table}" AS ({rows})\n'
+
+
+def test_oracle_exact_variance(vendor_oracle: VendorTarget) -> None:
+    """Oracle's own was wrong from the 6th digit over values out to 10^17: it
+    sums squares in a ``NUMBER`` of 38 digits and subtracts. Past 10^37 units
+    squared, which the exact moments' ``NUMBER(38)`` cannot hold, its own is
+    kept."""
+    groups = _groups()
+    measures = [f"{c} {a}" for c in COLUMNS for a in AGGREGATIONS]
+    model = _model().replace("    code: variance_values\n    schema: $scratch\n", "    code: t\n")
+    store = ModelStore()
+    query = QueryObject.model_validate({"select": {"dimensions": ["Label"], "measures": measures}})
+    sql = store.compile_query(store.load_model(model).model_id, query, "oracle").sql
+    with_rows = _oracle_rows("t", groups)
+    found = vendor_oracle.execute(with_rows + sql)
+
+    names = {"variance": "VAR_SAMP", "var_pop": "VAR_POP", "stddev": "STDDEV_SAMP"}
+    own = ", ".join(
+        f'CAST({names.get(a, a.upper())}("{c.lower()}") AS BINARY_DOUBLE) AS "{c} {a}"'
+        for c in COLUMNS
+        for a in AGGREGATIONS
+    )
+    native = vendor_oracle.execute(f'{with_rows}SELECT {own} FROM "t" WHERE "l" = \'past\'')[0]
+    assert _variance_mismatches(found, groups, measures, native) == []
+
+
+def test_oracle_exact_paired_statistics(vendor_oracle: VendorTarget) -> None:
+    """Oracle's own covariances, correlation and regressions were wrong from the
+    6th digit over values out to 10^17, as its variance was: the groups short
+    of the limit."""
+    groups = {label: group for label, group in _groups().items() if label != "past"}
+    _assert_paired(vendor_oracle, groups)

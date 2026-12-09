@@ -137,9 +137,9 @@ jobs:
           - name: ClickHouse
             tests: tests/integration/drift/vendor_exec/test_read_only_sessions_exec.py -k clickhouse
           # Oracle Free (gvenzl/oracle-free:23-slim, ready in about 20 seconds):
-          # the corpus against the DuckDB goldens, read through ob-oracle.
+          # every vendor test with an Oracle run, read through ob-oracle.
           - name: Oracle
-            tests: tests/integration/drift/vendor_exec/test_vendor_exec.py -k oracle
+            tests: tests/integration/drift/vendor_exec -k oracle
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

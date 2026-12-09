@@ -814,6 +814,14 @@ class Dialect(ABC):
     #: (:func:`~orionbelt.service.result_schema.day_labels`).
     dates_as_timestamps: bool = False
 
+    #: Whether an aggregate that returns one of its input numbers loses the
+    #: column's width. Oracle's does: ``MAX`` of a ``NUMBER(19)`` is a
+    #: ``NUMBER`` without a precision, which python-oracledb reads as a double,
+    #: so 2^53 + 1 came back as 2^53 and a ``NUMBER(30)`` with its last 11
+    #: digits gone. Such a measure is cast back to its column's type
+    #: (:func:`~orionbelt.compiler.type_resolver.resolve_measure_cast_type`).
+    aggregates_lose_number_width: bool = False
+
     def integer_avg_is_exact(self) -> bool:
         """Whether an integer ``AVG`` ends up exact here, natively or rewritten.
 

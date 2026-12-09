@@ -169,7 +169,9 @@ def test_a_metric_reads_the_exact_statistics() -> None:
     assert sql.count('ELSE VARIANCE("Charges"."price")') == 4
 
 
-@pytest.mark.parametrize("dialect", sorted(set(DialectRegistry.available()) - {"dremio", "mysql"}))
+@pytest.mark.parametrize(
+    "dialect", sorted(set(DialectRegistry.available()) - {"dremio", "mysql", "oracle"})
+)
 def test_the_other_engines_keep_their_own(dialect: str) -> None:
     """Right far from zero there, measured: ``test_statistics_exec``."""
     assert EXACT not in _sql("Qty Variance", dialect)
@@ -187,7 +189,12 @@ def test_mysql_sums_in_decimal_65() -> None:
 
 @pytest.mark.parametrize(
     ("dialect", "rewritten"),
-    [("snowflake", PAIRED), ("dremio", ("covar_samp", "covar_pop")), ("postgres", PAIRED)],
+    [
+        ("snowflake", PAIRED),
+        ("dremio", ("covar_samp", "covar_pop")),
+        ("postgres", PAIRED),
+        ("oracle", PAIRED),
+    ],
 )
 def test_a_pair_is_computed_from_exact_moments(dialect: str, rewritten: tuple[str, ...]) -> None:
     for aggregation in rewritten:
@@ -202,11 +209,27 @@ def test_a_pair_is_computed_from_exact_moments(dialect: str, rewritten: tuple[st
 
 @pytest.mark.parametrize(
     "dialect",
-    sorted(set(DialectRegistry.available()) - {"snowflake", "dremio", "postgres", "mysql"}),
+    sorted(
+        set(DialectRegistry.available()) - {"snowflake", "dremio", "postgres", "mysql", "oracle"}
+    ),
 )
 def test_the_other_engines_keep_their_own_covariance(dialect: str) -> None:
     """MySQL has none to keep."""
     assert EXACT not in _sql("Qty Price covar_samp", dialect)
+
+
+def test_oracle_sums_in_number_38() -> None:
+    """Its own rounds in 38 digits and subtracts; the exact sums are ``NUMBER(38)``,
+    and the double the statistic is rounded to ``BINARY_DOUBLE``."""
+    sql = _sql("Price Variance", "oracle")
+
+    assert 'MOD(SUM(CAST(CAST("Charges"."price" AS NUMBER(38, 2))' in sql, sql
+    assert "AS NUMBER(38))" in sql
+    # Its limit: sums of squares under 10^37 units, at two places 10^33.
+    assert "< CAST('1E33' AS BINARY_DOUBLE)" in sql
+    # Past it Oracle's own, the sample variance over NUMBER.
+    assert 'ELSE VAR_SAMP(CAST("Charges"."price" AS NUMBER))' in sql
+    assert "AS DOUBLE)" not in sql
 
 
 def test_postgres_keeps_its_own_numeric_variance() -> None:

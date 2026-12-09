@@ -37,7 +37,7 @@ join in.
 |---|---|---|
 | Tier 1 — correctness | ✅ every push + PR to `main` | Plain pytest, fast (~1 s) |
 | Tier 2 — drift (DuckDB exec + 9-dialect compile-only + metadata gate) | ✅ every push + PR | Plain pytest, fast (~1.5 s) |
-| Phase A — vendor execution sweep | Partly, in the `live tests` job: Postgres's whole sweep, Oracle's corpus and ClickHouse's read-only sessions | Marked `pytest.mark.docker`; needs containers, and cloud credentials for three of the eight engines |
+| Phase A — vendor execution sweep | Partly, in the `live tests` job: Postgres's whole sweep, Oracle's tests so far and ClickHouse's read-only sessions | Marked `pytest.mark.docker`; needs containers, and cloud credentials for three of the eight engines |
 
 CI runs both tiers in a **single pytest invocation**, so a green
 workflow implies every drift snapshot is anchored to a green Tier 1

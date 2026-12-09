@@ -356,6 +356,10 @@ def test_postgres_median(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_median(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_median(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

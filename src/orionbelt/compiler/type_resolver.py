@@ -1230,6 +1230,24 @@ def combined_variance(measure: Measure, count: Expr, total: Expr, squares: Expr)
     return variance
 
 
+def _passthrough_number_type(
+    measure: Measure, settings: ModelSettings | None, model: SemanticModel | None
+) -> OBMLType | None:
+    """The type of the numbers *measure* returns as they are: its column's.
+
+    ``bigint`` for integers, the declared ``decimal(p, s)`` of a fixed-point
+    column. ``None`` for anything else - text, a date, a float, or a decimal
+    declaring no width, whose engine type the model does not know - which
+    keeps the value uncast.
+    """
+    if model is None:
+        return None
+    if measure_yields_integers(measure, settings, model):
+        return SimpleType(name="bigint")
+    width = passthrough_decimal_width(measure, model)
+    return DecimalType(precision=width[0], scale=width[1]) if width else None
+
+
 def resolve_measure_cast_type(
     measure: Measure,
     settings: ModelSettings | None,
@@ -1251,6 +1269,11 @@ def resolve_measure_cast_type(
     everywhere, rather than the shape the expression happens to have at this
     point in the plan.
 
+    A measure that returns its column's values as they are - ``MIN``,
+    ``MAX``, ``FIRST`` - is not cast, unless the dialect's aggregates lose a
+    number's width (:attr:`~orionbelt.dialect.base.Dialect.aggregates_lose_number_width`):
+    then it is cast back to the column's type.
+
     ``None`` for a ``SUM`` inside :func:`partial_sums`.
     """
     if _partial_sums.get() and measure.aggregation.upper() == "SUM":
@@ -1258,6 +1281,10 @@ def resolve_measure_cast_type(
     resolved = resolve_measure_data_type(measure, settings, model)
     if measure.data_type:
         return resolved
+    if resolved is None:
+        if dialect is None or not dialect.aggregates_lose_number_width:
+            return None
+        return _passthrough_number_type(measure, settings, model)
     if _is_integer_sum(measure) and dialect is not None and dialect.integer_sum_is_widened():
         # ClickHouse and Dremio widen the accumulator, so ``bigint`` - which an
         # integer SUM otherwise infers (#315) - would cast the exact 128-bit
