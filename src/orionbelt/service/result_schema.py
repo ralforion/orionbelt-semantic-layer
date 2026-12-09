@@ -325,6 +325,68 @@ class DeclaredTypes(dict[str, Any]):
             return frozenset()
         return utc_time_labels(self._model, self._query, zone or self._zone)
 
+    def days(self) -> frozenset[str]:
+        """The columns declared a date whose SQL makes each value a day
+        (:func:`day_labels`)."""
+        if self._model is None:
+            return frozenset()
+        return day_labels(self._model, self._query)
+
+
+def day_labels(model: Any, query: Any = None) -> frozenset[str]:
+    """The columns of *query*, else of *model*, declared a ``date`` whose SQL
+    makes each value a day.
+
+    A dimension with a grain, whose period is cast to its date, or over a column
+    stored as a date (:func:`~orionbelt.compiler.resolution.projected_as_a_date`),
+    and a coalesce of such dimensions; a raw field of a stored date column; a
+    ``min``, ``max`` or other aggregate returning one of such a column's values
+    (:func:`~orionbelt.compiler.type_resolver.passthrough_source_column`).
+
+    An engine whose dates arrive as timestamps (Oracle) has these read back as
+    dates by their type alone. Any other declared date is a time the SQL keeps:
+    a timestamp column the model calls a date, without a grain, is grouped by
+    its time on every engine, and cast afterwards two of its times on one day
+    were two rows of one label.
+    """
+    from orionbelt.compiler.resolution import is_stored_date, projected_as_a_date
+    from orionbelt.compiler.type_resolver import passthrough_source_column
+    from orionbelt.models.query import DimensionRef
+    from orionbelt.models.semantic import DataType
+
+    def is_a_day(member: str) -> bool:
+        try:
+            ref = DimensionRef.parse(member)
+        except ValueError:  # an unknown grain, which the query is refused for
+            return False
+        declared = model.dimensions.get(ref.name)
+        grain = ref.grain or getattr(declared, "time_grain", None)
+        return declared is not None and projected_as_a_date(model, declared, grain)
+
+    labels = {label for label in model.dimensions if is_a_day(label)}
+    for label, measure in model.effective_measures.items():
+        if (
+            measure.result_type is DataType.DATE
+            and passthrough_source_column(measure, model) is not None
+            and is_stored_date(model, measure.columns[0].view, measure.columns[0].column)
+        ):
+            labels.add(label)
+    select = getattr(query, "select", None)
+    for entry in getattr(select, "fields", None) or []:
+        obj_name, _, column_name = str(entry).partition(".")
+        if is_stored_date(model, obj_name, column_name):
+            labels.add(str(entry))
+    entries = getattr(select, "dimensions", None) or []
+    for entry, (label, _) in zip(entries, dimension_labels(entries, model), strict=True):
+        if label is None:
+            continue
+        members = [entry] if isinstance(entry, str) else getattr(entry, "coalesce", None) or []
+        if members and all(is_a_day(member) for member in members):
+            labels.add(label)
+        else:
+            labels.discard(label)
+    return frozenset(labels)
+
 
 def utc_time_labels(model: Any, query: Any, zone: str | None = None) -> frozenset[str]:
     """The columns of *query* that keep apart the two times the clocks show twice
@@ -515,7 +577,7 @@ def _bool_is_safe(column: Any) -> bool:
         return False
 
 
-def _recoverable(actual: Any, target: Any, dates_as_timestamps: bool = False) -> bool:
+def _recoverable(actual: Any, target: Any, a_day: bool = False) -> bool:
     """Whether casting *actual* to *target* recovers the declaration losslessly.
 
     An allowlist, not a general "types differ" test, and the difference is not
@@ -535,12 +597,12 @@ def _recoverable(actual: Any, target: Any, dates_as_timestamps: bool = False) ->
     * a declared date over a wider date - Dremio returns ``date64[ms]`` where
       the others give ``date32[day]``, and a date has no sub-day part to
       lose.
-    * a declared date over a timestamp without a zone, from an engine whose
-      dates arrive as timestamps (*dates_as_timestamps*: Oracle, whose
-      dialect reads a date as its day, so the value is a midnight). Decided by
-      the type alone, never by the values: the Postgres wire describes a
-      prepared statement from a run without rows, and the type it described
-      has to be the one the run with rows sends.
+    * a declared date over a timestamp without a zone, where the column is
+      *a_day*: its engine returns a date as a timestamp (Oracle), and its SQL
+      makes each value a midnight (:func:`day_labels`). Decided by the query,
+      never by the values: the Postgres wire describes a prepared statement
+      from a run without rows, and the type it described has to be the one
+      the run with rows sends.
     * a declared decimal over a NUMERIC that arrived as text. ``ob_postgres``
       reads a NUMERIC as the decimal Postgres reports, so the only one that
       still arrives as text is one with no width at all (an unconstrained
@@ -560,7 +622,7 @@ def _recoverable(actual: Any, target: Any, dates_as_timestamps: bool = False) ->
     if pa.types.is_decimal(target) and is_string_stored_numeric_arrow_type(actual):
         return True
     if pa.types.is_date(target) and pa.types.is_timestamp(actual) and actual.tz is None:
-        return dates_as_timestamps
+        return a_day
     return bool(pa.types.is_date(target) and pa.types.is_date(actual))
 
 
@@ -632,12 +694,19 @@ def reconcile_to_declared(
     read so before it was stored.
 
     *dates_as_timestamps* says the table came from an engine whose dates
-    arrive as timestamps (:attr:`~orionbelt.dialect.base.Dialect.dates_as_timestamps`).
+    arrive as timestamps (:attr:`~orionbelt.dialect.base.Dialect.dates_as_timestamps`):
+    a column *declared* (a :class:`DeclaredTypes`) makes a day of is read back as
+    the date (:meth:`DeclaredTypes.days`).
     """
     import pyarrow as pa
 
     table = wall_clock_where_naive(midnight_where_a_date(table, declared), declared)
     utc_times = declared.utc_times(zone) if isinstance(declared, DeclaredTypes) else frozenset()
+    days = (
+        declared.days()
+        if dates_as_timestamps and isinstance(declared, DeclaredTypes)
+        else frozenset()
+    )
     if zone is not None or utc_times:
         table = moments_where_zoned(table, declared, zone, utc_times)
     skipped: list[tuple[str, str]] = []
@@ -648,7 +717,7 @@ def reconcile_to_declared(
         if target is None or field.type.equals(target):
             fields.append(field)
             continue
-        if not _recoverable(field.type, target, dates_as_timestamps):
+        if not _recoverable(field.type, target, field.name in days):
             skipped.extend(contradictions(pa.schema([field]), declared))
             fields.append(field)
             continue
@@ -676,7 +745,7 @@ def reconcile_to_declared(
         # One column's cast failed and Arrow casts a table whole, so fall back
         # to per-column so a single bad column cannot drop every other
         # reconciliation on the result.
-        return _reconcile_per_column(table, declared, skipped, str(exc), dates_as_timestamps)
+        return _reconcile_per_column(table, declared, skipped, str(exc), days)
 
 
 def contradictions(schema: Any, declared: dict[str, Any]) -> list[tuple[str, str]]:
@@ -789,7 +858,7 @@ def _reconcile_per_column(
     declared: dict[str, Any],
     skipped: list[tuple[str, str]],
     whole_error: str,
-    dates_as_timestamps: bool = False,
+    days: frozenset[str] = frozenset(),
 ) -> tuple[Any, list[tuple[str, str]]]:
     """Cast column by column, keeping the ones that work."""
     import pyarrow as pa
@@ -804,7 +873,7 @@ def _reconcile_per_column(
             target is None
             or field.type.equals(target)
             or field.name in already
-            or not _recoverable(field.type, target, dates_as_timestamps)
+            or not _recoverable(field.type, target, field.name in days)
         ):
             columns.append(column)
             fields.append(field)

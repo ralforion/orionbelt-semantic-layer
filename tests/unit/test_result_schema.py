@@ -168,20 +168,6 @@ class TestReconcileToDeclared:
         assert out.column("d").to_pylist() == [datetime.date(2026, 8, 15)]
         assert skipped == []
 
-    @pytest.mark.parametrize("rows", [0, 2], ids=["no rows", "rows"])
-    def test_an_oracle_date_arrives_as_a_timestamp_and_is_read_as_the_date(self, rows: int) -> None:
-        """Oracle has no type for a day alone; its dialect reads a declared date
-        as its day, so the timestamp is a midnight. Decided by the type alone:
-        the Postgres wire describes a statement from a run without rows."""
-        import datetime
-
-        days = [datetime.datetime(2021, 1, 1), None][:rows]
-        table = pa.table({"d": pa.array(days, type=pa.timestamp("us"))})
-        out, skipped = reconcile_to_declared(table, {"d": pa.date32()}, dates_as_timestamps=True)
-        assert out.schema.field("d").type == pa.date32()
-        assert out.column("d").to_pylist() == [datetime.date(2021, 1, 1), None][:rows]
-        assert skipped == []
-
     def test_another_engines_timestamp_under_a_declared_date_is_left_alone(self) -> None:
         """Its time of day is the data's, not the engine's way of writing a day."""
         import datetime
@@ -193,6 +179,9 @@ class TestReconcileToDeclared:
         zoned = pa.table({"d": pa.array([moment], type=pa.timestamp("us", tz="UTC"))})
         out, _ = reconcile_to_declared(zoned, {"d": pa.date32()}, dates_as_timestamps=True)
         assert out.schema.field("d").type == pa.timestamp("us", tz="UTC")
+        # Without the model and query, nothing says the SQL made a day of it.
+        out, _ = reconcile_to_declared(table, {"d": pa.date32()}, dates_as_timestamps=True)
+        assert out.column("d").to_pylist() == [moment]
 
     def test_a_column_the_model_does_not_name_is_untouched(self) -> None:
         table = pa.table({"raw": pa.array([1, 2], type=pa.int64())})
@@ -960,3 +949,105 @@ def test_a_result_says_whether_its_engine_returns_dates_as_timestamps(
     ran = db_executor.ExecutionResult(columns=[])
     monkeypatch.setattr(db_executor, "_execute_sql", lambda sql, **_: ran)
     assert db_executor.execute_sql("SELECT 1", dialect=dialect).dates_as_timestamps is marked
+
+
+_DAYS_MODEL = """
+version: 1.0
+dataObjects:
+  Sales:
+    code: sales
+    columns:
+      Id: {code: id, abstractType: int, primaryKey: true}
+      Day: {code: sale_day, abstractType: date}
+      At: {code: sold_at, abstractType: timestamp}
+      At Read: {expression: "{[Sales].[At]}", abstractType: date}
+      Amount: {code: amount, abstractType: decimal}
+dimensions:
+  Sale Day: {dataObject: Sales, column: Day, resultType: date}
+  Sale At: {dataObject: Sales, column: At, resultType: date}
+  Sale Month: {dataObject: Sales, column: At, resultType: date, timeGrain: month}
+  Read Day: {dataObject: Sales, column: At Read, resultType: date}
+measures:
+  Last Day: {columns: [{dataObject: Sales, column: Day}], aggregation: max, resultType: date}
+  Last At: {columns: [{dataObject: Sales, column: At}], aggregation: max, resultType: date}
+  Revenue: {columns: [{dataObject: Sales, column: Amount}], aggregation: sum}
+"""
+
+
+@pytest.fixture
+def days_model():  # type: ignore[no-untyped-def]
+    from orionbelt.parser.loader import TrackedLoader
+    from orionbelt.parser.resolver import ReferenceResolver
+
+    raw, source_map = TrackedLoader().load_string(_DAYS_MODEL)
+    model, validation = ReferenceResolver().resolve(raw, source_map)
+    assert validation.valid, validation.errors
+    return model
+
+
+def _query(dimensions: list[object], fields: list[str] | None = None):  # type: ignore[no-untyped-def]
+    from orionbelt.models.query import QueryObject
+
+    select = {"dimensions": dimensions, "fields": fields} if fields else {"dimensions": dimensions}
+    return QueryObject.model_validate({"select": select})
+
+
+class TestDaysOfAnEngineWithoutADate:
+    """Oracle returns a date as a timestamp. Only a column whose SQL makes each
+    value a day is read back as the date: the rest keep the times they are
+    grouped by, as on every other engine."""
+
+    def test_the_model_s_days(self, days_model) -> None:  # type: ignore[no-untyped-def]
+        from orionbelt.service.result_schema import day_labels
+
+        assert day_labels(days_model) == {"Sale Day", "Sale Month", "Last Day"}
+
+    @pytest.mark.parametrize(
+        ("dimensions", "fields", "label", "is_a_day"),
+        [
+            (["Sale At"], None, "Sale At", False),
+            (["Sale At:day"], None, "Sale At", True),
+            (["Sale Day", "Sale Day:month"], None, "Sale Day:month", True),
+            (["Read Day"], None, "Read Day", False),
+            ([], ["Sales.Day"], "Sales.Day", True),
+            ([], ["Sales.At"], "Sales.At", False),
+            ([{"as": "Any Day", "coalesce": ["Sale Day", "Sale Month"]}], None, "Any Day", True),
+            ([{"as": "Any Day", "coalesce": ["Sale Day", "Sale At"]}], None, "Any Day", False),
+        ],
+    )
+    def test_a_query_s_days(  # type: ignore[no-untyped-def]
+        self, days_model, dimensions, fields, label, is_a_day
+    ) -> None:
+        from orionbelt.service.result_schema import day_labels
+
+        assert (label in day_labels(days_model, _query(dimensions, fields))) is is_a_day
+
+    @pytest.mark.parametrize("rows", [0, 2], ids=["no rows", "rows"])
+    def test_a_timestamp_called_a_date_keeps_its_times(  # type: ignore[no-untyped-def]
+        self, days_model, rows: int
+    ) -> None:
+        """Grouped by its time, two times of one day are two rows; read back as
+        dates they were two rows of one label. Decided by the query alone: the
+        Postgres wire describes a statement from a run without rows."""
+        midnight, later = datetime.datetime(2024, 3, 1), datetime.datetime(2024, 3, 1, 13, 5)
+        table = pa.table(
+            {
+                "Sale Day": pa.array([midnight, midnight][:rows], pa.timestamp("s")),
+                "Sale At": pa.array([midnight, later][:rows], pa.timestamp("s")),
+                "Last At": pa.array([later, later][:rows], pa.timestamp("s")),
+            }
+        )
+        declared = declared_arrow_types(days_model, _query(["Sale Day", "Sale At"]))
+        out, skipped = reconcile_to_declared(table, declared, dates_as_timestamps=True)
+        assert out.schema.field("Sale Day").type == pa.date32()
+        assert out.column("Sale Day").to_pylist() == [datetime.date(2024, 3, 1)] * rows
+        assert out.schema.field("Sale At").type == pa.timestamp("s")
+        assert out.column("Sale At").to_pylist() == [midnight, later][:rows]
+        assert out.column("Last At").to_pylist() == [later, later][:rows]
+        assert skipped == []
+
+    def test_another_engine_s_dates_are_not_read_so(self, days_model) -> None:  # type: ignore[no-untyped-def]
+        midnight = datetime.datetime(2024, 3, 1)
+        table = pa.table({"Sale Day": pa.array([midnight], pa.timestamp("s"))})
+        out, _ = reconcile_to_declared(table, declared_arrow_types(days_model))
+        assert out.column("Sale Day").to_pylist() == [midnight]
