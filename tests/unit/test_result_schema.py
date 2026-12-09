@@ -970,6 +970,14 @@ dimensions:
 measures:
   Last Day: {columns: [{dataObject: Sales, column: Day}], aggregation: max, resultType: date}
   Last At: {columns: [{dataObject: Sales, column: At}], aggregation: max, resultType: date}
+  Last Read: {columns: [{dataObject: Sales, column: At Read}], aggregation: max, resultType: date}
+  Last Day Expr: {expression: "{[Sales].[Day]}", aggregation: max, resultType: date}
+  Last At Expr: {expression: "{[Sales].[At]}", aggregation: max, resultType: date}
+  Last At Typed:
+    columns: [{dataObject: Sales, column: At}]
+    aggregation: max
+    resultType: date
+    dataType: date
   Revenue: {columns: [{dataObject: Sales, column: Amount}], aggregation: sum}
 """
 
@@ -998,9 +1006,20 @@ class TestDaysOfAnEngineWithoutADate:
     grouped by, as on every other engine."""
 
     def test_the_model_s_days(self, days_model) -> None:  # type: ignore[no-untyped-def]
+        """A computed column declaring a date is cast to one, and so is a measure
+        declaring ``dataType: date``: each is a day in SQL, as a stored date is.
+        A timestamp column without a grain, and its ``max``, are times."""
         from orionbelt.service.result_schema import day_labels
 
-        assert day_labels(days_model) == {"Sale Day", "Sale Month", "Last Day"}
+        assert day_labels(days_model) == {
+            "Sale Day",
+            "Sale Month",
+            "Read Day",
+            "Last Day",
+            "Last Read",
+            "Last Day Expr",
+            "Last At Typed",
+        }
 
     @pytest.mark.parametrize(
         ("dimensions", "fields", "label", "is_a_day"),
@@ -1008,7 +1027,8 @@ class TestDaysOfAnEngineWithoutADate:
             (["Sale At"], None, "Sale At", False),
             (["Sale At:day"], None, "Sale At", True),
             (["Sale Day", "Sale Day:month"], None, "Sale Day:month", True),
-            (["Read Day"], None, "Read Day", False),
+            (["Read Day"], None, "Read Day", True),
+            ([], ["Sales.At Read"], "Sales.At Read", True),
             ([], ["Sales.Day"], "Sales.Day", True),
             ([], ["Sales.At"], "Sales.At", False),
             ([{"as": "Any Day", "coalesce": ["Sale Day", "Sale Month"]}], None, "Any Day", True),

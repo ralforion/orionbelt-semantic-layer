@@ -365,31 +365,35 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     return declared.result_type.value
 
 
-def is_stored_date(model: SemanticModel, object_name: str | None, column_label: str | None) -> bool:
-    """Whether *column_label* of *object_name* is a column stored as a ``date``,
-    which :func:`make_column_expr` reads as a :class:`ColumnRef` of that type: not
-    a computed column's expression, and not a field of a nested object."""
-    obj = model.data_objects.get(object_name or "")
-    if obj is None or obj.is_nested:
+def is_date_column(model: SemanticModel, object_name: str | None, column_label: str | None) -> bool:
+    """Whether :func:`make_column_expr` reads *column_label* of *object_name* as a
+    date by its form: a :class:`ColumnRef` of a column stored as one, or the cast
+    a computed column declaring one is given (:func:`_as_declared_date`).
+
+    A field of a nested object is not one by its form, whatever it declares.
+    """
+    try:
+        expr = make_column_expr(model, object_name or "", column_label or "")
+    except ResolutionError:  # a computed column whose body does not parse
         return False
-    column = obj.columns.get(column_label or "")
-    return column is not None and not column.expression and column.abstract_type == DataType.DATE
+    if isinstance(expr, ColumnRef):
+        return expr.abstract_type == DataType.DATE
+    return isinstance(expr, Cast) and expr.type_name == DataType.DATE.value
 
 
 def projected_as_a_date(model: SemanticModel, dim: Dimension, grain: TimeGrain | None) -> bool:
     """Whether :func:`make_dimension_expr` projects *dim* at *grain* as a date.
 
     It does where *dim* declares ``resultType: date`` and has a grain, whose
-    period is cast to that date, or reads a column stored as a date
-    (:func:`is_stored_date`). Without a grain, a timestamp column the dimension
-    calls a date is projected and grouped as its time on every engine: two
-    times of one day are two rows.
+    period is cast to that date, or reads a date column (:func:`is_date_column`).
+    Without a grain, a timestamp column the dimension calls a date is projected
+    and grouped as its time on every engine: two times of one day are two rows.
     """
     if dim.result_type is not DataType.DATE:
         return False
     if grain is not None:
         return not keeps_times_apart(model, dim, grain)
-    return is_stored_date(model, dim.view, dim.column)
+    return is_date_column(model, dim.view, dim.column)
 
 
 #: The functions whose result is one of their arguments, or one truncated or moved

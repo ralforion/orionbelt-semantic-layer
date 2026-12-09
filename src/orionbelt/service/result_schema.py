@@ -337,11 +337,12 @@ def day_labels(model: Any, query: Any = None) -> frozenset[str]:
     """The columns of *query*, else of *model*, declared a ``date`` whose SQL
     makes each value a day.
 
-    A dimension with a grain, whose period is cast to its date, or over a column
-    stored as a date (:func:`~orionbelt.compiler.resolution.projected_as_a_date`),
-    and a coalesce of such dimensions; a raw field of a stored date column; a
-    ``min``, ``max`` or other aggregate returning one of such a column's values
-    (:func:`~orionbelt.compiler.type_resolver.passthrough_source_column`).
+    A dimension with a grain, whose period is cast to its date, or over a date
+    column, stored or computed
+    (:func:`~orionbelt.compiler.resolution.projected_as_a_date`), and a coalesce
+    of such dimensions; a raw field of a date column; a measure cast to a
+    ``dataType: date``, or a ``min``, ``max`` or other aggregate returning one of
+    a date column's values (:func:`~orionbelt.compiler.type_resolver.value_source`).
 
     An engine whose dates arrive as timestamps (Oracle) has these read back as
     dates by their type alone. Any other declared date is a time the SQL keeps:
@@ -349,10 +350,11 @@ def day_labels(model: Any, query: Any = None) -> frozenset[str]:
     its time on every engine, and cast afterwards two of its times on one day
     were two rows of one label.
     """
-    from orionbelt.compiler.resolution import is_stored_date, projected_as_a_date
-    from orionbelt.compiler.type_resolver import passthrough_source_column
+    from orionbelt.compiler.resolution import is_date_column, projected_as_a_date
+    from orionbelt.compiler.type_resolver import value_source
     from orionbelt.models.query import DimensionRef
     from orionbelt.models.semantic import DataType
+    from orionbelt.models.types import SimpleType, parse_data_type
 
     def is_a_day(member: str) -> bool:
         try:
@@ -363,18 +365,25 @@ def day_labels(model: Any, query: Any = None) -> frozenset[str]:
         grain = ref.grain or getattr(declared, "time_grain", None)
         return declared is not None and projected_as_a_date(model, declared, grain)
 
-    labels = {label for label in model.dimensions if is_a_day(label)}
-    for label, measure in model.effective_measures.items():
-        if (
+    def is_a_day_measure(measure: Any) -> bool:
+        if measure.data_type:  # the result is cast to it
+            cast = parse_data_type(measure.data_type)
+            return isinstance(cast, SimpleType) and cast.name == DataType.DATE.value
+        source = value_source(measure)
+        return (
             measure.result_type is DataType.DATE
-            and passthrough_source_column(measure, model) is not None
-            and is_stored_date(model, measure.columns[0].view, measure.columns[0].column)
-        ):
-            labels.add(label)
+            and source is not None
+            and is_date_column(model, *source)
+        )
+
+    labels = {label for label in model.dimensions if is_a_day(label)}
+    labels.update(
+        label for label, measure in model.effective_measures.items() if is_a_day_measure(measure)
+    )
     select = getattr(query, "select", None)
     for entry in getattr(select, "fields", None) or []:
         obj_name, _, column_name = str(entry).partition(".")
-        if is_stored_date(model, obj_name, column_name):
+        if is_date_column(model, obj_name, column_name):
             labels.add(str(entry))
     entries = getattr(select, "dimensions", None) or []
     for entry, (label, _) in zip(entries, dimension_labels(entries, model), strict=True):
