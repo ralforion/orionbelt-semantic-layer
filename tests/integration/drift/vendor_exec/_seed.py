@@ -6,7 +6,7 @@
 
 Extracts the bundled commerce DuckDB seed once at session start and
 provides per-vendor loaders that materialise the same data inside a
-testcontainer (Postgres / MySQL / ClickHouse) or an in-memory DuckDB
+testcontainer (Postgres / MySQL / ClickHouse / Oracle) or an in-memory DuckDB
 under the ``orionbelt_1`` schema/database. The OBSL-emitted SQL
 references ``orionbelt_1.<table>`` directly, so the schema name must
 match the model's ``schema:`` field.
@@ -117,14 +117,19 @@ class VendorSpec:
     types: dict[str, str]
     quote: str
     # ``SCHEMA`` for namespace-style engines, ``DATABASE`` for MySQL and
-    # ClickHouse. ``None`` means the engine has no CREATE-able namespace
-    # we can assume (Dremio), so tables are dropped individually instead.
+    # ClickHouse, ``USER`` for Oracle, where a schema is a user. ``None``
+    # means the engine has no CREATE-able namespace we can assume (Dremio),
+    # so tables are dropped individually instead.
     container: str | None
     executed: bool
+    # Appended to ``CREATE <container>``. An Oracle user needs a quota to own
+    # tables; ``NO AUTHENTICATION`` makes it a schema nobody logs in as.
+    container_opts: str = ""
     table_opts: Callable[[list[tuple[str, str]]], str] = lambda _cols: ""
-    # ANSI ``DATE 'yyyy-mm-dd'`` literals instead of bare strings. The
-    # four container-tested engines coerce plain strings happily and are
-    # left as-is; the cloud engines are stricter.
+    # ANSI ``DATE 'yyyy-mm-dd'`` literals instead of bare strings. Postgres,
+    # MySQL, ClickHouse and DuckDB coerce plain strings happily and are left
+    # as-is; the cloud engines are stricter, and Oracle reads a plain string
+    # through the session's date format.
     date_literals: bool = False
     # GoogleSQL (BigQuery) and Spark SQL (Databricks) escape a single quote
     # inside a string literal with a backslash (``\'``). The SQL-standard
@@ -216,6 +221,20 @@ _SPECS: dict[str, VendorSpec] = {
         date_literals=True,
         notes=("USE CATALOG <catalog> first. `orionbelt_1` is the schema.",),
     ),
+    "oracle": VendorSpec(
+        name="oracle",
+        types={"VARCHAR": "VARCHAR2(4000)", "DATE": "DATE", "DOUBLE": "NUMBER(18, 2)"},
+        quote='"',
+        container="USER",
+        container_opts=" NO AUTHENTICATION QUOTA UNLIMITED ON USERS",
+        executed=True,
+        # A bare string reaches a DATE through the session's NLS_DATE_FORMAT.
+        date_literals=True,
+        notes=(
+            "Oracle 23ai or later (IF EXISTS, multi-row VALUES). Run as a user",
+            "that can create users, such as SYSTEM: the schema is a user.",
+        ),
+    ),
     "dremio": VendorSpec(
         name="dremio",
         types={"VARCHAR": "VARCHAR", "DATE": "DATE", "DOUBLE": "DECIMAL(18, 2)"},
@@ -285,7 +304,7 @@ _BATCH_SIZE = 500
 # ----------------------------------------------------------------------
 # Statement builders
 #
-# One spec-driven builder covers all eight dialects. The four
+# One spec-driven builder covers all nine dialects. The five
 # container-tested vendors get exactly the statements their seeder runs;
 # the four cloud/remote ones are script-only (their tests bulk-load
 # parquet through a native loader instead — see ``VendorSpec.executed``).
@@ -328,15 +347,18 @@ def plan(vendor: str, *, grant_user: str | None = None) -> SeedPlan:
     spec = _SPECS[vendor]
     setup: list[str] = []
     if spec.container:
-        # CASCADE is a SCHEMA-only clause: MySQL and ClickHouse reject it
-        # on DROP DATABASE, which drops its contents unconditionally.
-        cascade = " CASCADE" if spec.container == "SCHEMA" else ""
+        # MySQL and ClickHouse reject CASCADE on DROP DATABASE, which drops
+        # its contents unconditionally; Oracle needs it to drop a user's tables.
+        cascade = " CASCADE" if spec.container in ("SCHEMA", "USER") else ""
         setup.append(f"DROP {spec.container} IF EXISTS {spec.q(SCHEMA)}{cascade}")
-        setup.append(f"CREATE {spec.container} {spec.q(SCHEMA)}")
+        setup.append(f"CREATE {spec.container} {spec.q(SCHEMA)}{spec.container_opts}")
     grants: list[str] = []
     if grant_user and vendor == "mysql":
         grants.append(f"GRANT ALL PRIVILEGES ON {spec.q(SCHEMA)}.* TO '{grant_user}'@'%'")
         grants.append("FLUSH PRIVILEGES")
+    if grant_user and vendor == "oracle":
+        # A schema privilege (23ai): the tables, and any added later.
+        grants.append(f"GRANT SELECT ANY TABLE ON SCHEMA {spec.q(SCHEMA)} TO {grant_user}")
 
     tables: list[tuple[list[str], list[str]]] = []
     for tbl, payload in get_source().items():
@@ -470,6 +492,20 @@ def seed_clickhouse(client: Any) -> None:
     seed_plan = plan("clickhouse")
     dump_scripts("clickhouse", seed_plan)
     _run(seed_plan, client.command)
+
+
+def seed_oracle(conn: Any, *, grant_user: str | None = None) -> None:
+    """Create the ``orionbelt_1`` user (Oracle's schema) and its tables, and load them.
+
+    *conn* has to be able to create users and tables in another schema, such
+    as ``SYSTEM``. ``grant_user`` is the user the tests query as, which is given
+    ``SELECT`` on the schema.
+    """
+    seed_plan = plan("oracle", grant_user=grant_user)
+    dump_scripts("oracle", seed_plan)
+    cur = conn.cursor()
+    _run(seed_plan, cur.execute)
+    conn.commit()
 
 
 def seed_duckdb(conn: Any) -> None:

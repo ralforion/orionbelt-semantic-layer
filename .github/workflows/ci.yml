@@ -116,7 +116,7 @@ jobs:
   # The live tests run against real engines, and the jobs above reach none, so
   # a type that one engine's driver gets wrong was invisible to CI. From 2.27.0
   # to 3.3.0 a Postgres NUMERIC reached format=arrow clients as text and every
-  # run here passed. Postgres and ClickHouse need no credentials:
+  # run here passed. Postgres, ClickHouse and Oracle need no credentials:
   # testcontainers starts them on the runner's Docker, as it does locally.
   live:
     name: live tests (${{ matrix.name }})
@@ -136,6 +136,10 @@ jobs:
           # run here yet.
           - name: ClickHouse
             tests: tests/integration/drift/vendor_exec/test_read_only_sessions_exec.py -k clickhouse
+          # Oracle Free (gvenzl/oracle-free:23-slim, ready in about 20 seconds):
+          # the corpus against the DuckDB goldens, read through ob-oracle.
+          - name: Oracle
+            tests: tests/integration/drift/vendor_exec/test_vendor_exec.py -k oracle
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.integration.drift.vendor_exec._seed import _SPECS, VENDORS, _lit
+from tests.integration.drift.vendor_exec._seed import _SPECS, VENDORS, _lit, plan
 
 # Measured per engine, not assumed. Postgres, MySQL, ClickHouse, DuckDB and
 # Dremio take the doubled form; Snowflake accepts either; BigQuery and
@@ -46,3 +46,15 @@ def test_an_apostrophe_is_escaped_rather_than_dropped(vendor: str) -> None:
 def test_a_backslash_is_escaped_before_the_quote() -> None:
     """Order matters: escape backslashes first or they consume the quote escape."""
     assert _lit("a\\'b", backslash_escape=True) == "'a\\\\\\'b'"
+
+
+def test_an_oracle_schema_is_a_user_the_tests_can_read() -> None:
+    """Oracle has no CREATE SCHEMA: the seed creates a user, and grants the reader."""
+    seed_plan = plan("oracle", grant_user="obsl")
+    assert seed_plan.setup == [
+        'DROP USER IF EXISTS "orionbelt_1" CASCADE',
+        'CREATE USER "orionbelt_1" NO AUTHENTICATION QUOTA UNLIMITED ON USERS',
+    ]
+    assert seed_plan.grants == ['GRANT SELECT ANY TABLE ON SCHEMA "orionbelt_1" TO obsl']
+    # A plain string would reach a DATE through the session's date format.
+    assert all("DATE '" in stmt for stmt in plan("oracle").dml if '"calendar"' in stmt)
