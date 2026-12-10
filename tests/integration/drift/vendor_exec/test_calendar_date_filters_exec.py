@@ -143,6 +143,10 @@ def test_postgres_calendar_date_filters(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_calendar_date_filters(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_calendar_date_filters(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

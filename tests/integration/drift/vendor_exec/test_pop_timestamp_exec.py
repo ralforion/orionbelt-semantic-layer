@@ -71,7 +71,7 @@ ROWS: list[tuple[str, str | None, str | None, int]] = [
 
 TABLE = "pop_timestamp"
 #: The engines that take a time with its offset as a value of a zoned column.
-UTC_SPELLED = {"duckdb", "postgres", "snowflake", "bigquery", "databricks"}
+UTC_SPELLED = {"duckdb", "postgres", "snowflake", "bigquery", "databricks", "oracle"}
 SINCE = "2024-01-01"
 
 

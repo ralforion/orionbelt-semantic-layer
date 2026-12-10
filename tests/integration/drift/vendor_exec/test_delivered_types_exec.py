@@ -38,6 +38,9 @@ pytestmark = pytest.mark.docker
 
 TABLE = "delivered_types"
 MODEL = "delivered"
+#: The engines asked. Oracle's types on each surface are their own change, with
+#: the rest of Oracle's surfaces: it is in ``VENDORS`` for its periods.
+ASKED = [vendor for vendor in VENDORS if vendor != "oracle"]
 
 #: A decimal(18, 2) and a boolean, as each engine spells them in a CAST.
 #: BigQuery takes no width in a CAST, and its NUMERIC is (38, 9). MySQL has no
@@ -182,7 +185,7 @@ class Delivered(Surfaces):
             return oids, cursor.fetchall()
 
 
-@pytest.fixture(scope="module", params=VENDORS)
+@pytest.fixture(scope="module", params=ASKED)
 def delivered(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[Delivered]:

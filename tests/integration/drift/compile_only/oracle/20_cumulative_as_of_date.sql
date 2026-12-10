@@ -37,8 +37,8 @@ GROUP BY "cumulative_as_of_periods_2"."Sales Region Name"
 "cumulative_joined" AS (
 SELECT "cumulative_base"."Sales Region Name" AS "Sales Region Name", "cumulative_base"."Total Sales" AS "Total Sales", "cumulative_as_of"."YTD Sales" AS "YTD Sales", "cumulative_as_of"."Cumulative Sales" AS "Cumulative Sales", "cumulative_as_of_2"."MTD Sales" AS "MTD Sales", "cumulative_as_of_2"."Rolling 30 Day Sales" AS "Rolling 30 Day Sales", "cumulative_as_of_2"."Peak Daily Sales 30D" AS "Peak Daily Sales 30D"
 FROM "cumulative_base" "cumulative_base"
-LEFT JOIN "cumulative_as_of" "cumulative_as_of" ON "cumulative_base"."Sales Region Name" = "cumulative_as_of"."Sales Region Name" OR "cumulative_base"."Sales Region Name" IS NULL AND "cumulative_as_of"."Sales Region Name" IS NULL
-LEFT JOIN "cumulative_as_of_2" "cumulative_as_of_2" ON "cumulative_base"."Sales Region Name" = "cumulative_as_of_2"."Sales Region Name" OR "cumulative_base"."Sales Region Name" IS NULL AND "cumulative_as_of_2"."Sales Region Name" IS NULL
+LEFT JOIN "cumulative_as_of" "cumulative_as_of" ON CASE WHEN "cumulative_base"."Sales Region Name" = "cumulative_as_of"."Sales Region Name" OR "cumulative_base"."Sales Region Name" IS NULL AND "cumulative_as_of"."Sales Region Name" IS NULL THEN 0 ELSE 1 END = 0
+LEFT JOIN "cumulative_as_of_2" "cumulative_as_of_2" ON CASE WHEN "cumulative_base"."Sales Region Name" = "cumulative_as_of_2"."Sales Region Name" OR "cumulative_base"."Sales Region Name" IS NULL AND "cumulative_as_of_2"."Sales Region Name" IS NULL THEN 0 ELSE 1 END = 0
 )
 SELECT "Sales Region Name" AS "Sales Region Name", "Total Sales" AS "Total Sales", CAST("YTD Sales" AS DECIMAL(18, 2)) AS "YTD Sales", CAST("Cumulative Sales" AS DECIMAL(18, 2)) AS "Cumulative Sales", CAST("MTD Sales" AS DECIMAL(18, 2)) AS "MTD Sales", CAST("Rolling 30 Day Sales" AS DECIMAL(18, 0)) AS "Rolling 30 Day Sales", CAST("Peak Daily Sales 30D" AS DECIMAL(18, 2)) AS "Peak Daily Sales 30D"
 FROM "cumulative_joined" "cumulative_joined"

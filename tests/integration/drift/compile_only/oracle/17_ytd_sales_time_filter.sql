@@ -16,7 +16,7 @@ FROM "cumulative_lookback" "cumulative_lookback"
 "cumulative_joined" AS (
 SELECT "cumulative_base"."Sales Month" AS "Sales Month", "cumulative_base"."Total Sales" AS "Total Sales", "cumulative_window"."YTD Sales" AS "YTD Sales"
 FROM "cumulative_base" "cumulative_base"
-LEFT JOIN "cumulative_window" "cumulative_window" ON "cumulative_base"."Sales Month" = "cumulative_window"."Sales Month" OR "cumulative_base"."Sales Month" IS NULL AND "cumulative_window"."Sales Month" IS NULL
+LEFT JOIN "cumulative_window" "cumulative_window" ON CASE WHEN "cumulative_base"."Sales Month" = "cumulative_window"."Sales Month" OR "cumulative_base"."Sales Month" IS NULL AND "cumulative_window"."Sales Month" IS NULL THEN 0 ELSE 1 END = 0
 )
 SELECT "Sales Month" AS "Sales Month", "Total Sales" AS "Total Sales", CAST("YTD Sales" AS DECIMAL(18, 2)) AS "YTD Sales"
 FROM "cumulative_joined" "cumulative_joined"

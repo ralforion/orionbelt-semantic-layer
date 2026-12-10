@@ -27,6 +27,7 @@ from orionbelt.ast.nodes import (
     FunctionCall,
     InList,
     InTimeZone,
+    IsNull,
     Literal,
     OrderByItem,
     RelativeDateRange,
@@ -37,6 +38,7 @@ from orionbelt.ast.nodes import (
 )
 from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 from orionbelt.compiler.pipeline import CompilationPipeline
+from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.dialect.base import UnsupportedNestedAccessError
 from orionbelt.dialect.oracle import OracleDialect
 from orionbelt.dialect.registry import DialectRegistry
@@ -124,9 +126,9 @@ class TestGroupingByPeriod:
         assert not re.search(r"GROUP BY \d", sql), sql
         assert 'MAX((SELECT spine_date FROM "date_spine" WHERE 1 = 0))' in sql
         assert (
-            "CAST((SELECT min_date FROM \"date_range\") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH')"
-            in sql
-        )
+            'CAST((SELECT min_date FROM "date_range")'
+            " + NUMTOYMINTERVAL((spine_block * 1000 + spine_place), 'MONTH')"
+        ) in sql
         assert "CONNECT BY LEVEL <= FLOOR(((EXTRACT(YEAR FROM (SELECT max_date" in sql
         assert '\n  ) "__ob_pop_src"' in sql and "\n) spine" in sql
 
@@ -277,6 +279,27 @@ class TestDates:
         sql = dialect.compile_expr(dialect.render_time_grain(ColumnRef(name="x"), TimeGrain.WEEK))
         assert sql == """(TRUNC("x" + 1, 'IW') - 1)"""
 
+    @pytest.mark.parametrize("week_start", ["monday", "sunday"])
+    @pytest.mark.parametrize(
+        "grain", [TimeGrain.WEEK, TimeGrain.FISCAL_QUARTER, TimeGrain.MONTH, TimeGrain.HOUR]
+    )
+    def test_a_period_cast_to_a_date_is_the_one_a_filter_compares(
+        self, grain: TimeGrain, week_start: str
+    ) -> None:
+        """What the rows are grouped by and what a ``having`` on the period
+        compares (``make_period_expr``, a ``date_trunc``) are one expression: a
+        ``TRUNC`` around the week or the fiscal quarter grouped by alone was
+        ORA-00979."""
+        dialect = OracleDialect()
+        dialect.week_start = dialect.week_start.__class__(week_start)
+        dialect.fiscal_year_start_month = 8
+        x = ColumnRef(name="x", abstract_type="timestamp")
+        grouped = Cast(expr=dialect.render_time_grain(x, grain), type_name="date")
+        trunc = FunctionCall(name="date_trunc", args=[Literal.string(grain.value), x])
+        assert dialect.compile_expr(grouped) == dialect.compile_expr(
+            Cast(expr=trunc, type_name="date")
+        )
+
     def test_a_month_later_keeps_the_day_of_the_month(self) -> None:
         """``ADD_MONTHS`` takes 2026-02-28 to 2026-03-31; every other engine to
         03-28. The first of the month moves by an interval, and the days into the
@@ -381,19 +404,23 @@ class TestDates:
         assert ORACLE.compile_expr(call) == f"CAST({fragment} AS NUMBER(10))"
 
     def test_the_date_spine_connects_by_level(self) -> None:
-        """A recursive ``WITH`` cannot nest in a CTE's body (ORA-32034)."""
+        """A recursive ``WITH`` cannot nest in a CTE's body (ORA-32034). The
+        periods are blocks of 1000 by the places in one: a single ``CONNECT BY``
+        of millions of rows runs out of memory (ORA-30009)."""
         sql = ORACLE.render_date_spine_cte_sql("mn", "mx", "quarter", -1, "year")
-        moved = "mn + NUMTOYMINTERVAL((LEVEL - 1) * 3, 'MONTH')"
+        moved = "mn + NUMTOYMINTERVAL((spine_block * 1000 + spine_place) * 3, 'MONTH')"
         assert f"CAST({moved} AS DATE) AS spine_date" in sql
         months = (
             "((EXTRACT(YEAR FROM mx) * 12 + EXTRACT(MONTH FROM mx))"
             " - (EXTRACT(YEAR FROM mn) * 12 + EXTRACT(MONTH FROM mn)))"
         )
-        assert f"CONNECT BY LEVEL <= FLOOR({months} / 3) + 1" in sql
+        assert f"CONNECT BY LEVEL <= FLOOR({months} / 3 / 1000) + 1" in sql
+        assert "CONNECT BY LEVEL <= 1000\n" in sql
+        assert f"WHERE (spine_block * 1000 + spine_place) <= {months} / 3\n" in sql
         assert "WITH" not in sql
         assert sql.endswith("\n) spine")
         days = ORACLE.render_date_spine_cte_sql("mn", "mx", "week", -1, "week")
-        assert "CONNECT BY LEVEL <= FLOOR((mx - mn) / 7) + 1" in days
+        assert "CONNECT BY LEVEL <= FLOOR((mx - mn) / 7 / 1000) + 1" in days
 
 
 DATE_MEASURES_YAML = """
@@ -927,6 +954,18 @@ class TestDistinctFrom:
             """CASE WHEN ("Orders"."ORDER_DATE" >= DATE '2024-01-01'"""
             """ AND "Orders"."ORDER_DATE" < DATE '2024-01-02') OR """
         )
+
+    def test_the_compilers_null_safe_join_is_the_case_too(self) -> None:
+        """``a = b OR (a IS NULL AND b IS NULL)``, which the planners join CTEs on
+        (``null_safe_eq``): as a left join's condition, with a ``WHERE`` on the
+        right side's value, Oracle returned only the NULL key's row."""
+        assert ORACLE.compile_expr(null_safe_eq(self.A, self.B)) == f"{self.SAME} = 0"
+        other = BinaryOp(
+            BinaryOp(self.A, "=", self.B),
+            "OR",
+            BinaryOp(IsNull(expr=self.A), "AND", IsNull(expr=self.A)),
+        )
+        assert "CASE" not in ORACLE.compile_expr(other)
 
     def test_it_binds_as_a_comparison(self) -> None:
         """``NOT`` reads the whole comparison, as Oracle evaluates comparisons
