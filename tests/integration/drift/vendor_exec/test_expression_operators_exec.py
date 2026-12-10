@@ -9,10 +9,10 @@ Each is parsed by OBML's own expression parser, rendered for the vendor's
 dialect and executed there: ``%`` as the catalog's ``mod`` (BigQuery has no
 ``%``), ``||`` as its ``concat`` (MySQL reads ``||`` as OR), ``ILIKE`` as the
 case-insensitive match query filters use, and ``IS [NOT] DISTINCT FROM``
-natively (MySQL as ``<=>``). A wrong rendering returns a wrong value here, not an
-error; the cases wrapped in ``IS NULL`` check that a rendering binding looser
-than a comparison (Dremio's ``NOT ILIKE()``, MySQL's ``NOT (a <=> b)``) keeps
-its parentheses.
+natively (MySQL as ``<=>``, Oracle as a ``CASE`` over ``=``). A wrong rendering
+returns a wrong value here, not an error; the cases wrapped in ``IS NULL`` check
+that a rendering binding looser than a comparison (Dremio's ``NOT ILIKE()``,
+MySQL's ``NOT (a <=> b)``) keeps its parentheses.
 
 Gated by the ``docker`` pytest marker::
 
@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 import orionbelt.dialect  # noqa: F401  -- triggers dialect registrations
+from orionbelt.ast.nodes import BinaryOp, CaseExpr, Literal, RawSQL
 from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 from orionbelt.dialect.registry import DialectRegistry
 
@@ -82,6 +83,44 @@ def test_postgres_operators(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_operators(vendor_oracle: VendorTarget) -> None:
     _assert_operators(vendor_oracle)
+
+
+# Pairs where Oracle's ``DECODE`` converts the second value to the type of the
+# first and so disagrees with ``=``, in one order or the other.
+ORACLE_MIXED_TYPES = [
+    ("TIMESTAMP '2024-01-01 00:00:00.123456'", "DATE '2024-01-01'"),
+    ("1", "'01'"),
+    ("CAST('a' AS CHAR(3))", "'a'"),
+    ("CAST('a' AS CHAR(3))", "CAST('a' AS VARCHAR2(3))"),
+]
+
+
+def test_oracle_distinct_from_agrees_with_equality(vendor_oracle: VendorTarget) -> None:
+    """Two values that are not NULL are distinct exactly where ``=`` says they
+    differ, whichever is written first."""
+    engine = DialectRegistry.get("oracle")
+
+    def flag(a: str, op: str, b: str) -> str:
+        test = BinaryOp(RawSQL(a), op, RawSQL(b))
+        return engine.compile_expr(
+            CaseExpr(when_clauses=[(test, Literal.number(1))], else_clause=Literal.number(0))
+        )
+
+    orders = [(a, b) for pair in ORACLE_MIXED_TYPES for a, b in (pair, pair[::-1])]
+    projections = [
+        f"{flag(a, op, b)} AS c{index}_{column}"
+        for index, (a, b) in enumerate(orders)
+        for column, op in enumerate(("=", "IS NOT DISTINCT FROM", "IS DISTINCT FROM"))
+    ]
+    row = list(vendor_oracle.execute("SELECT " + ", ".join(projections))[0].values())
+    mismatches = [
+        f"{a} vs {b}: = {equal}, not distinct {same}, distinct {distinct}"
+        for (a, b), (equal, same, distinct) in zip(
+            orders, zip(row[0::3], row[1::3], row[2::3], strict=True), strict=True
+        )
+        if not (int(same) == int(equal) and int(distinct) == 1 - int(equal))
+    ]
+    assert not mismatches, "\n".join(mismatches)
 
 
 def test_mysql_operators(vendor_mysql: VendorTarget) -> None:
