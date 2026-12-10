@@ -18,7 +18,7 @@ GROUP BY "cumulative_current"."Sales Date"
 "cumulative_joined" AS (
 SELECT "cumulative_base"."Sales Date" AS "Sales Date", "cumulative_base"."Total Sales" AS "Total Sales", "cumulative_rolling"."Rolling 30 Day Sales" AS "Rolling 30 Day Sales", "cumulative_rolling"."Peak Daily Sales 30D" AS "Peak Daily Sales 30D"
 FROM "cumulative_base" "cumulative_base"
-LEFT JOIN "cumulative_rolling" "cumulative_rolling" ON "cumulative_base"."Sales Date" = "cumulative_rolling"."Sales Date" OR "cumulative_base"."Sales Date" IS NULL AND "cumulative_rolling"."Sales Date" IS NULL
+LEFT JOIN "cumulative_rolling" "cumulative_rolling" ON CASE WHEN "cumulative_base"."Sales Date" = "cumulative_rolling"."Sales Date" OR "cumulative_base"."Sales Date" IS NULL AND "cumulative_rolling"."Sales Date" IS NULL THEN 0 ELSE 1 END = 0
 )
 SELECT "Sales Date" AS "Sales Date", "Total Sales" AS "Total Sales", CAST("Rolling 30 Day Sales" AS DECIMAL(18, 0)) AS "Rolling 30 Day Sales", CAST("Peak Daily Sales 30D" AS DECIMAL(18, 2)) AS "Peak Daily Sales 30D"
 FROM "cumulative_joined" "cumulative_joined"

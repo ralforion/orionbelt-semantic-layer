@@ -47,10 +47,12 @@ OTHER_TIMESTAMP = {
     "snowflake": "TIMESTAMP_TZ",
     "bigquery": "TIMESTAMP",
     "databricks": "TIMESTAMP",
+    "oracle": "TIMESTAMP WITH TIME ZONE",
 }
 VENDORS = [
     "duckdb",
     "postgres",
+    "oracle",
     "mysql",
     "clickhouse",
     "bigquery",

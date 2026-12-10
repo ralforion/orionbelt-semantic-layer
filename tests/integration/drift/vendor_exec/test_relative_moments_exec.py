@@ -50,6 +50,7 @@ NAIVE = {
     "databricks": "TIMESTAMP_NTZ",
     "bigquery": "DATETIME",
     "snowflake": "TIMESTAMP_NTZ",
+    "oracle": "TIMESTAMP",
 }
 #: The period each dimension is, and the months a period of it lasts.
 GRAINS = {"At": None, "Day": "day", "Week": "week", "Month": "month", "Fiscal": "fiscal_quarter"}
@@ -248,6 +249,7 @@ TEXT = {
     "bigquery": "CAST({} AS STRING)",
     "databricks": "CAST({} AS STRING)",
     "dremio": "CAST({} AS VARCHAR)",
+    "oracle": "TO_CHAR({}, 'YYYY-MM-DD HH24:MI:SS')",
 }
 DATE_LITERAL = {"clickhouse": "toDate('{}')"}
 
