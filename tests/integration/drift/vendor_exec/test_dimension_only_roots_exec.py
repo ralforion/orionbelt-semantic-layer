@@ -170,6 +170,10 @@ def test_postgres_dimension_only_roots(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_dimension_only_roots(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_dimension_only_roots(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

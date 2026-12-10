@@ -199,6 +199,10 @@ def test_postgres_rows_without_children(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_rows_without_children(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_rows_without_children(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

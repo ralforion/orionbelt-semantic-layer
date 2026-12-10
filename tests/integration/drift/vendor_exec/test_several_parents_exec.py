@@ -159,6 +159,10 @@ def test_postgres_several_parents(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_several_parents(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_several_parents(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

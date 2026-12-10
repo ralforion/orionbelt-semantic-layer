@@ -269,6 +269,10 @@ def test_postgres_parents_without_children(vendor_postgres: VendorTarget) -> Non
     _assert_all(vendor_postgres)
 
 
+def test_oracle_parents_without_children(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_parents_without_children(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 
@@ -301,6 +305,10 @@ def test_postgres_parents_without_children_rolled_up(vendor_postgres: VendorTarg
     _assert_rolled_up(vendor_postgres)
 
 
+def test_oracle_parents_without_children_rolled_up(vendor_oracle: VendorTarget) -> None:
+    _assert_rolled_up(vendor_oracle)
+
+
 def test_mysql_parents_without_children_rolled_up(vendor_mysql: VendorTarget) -> None:
     _assert_rolled_up(vendor_mysql)
 
@@ -331,6 +339,10 @@ def test_duckdb_metrics_over_order_values(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_metrics_over_order_values(vendor_postgres: VendorTarget) -> None:
     _assert_metrics_over_order_values(vendor_postgres)
+
+
+def test_oracle_metrics_over_order_values(vendor_oracle: VendorTarget) -> None:
+    _assert_metrics_over_order_values(vendor_oracle)
 
 
 def test_mysql_metrics_over_order_values(vendor_mysql: VendorTarget) -> None:
@@ -377,6 +389,10 @@ def test_duckdb_total_alone_keeps_the_null_group(vendor_duckdb: VendorTarget) ->
 
 def test_postgres_total_alone_keeps_the_null_group(vendor_postgres: VendorTarget) -> None:
     _assert_total_alone(vendor_postgres)
+
+
+def test_oracle_total_alone_keeps_the_null_group(vendor_oracle: VendorTarget) -> None:
+    _assert_total_alone(vendor_oracle)
 
 
 def test_mysql_total_alone_keeps_the_null_group(vendor_mysql: VendorTarget) -> None:

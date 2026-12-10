@@ -35,6 +35,7 @@ VENDORS = [
     "snowflake",
     "databricks",
     "dremio",
+    "oracle",
 ]
 TABLE = "having_bucket"
 #: (id, x, the table's own Bucket): the dimension Bucket is ABS(x).

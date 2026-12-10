@@ -40,6 +40,7 @@ from orionbelt.ast.nodes import (
     FunctionCall,
     InList,
     InTimeZone,
+    IsNull,
     Literal,
     Moment,
     MomentClock,
@@ -151,6 +152,8 @@ _DATE_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIMESTAMP_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?$")
 #: The operators a text value is compared to a date with.
 _COMPARISONS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">="})
+#: The NULL-safe comparisons Oracle has no syntax for.
+_DISTINCT_FROM = frozenset({"IS DISTINCT FROM", "IS NOT DISTINCT FROM"})
 #: The abstract column types that are a date or a time.
 _TEMPORAL_TYPES = frozenset({"date", "timestamp", "timestamp_tz"})
 #: Catalog functions that return a date or a time, and the functions and
@@ -451,12 +454,35 @@ class OracleDialect(Dialect):
         return super().compile_expr(expr, _parent_prec)
 
     def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
+        if op.strip().upper() in _DISTINCT_FROM:
+            return self._compile_distinct_from(left, op.strip().upper(), right)
         if op.strip() in _COMPARISONS:
             day = _day_of(right) if _is_date_column(left) else None
             if day is not None and (bounded := self._day_bounds(left, op.strip(), day)):
                 return bounded
             left, right = self._as_compared(left, right), self._as_compared(right, left)
         return super()._compile_binary_op(left, op, right)
+
+    def _compile_distinct_from(self, left: Expr, op: str, right: Expr) -> str:
+        """``IS [NOT] DISTINCT FROM``, which Oracle does not have (ORA-00908).
+
+        ``CASE WHEN a = b OR (a IS NULL AND b IS NULL) THEN 0 ELSE 1 END`` is 1
+        exactly where *a* and *b* are distinct, and never NULL: a NULL against 1
+        is distinct, where ``NOT (a = b OR ...)`` would be unknown. Its ``=`` is
+        the comparison every other filter writes, so a day is still compared as
+        a date. ``DECODE`` would also hold two NULLs equal, but converts *b* to
+        the type of *a*, so it disagrees with ``=`` on a time against a date,
+        ``1`` against ``'01'`` and a ``CHAR`` against a literal, and the answer
+        changes with the order of the two.
+        """
+        same = BinaryOp(
+            BinaryOp(left, "=", right),
+            "OR",
+            BinaryOp(IsNull(expr=left), "AND", IsNull(expr=right)),
+        )
+        distinct = CaseExpr(when_clauses=[(same, Literal.number(0))], else_clause=Literal.number(1))
+        answer = Literal.number(1 if op == "IS DISTINCT FROM" else 0)
+        return super()._compile_binary_op(distinct, "=", answer)
 
     def _day_bounds(self, column: Expr, op: str, day: datetime.date) -> str | None:
         """*column* compared with *day* as its day would be, through bounds on

@@ -17,6 +17,8 @@ real billing export carry no labels - which is why ``outer`` is the default.
 Dremio is absent because it has no FROM-clause unnest at all: ``FLATTEN`` is a
 projection function and needs a derived table, which the planner will build.
 ``render_unnest`` refuses there, and ``test_nested_data_objects`` pins that.
+Oracle is absent too: it has no ``UNNEST``, and its ``render_unnest`` refuses
+with the ``code`` workaround (``test_oracle_dialect``).
 """
 
 from __future__ import annotations

@@ -35,6 +35,7 @@ VENDORS = [
     "snowflake",
     "databricks",
     "dremio",
+    "oracle",
 ]
 TABLE = "not_in_boolean"
 #: Each engine's Boolean type; MySQL's is a number, 1 or 0.
@@ -47,6 +48,7 @@ BOOLEAN = {
     "snowflake": "BOOLEAN",
     "databricks": "BOOLEAN",
     "dremio": "BOOLEAN",
+    "oracle": "BOOLEAN",
 }
 #: (id, a, b): every pair of true, false and NULL.
 ROWS = [

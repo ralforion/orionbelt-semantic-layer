@@ -905,6 +905,36 @@ class TestCatalog:
         assert sql == """"x" LIKE '50\\%%' ESCAPE '\\'"""
 
 
+class TestDistinctFrom:
+    """Oracle has no ``IS [NOT] DISTINCT FROM`` (ORA-00908). A ``CASE`` over
+    ``=`` holds two NULLs equal, and is never NULL; ``DECODE`` would convert the
+    second value to the type of the first, unlike ``=``."""
+
+    A, B = ColumnRef(name="a"), ColumnRef(name="b")
+    SAME = 'CASE WHEN "a" = "b" OR "a" IS NULL AND "b" IS NULL THEN 0 ELSE 1 END'
+
+    @pytest.mark.parametrize(
+        ("op", "answer"), [("IS DISTINCT FROM", 1), ("IS NOT DISTINCT FROM", 0)]
+    )
+    def test_equality_or_both_null(self, op: str, answer: int) -> None:
+        assert ORACLE.compile_expr(BinaryOp(self.A, op, self.B)) == f"{self.SAME} = {answer}"
+
+    def test_a_day_is_compared_as_a_date(self) -> None:
+        """A text day against a date column is compared as ``=`` compares it:
+        through bounds on the column as stored."""
+        compared = BinaryOp(ORDER_DATE, "IS DISTINCT FROM", Literal.string("2024-01-01"))
+        assert ORACLE.compile_expr(compared).startswith(
+            """CASE WHEN ("Orders"."ORDER_DATE" >= DATE '2024-01-01'"""
+            """ AND "Orders"."ORDER_DATE" < DATE '2024-01-02') OR """
+        )
+
+    def test_it_binds_as_a_comparison(self) -> None:
+        """``NOT`` reads the whole comparison, as Oracle evaluates comparisons
+        before ``NOT``."""
+        negated = UnaryOp(op="NOT", operand=BinaryOp(self.A, "IS DISTINCT FROM", self.B))
+        assert ORACLE.compile_expr(negated) == f"NOT {self.SAME} = 1"
+
+
 class TestAggregates:
     def test_mode_is_stats_mode(self) -> None:
         """Whose tie was the smallest value in 200 of 200 groups; ``MODE()`` is

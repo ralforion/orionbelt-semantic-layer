@@ -174,6 +174,10 @@ def test_postgres_measure_filter_dedup(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_measure_filter_dedup(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_measure_filter_dedup(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

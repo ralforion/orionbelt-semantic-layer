@@ -129,6 +129,10 @@ def test_postgres_conformed_missing_side(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_conformed_missing_side(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_conformed_missing_side(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

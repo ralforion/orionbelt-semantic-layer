@@ -147,6 +147,10 @@ def test_postgres_exists_inside_exists(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_exists_inside_exists(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_exists_inside_exists(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 
