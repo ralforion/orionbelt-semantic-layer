@@ -45,6 +45,10 @@ pytestmark = pytest.mark.docker
 
 CATALOG = list(FUNCTION_CATALOG.values())
 
+#: The engines that store the empty string as NULL: a value the catalog writes
+#: ``''`` comes back NULL there, and no SQL can return it otherwise.
+NO_EMPTY_STRING = frozenset({"oracle"})
+
 
 def _assert_catalog_values(spec: FunctionSpec, vendor: VendorTarget) -> None:
     """Execute every example of *spec* on *vendor* in one round trip."""
@@ -57,10 +61,11 @@ def _assert_catalog_values(spec: FunctionSpec, vendor: VendorTarget) -> None:
 
     row = vendor.execute(sql)[0]
     values = list(row.values())
+    empty = None if vendor.dialect in NO_EMPTY_STRING else ""
     mismatches = [
         f"{example.call} -> {values[index]!r}, catalog says {example.expect!r}"
         for index, example in enumerate(spec.examples)
-        if not _matches(example.expect, values[index])
+        if not _matches(empty if example.expect == "" else example.expect, values[index])
     ]
     assert not mismatches, (
         f"{vendor.name} disagrees with the catalog on '{spec.name}':\n  "
@@ -79,6 +84,12 @@ def test_duckdb_function_exec(spec: FunctionSpec, vendor_duckdb: VendorTarget) -
 def test_postgres_function_exec(spec: FunctionSpec, vendor_postgres: VendorTarget) -> None:
     """Postgres 16 testcontainer."""
     _assert_catalog_values(spec, vendor_postgres)
+
+
+@pytest.mark.parametrize("spec", CATALOG, ids=lambda s: s.name)
+def test_oracle_function_exec(spec: FunctionSpec, vendor_oracle: VendorTarget) -> None:
+    """Oracle Free 23ai testcontainer."""
+    _assert_catalog_values(spec, vendor_oracle)
 
 
 @pytest.mark.parametrize("spec", CATALOG, ids=lambda s: s.name)
@@ -170,6 +181,10 @@ def test_postgres_week_start(vendor_postgres: VendorTarget) -> None:
     _assert_week_start(vendor_postgres)
 
 
+def test_oracle_week_start(vendor_oracle: VendorTarget) -> None:
+    _assert_week_start(vendor_oracle)
+
+
 def test_mysql_week_start(vendor_mysql: VendorTarget) -> None:
     _assert_week_start(vendor_mysql)
 
@@ -226,6 +241,10 @@ def test_postgres_query_timezone(vendor_postgres: VendorTarget) -> None:
     _assert_timezone_conversion(vendor_postgres)
 
 
+def test_oracle_query_timezone(vendor_oracle: VendorTarget) -> None:
+    _assert_timezone_conversion(vendor_oracle)
+
+
 def test_mysql_query_timezone(vendor_mysql: VendorTarget) -> None:
     _assert_timezone_conversion(vendor_mysql)
 
@@ -279,6 +298,10 @@ def test_duckdb_today_in_query_zone(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_today_in_query_zone(vendor_postgres: VendorTarget) -> None:
     _assert_today_in_query_zone(vendor_postgres)
+
+
+def test_oracle_today_in_query_zone(vendor_oracle: VendorTarget) -> None:
+    _assert_today_in_query_zone(vendor_oracle)
 
 
 def test_mysql_today_in_query_zone(vendor_mysql: VendorTarget) -> None:
@@ -366,6 +389,10 @@ def test_duckdb_round_ties_by_type(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_round_ties_by_type(vendor_postgres: VendorTarget) -> None:
     _assert_round_ties_by_type(vendor_postgres)
+
+
+def test_oracle_round_ties_by_type(vendor_oracle: VendorTarget) -> None:
+    _assert_round_ties_by_type(vendor_oracle)
 
 
 def test_mysql_round_ties_by_type(vendor_mysql: VendorTarget) -> None:
