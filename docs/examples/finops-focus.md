@@ -231,9 +231,9 @@ orderBy: [{field: Effective Cost, direction: desc}]
 
 The fourth row is the point. **16% of spend carries no tags at all** and cannot be charged to anyone. Untagged spend is the number a FinOps practitioner actually chases, which is why the generator leaves a slice of rows untagged rather than tagging everything.
 
-### The same model, eight dialects
+### The same model, nine dialects
 
-The expression is written once. All eight dialects render it into their own JSON access, and these are emphatically not spelling variants (identifier quoting elided for width):
+The expression is written once. All nine dialects render it into their own JSON access, and these are emphatically not spelling variants (identifier quoting elided for width):
 
 | Dialect | Generated |
 |---|---|
@@ -245,6 +245,7 @@ The expression is written once. All eight dialects render it into their own JSON
 | Postgres | `CASE WHEN json_typeof(json_extract_path(Tags::json, 'team')) IN ('object','array') THEN NULL ELSE json_extract_path_text(Tags::json, 'team') END` |
 | Snowflake | `CASE WHEN TYPEOF(GET_PATH(PARSE_JSON(Tags), 'team')) IN ('OBJECT','ARRAY') THEN NULL ELSE JSON_EXTRACT_PATH_TEXT(Tags, 'team') END` |
 | Dremio | `(TRY_CONVERT_FROM(Tags AS ROW("team" VARCHAR))."team")` |
+| Oracle | `JSON_VALUE(Tags, '$.team')` |
 
 Four things differ, and each was measured rather than assumed:
 
@@ -256,7 +257,7 @@ Four things differ, and each was measured rather than assumed:
 
 That spread is why the path must be a literal, and why `json_value` earns its place in the catalog rather than being hand-written per model.
 
-All eight engines answer it, so a model that allocates by tag is not pinned to any subset. That took measuring rather than reading: Dremio's obvious route, `CONVERT_FROM` with field access, raises "Unable to find the referenced field" for a tag a charge does not carry, which is the common case here rather than an edge one.
+All nine engines answer it, so a model that allocates by tag is not pinned to any subset. That took measuring rather than reading: Dremio's obvious route, `CONVERT_FROM` with field access, raises "Unable to find the referenced field" for a tag a charge does not carry, which is the common case here rather than an edge one.
 
 The model sets `expressionMode: portable`, so an uncatalogued function would be an error rather than a silent engine dependency. It validates, which is the assertion that every expression here is portable.
 

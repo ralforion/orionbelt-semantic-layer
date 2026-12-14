@@ -215,7 +215,7 @@ Looker is broader on enterprise legacy databases; OBSL is competitive on modern 
 | REST API | Yes — first-party FastAPI service | Yes — Looker API (rich, mature, but proprietary) |
 | Arrow Flight SQL | Yes — gRPC server on port 8815 for BI tool connectivity (DBeaver, Tableau, Power BI via Arrow Flight SQL JDBC/ODBC). Multi-model addressing via the `database` gRPC header. | No (Looker is the BI front-end itself) |
 | JDBC | Yes — via Arrow Flight SQL JDBC driver | n/a (Looker is the BI tool) |
-| DB-API 2.0 drivers | Yes — 8 drivers shipped | No |
+| DB-API 2.0 drivers | Yes — 9 drivers shipped | No |
 | MCP | Yes — first-party server | Yes — managed Looker MCP server, plus the open-source MCP Toolbox (2026) |
 | GraphQL | No | No |
 | Native SDK | Python (FastAPI client) | Python, Ruby, TypeScript, Java, etc. (`looker-sdk`) |

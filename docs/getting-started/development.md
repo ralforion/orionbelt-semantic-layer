@@ -51,7 +51,7 @@ src/orionbelt/
   api/          REST API (FastAPI routers, middleware, schemas)
   ast/          SQL AST node definitions (frozen dataclasses)
   compiler/     Compilation pipeline (resolution, star, cfl, codegen)
-  dialect/      8 SQL dialect implementations (self-registering)
+  dialect/      9 SQL dialect implementations (self-registering)
   models/       Pydantic v2 models (semantic model, query, errors)
   obsl/         OBSL-Core RDF graph exporter and SPARQL engine
   parser/       YAML loader, reference resolver, semantic validator

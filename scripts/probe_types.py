@@ -27,8 +27,8 @@ Usage::
     uv run python scripts/probe_types.py postgres snowflake
     uv run python scripts/probe_types.py all             # every reachable engine
 
-All eight engines can be measured on a laptop. Six read their credentials from
-``.env``; the two that do not have containers, and a matrix missing them is an
+All nine engines can be measured on a laptop. Six read their credentials from
+``.env``; the three that do not have containers, and a matrix missing them is an
 incomplete matrix rather than a fact about the world - MySQL is the only engine
 that loses ``boolean``, and nobody saw that while it sat out.
 
@@ -53,6 +53,15 @@ promotes datasets; a probe needs neither, only the engine and its admin user::
     DREMIO_HOST=localhost DREMIO_PORT=32010 DREMIO_USERNAME=obsl_admin \
     DREMIO_PASSWORD='obsl_admin_pw_123!' \
     uv run python scripts/probe_types.py dremio
+
+Oracle, on Oracle AI Database Free 23ai, the image the tests pin::
+
+    docker run -d --name probe-oracle -p 1521:1521 \
+      -e ORACLE_PASSWORD=probe gvenzl/oracle-free:23-slim
+    # ready in ~30s: docker logs probe-oracle | grep "DATABASE IS READY"
+    ORACLE_HOST=localhost ORACLE_PORT=1521 ORACLE_SERVICE_NAME=FREEPDB1 \
+    ORACLE_USER=system ORACLE_PASSWORD=probe \
+    uv run python scripts/probe_types.py oracle
 
 Each row prints a verdict, the Arrow type and the round-tripped value:
 
@@ -136,6 +145,7 @@ ENGINES = (
     "bigquery",
     "databricks",
     "dremio",
+    "oracle",
 )
 
 

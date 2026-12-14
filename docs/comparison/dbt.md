@@ -263,7 +263,7 @@ OBSL validates column arity at model-load time and gates dialect support at comp
 
 | | OBSL | dbt SL |
 |---|---|---|
-| Dialect coverage | 8: BigQuery, ClickHouse, Databricks, Dremio, DuckDB, MySQL, Postgres, Snowflake | All warehouses dbt supports (broader) |
+| Dialect coverage | 9: BigQuery, ClickHouse, Databricks, Dremio, DuckDB, MySQL, Oracle, Postgres, Snowflake | All warehouses dbt supports (broader) |
 | SQL generation | Full custom AST → SQL with per-dialect codegen (`dialect/*.py`) | MetricFlow → SQL |
 | Execution surface | Self-hosted, runs anywhere | Query API (JDBC/GraphQL/Python SDK/MCP) **dbt Cloud only** |
 | dbt Core query API | n/a | Definitions only — no built-in runtime serving |
@@ -280,7 +280,7 @@ OBSL validates column arity at model-load time and gates dialect support at comp
 | Governance | **Closed by design** — raw warehouse SQL and DDL/DML always reject with `RAW_SQL_REJECTED` / `WRITE_OPERATION_REJECTED`. No env flag to bypass | n/a |
 | REST API | Yes — full session lifecycle, validate/compile/execute, ER diagram, `find`, lineage of dimensions / measures / metrics / rules / queries (JSON, Mermaid, Turtle), OSI conversion | No (REST not offered) |
 | Arrow Flight SQL | Yes — gRPC server on port 8815; BI tools (DBeaver, Tableau JDBC, Power BI ODBC) connect natively. Multi-model addressing via the `database` gRPC header. | No |
-| DB-API 2.0 drivers | Yes — 8 drivers (`ob-bigquery`, `ob-snowflake`, `ob-postgres`, `ob-mysql`, `ob-duckdb`, `ob-clickhouse`, `ob-databricks`, `ob-dremio`) | No |
+| DB-API 2.0 drivers | Yes — 9 drivers (`ob-bigquery`, `ob-snowflake`, `ob-postgres`, `ob-mysql`, `ob-duckdb`, `ob-clickhouse`, `ob-databricks`, `ob-dremio`, `ob-oracle`) | No |
 | GraphQL | No | Yes (dbt Cloud) |
 | JDBC | Via Arrow Flight SQL JDBC driver | Yes (dbt Cloud) |
 | MCP | Yes (in-tree thin client + standalone repo `orionbelt-semantic-layer-mcp`) | Yes (`dbt-mcp`) |

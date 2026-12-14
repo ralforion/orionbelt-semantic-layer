@@ -194,7 +194,7 @@ AtScale wins on legacy and enterprise (Synapse, Hive, Iceberg lakehouse). OBSL i
 | DAX | ❌ | ✅ — for Power BI live connections |
 | JDBC | ✅ via Arrow Flight SQL JDBC driver | ✅ native |
 | ODBC | ✅ via Arrow Flight SQL ODBC driver | ✅ native |
-| DB-API 2.0 drivers | ✅ 8 drivers shipped | ❌ |
+| DB-API 2.0 drivers | ✅ 9 drivers shipped | ❌ |
 | Python SDK | Via FastAPI client | AI-Link Python SDK |
 | UI / IDE | Interactive Gradio playground (SQL Compiler, Mermaid ER, RDF ontology graph, OSI import/export) | AtScale Design Center (visual model designer, polished, proprietary) |
 | RDF graph + SPARQL | Yes (`/graph`, `/sparql`) | No |
@@ -241,7 +241,7 @@ The free **Developer Community Edition** lowers AtScale's barrier for evaluation
 | First-class statistical / regression aggregates (`stddev`, `variance`, `corr`, `covar_*`, `regr_*`) as measure types | ✅ 9 declarative aggregations | Via MDX calculated members — not first-class measure types |
 | Semi-additive measures (last/first non-empty) | ✅ composed: a `last` / `first` measure reaggregated with `sum` per member (closing / opening balance), `carryForward` for last non-empty across periods without a snapshot; only periods with some snapshot are rows | ✅ first-class OLAP |
 | Apache Arrow Flight SQL | ✅ | ❌ |
-| DB-API 2.0 drivers | ✅ 8 drivers | ❌ |
+| DB-API 2.0 drivers | ✅ 9 drivers | ❌ |
 | RDF/SPARQL graph view | ✅ | ❌ |
 | Business rules compiled to findings | ✅ `rules:` compiled to the query that reports findings (members or violations), evaluated over REST and MCP | ❌ none found: SML's documented objects (datasets, dimensions, metrics, calculations, perspectives, row security) carry no rule or assertion |
 | Links into an external ontology | ✅ `externalConceptMappings` with SKOS relations + provenance, projected to RDF and discoverable over REST | ❌ none found in SML's documented objects |

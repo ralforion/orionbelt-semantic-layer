@@ -95,7 +95,7 @@ Both projects expose a SQL wire protocol so BI tools can connect to the semantic
 |---|---|---|
 | PostgreSQL wire | ✅ port 5432 (configurable via `PGWIRE_PORT`) — works with Tableau, DBeaver, Superset, Metabase, Power BI, plain `psql`, **Dremio's Postgres-source connector**, anything with a Postgres driver | ✅ port 15432 |
 | Apache Arrow Flight SQL | ✅ gRPC port 8815 — columnar transport, JDBC/ODBC via Flight SQL drivers, `pyarrow.flight` programmatic | ❌ |
-| DB-API 2.0 drivers (PEP 249) | ✅ 8 first-party packages (`ob-{bigquery,snowflake,postgres,mysql,duckdb,clickhouse,databricks,dremio}`) for direct programmatic access | ❌ (SQL API supplants this) |
+| DB-API 2.0 drivers (PEP 249) | ✅ 9 first-party packages (`ob-{bigquery,snowflake,postgres,mysql,duckdb,clickhouse,databricks,dremio,oracle}`) for direct programmatic access | ❌ (SQL API supplants this) |
 | Read-only governance | Closed by design: raw SQL → `RAW_SQL_REJECTED`, DDL/DML → `WRITE_OPERATION_REJECTED`, catalog probes answered from the model | Cube SQL API rejects writes; raw SELECTs flow through |
 | Transport security on the wire surface | ✅ TLS and **mutual TLS** on all three surfaces: pgwire answers the `SSLRequest` and upgrades the socket (`PGWIRE_TLS_CERT` / `_KEY` / `_CLIENT_CA`), Flight serves `grpc+tls` (`FLIGHT_TLS_*`), and REST serves HTTPS (`API_TLS_*`). One setting alone refuses to start rather than falling back to plaintext | ❌ on the listener itself — see below |
 | Local analytical engine as a client (DuckDB) | ✅ `ATTACH … (TYPE postgres)` mounts a model as a table, or `adbc_scanner` over Flight SQL; documented and tested against the real extension | Plausible, untested by us, undocumented by Cube — the catalog surface is there |
@@ -144,7 +144,7 @@ OBSL exposes:
 - **REST API** (FastAPI)
 - **PostgreSQL wire** (TCP port 5432, v2.5.0+, BI-tool / `psql` / Dremio-source compatible)
 - **Arrow Flight SQL** (gRPC port 8815, JDBC/ODBC via Arrow Flight SQL drivers)
-- **DB-API 2.0 drivers** (8 PEP 249 packages)
+- **DB-API 2.0 drivers** (9 PEP 249 packages)
 - **MCP**
 
 Cube uniquely has GraphQL; OBSL uniquely has Arrow Flight SQL, DB-API drivers, and the RDF/SPARQL surface. Both have REST + Postgres-wire SQL + MCP.
@@ -191,7 +191,7 @@ OBSL ships `static | scheduled | heartbeat | unknown` modes and exposes `GET /v1
 | Association / regression | `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept` | Via `type: number` + raw SQL — not a first-class measure type |
 | Grand totals | `total: bool` on the measure | n/a — done at query/visualization time |
 
-**The honest difference**: Cube's `type: number` is a generic escape hatch — anything the warehouse can express in SQL is reachable, but the model authors write raw SQL that's dialect-specific, arity-unchecked, and opaque to validation. OBSL ships these as first-class declarative aggregations with arity validation (2-column for `corr` / `covar_*` / `regr_*`), per-dialect gating (`UNSUPPORTED_AGGREGATION_FOR_DIALECT` at compile time), and identical YAML across all 8 dialects. Both approaches reach the same SQL functions in the end; the difference is who owns dialect portability.
+**The honest difference**: Cube's `type: number` is a generic escape hatch — anything the warehouse can express in SQL is reachable, but the model authors write raw SQL that's dialect-specific, arity-unchecked, and opaque to validation. OBSL ships these as first-class declarative aggregations with arity validation (2-column for `corr` / `covar_*` / `regr_*`), per-dialect gating (`UNSUPPORTED_AGGREGATION_FOR_DIALECT` at compile time), and identical YAML across all 9 dialects. Both approaches reach the same SQL functions in the end; the difference is who owns dialect portability.
 
 ### 4.2 Metric types
 
@@ -381,7 +381,7 @@ Cube wins on breadth (especially legacy enterprise sources); OBSL covers modern 
 | REST API | Yes — first-party FastAPI service | Yes — `/cubejs-api/v1/load`, mature |
 | GraphQL | No | Yes |
 | SQL wire protocol | **PostgreSQL wire** (port 5432) **AND Apache Arrow Flight SQL** (gRPC, columnar) — pick per consumer | **Postgres wire** (port 15432) only |
-| DB-API 2.0 drivers | Yes — 8 PEP 249 drivers shipped (`ob-{bigquery,snowflake,postgres,mysql,duckdb,clickhouse,databricks,dremio}`) | No (SQL API supplants this) |
+| DB-API 2.0 drivers | Yes — 9 PEP 249 drivers shipped (`ob-{bigquery,snowflake,postgres,mysql,duckdb,clickhouse,databricks,dremio,oracle}`) | No (SQL API supplants this) |
 | MCP | Yes — first-party server | Yes — first-party server |
 | Native SDKs | Python (FastAPI client) + DB-API drivers | JS/TS (`@cubejs-client/*`), React, Vue, Angular bindings |
 | UI / Playground | Interactive Gradio playground: SQL Compiler, Query Results, auto-generated Mermaid ER diagrams, **interactive RDF/OBSL ontology graph** (vis-network), OSI import/export, settings panel | Cube Playground (OSS): query builder, schema browser, generated SQL preview. Cube Cloud Studio (paid) adds advanced workspace features |
@@ -414,7 +414,7 @@ For a small embedded-analytics use case OBSL is operationally simpler. For high-
 |---|---|---|
 | Pre-aggregations / materialized rollups | ❌ | ✅ flagship |
 | SQL wire protocol for BI tools | ✅ PostgreSQL wire **+** Arrow Flight SQL (two wires side-by-side, v2.5.0+) | ✅ Postgres wire only |
-| DB-API 2.0 drivers (PEP 249) | ✅ 8 drivers shipped | ❌ |
+| DB-API 2.0 drivers (PEP 249) | ✅ 9 drivers shipped | ❌ |
 | Interactive RDF/ontology graph in playground | ✅ vis-network ontology view | ❌ (schema browser only) |
 | GraphQL API | ❌ | ✅ |
 | Twig/Jinja templating | ❌ | ✅ |

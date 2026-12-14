@@ -1,5 +1,5 @@
 ---
-description: OrionBelt Semantic Layer is a source-available Semantic and Context Layer and Rule Engine that runs as a Semantic Sidecar for agentic AI, analytics, data quality, and governance. YAML models compile to SQL across 8 dialects, exposed via REST, MCP, Arrow Flight SQL, and Postgres wire.
+description: OrionBelt Semantic Layer is a source-available Semantic and Context Layer and Rule Engine that runs as a Semantic Sidecar for agentic AI, analytics, data quality, and governance. YAML models compile to SQL across 9 dialects, exposed via REST, MCP, Arrow Flight SQL, and Postgres wire.
 ---
 
 <p align="center">
@@ -14,7 +14,7 @@ description: OrionBelt Semantic Layer is a source-available Semantic and Context
 
 OrionBelt Semantic Layer (OBSL) is a thin runtime that sits *next to* existing platforms — AI agents, BI tools, data-quality pipelines, regulatory and KPI reporting — and injects governed business semantics without forcing those systems to absorb a new semantic infrastructure.
 
-Define dimensions, measures, metrics, business rules, and semantic context in declarative YAML models. OBSL compiles and executes them as optimized, dialect-specific SQL across **BigQuery, ClickHouse, Databricks, Dremio, DuckDB / MotherDuck, MySQL, PostgreSQL, and Snowflake** — surfaced over REST, MCP, Arrow Flight SQL, and the PostgreSQL wire protocol.
+Define dimensions, measures, metrics, business rules, and semantic context in declarative YAML models. OBSL compiles and executes them as optimized, dialect-specific SQL across **BigQuery, ClickHouse, Databricks, Dremio, DuckDB / MotherDuck, MySQL, Oracle, PostgreSQL, and Snowflake** — surfaced over REST, MCP, Arrow Flight SQL, and the PostgreSQL wire protocol.
 
 Query using **business concepts** — not raw tables and SQL. The same semantic model powers AI agents, analytics workflows, data-quality checks, regulatory and business KPIs, and reporting use cases. **Analytics as Code — and beyond.** The full loop from declarative YAML through executable SQL, DQ rules, KPIs, and semantic context to query results is programmable, reviewable, and reproducible — no BI tool in the middle.
 
@@ -62,7 +62,7 @@ OBSQL flows over **Apache Arrow Flight SQL** (v2.4+) and **PostgreSQL wire** (v2
 - **One model, many consumers** — Author dimensions / measures / metrics / business rules once in YAML; agentic AI, BI tools, DQ pipelines, regulatory KPIs, and reporting all read from the same governed surface
 - **Ontology links to schema.org, FIBO and your own glossary** — The model, data objects, dimensions, measures, metrics and rules link to the concepts your organisation already governs, each as a typed SKOS relation (`exact`, `close`, `broader`, `narrower`, `related`) with provenance (`justification`, `source`, `ontologyVersion`, `confidence`). Structured context rather than free-text notes: an undeclared prefix, a malformed IRI or two conflicting relations fail the model load with the YAML line. Agents look links up over REST, MCP and SPARQL; the compiled SQL never changes. See [External Concept Mappings](guide/concept-mappings.md)
 - **Analytics as Code — and beyond** — Version-controlled YAML compiles to dialect-specific SQL, executable DQ rules, KPI definitions, and semantic context. No BI tool in the middle: the full loop from declarative model to query results is programmable, reviewable, and reproducible
-- **One model, many dialects** — BigQuery, ClickHouse, Databricks, Dremio, DuckDB / MotherDuck, MySQL, PostgreSQL, and Snowflake — no runtime lock-in to any single warehouse
+- **One model, many dialects** — BigQuery, ClickHouse, Databricks, Dremio, DuckDB / MotherDuck, MySQL, Oracle, PostgreSQL, and Snowflake — no runtime lock-in to any single warehouse
 - **The same answer on every engine** — `x / 0` is NULL everywhere, a float `2.5` rounds to 3 everywhere, `greatest()` with a NULL is NULL everywhere: results are pinned and executed against the live engines, not just compiled. `expressionMode: portable` turns an uncatalogued function into an error. See [what portable means here](comparison/index.md#what-portable-means-here)
 - **One model, many transports** — REST + MCP (for agents), Arrow Flight SQL + PostgreSQL wire (for BI tools), DB-API drivers (for Python). Choose the surface; the semantics are the same
 - **Open interchange** — Convert OBML to [Apache Ossie](guide/osi.md) (the Open Semantic Interchange standard, now at the Apache Incubator) and back, with schema validation in both directions; the converter also ships standalone as `osi-orionbelt`
@@ -81,7 +81,7 @@ OBSQL flows over **Apache Arrow Flight SQL** (v2.4+) and **PostgreSQL wire** (v2
 
 | Feature             | Description                                                                                                     |
 | ------------------- | --------------------------------------------------------------------------------------------------------------- |
-| 8 SQL Dialects      | BigQuery, ClickHouse, Databricks, Dremio, DuckDB/MotherDuck, MySQL, Postgres, Snowflake                         |
+| 9 SQL Dialects      | BigQuery, ClickHouse, Databricks, Dremio, DuckDB/MotherDuck, MySQL, Oracle, Postgres, Snowflake                 |
 | OrionBelt ML (OBML) | YAML-based data objects, dimensions, measures, metrics, joins                                                   |
 | Ontology Links      | Links to schema.org, FIBO or your own glossary on the model, data objects, dimensions, measures, metrics and rules: typed SKOS relations with provenance, checked at load, looked up over REST, MCP and SPARQL. See [External Concept Mappings](guide/concept-mappings.md) |
 | Cross-Schema Queries | Dimensions, measures, and metrics can span multiple databases and schemas in a single query                     |
@@ -92,7 +92,7 @@ OBSQL flows over **Apache Arrow Flight SQL** (v2.4+) and **PostgreSQL wire** (v2
 | Gradio UI           | Interactive web interface for model editing, query testing, SQL compilation, ER diagrams, the ontology graph, business rules, SPARQL, and OSI import/export |
 | Business Rules      | Declarative rules over dimensions, measures and metrics (classification, eligibility, validation, constraint), compiled to the query that reports their findings and evaluated one at a time or as a report. See [Business Rules](guide/business-rules.md) |
 | Custom Extensions   | Vendor-specific metadata at all model levels (model, data object, column, dimension, measure, metric)           |
-| DB-API 2.0 Drivers  | PEP 249 drivers for all 8 databases with transparent OBML compilation                                          |
+| DB-API 2.0 Drivers  | PEP 249 drivers for all 9 databases with transparent OBML compilation                                          |
 | Arrow Flight SQL    | Embedded gRPC server for DBeaver, Tableau, Power BI — single container, two ports                               |
 | DuckDB as a Client  | A plain DuckDB shell queries the layer: `ATTACH ... (TYPE postgres)` mounts a model as a table, or `adbc_scanner` scans it over Flight SQL. Governed measures join to local Parquet and CSV. See [Using DuckDB as a client](guide/duckdb.md) |
 | PostgreSQL Wire     | Native Postgres-protocol surface (v2.5.0+) — Tableau, DBeaver, Superset, Power BI, `psql`, and **Dremio as a federated Postgres source** connect via their built-in Postgres ODBC/JDBC driver; no new connector to install |

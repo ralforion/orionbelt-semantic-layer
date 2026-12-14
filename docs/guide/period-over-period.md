@@ -13,7 +13,7 @@ OrionBelt implements PoP using a **synthetical date pattern** -- a 4-CTE archite
 - Aggregates the facts onto the periods of the spine that have rows
 - Self-joins for period comparison, reading a prior period without rows as empty
 
-This approach works across all eight supported dialects with no additional configuration beyond the metric definition itself.
+This approach works across all nine supported dialects with no additional configuration beyond the metric definition itself.
 
 ## OBML Syntax
 

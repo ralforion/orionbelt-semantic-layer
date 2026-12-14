@@ -268,12 +268,12 @@ columns (or vice-versa) raise `INVALID_AGGREGATION_INPUTS`.
 
 ### Dialect coverage
 
-| Aggregation | Postgres | Snowflake | BigQuery | Databricks | DuckDB | ClickHouse | MySQL | Dremio |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| stddev / variance family | yes | yes | yes | yes | yes | yes | yes | yes |
-| covar_pop / covar_samp | yes | yes | yes | yes | yes | yes | no | yes |
-| corr | yes | yes | yes | yes | yes | yes | no | no |
-| regr_slope / regr_intercept | yes | yes | no | yes | yes | no | no | no |
+| Aggregation | Postgres | Snowflake | BigQuery | Databricks | DuckDB | ClickHouse | MySQL | Dremio | Oracle |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| stddev / variance family | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| covar_pop / covar_samp | yes | yes | yes | yes | yes | yes | no | yes | yes |
+| corr | yes | yes | yes | yes | yes | yes | no | no | yes |
+| regr_slope / regr_intercept | yes | yes | no | yes | yes | no | no | no | yes |
 
 Each answers the SQL standard's statistic on every dialect, which takes some
 rendering:

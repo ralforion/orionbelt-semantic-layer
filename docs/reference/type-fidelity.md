@@ -1,5 +1,5 @@
 ---
-description: "Which Arrow type each engine's driver returns for a declared OBML type, so a client knows what to expect across the eight supported dialects."
+description: "Which Arrow type each engine's driver returns for a declared OBML type, so a client knows what to expect across the nine supported dialects."
 ---
 
 # Arrow type fidelity
@@ -10,8 +10,9 @@ an exact fixed-point number; whether it does is a property of the driver and its
 cast rendering, not of the SQL.
 
 Measured **2026-09-06** with `scripts/probe_types.py`, against all eight engines
-live. Postgres re-measured **2026-12-07**, after `ob_postgres` started reading
-the width of a NUMERIC (3.3.1). Each case is rendered through the engine's own `cast_to_obml_type`, so
+of the time, live. Postgres re-measured **2026-12-07**, after `ob_postgres` started reading
+the width of a NUMERIC (3.3.1). Oracle measured **2026-12-14**, on Oracle AI
+Database Free 23ai through `ob_oracle`. Each case is rendered through the engine's own `cast_to_obml_type`, so
 this is what OBSL emits rather than a hand-spelled approximation.
 
 ```bash
@@ -32,41 +33,41 @@ uv run python scripts/probe_types.py --json all   # regenerate the data below
 
 ## The matrix
 
-| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio |
-|---|---|---|---|---|---|---|---|---|
-| `decimal(18,2)` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT |
-| `decimal(38,9)` | EXACT | EXACT | WIDENED | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `decimal(19,2) big` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT |
-| `SUM decimal(18,2)` | WIDENED | TEXT | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED |
-| `integer` | EXACT | EXACT | FAMILY | EXACT | FAMILY | FAMILY | EXACT | EXACT |
-| `bigint` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `double` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `string` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `boolean` | EXACT | EXACT | LOSSY | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `date` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | FAMILY |
-| `timestamp` | EXACT | EXACT | EXACT | ZONED | EXACT | EXACT | EXACT | EXACT |
+| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio | Oracle |
+|---|---|---|---|---|---|---|---|---|---|
+| `decimal(18,2)` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT | EXACT |
+| `decimal(38,9)` | EXACT | EXACT | WIDENED | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `decimal(19,2) big` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT | EXACT |
+| `SUM decimal(18,2)` | WIDENED | TEXT | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | LOSSY |
+| `integer` | EXACT | EXACT | FAMILY | EXACT | FAMILY | FAMILY | EXACT | EXACT | FAMILY |
+| `bigint` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `double` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `string` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `boolean` | EXACT | EXACT | LOSSY | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `date` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | FAMILY | LOSSY |
+| `timestamp` | EXACT | EXACT | EXACT | ZONED | EXACT | EXACT | EXACT | EXACT | EXACT |
 
 ### Arrow types returned
 
-| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio |
-|---|---|---|---|---|---|---|---|---|
-| `decimal(18,2)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal256(76, 2)` | `decimal128(18, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(18, 2)` | `decimal128(18, 2)` |
-| `decimal(38,9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal256(76, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` |
-| `decimal(19,2) big` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal256(76, 2)` | `decimal128(19, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(19, 2)` | `decimal128(19, 2)` |
-| `SUM decimal(18,2)` | `decimal128(38, 2)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 2)` | `decimal128(38, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(28, 2)` | `decimal128(38, 2)` |
-| `integer` | `int32` | `int32` | `int64` | `int32` | `int64` | `int64` | `int32` | `int32` |
-| `bigint` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` |
-| `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` |
-| `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` |
-| `boolean` | `bool` | `bool` | `int64` | `bool` | `bool` | `bool` | `bool` | `bool` |
-| `date` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date64[ms]` |
-| `timestamp` | `timestamp[us]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms, tz=Europe/Berlin]` | `timestamp[ns]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms]` |
+| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio | Oracle |
+|---|---|---|---|---|---|---|---|---|---|
+| `decimal(18,2)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal256(76, 2)` | `decimal128(18, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal128(18, 2)` |
+| `decimal(38,9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal256(76, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` |
+| `decimal(19,2) big` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal256(76, 2)` | `decimal128(19, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal128(19, 2)` |
+| `SUM decimal(18,2)` | `decimal128(38, 2)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 2)` | `decimal128(38, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(28, 2)` | `decimal128(38, 2)` | `double` |
+| `integer` | `int32` | `int32` | `int64` | `int32` | `int64` | `int64` | `int32` | `int32` | `int64` |
+| `bigint` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` |
+| `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` |
+| `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` |
+| `boolean` | `bool` | `bool` | `int64` | `bool` | `bool` | `bool` | `bool` | `bool` | `bool` |
+| `date` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date64[ms]` | `timestamp[us]` |
+| `timestamp` | `timestamp[us]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms, tz=Europe/Berlin]` | `timestamp[ns]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms]` | `timestamp[us]` |
 
 ## What the table measures, and what OBSL delivers
 
 Every row above is a measurement of a **driver**. That is not the same as what
 a caller receives, because OBSL reconciles a result against the type the model
-*declared* before anyone sees it. Four rows read alarming and are not.
+*declared* before anyone sees it. Six rows read alarming and are not.
 
 **Postgres `TEXT` is left only for a NUMERIC without a width.** ADBC's
 PostgreSQL driver returns every NUMERIC as
@@ -87,6 +88,26 @@ were exact, because `db_executor` parses the text to `Decimal` for rows. A
 Parquet file written from the Arrow data held a string column. This page said
 the text cost nothing; that was true only of JSON.
 
+**Oracle `LOSSY` on `SUM` and `date`: declare a decimal column's width.** Oracle
+describes an aggregate of a `NUMBER` as a `NUMBER` without a precision, which
+python-oracledb reads as a double, as the `SUM` row shows. OBSL casts a query's
+sum to the measure's declared type (`CAST(SUM(x) AS DECIMAL(18, 2))`), so it
+arrives as a decimal. Two other aggregates are cast to the column's own width:
+a `min`, `max` or other measure that returns its column's values, and the sums
+each database returns for a [federated query](../guide/federation.md). For a
+decimal column declared without `sqlPrecision` and `sqlScale` that width is
+unknown, so they arrive as doubles: a federated sum of 1234567890123456.01 and
+0.02 came back as 1234567890123456.00. Declare the width of every decimal column
+on Oracle:
+
+```yaml
+Amount: {code: AMOUNT, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}
+```
+
+Oracle has no type for a day alone: a `DATE` is a timestamp, which the driver
+returns at midnight. OBSL reads it back as a date where the query makes it a
+day (a dimension with a grain, a column declared a `date`), on every surface.
+
 **ClickHouse `ZONED` on `timestamp` is intrinsic.** ClickHouse has no naive
 `DateTime` - the type is an instant rendered against the server timezone. Every
 OBSL surface reconciles it against the declared wall clock; see the Flight
@@ -94,7 +115,7 @@ alignment in `ob_flight/server_execution.py`.
 
 **MySQL `LOSSY` on `boolean` and Dremio `FAMILY` on `date` are reconciled.**
 MySQL has no boolean type, so a declared one arrives as `int64` `1`; Dremio
-returns `date64[ms]` where the other seven give `date32[day]`. Both are still
+returns `date64[ms]` where the others give `date32[day]` (Oracle a timestamp, above). Both are still
 true of the drivers, and neither reaches a caller: `service/result_schema.py`
 casts them to the declared type on every surface.
 
@@ -177,7 +198,8 @@ Three checks compare what a client receives with what the response says:
 |---|---|---|
 | `tests/integration/test_response_agrees_with_itself.py` | Every CI run, no database | On every REST delivery (JSON and Arrow, a miss and its cache hit), each column's data is the kind its own metadata names, or a warning names the column. The driver tables are built the way each engine's driver builds them. |
 | CI job "live tests (Postgres)" | Every pull request | The Postgres live suite, on a Postgres container. |
-| `tests/integration/drift/vendor_exec/test_delivered_types_exec.py` | Live, all eight engines | REST's Arrow data and metadata, Flight's table and pgwire's OIDs, for a decimal, integer, float, date, boolean and string column. |
+| CI job "live tests (Oracle)" | Every pull request | Every Oracle vendor test, on an Oracle AI Database Free container. |
+| `tests/integration/drift/vendor_exec/test_delivered_types_exec.py` | Live, all nine engines | REST's Arrow data and metadata, Flight's table and pgwire's OIDs, for a decimal, integer, float, date, boolean and string column. |
 
 Two structural guards cover what those defects had in common, both of which
 were one rule duplicated across surfaces: the Arrow-to-hint mapping is a single

@@ -1,10 +1,10 @@
 ---
-description: "One semantic model and one query compiled to all eight supported SQL dialects side by side, showing how quoting, function names and syntax differ."
+description: "One semantic model and one query compiled to all nine supported SQL dialects side by side, showing how quoting, function names and syntax differ."
 ---
 
 # Multi-Dialect Output
 
-This example shows how the same semantic model and query produce different SQL for each of the eight supported dialects.
+This example shows how the same semantic model and query produce different SQL for each of the nine supported dialects.
 
 ## The Model
 
@@ -117,6 +117,23 @@ query = QueryObject(
 
     **Key traits:** Double-quoted identifiers (PostgreSQL-compatible), `DECIMAL` type, two-part table refs, `date_trunc()`, `ILIKE`, `UNION ALL BY NAME`.
 
+=== "Oracle"
+
+    ```sql
+    SELECT
+      "Customers"."COUNTRY" AS "Customer Country",
+      CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS DECIMAL(18, 2)) AS "Revenue"
+    FROM "PUBLIC"."ORDERS" "Orders"
+    LEFT JOIN "PUBLIC"."CUSTOMERS" "Customers"
+      ON "Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID"
+    WHERE "Customers"."SEGMENT" IN ('SMB', 'MidMarket')
+    GROUP BY "Customers"."COUNTRY"
+    ORDER BY SUM("Orders"."PRICE" * "Orders"."QUANTITY") DESC
+    FETCH NEXT 1000 ROWS ONLY
+    ```
+
+    **Key traits:** Double-quoted identifiers, no `AS` before a table alias, `FETCH NEXT ... ROWS ONLY` for a limit, `TRUNC(x, 'MM')` for time grains, `LIKE` for string matching; the empty string is NULL.
+
 === "PostgreSQL"
 
     ```sql
@@ -157,7 +174,7 @@ query = QueryObject(
 
 | Dialect | Style | Example |
 |---------|-------|---------|
-| ClickHouse, Dremio, DuckDB, Postgres, Snowflake | Double quotes | `"column"` |
+| ClickHouse, Dremio, DuckDB, Oracle, Postgres, Snowflake | Double quotes | `"column"` |
 | BigQuery, Databricks | Backticks | `` `column` `` |
 
 ### Time Grain: Monthly Aggregation
@@ -192,6 +209,12 @@ If the query included `"Order Date:month"` as a dimension:
 
     ```sql
     date_trunc('month', "Orders"."ORDER_DATE") AS "Order Date"
+    ```
+
+=== "Oracle"
+
+    ```sql
+    CAST(TRUNC("Orders"."ORDER_DATE", 'MM') AS DATE) AS "Order Date"
     ```
 
 === "Postgres"
@@ -240,6 +263,12 @@ If the query filtered with `{ field: "Customer Country", op: "contains", value: 
     "Customers"."COUNTRY" ILIKE '%' || 'United' || '%'
     ```
 
+=== "Oracle"
+
+    ```sql
+    "Customers"."COUNTRY" LIKE '%United%' ESCAPE '\'
+    ```
+
 === "Postgres"
 
     ```sql
@@ -259,7 +288,7 @@ from orionbelt.compiler.pipeline import CompilationPipeline
 
 pipeline = CompilationPipeline()
 
-for dialect in ["bigquery", "clickhouse", "databricks", "dremio", "duckdb", "mysql", "postgres", "snowflake"]:
+for dialect in ["bigquery", "clickhouse", "databricks", "dremio", "duckdb", "mysql", "oracle", "postgres", "snowflake"]:
     result = pipeline.compile(query, model, dialect)
     print(f"--- {dialect} ---")
     print(result.sql)

@@ -1,10 +1,10 @@
 ---
-description: "The eight SQL dialects OrionBelt compiles to and how each differs in identifier quoting, function names and syntax: PostgreSQL, Snowflake, BigQuery, ClickHouse, Databricks, DuckDB, Dremio and MySQL."
+description: "The nine SQL dialects OrionBelt compiles to and how each differs in identifier quoting, function names and syntax: PostgreSQL, Snowflake, BigQuery, ClickHouse, Databricks, DuckDB, Dremio, MySQL and Oracle."
 ---
 
 # SQL Dialects
 
-OrionBelt compiles semantic queries into SQL for eight database dialects. Each dialect has its own identifier quoting, function names, and SQL syntax. The plugin architecture allows adding new dialects without modifying the core compiler.
+OrionBelt compiles semantic queries into SQL for nine database dialects. Each dialect has its own identifier quoting, function names, and SQL syntax. The plugin architecture allows adding new dialects without modifying the core compiler.
 
 ## Supported Dialects
 
@@ -16,6 +16,7 @@ OrionBelt compiles semantic queries into SQL for eight database dialects. Each d
 | Dremio | `dremio` | Data lakehouse with reduced function surface |
 | DuckDB / MotherDuck | `duckdb` | Embedded analytics engine with PostgreSQL-like syntax, QUALIFY, UNION ALL BY NAME |
 | MySQL | `mysql` | MySQL 8.0+ with backtick identifiers, DATE_FORMAT time grains, GROUP_CONCAT |
+| Oracle | `oracle` | Oracle Database 23ai and later, with `TRUNC` time grains and `FETCH NEXT` for a limit; the empty string is NULL ([Oracle](#oracle)) |
 | PostgreSQL | `postgres` | Standard PostgreSQL with strict GROUP BY |
 | Snowflake | `snowflake` | Cloud data warehouse with QUALIFY, semi-structured types |
 
@@ -66,21 +67,52 @@ embedded directly in the database string — either `motherduck_token=` or
 `read_only` stays enabled for MotherDuck as it is for a local file: OrionBelt
 only reads, and a `md:` connection accepts it.
 
+### Oracle
+
+OrionBelt runs on Oracle Database 23ai and later, through the `ob-oracle` driver
+(python-oracledb in thin mode, so no Oracle Instant Client is needed). An older
+server is refused, and the error names its version.
+
+```bash
+DB_VENDOR=oracle
+ORACLE_HOST=db.example.com
+ORACLE_PORT=1521
+ORACLE_SERVICE_NAME=FREEPDB1
+ORACLE_USER=obsl
+ORACLE_PASSWORD=...
+ORACLE_SCHEMA=SALES        # the schema an unqualified table name is read in
+```
+
+`ORACLE_DSN` (an Easy Connect string, a connect descriptor or a `tnsnames.ora`
+alias) can replace host, port and service. Sessions are read-only.
+
+What is different on Oracle:
+
+| Oracle | What it means for a model | Example |
+|---|---|---|
+| A name written without quotes is stored in upper case. OrionBelt quotes every name, so it matches the case exactly | Write table and column codes in upper case, unless they were created with quotes | A table created as `CREATE TABLE orders (amount ...)` is `code: ORDERS`, its column `code: AMOUNT` |
+| The empty string is NULL | A filter `= ''` keeps no row. A function that would return an empty string returns NULL | `split_part('a,b,c', ',', 9)` is NULL, where the other engines return `''` |
+| A `DATE` has a time of day | A column declared `abstractType: date` is read as its day, so two times of one day are one group. A filter on a day finds every time in it, and an index on the column still serves it | `Order Date = '2024-03-01'` is `>= DATE '2024-03-01' AND < DATE '2024-03-02'` |
+| A sum, minimum or maximum of a `NUMBER` has no width, and its driver reads it as a double | OrionBelt casts it back to a decimal. For a measure that returns its column's values (`min`, `max`, `first`) and for a federated query's sums, the width is the column's: declare `sqlPrecision` and `sqlScale` on every decimal column, or those arrive as doubles | `Amount: {code: AMOUNT, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}` |
+| The session's time zone is the client machine's | OrionBelt does not read it. Set `DB_TIMEZONE` to the zone that times without a zone were written in | `DB_TIMEZONE=Europe/Berlin` |
+| No `UNNEST` | A [nested data object](model-format.md#nested-data-objects-nestedin) cannot take its rows from an array column. Declare `code` beside `nestedIn` to read a flattening view instead, as on Dremio | `code: V_CHARGE_LABELS` |
+| `contains` is `LIKE '%value%'`, which matches case | `Name contains 'smith'` does not find `Smith`, as on Snowflake. Use `ilike` for a match that ignores case | `Name ilike '%smith%'` |
+
 ## Capabilities Matrix
 
 Each dialect declares capability flags that the compiler uses to choose SQL generation strategies.
 
-| Capability | BigQuery | ClickHouse | Databricks | Dremio | DuckDB | MySQL | Postgres | Snowflake |
-|-----------|----------|------------|------------|--------|--------|-------|----------|-----------|
-| `supports_cte` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `supports_qualify` | Yes | No | No | No | Yes | No | No | Yes |
-| `supports_arrays` | Yes | Yes | Yes | No | Yes | No | Yes | Yes |
-| `supports_window_filters` | Yes | No | No | No | Yes | No | No | Yes |
-| `supports_ilike` | No | Yes | No | No | Yes | No | Yes | Yes |
-| `supports_time_travel` | No | No | No | No | No | No | No | Yes |
-| `supports_semi_structured` | Yes | No | No | No | No | No | No | Yes |
-| `supports_union_all_by_name` | No | No | No | No | Yes | No | No | Yes |
-| `supports_group_by_all` | Yes | Yes | Yes | No | Yes | No | No | Yes |
+| Capability | BigQuery | ClickHouse | Databricks | Dremio | DuckDB | MySQL | Oracle | Postgres | Snowflake |
+|-----------|----------|------------|------------|--------|--------|-------|--------|----------|-----------|
+| `supports_cte` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| `supports_qualify` | Yes | No | No | No | Yes | No | No | No | Yes |
+| `supports_arrays` | Yes | Yes | Yes | No | Yes | No | No | Yes | Yes |
+| `supports_window_filters` | Yes | No | No | No | Yes | No | No | No | Yes |
+| `supports_ilike` | No | Yes | No | No | Yes | No | No | Yes | Yes |
+| `supports_time_travel` | No | No | No | No | No | No | No | No | Yes |
+| `supports_semi_structured` | Yes | No | No | No | No | No | No | No | Yes |
+| `supports_union_all_by_name` | No | No | No | No | Yes | No | No | No | Yes |
+| `supports_group_by_all` | Yes | Yes | Yes | No | Yes | No | No | No | Yes |
 
 ## Identifier Quoting
 
@@ -92,6 +124,7 @@ Each dialect declares capability flags that the compiler uses to choose SQL gene
 | Dremio | Double quotes | `"column_name"` |
 | DuckDB | Double quotes | `"column_name"` |
 | MySQL | Backticks | `` `column_name` `` |
+| Oracle | Double quotes | `"column_name"` |
 | Postgres | Double quotes | `"column_name"` |
 | Snowflake | Double quotes | `"column_name"` |
 
@@ -163,6 +196,18 @@ The `timeGrain` is rendered differently per dialect:
     DATE_FORMAT(`order_date`, '%Y-%m-%d')           -- day
     ```
 
+=== "Oracle"
+
+    ```sql
+    TRUNC("order_date", 'MM')     -- month
+    TRUNC("order_date", 'YYYY')   -- year
+    TRUNC("order_date", 'Q')      -- quarter
+    TRUNC("order_date", 'IW')     -- week (ISO, Monday)
+    TRUNC("order_date", 'DD')     -- day
+    ```
+
+    Oracle has no `DATE_TRUNC`. A week is `'IW'`, never `'D'`, which follows the session's `NLS_TERRITORY`. Months, quarters and years are Gregorian whatever the session's calendar.
+
 === "Postgres"
 
     ```sql
@@ -221,6 +266,14 @@ The `contains` filter operator is rendered per dialect:
 
     MySQL string comparisons are case-insensitive by default with `utf8mb4_general_ci` collation, so `LIKE` is sufficient (no `ILIKE` needed).
 
+=== "Oracle"
+
+    ```sql
+    "column" LIKE '%search%' ESCAPE '\'
+    ```
+
+    Oracle compares text by its characters, so the match is case-sensitive, as Snowflake's is.
+
 === "Postgres"
 
     ```sql
@@ -237,14 +290,14 @@ The `contains` filter operator is rendered per dialect:
 
 OrionBelt automatically wraps aggregate expressions with `CAST` based on resolved OBML data types. Each dialect maps OBML types to its native SQL types:
 
-| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks | DuckDB | Dremio |
-|-----------|----------|-----------|------------|----------|-------|------------|--------|--------|
-| `decimal(p, s)` | `NUMERIC(p, s)` | `NUMBER(p, s)` | `Decimal(p, s)` | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` |
-| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` | `BIGINT` | `BIGINT` |
-| `integer` | `INTEGER` | `NUMBER(38, 0)` | `Int32` | `INT64` | `INTEGER` | `INT` | `INTEGER` | `INTEGER` |
-| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` | `DOUBLE` | `DOUBLE` |
-| `string` | `TEXT` | `VARCHAR` | `String` | `STRING` | `VARCHAR(65535)` | `STRING` | `VARCHAR` | `VARCHAR` |
-| `boolean` | `BOOLEAN` | `BOOLEAN` | `Bool` | `BOOL` | `TINYINT(1)` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` |
+| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks | DuckDB | Dremio | Oracle |
+|-----------|----------|-----------|------------|----------|-------|------------|--------|--------|--------|
+| `decimal(p, s)` | `NUMERIC(p, s)` | `NUMBER(p, s)` | `Decimal(p, s)` | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` |
+| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` | `BIGINT` | `BIGINT` | `NUMBER(19)` |
+| `integer` | `INTEGER` | `NUMBER(38, 0)` | `Int32` | `INT64` | `INTEGER` | `INT` | `INTEGER` | `INTEGER` | `NUMBER(10)` |
+| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` | `DOUBLE` | `DOUBLE` | `BINARY_DOUBLE` |
+| `string` | `TEXT` | `VARCHAR` | `String` | `STRING` | `VARCHAR(65535)` | `STRING` | `VARCHAR` | `VARCHAR` | `VARCHAR2(4000)` |
+| `boolean` | `BOOLEAN` | `BOOLEAN` | `Bool` | `BOOL` | `TINYINT(1)` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` |
 
 **Maximum decimal precision** (values are clamped):
 
@@ -253,7 +306,7 @@ OrionBelt automatically wraps aggregate expressions with `CAST` based on resolve
 | Postgres | 131,072 |
 | ClickHouse | 76 |
 | MySQL | 65 |
-| Snowflake, DuckDB, Databricks, Dremio | 38 |
+| Snowflake, DuckDB, Databricks, Dremio, Oracle | 38 |
 | BigQuery | 38 |
 
 !!! note "ClickHouse: division is in Float64"
@@ -308,6 +361,17 @@ OrionBelt automatically wraps aggregate expressions with `CAST` based on resolve
     ```
 
     BigQuery uses its own type names (`INT64`, `FLOAT64`, `STRING`, `BOOL`) but standard `CAST` syntax.
+
+=== "Oracle"
+
+    ```sql
+    CAST(expr AS NUMBER(10))
+    CAST(expr AS VARCHAR2(4000))
+    TRUNC(CAST(expr AS DATE))
+    DATE '2024-03-01'          -- a date literal
+    ```
+
+    Oracle has no `BIGINT`, `TEXT` or `VARCHAR` without a length. A cast to `DATE` keeps the time of day, so it is truncated. A text date is written as a typed literal, which does not depend on the session's `NLS_DATE_FORMAT`.
 
 === "ClickHouse"
 
@@ -364,7 +428,7 @@ An average of an integer or decimal column is exact on every dialect, rounded ha
 
 | Dialect | Integer column | Decimal column |
 |---------|----------------|----------------|
-| PostgreSQL, MySQL | `AVG(col)` | `AVG(col)` |
+| PostgreSQL, MySQL, Oracle | `AVG(col)` | `AVG(col)` |
 | BigQuery | `TRUNC(AVG(CAST(col AS BIGNUMERIC)), P)`, `P` 9 or one past the result's places | the same |
 | Snowflake | long division in `NUMBER(38, 0)` integers with `MOD`, over `SUM(CAST(col AS NUMBER(38, 0)))` | the same, over `SUM(col)` |
 | Databricks, Dremio | below 6 places, long division in `DECIMAL(38, 0)` integers with `MOD`; from 6 to 14, `SUM(CAST(col AS DECIMAL(38, 0)))` cast to the scale and divided by `COUNT(col)` | long division, over `SUM(col)` |
@@ -390,6 +454,7 @@ A `float` column is averaged as a double on every dialect.
 | Dremio | `ANY_VALUE(col)` |
 | DuckDB | `ANY_VALUE(col)` |
 | MySQL | `ANY_VALUE(col)` |
+| Oracle | `ANY_VALUE(col)` |
 | Postgres | `ANY_VALUE(col)` |
 | Snowflake | `ANY_VALUE(col)` |
 
@@ -405,10 +470,11 @@ A `float` column is averaged as a double on every dialect.
 | Dremio | `MEDIAN(CAST(col AS DOUBLE))` |
 | DuckDB | `MEDIAN(CAST(col AS DOUBLE))` |
 | MySQL | the middle one or two values of `GROUP_CONCAT(col ORDER BY col SEPARATOR ',')`, picked with `SUBSTRING_INDEX`, read back as `DOUBLE`, each halved, then added |
+| Oracle | `MEDIAN(col)` |
 | Postgres | `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY col)` |
 | Snowflake | `MEDIAN(col)` |
 
-Each engine's own shortcut answers something else, measured on all eight: BigQuery's `APPROX_QUANTILES` is approximate, Postgres' `PERCENTILE_DISC` takes the lower middle value, ClickHouse's `median` samples (and has no upper-case `MEDIAN`), DuckDB's `MEDIAN` of a DECIMAL rounds to the column's scale, and Dremio's loses small DECIMAL values (0.0 for 0.000000001). The result is a floating-point number on Postgres, DuckDB, ClickHouse, MySQL and Dremio, and computed as one on Snowflake and Databricks (Snowflake's `MEDIAN` returns a NUMBER, but 9007199254740992 for a single 9007199254740993, as `PERCENTILE_CONT` does). On BigQuery it is exact NUMERIC for an INT64 or NUMERIC column (rounded once to its scale), BIGNUMERIC for a BIGNUMERIC one and FLOAT64 for a FLOAT64 one, the same for a filtered or multi-fact measure. The midpoint adds two values only of opposite signs and subtracts them only of the same sign, so it never overflows the column's type, and it rounds once, away from zero, like the mean.
+Each engine's own shortcut answers something else, measured on all nine: BigQuery's `APPROX_QUANTILES` is approximate, Postgres' `PERCENTILE_DISC` takes the lower middle value, ClickHouse's `median` samples (and has no upper-case `MEDIAN`), DuckDB's `MEDIAN` of a DECIMAL rounds to the column's scale, and Dremio's loses small DECIMAL values (0.0 for 0.000000001). The result is a floating-point number on Postgres, DuckDB, ClickHouse, MySQL and Dremio, and on Oracle, whose exact `MEDIAN` is a `NUMBER` without a precision, which its driver reads as a double. It is computed as one on Snowflake and Databricks (Snowflake's `MEDIAN` returns a NUMBER, but 9007199254740992 for a single 9007199254740993, as `PERCENTILE_CONT` does). On BigQuery it is exact NUMERIC for an INT64 or NUMERIC column (rounded once to its scale), BIGNUMERIC for a BIGNUMERIC one and FLOAT64 for a FLOAT64 one, the same for a filtered or multi-fact measure. The midpoint adds two values only of opposite signs and subtracts them only of the same sign, so it never overflows the column's type, and it rounds once, away from zero, like the mean.
 
 !!! warning "Dremio: a median over no rows returns no row"
     An ungrouped query whose `median` reads no rows (a filter removed them all) returns no row on Dremio, with every other column of it, where the other engines return one row of NULLs. This is the engine's behavior for `MEDIAN` and `PERCENTILE_CONT` alike. Grouped queries are unaffected: a group with no rows has no row anywhere.
@@ -428,12 +494,13 @@ Each engine's own shortcut answers something else, measured on all eight: BigQue
 | Dremio | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY CAST(col AS DOUBLE))` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)` |
 | DuckDB | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY CAST(col AS DOUBLE))` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)` |
 | MySQL | the values around the position in `GROUP_CONCAT(col ORDER BY col SEPARATOR ',')`, read back as `DOUBLE`: `lower * (1 - w) + upper * w`, the weight divided before it multiplies (1e307 and 2e307 would overflow otherwise) | the `ceil(p * n)`-th value, read back as `DOUBLE` |
+| Oracle | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY col)` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)`, cast to the column's type |
 | Postgres | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY col)` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)` |
 | Snowflake | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY col)` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)` |
 
 The renderings that find the position themselves (BigQuery, ClickHouse's and Databricks' discrete one, MySQL) compute it in integers from the fraction as a ratio of a power of ten: as a double, `0.3 * 10` is 3.0000000000000004, whose ceiling would be the 4th value. That is why `percentile` takes at most 9 decimal places. ClickHouse's `quantileExact` and `quantileExactLow` are not `PERCENTILE_DISC` (2, 4 and 10 at 0.1, 0.3 and 0.9 of 1 to 10, where it is 1, 3 and 9), and Databricks' and Dremio's `PERCENTILE_DISC` return a DOUBLE, which rounds an integer past 2^53. Databricks reads the sorted array instead; Dremio indexes arrays only by a literal, so its discrete percentile stays a DOUBLE, as MySQL's is.
 
-The continuous percentile has the median's types: a floating-point number on Postgres, DuckDB, ClickHouse, MySQL and Dremio, computed as one on Snowflake and Databricks, and exact on BigQuery (BIGNUMERIC over INT64 and NUMERIC values). The discrete one is a value of the column on Postgres, DuckDB, Snowflake, Databricks, ClickHouse and BigQuery. Dremio's empty-group and Snowflake's wide-NUMBER behavior above apply to `PERCENTILE_CONT` as well.
+The continuous percentile has the median's types: a floating-point number on Postgres, DuckDB, ClickHouse, MySQL, Dremio and Oracle, computed as one on Snowflake and Databricks, and exact on BigQuery (BIGNUMERIC over INT64 and NUMERIC values). The discrete one is a value of the column on Postgres, DuckDB, Snowflake, Databricks, ClickHouse, BigQuery and Oracle. Dremio's empty-group and Snowflake's wide-NUMBER behavior above apply to `PERCENTILE_CONT` as well.
 
 ### FIRST and LAST
 
@@ -447,6 +514,7 @@ The continuous percentile has the median's types: a floating-point number on Pos
 | Dremio | Not supported: no `MAX_BY`, no `ORDER BY` inside `ARRAY_AGG`, and its `ARRAY_AGG ... WITHIN GROUP` returns an empty array for the group whose key is NULL, which would read as a NULL `last` |
 | DuckDB | `arg_max(v, struct_pack(k := k, v := v)) FILTER (WHERE v IS NOT NULL AND k IS NOT NULL)` |
 | MySQL | Not supported: `GROUP_CONCAT` would return a string whatever the column's type |
+| Oracle | `MAX(CASE WHEN k IS NOT NULL THEN v END) KEEP (DENSE_RANK LAST ORDER BY CASE WHEN v IS NOT NULL THEN k END NULLS FIRST)` |
 | Postgres | `(ARRAY_AGG(v ORDER BY k DESC, v DESC) FILTER (WHERE v IS NOT NULL AND k IS NOT NULL))[1]` |
 | Snowflake | `MAX_BY(v, IFF(k IS NULL OR v IS NULL, NULL, ARRAY_CONSTRUCT(k, v)))` (arrays order as their elements: probed over numbers, dates, timestamps with and without a zone, strings and booleans) |
 
@@ -461,6 +529,7 @@ The continuous percentile has the median's types: a floating-point number on Pos
 | Dremio | Not supported |
 | DuckDB | `MODE(col)` |
 | MySQL | Not supported |
+| Oracle | `STATS_MODE(col)` |
 | Postgres | `MODE() WITHIN GROUP (ORDER BY col)` |
 | Snowflake | `MODE(col)` |
 
@@ -474,6 +543,7 @@ The continuous percentile has the median's types: a floating-point number on Pos
 | Dremio | `LISTAGG(col, sep)` | `LISTAGG(DISTINCT col, sep)` | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY col)` |
 | DuckDB | `STRING_AGG(col, sep)` | `STRING_AGG(DISTINCT col, sep)` | `STRING_AGG(col, sep ORDER BY col)` |
 | MySQL | `GROUP_CONCAT(col SEPARATOR sep)` | `GROUP_CONCAT(DISTINCT col SEPARATOR sep)` | `GROUP_CONCAT(col ORDER BY col SEPARATOR sep)` |
+| Oracle | `LISTAGG(col, sep)` | `LISTAGG(DISTINCT col, sep)` | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY col)` |
 | Postgres | `STRING_AGG(col, sep)` | `STRING_AGG(DISTINCT col, sep)` | `STRING_AGG(col, sep ORDER BY col)` |
 | Snowflake | `LISTAGG(col, sep)` | `LISTAGG(DISTINCT col, sep)` | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY col)` |
 
@@ -560,6 +630,7 @@ Period-over-period metrics require generating a date series (spine). Each dialec
 | MySQL | Numbers from a recursive CTE, `WITH RECURSIVE numbers AS (...)`, + `DATE_ADD` |
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |
 | Dremio | Numbers from a cross join of ten-row value sets + `TIMESTAMPADD` |
+| Oracle | Numbers from two `CONNECT BY LEVEL` row sources, blocks of a thousand by the places in a block, + month intervals or days |
 
 For details, see the [Period-over-Period Metrics](period-over-period.md) guide.
 
