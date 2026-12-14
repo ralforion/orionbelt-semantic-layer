@@ -144,6 +144,18 @@ def test_postgres_measure_sweep(
 
 
 @pytest.mark.parametrize("kind,name,dims", _SWEEP, ids=_IDS)
+def test_oracle_measure_sweep(
+    kind: str,
+    name: str,
+    dims: list[str],
+    vendor_oracle: VendorTarget,
+    commerce_model: SemanticModel,
+    pipeline: CompilationPipeline,
+) -> None:
+    _exec_item(kind, name, dims, vendor_oracle, commerce_model, pipeline)
+
+
+@pytest.mark.parametrize("kind,name,dims", _SWEEP, ids=_IDS)
 def test_mysql_measure_sweep(
     kind: str,
     name: str,

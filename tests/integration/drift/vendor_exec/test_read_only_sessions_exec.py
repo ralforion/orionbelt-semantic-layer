@@ -39,7 +39,7 @@ pytestmark = pytest.mark.docker
 
 TABLE = "read_only_sessions"
 #: The engines whose sessions OBSL opens read-only.
-READ_ONLY = {"postgres", "mysql", "clickhouse"}
+READ_ONLY = {"postgres", "mysql", "clickhouse", "oracle"}
 #: How long the other session's DROP may wait for a lock before it fails,
 #: rather than waiting for ever: (set, reset).
 LOCK_WAIT = {
@@ -127,7 +127,9 @@ def test_a_write_through_obsl_is_refused(target: VendorTarget) -> None:
         pytest.skip(f"{target.dialect} has no read-only session setting OBSL sets")
     _recreate(target, [("a",)])
 
-    with pytest.raises(ExecutionError, match=re.compile("read.?only", re.IGNORECASE)):
+    # Oracle: "ORA-28193: Can perform read operations only".
+    refused = re.compile("read.?only|read operations only", re.IGNORECASE)
+    with pytest.raises(ExecutionError, match=refused):
         execute_sql(f"INSERT INTO {_ref(target)} VALUES ('b')", dialect=target.dialect)
 
     assert _obsl_count(target) == 1
