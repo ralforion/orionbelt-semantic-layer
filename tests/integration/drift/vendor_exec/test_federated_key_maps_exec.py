@@ -143,8 +143,9 @@ def test_postgres_key_maps(vendor_postgres: VendorTarget) -> None:
 
 
 @pytest.mark.skip(
-    reason="Oracle's fact legs join no key map: pushes_key_maps is off, as its key "
-    "injection limit is 0, until both are measured on Oracle"
+    reason="Oracle's fact legs join no key map (pushes_key_maps): it parses rows of "
+    "VALUES in a time growing faster than their number, 2 s for 1,000 keys, and a map "
+    "of 10,000 failed with ORA-00600"
 )
 def test_oracle_key_maps(vendor_oracle: VendorTarget) -> None:
     _assert_mapped(vendor_oracle)
