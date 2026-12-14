@@ -863,6 +863,27 @@ class TestKeyInjection:
         assert federation.injected_fact_leg(plan, short, 10_000)[0].sql.startswith("IN (")
         assert federation.injected_fact_leg(plan, long, 10_000) == (fact, {})
 
+    def test_a_list_longer_than_oracle_takes_in_one_in_is_not_read(self) -> None:
+        """Oracle 23ai caps an ``IN`` list at 65,535 values (ORA-01795): a limit
+        set past it reads every key rather than refuse the query."""
+        fact = FederatedLeg(
+            name="leg_0", data_source="shop", dialect="oracle", sql="", data_objects=()
+        )
+        injected: list[dict[str, list[Any]]] = []
+        plan = FederatedPlan(
+            legs=(fact,),
+            combine_sql="",
+            injections=(KeyInjection("leg_1", "__fk0_0", "int"),),
+            inject=lambda keys, maps: injected.append(keys) or fact,
+        )
+        most = {"leg_1": pa.table({"__fk0_0": list(range(65_535))})}
+        more = {"leg_1": pa.table({"__fk0_0": list(range(65_536))})}
+
+        federation.injected_fact_leg(plan, most, 100_000)
+        assert [len(keys["__fk0_0"]) for keys in injected] == [65_535]
+        assert federation.injected_fact_leg(plan, more, 100_000) == (fact, {})
+        assert len(injected) == 1
+
     @pytest.mark.parametrize(
         ("dialect", "limit"),
         [
@@ -870,6 +891,7 @@ class TestKeyInjection:
             ("mysql", 10_000),
             ("clickhouse", 10_000),
             ("bigquery", 10_000),
+            ("oracle", 10_000),
             ("duckdb", 1_000),
             ("snowflake", 1_000),
             ("databricks", 1_000),

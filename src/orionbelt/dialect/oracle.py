@@ -274,6 +274,16 @@ class OracleDialect(Dialect):
     #: as a ``NUMBER`` without a precision (probed), read as a double.
     aggregates_lose_number_width = True
 
+    #: Measured with 5 million orders over 1 million keys, the fact leg alone
+    #: through OBSL's executor: every key 2.1 to 3.1 s, 10,000 keys 0.19 s
+    #: (0.22 s indexed), 10 keys 0.14 s (0.001 s indexed), 65,535 keys 1.1 s.
+    key_injection_max_keys = 10_000
+    max_in_list_values = 65_535
+    #: No key maps (``pushes_key_maps``): Oracle parses rows of ``VALUES`` in a
+    #: time growing faster than their number, 0.06 s for 100 keys and 2 s for
+    #: 1,000; a map of 10,000 took 330 s, or failed with ORA-00600
+    #: [KGL-heap-size-exceeded], where grouping 5 million rows by key took 7.8 s.
+
     _OBML_SIMPLE_TYPE_MAP: dict[str, str] = {
         # 19 digits hold every 64-bit integer; 10 every 32-bit one.
         "bigint": "NUMBER(19)",

@@ -478,8 +478,9 @@ def injected_fact_leg(
     is read so, else as a list where it may be. At most *max_keys* keys in
     all, of lists and maps alike, the legs with the fewest first; a leg past
     what is left is not read from, and the fact leg reads every value of that
-    key. *tables* holds the dimension legs' results. Lists and maps making the
-    statement longer than the engine parses are not read either
+    key. *tables* holds the dimension legs' results. A list longer than the
+    engine takes in one ``IN`` (:attr:`Dialect.max_in_list_values`) is not read,
+    nor are lists and maps making the statement longer than the engine parses
     (:attr:`Dialect.max_statement_bytes`).
 
     Returns the fact leg, and for each leg it joins a map of, the rows the
@@ -501,11 +502,15 @@ def injected_fact_leg(
     lists: dict[str, list[Any]] = {}
     maps: dict[str, list[Any]] = {}
     rows: dict[str, Any] = {}
+    engine = DialectRegistry.get(plan.legs[0].dialect)
     left = max_keys
     for column, (keys, mapped) in sorted(found.items(), key=lambda item: len(item[1][0])):
         if len(keys) > left:
             break
         if mapped is None:
+            longest_list = engine.max_in_list_values
+            if longest_list is not None and len(keys) > longest_list:
+                continue  # the engine refuses the list (ORA-01795): read every key
             lists[column] = keys
         else:
             maps[column] = keys
@@ -514,7 +519,7 @@ def injected_fact_leg(
     if not (lists or maps) or plan.inject is None:
         return plan.legs[0], {}
     fact = plan.inject(lists, maps)
-    longest = DialectRegistry.get(fact.dialect).max_statement_bytes
+    longest = engine.max_statement_bytes
     # Longer than the engine parses: it would refuse the query.
     if longest is not None and len(fact.sql.encode()) > longest:
         return plan.legs[0], {}
