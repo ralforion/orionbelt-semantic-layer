@@ -86,7 +86,9 @@ def cumulative_on_rows(
             # each row's period, whether or not the period had data.
             name = f"{prefix}_span_{len(values) + 1}"
             ctes.append(
-                CTE(name=name, query=span_select(span_rows, rows, names, time_name, m.name))
+                CTE(
+                    name=name, query=span_select(span_rows, rows, names, time_name, m.name, dialect)
+                )
             )
             values[m.name] = name
             continue
@@ -104,7 +106,9 @@ def cumulative_on_rows(
                 ColumnRef(name=time_name, table=source), ColumnRef(name=time_name, table=rows)
             )
             if name == time_name
-            else null_safe_eq(ColumnRef(name=name, table=source), ColumnRef(name=name, table=rows))
+            else null_safe_eq(
+                ColumnRef(name=name, table=source), ColumnRef(name=name, table=rows), dialect
+            )
             for name in names
         )
         without_rows = Select(
@@ -153,7 +157,9 @@ def cumulative_on_rows(
                 rolling.setdefault(tuple(_partition_names(m, resolved)), []).append(m)
         for count, (partitions, same_axis) in enumerate(rolling.items(), 1):
             name = f"{prefix}_rolling{suffix}" + ("" if count == 1 else f"_{count}")
-            query = _rolling_query(union_name, same_axis, time_name, list(partitions), resolved)
+            query = _rolling_query(
+                union_name, same_axis, time_name, list(partitions), resolved, dialect
+            )
             ctes.append(CTE(name=name, query=query))
             values.update((m.name, name) for m in same_axis)
     return ctes, values

@@ -11,10 +11,18 @@ SELECT spine_date,
        CASE WHEN (TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + LEAST(EXTRACT(DAY FROM CAST(spine_date AS TIMESTAMP(9))) - 1, (30 - MOD(EXTRACT(DAY FROM TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + 30), 31))) + (spine_date - TRUNC(spine_date))) >= (SELECT min_date FROM "date_range")
             THEN (TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + LEAST(EXTRACT(DAY FROM CAST(spine_date AS TIMESTAMP(9))) - 1, (30 - MOD(EXTRACT(DAY FROM TRUNC(spine_date, 'MM') + NUMTOYMINTERVAL(-12, 'MONTH') + 30), 31))) + (spine_date - TRUNC(spine_date))) END AS spine_date_prev
 FROM (
-  SELECT CAST((SELECT min_date FROM "date_range") + NUMTOYMINTERVAL(LEVEL - 1, 'MONTH') AS DATE) AS spine_date
-  FROM dual
-  WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
-  CONNECT BY LEVEL <= FLOOR(((EXTRACT(YEAR FROM (SELECT max_date FROM "date_range")) * 12 + EXTRACT(MONTH FROM (SELECT max_date FROM "date_range"))) - (EXTRACT(YEAR FROM (SELECT min_date FROM "date_range")) * 12 + EXTRACT(MONTH FROM (SELECT min_date FROM "date_range"))))) + 1
+  SELECT CAST((SELECT min_date FROM "date_range") + NUMTOYMINTERVAL((spine_block * 1000 + spine_place), 'MONTH') AS DATE) AS spine_date
+  FROM (
+    SELECT LEVEL - 1 AS spine_block
+    FROM dual
+    WHERE (SELECT min_date FROM "date_range") <= (SELECT max_date FROM "date_range")
+    CONNECT BY LEVEL <= FLOOR(((EXTRACT(YEAR FROM (SELECT max_date FROM "date_range")) * 12 + EXTRACT(MONTH FROM (SELECT max_date FROM "date_range"))) - (EXTRACT(YEAR FROM (SELECT min_date FROM "date_range")) * 12 + EXTRACT(MONTH FROM (SELECT min_date FROM "date_range")))) / 1000) + 1
+  ), (
+    SELECT LEVEL - 1 AS spine_place
+    FROM dual
+    CONNECT BY LEVEL <= 1000
+  )
+  WHERE (spine_block * 1000 + spine_place) <= ((EXTRACT(YEAR FROM (SELECT max_date FROM "date_range")) * 12 + EXTRACT(MONTH FROM (SELECT max_date FROM "date_range"))) - (EXTRACT(YEAR FROM (SELECT min_date FROM "date_range")) * 12 + EXTRACT(MONTH FROM (SELECT min_date FROM "date_range"))))
 ) spine
 ),
 "pop_base" AS (

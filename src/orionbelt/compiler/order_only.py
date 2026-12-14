@@ -112,13 +112,16 @@ def wrap_order_only(ast: Select, ctx: CompileContext) -> Select:
     on: Expr = null_safe_eq(
         ColumnRef(name=dimensions[0], table=SORTED_ROWS),
         ColumnRef(name=dimensions[0], table=SORT_KEYS),
+        ctx.dialect,
     )
     for alias in dimensions[1:]:
         on = BinaryOp(
             left=on,
             op="AND",
             right=null_safe_eq(
-                ColumnRef(name=alias, table=SORTED_ROWS), ColumnRef(name=alias, table=SORT_KEYS)
+                ColumnRef(name=alias, table=SORTED_ROWS),
+                ColumnRef(name=alias, table=SORT_KEYS),
+                ctx.dialect,
             ),
         )
 

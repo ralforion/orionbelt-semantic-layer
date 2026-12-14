@@ -394,6 +394,15 @@ class DialectCapabilities:
 PORTABLE_DECIMAL_PRECISION = 38
 
 
+def spelled_null_safe_equal(left: Expr, right: Expr) -> Expr:
+    """``left = right OR (left IS NULL AND right IS NULL)``."""
+    return BinaryOp(
+        left=BinaryOp(left, "=", right),
+        op="OR",
+        right=BinaryOp(IsNull(expr=left), "AND", IsNull(expr=right)),
+    )
+
+
 class Dialect(ABC):
     """Abstract base for all SQL dialects.
 
@@ -2782,6 +2791,17 @@ class Dialect(ABC):
         division's own precedence, and is rendered only once.
         """
         return dividend_sql
+
+    def null_safe_equal(self, left: Expr, right: Expr) -> Expr:
+        """``left = right`` that also holds where both are NULL: what the
+        compiler joins the parts of a query on, so a NULL group finds its row.
+
+        Spelled out (:func:`spelled_null_safe_equal`), which every engine reads.
+        A dialect writes it otherwise where its engine answers this one wrongly.
+        Only the compiler's own conditions come here: an expression a model
+        writes the same way is compiled as written.
+        """
+        return spelled_null_safe_equal(left, right)
 
     def guard_zero_divisor(self, right: Expr | None, right_sql: str) -> str:
         """Wrap a divisor so that dividing by zero yields NULL, not chaos.

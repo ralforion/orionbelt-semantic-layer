@@ -80,6 +80,10 @@ _TRUNC_FORMATS: dict[str, str] = {
 #: Months per calendar unit.
 _MONTHS: dict[str, int] = {"year": 12, "quarter": 3, "month": 1}
 
+#: The periods of a date spine one ``CONNECT BY`` makes, a block of them; a
+#: spine is as many blocks as it takes (:meth:`OracleDialect.render_date_spine_cte_sql`).
+_SPINE_BLOCK = 1000
+
 #: Day-to-second units, for ``NUMTODSINTERVAL``; a week is seven days.
 _DAY_UNITS: dict[str, tuple[int, str]] = {
     "week": (7, "DAY"),
@@ -463,6 +467,21 @@ class OracleDialect(Dialect):
             left, right = self._as_compared(left, right), self._as_compared(right, left)
         return super()._compile_binary_op(left, op, right)
 
+    def null_safe_equal(self, left: Expr, right: Expr) -> Expr:
+        """The compiler's join on two values that may be NULL, as the ``CASE``
+        ``IS NOT DISTINCT FROM`` is (:meth:`_compile_distinct_from`).
+
+        The spelled-out ``OR`` lost rows as a join's condition: two grouped CTEs
+        keyed by a ``CAST(... AS TIMESTAMP)``, left-joined on it, with a
+        ``WHERE`` on the right side's value, returned only the NULL key's row
+        (probed on 23ai Free; the ``CASE`` returns every row). Built here, for
+        the compiler's conditions alone: a model's own ``a = b OR (...)`` is
+        NULL where ``a`` or ``b`` alone is, and stays so.
+        """
+        same = super().null_safe_equal(left, right)
+        distinct = CaseExpr(when_clauses=[(same, Literal.number(0))], else_clause=Literal.number(1))
+        return BinaryOp(left=distinct, op="=", right=Literal.number(0))
+
     def _compile_distinct_from(self, left: Expr, op: str, right: Expr) -> str:
         """``IS [NOT] DISTINCT FROM``, which Oracle does not have (ORA-00908).
 
@@ -474,15 +493,12 @@ class OracleDialect(Dialect):
         the type of *a*, so it disagrees with ``=`` on a time against a date,
         ``1`` against ``'01'`` and a ``CHAR`` against a literal, and the answer
         changes with the order of the two.
+
         """
-        same = BinaryOp(
-            BinaryOp(left, "=", right),
-            "OR",
-            BinaryOp(IsNull(expr=left), "AND", IsNull(expr=right)),
-        )
-        distinct = CaseExpr(when_clauses=[(same, Literal.number(0))], else_clause=Literal.number(1))
-        answer = Literal.number(1 if op == "IS DISTINCT FROM" else 0)
-        return super()._compile_binary_op(distinct, "=", answer)
+        equal = self._compile_binary_op(left, "=", right)
+        both_null = super()._compile_binary_op(IsNull(expr=left), "AND", IsNull(expr=right))
+        answer = 1 if op == "IS DISTINCT FROM" else 0
+        return f"CASE WHEN {equal} OR {both_null} THEN 0 ELSE 1 END = {answer}"
 
     def _day_bounds(self, column: Expr, op: str, day: datetime.date) -> str | None:
         """*column* compared with *day* as its day would be, through bounds on
@@ -621,6 +637,18 @@ class OracleDialect(Dialect):
         return False
 
     # -- dates and times -----------------------------------------------------
+
+    def render_time_grain(self, column: Expr, grain: TimeGrain) -> Expr:
+        """The period as the catalog's ``date_trunc``, a week's and a fiscal
+        one's too, as a filter on the period writes it (``make_period_expr``).
+
+        It compiles to the calendar's week and the fiscal floor, the SQL the
+        base class writes for them, but stays a node :func:`_is_whole_date`
+        knows for a midnight. A period cast to a date is then truncated nowhere
+        or everywhere: a ``SELECT`` and ``GROUP BY`` of ``TRUNC(CAST(...))``
+        with a ``HAVING`` of the ``CAST`` alone is ORA-00979.
+        """
+        return self._render_time_grain(column, grain)
 
     def _render_time_grain(self, column: Expr, grain: TimeGrain) -> Expr:
         return FunctionCall(name="date_trunc", args=[Literal.string(grain.value), column])
@@ -874,9 +902,15 @@ class OracleDialect(Dialect):
         bounds (:func:`_month_number`) or the days: a condition on the next
         period would make it, and the one after December 9999 is past the last
         date Oracle has (ORA-01841).
+
+        The periods are blocks of :data:`_SPINE_BLOCK` by the places in a block,
+        two row sources of a few thousand rows at most: one ``CONNECT BY`` of
+        the 2.9 million days from 2023 to a placeholder 9999-12-31 ran out of
+        memory (ORA-30009).
         """
         per = _MONTHS[grain] if grain in _MONTHS else _DAY_UNITS[grain][0]
-        n = "LEVEL - 1" if per == 1 else f"(LEVEL - 1) * {per}"
+        index = f"(spine_block * {_SPINE_BLOCK} + spine_place)"
+        n = index if per == 1 else f"{index} * {per}"
         if grain in _MONTHS:
             step = f"CAST({min_date} + {_month_interval(n)} AS DATE)"
             between = f"({_month_number(max_date)} - {_month_number(min_date)})"
@@ -888,9 +922,17 @@ class OracleDialect(Dialect):
         source = self.alias_relation(
             f"(\n"
             f"  SELECT {step} AS spine_date\n"
-            f"  FROM dual\n"
-            f"  WHERE {min_date} <= {max_date}\n"
-            f"  CONNECT BY LEVEL <= FLOOR({last}) + 1\n"
+            f"  FROM (\n"
+            f"    SELECT LEVEL - 1 AS spine_block\n"
+            f"    FROM dual\n"
+            f"    WHERE {min_date} <= {max_date}\n"
+            f"    CONNECT BY LEVEL <= FLOOR({last} / {_SPINE_BLOCK}) + 1\n"
+            f"  ), (\n"
+            f"    SELECT LEVEL - 1 AS spine_place\n"
+            f"    FROM dual\n"
+            f"    CONNECT BY LEVEL <= {_SPINE_BLOCK}\n"
+            f"  )\n"
+            f"  WHERE {index} <= {last}\n"
             f")",
             "spine",
         )

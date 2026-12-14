@@ -97,8 +97,13 @@ def _without_settings(sql: str, dialect_name: str) -> tuple[str, str]:
     return sql, ""
 
 
+#: The dialects whose SQL is laid out (:func:`_laid_out`), never written again
+#: by sqlglot, which would change what it computes.
+_LAID_OUT = frozenset({"obsldremio", "oracle"})
+
+
 def _pretty(sql: str, sg_dialect: str) -> str:
-    if sg_dialect == "obsldremio":
+    if sg_dialect in _LAID_OUT:
         return _laid_out(sql, sg_dialect)
     try:
         return sqlglot.transpile(sql, read=sg_dialect, write=sg_dialect, pretty=True)[0]
@@ -172,9 +177,12 @@ def _laid_out(sql: str, sg_dialect: str) -> str:
     it is parsed with, rewrites ``CONVERT_TIMEZONE``, ``TIMESTAMPDIFF``,
     ``DAYOFWEEK``, ``PERCENTILE_DISC`` and more into functions Dremio does not
     have or that compute something else, and sqlglot's own Dremio dialect
-    others, so the SQL shown could not be run as it was. Every token here is
-    the one the compiler wrote, and the result is returned only if it reads as
-    the same tokens with the same comments.
+    others, so the SQL shown could not be run as it was. And for Oracle, whose
+    ``TIMESTAMP '... +00:00'`` sqlglot writes as a ``TO_TIMESTAMP`` with no
+    zone in its format (ORA-01830), and ``BINARY_DOUBLE`` as ``DOUBLE
+    PRECISION``, a decimal ``NUMBER`` there. Every token here is the one the
+    compiler wrote, and the result is returned only if it reads as the same
+    tokens with the same comments.
     """
     dialect = sqlglot.Dialect.get_or_raise(sg_dialect)
     try:

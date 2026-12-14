@@ -47,7 +47,6 @@ from orionbelt.ast.nodes import (
     Expr,
     From,
     FunctionCall,
-    IsNull,
     Join,
     JoinType,
     Literal,
@@ -61,6 +60,7 @@ from orionbelt.compiler.metric_expansion import expand_metric_expression, metric
 from orionbelt.compiler.outer_order_by import remap_order_by
 from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery
 from orionbelt.compiler.star import grouping_flag_alias
+from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.compiler.window_wrap import _apply_metric_cast
 from orionbelt.models.semantic import SemanticModel
 
@@ -409,7 +409,9 @@ def wrap_with_totals(
     }
     # A CTE named like a table the plan reads hides it from every later CTE.
     relations = _relation_names(ast) | {"base"}
-    total_ctes, apart, apart_components, total_joins = _total_ctes(ast, resolved, taken, relations)
+    total_ctes, apart, apart_components, total_joins = _total_ctes(
+        ast, resolved, taken, relations, dialect
+    )
     # The base columns of the sums and counts each windowed average divides.
     helpers: dict[str, tuple[str, str]] = {}
     for measure in resolved.measures:
@@ -651,7 +653,11 @@ def _rows_of(ast: Select, resolved: ResolvedQuery) -> Select:
 
 
 def _total_ctes(
-    ast: Select, resolved: ResolvedQuery, taken: set[str], relations: set[str]
+    ast: Select,
+    resolved: ResolvedQuery,
+    taken: set[str],
+    relations: set[str],
+    dialect: Dialect | None,
 ) -> tuple[list[CTE], dict[str, Expr], dict[str, Expr], list[Join | Unnest]]:
     """The CTEs computing the measures :func:`computed_apart` asks for.
 
@@ -732,9 +738,10 @@ def _total_ctes(
         )
         on: Expr | None = None
         for dimension, alias in zip(grain, grain_names, strict=True):
-            match = _null_safe_eq(
+            match = null_safe_eq(
                 ColumnRef(name=dimension, table="base"),
                 ColumnRef(name=alias, table=name),
+                dialect,
             )
             on = match if on is None else BinaryOp(left=on, op="AND", right=match)
         joins.append(
@@ -743,15 +750,6 @@ def _total_ctes(
             )
         )
     return ctes, selected, components, joins
-
-
-def _null_safe_eq(left: Expr, right: Expr) -> Expr:
-    """``left = right``, also when both are NULL: a NULL member is a group too."""
-    return BinaryOp(
-        left=BinaryOp(left=left, op="=", right=right),
-        op="OR",
-        right=BinaryOp(left=IsNull(expr=left), op="AND", right=IsNull(expr=right)),
-    )
 
 
 def _get_alias(expr: Expr) -> str | None:

@@ -138,6 +138,7 @@ def _assert_date_arithmetic(vendor: VendorTarget) -> None:
     [
         "vendor_duckdb",
         "vendor_postgres",
+        "vendor_oracle",
         "vendor_mysql",
         "vendor_clickhouse",
         "vendor_snowflake",

@@ -657,6 +657,10 @@ FROM_SECONDS = {
     "dremio": "TO_TIMESTAMP(1700000000 + LENGTH({Event}))",
     "duckdb": "TO_TIMESTAMP(1700000000 + LENGTH({Event}))",
     "mysql": "FROM_UNIXTIME(1700000000 + LENGTH({Event}))",
+    "oracle": (
+        "TO_TIMESTAMP('1970-01-01', 'YYYY-MM-DD')"
+        " + NUMTODSINTERVAL(1700000000 + LENGTH({Event}), 'SECOND')"
+    ),
     "postgres": "TO_TIMESTAMP(1700000000 + LENGTH({Event}))",
     "snowflake": "TO_TIMESTAMP_TZ(1700000000 + LENGTH({Event}))",
 }
@@ -667,7 +671,7 @@ def test_two_facts_beside_a_computed_time_read_in_no_zone(target: VendorTarget) 
     fact's leg pads it with: BigQuery took no ``DATETIME`` NULL beside the
     ``TIMESTAMP`` of ``TIMESTAMP_SECONDS``. Every event's is a few seconds past
     2023-11-14 22:13:20 UTC, in November in any zone."""
-    model = _model(target, "month", later=FROM_SECONDS[target.dialect])
+    model = _model(target, "month", later=FROM_SECONDS[target.dialect].replace("'", "''"))
     select = {"dimensions": ["Later", "Back"], "measures": ["Revenue", "Quantity"]}
     rows = _run(target, model, select=select)
     later = [r for r in rows if r["later"] is not None]
@@ -746,6 +750,7 @@ FROM_A_CLOCK = {
     "dremio": "CONVERT_TIMEZONE('Europe/Berlin', 'UTC', {At})",
     "duckdb": "timezone('Europe/Berlin', {At})",
     "mysql": "TIMESTAMP({At})",
+    "oracle": "FROM_TZ({At}, 'Europe/Berlin')",
     "postgres": "timezone('Europe/Berlin', {At})",
     "snowflake": "CONVERT_TIMEZONE('UTC', {At})",
 }

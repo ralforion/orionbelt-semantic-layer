@@ -53,6 +53,9 @@ CASES: list[tuple[str, Any]] = [
     ("CASE WHEN (1 > 0) IS DISTINCT FROM (2 > 3) THEN 1 ELSE 0 END", 1),
     ("CASE WHEN ('foo' NOT ILIKE 'FOO') IS NULL THEN 1 ELSE 0 END", 0),
     ("CASE WHEN (1 IS DISTINCT FROM 2) IS NULL THEN 1 ELSE 0 END", 0),
+    # Spelled out, the comparison is NULL where one side alone is, and so is NOT of it.
+    ("CASE WHEN NOT (1 = NULL OR (1 IS NULL AND NULL IS NULL)) THEN 1 ELSE 0 END", 0),
+    ("CASE WHEN (1 = NULL OR (1 IS NULL AND NULL IS NULL)) IS NULL THEN 1 ELSE 0 END", 1),
 ]
 
 

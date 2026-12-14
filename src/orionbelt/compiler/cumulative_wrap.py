@@ -401,7 +401,9 @@ def wrap_with_cumulative(
             alias=name,
             on=_all_of(
                 null_safe_eq(
-                    ColumnRef(table=cte_name, name=d.name), ColumnRef(table=name, name=d.name)
+                    ColumnRef(table=cte_name, name=d.name),
+                    ColumnRef(table=name, name=d.name),
+                    dialect,
                 )
                 for d in resolved.dimensions
             ),
@@ -595,7 +597,9 @@ def _value_ctes(
         for (time_dim_name, partitions), same_axis in rolling.items():
             rolling_count += 1
             name = "cumulative_rolling" + ("" if rolling_count == 1 else f"_{rolling_count}")
-            query = _rolling_query(source, same_axis, time_dim_name, list(partitions), resolved)
+            query = _rolling_query(
+                source, same_axis, time_dim_name, list(partitions), resolved, dialect
+            )
             ctes.append(CTE(name=name, query=query))
             values.append((name, ctes, same_axis))
             ctes = []
@@ -818,6 +822,7 @@ def _rolling_query(
     time_dim_name: str,
     partitions: list[str],
     resolved: ResolvedQuery,
+    dialect: Dialect | None,
 ) -> Select:
     """Rolling windows of *metrics* over *source*, counting calendar periods.
 
@@ -860,7 +865,9 @@ def _rolling_query(
     on = _all_of(
         [
             *(
-                null_safe_eq(ColumnRef(table=current, name=p), ColumnRef(table=prior, name=p))
+                null_safe_eq(
+                    ColumnRef(table=current, name=p), ColumnRef(table=prior, name=p), dialect
+                )
                 for p in partitions
             ),
             BinaryOp(left=within, op="OR", right=both_undated),

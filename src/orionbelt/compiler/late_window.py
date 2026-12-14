@@ -248,7 +248,9 @@ def _cumulative_ctes(
         name = f"late_cumulative_{index}"
         if _is_rolling(m):
             partitions = _partition_names(m, resolved)
-            value = _rolling_query(source, [m], m.cumulative_time_dimension, partitions, resolved)
+            value = _rolling_query(
+                source, [m], m.cumulative_time_dimension, partitions, resolved, dialect
+            )
         else:
             value = Select(
                 columns=[
@@ -274,7 +276,9 @@ def _cumulative_ctes(
     for table in value_of.values():
         on: Expr | None = None
         for d in dim_names:
-            eq = null_safe_eq(ColumnRef(table=_BASE, name=d), ColumnRef(table=table, name=d))
+            eq = null_safe_eq(
+                ColumnRef(table=_BASE, name=d), ColumnRef(table=table, name=d), dialect
+            )
             on = eq if on is None else _and(on, eq)
         joins.append(Join(join_type=JoinType.LEFT, source=table, alias=table, on=on))
     ctes.append(

@@ -14,6 +14,7 @@ from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.compiler.validator import (
     _DIALECT_MAP,
     _FORMAT_MEMO,
+    _LAID_OUT,
     _FormatMemo,
     _laid_out,
     format_sql,
@@ -90,10 +91,8 @@ _DREMIO_FUNCTIONS = (
 )
 
 
-def _tokens(sql: str) -> list[tuple[object, str]]:
-    return [
-        (t.token_type, t.text) for t in sqlglot.Dialect.get_or_raise("obsldremio").tokenize(sql)
-    ]
+def _tokens(sql: str, sg_dialect: str = "obsldremio") -> list[tuple[object, str]]:
+    return [(t.token_type, t.text) for t in sqlglot.Dialect.get_or_raise(sg_dialect).tokenize(sql)]
 
 
 def test_dremio_sql_is_shown_with_every_function_as_written() -> None:
@@ -301,7 +300,11 @@ def test_parse_only_validation_reports_what_transpile_did(dialect: str, sql: str
     assert validate_sql(sql, dialect) == _transpile_errors(sql, _DIALECT_MAP[dialect])
 
 
-@pytest.mark.parametrize("dialect", sorted(set(_DIALECT_MAP) - {"dremio"}))
+#: The dialects whose SQL is laid out, never written again by sqlglot.
+_LAID_OUT_DIALECTS = sorted(d for d, sg in _DIALECT_MAP.items() if sg in _LAID_OUT)
+
+
+@pytest.mark.parametrize("dialect", sorted(set(_DIALECT_MAP) - set(_LAID_OUT_DIALECTS)))
 @pytest.mark.parametrize("sql", _PARITY_SQL)
 def test_memoized_format_matches_transpile(dialect: str, sql: str) -> None:
     sg = _DIALECT_MAP[dialect]
@@ -313,13 +316,32 @@ def test_memoized_format_matches_transpile(dialect: str, sql: str) -> None:
     assert format_sql(sql, dialect) == expected  # the memoized answer too
 
 
+@pytest.mark.parametrize("dialect", _LAID_OUT_DIALECTS)
 @pytest.mark.parametrize("sql", _PARITY_SQL)
-def test_memoized_dremio_format_is_its_layout(sql: str) -> None:
-    """Dremio's SQL is laid out, never written again by sqlglot."""
-    expected = _laid_out(sql, "obsldremio")
-    assert format_sql(sql, "dremio") == expected
-    assert format_sql(sql, "dremio") == expected
-    assert sql == expected or _tokens(expected) == _tokens(sql)
+def test_memoized_layout(dialect: str, sql: str) -> None:
+    """Dremio's and Oracle's SQL is laid out, never written again by sqlglot."""
+    sg = _DIALECT_MAP[dialect]
+    expected = _laid_out(sql, sg)
+    assert format_sql(sql, dialect) == expected
+    assert format_sql(sql, dialect) == expected
+    assert sql == expected or _tokens(expected, sg) == _tokens(sql, sg)
+
+
+def test_oracle_sql_is_shown_as_it_runs() -> None:
+    """sqlglot wrote a zoned ``TIMESTAMP`` literal as a ``TO_TIMESTAMP`` with no
+    zone in its format, which Oracle refuses (ORA-01830), and ``BINARY_DOUBLE``
+    as ``DOUBLE PRECISION``, a decimal ``NUMBER`` on Oracle."""
+    sql = (
+        'SELECT CAST(SUM("e"."amount") AS BINARY_DOUBLE) AS "Revenue"\n'
+        'FROM "events" "e"\n'
+        'WHERE "e"."at" >= TIMESTAMP \'2024-03-31 22:00:00 +00:00\''
+    )
+    assert format_sql(sql, "oracle") == (
+        "SELECT\n"
+        '  CAST(SUM("e"."amount") AS BINARY_DOUBLE) AS "Revenue"\n'
+        'FROM "events" "e"\n'
+        'WHERE "e"."at" >= TIMESTAMP \'2024-03-31 22:00:00 +00:00\''
+    )
 
 
 def test_repeated_format_is_served_from_the_memo() -> None:

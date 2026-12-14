@@ -114,6 +114,10 @@ def test_postgres_clock(vendor_postgres: VendorTarget) -> None:
     _assert_clock(vendor_postgres)
 
 
+def test_oracle_clock(vendor_oracle: VendorTarget) -> None:
+    _assert_clock(vendor_oracle)
+
+
 def test_mysql_clock(vendor_mysql: VendorTarget) -> None:
     _assert_clock(vendor_mysql)
 
