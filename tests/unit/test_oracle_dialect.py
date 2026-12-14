@@ -956,16 +956,26 @@ class TestDistinctFrom:
         )
 
     def test_the_compilers_null_safe_join_is_the_case_too(self) -> None:
-        """``a = b OR (a IS NULL AND b IS NULL)``, which the planners join CTEs on
-        (``null_safe_eq``): as a left join's condition, with a ``WHERE`` on the
-        right side's value, Oracle returned only the NULL key's row."""
-        assert ORACLE.compile_expr(null_safe_eq(self.A, self.B)) == f"{self.SAME} = 0"
-        other = BinaryOp(
+        """What the planners join CTEs on (``null_safe_eq``): as a left join's
+        condition, with a ``WHERE`` on the right side's value, the spelled-out
+        ``OR`` returned only the NULL key's row."""
+        assert ORACLE.compile_expr(null_safe_eq(self.A, self.B, ORACLE)) == f"{self.SAME} = 0"
+        postgres = DialectRegistry.get("postgres")
+        assert postgres.compile_expr(null_safe_eq(self.A, self.B, postgres)) == (
+            '"a" = "b" OR "a" IS NULL AND "b" IS NULL'
+        )
+
+    def test_a_models_own_null_safe_comparison_is_compiled_as_written(self) -> None:
+        """Unlike the ``CASE``, it is NULL where one side alone is, so ``NOT``
+        of it is NULL too, and a filter or a conditional measure leaves that
+        row out."""
+        spelled = BinaryOp(
             BinaryOp(self.A, "=", self.B),
             "OR",
-            BinaryOp(IsNull(expr=self.A), "AND", IsNull(expr=self.A)),
+            BinaryOp(IsNull(expr=self.A), "AND", IsNull(expr=self.B)),
         )
-        assert "CASE" not in ORACLE.compile_expr(other)
+        negated = UnaryOp(op="NOT", operand=spelled)
+        assert ORACLE.compile_expr(negated) == 'NOT ("a" = "b" OR "a" IS NULL AND "b" IS NULL)'
 
     def test_it_binds_as_a_comparison(self) -> None:
         """``NOT`` reads the whole comparison, as Oracle evaluates comparisons

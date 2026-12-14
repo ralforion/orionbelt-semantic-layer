@@ -26,7 +26,6 @@ from orionbelt.ast.nodes import (
     BinaryOp,
     Except,
     Expr,
-    IsNull,
     Join,
     RawSQL,
     Select,
@@ -34,6 +33,7 @@ from orionbelt.ast.nodes import (
     Unnest,
 )
 from orionbelt.compiler.resolution import ResolvedQuery
+from orionbelt.dialect.base import Dialect, spelled_null_safe_equal
 
 CTEQuery = Select | UnionAll | Except | RawSQL
 
@@ -54,17 +54,17 @@ def time_filters(resolved: ResolvedQuery, time_dim_name: str) -> list[Expr]:
     return [f.expression for f in resolved.where_filters if f.subject == axis]
 
 
-def null_safe_eq(left: Expr, right: Expr) -> Expr:
-    """``left = right`` that also matches when both sides are NULL.
+def null_safe_eq(left: Expr, right: Expr, dialect: Dialect | None) -> Expr:
+    """``left = right`` that also matches when both sides are NULL, so a NULL
+    dimension value still finds its row: as *dialect* writes it
+    (:meth:`Dialect.null_safe_equal`), spelled out without one.
 
     Spelled out rather than ``IS NOT DISTINCT FROM``, which not every engine
-    accepts, so a NULL dimension value still finds its look-back row.
+    accepts.
     """
-    return BinaryOp(
-        left=BinaryOp(left, "=", right),
-        op="OR",
-        right=BinaryOp(IsNull(expr=left), "AND", IsNull(expr=right)),
-    )
+    if dialect is None:
+        return spelled_null_safe_equal(left, right)
+    return dialect.null_safe_equal(left, right)
 
 
 def lookback_query(

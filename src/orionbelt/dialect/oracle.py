@@ -249,21 +249,6 @@ def _day_of(value: Expr) -> datetime.date | None:
         return None
 
 
-def _null_safe_pair(left: Expr, right: Expr) -> tuple[Expr, Expr] | None:
-    """*a* and *b* of ``a = b OR (a IS NULL AND b IS NULL)``, the NULL-safe
-    equality the compiler joins its CTEs on (``time_lookback.null_safe_eq``),
-    whose *left* and *right* these are; else ``None``."""
-    match left, right:
-        case (
-            BinaryOp(left=a, op="=", right=b),
-            BinaryOp(
-                left=IsNull(expr=x, negated=False), op="AND", right=IsNull(expr=y, negated=False)
-            ),
-        ) if (x, y) == (a, b):
-            return a, b
-    return None
-
-
 def _is_whole_date(expr: Expr) -> bool:
     """Whether *expr* is a midnight already: a truncation to a day or longer,
     or a column declared a date, which is read as its day."""
@@ -475,8 +460,6 @@ class OracleDialect(Dialect):
     def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
         if op.strip().upper() in _DISTINCT_FROM:
             return self._compile_distinct_from(left, op.strip().upper(), right)
-        if op.strip().upper() == "OR" and (pair := _null_safe_pair(left, right)) is not None:
-            return self._compile_distinct_from(pair[0], "IS NOT DISTINCT FROM", pair[1])
         if op.strip() in _COMPARISONS:
             day = _day_of(right) if _is_date_column(left) else None
             if day is not None and (bounded := self._day_bounds(left, op.strip(), day)):
@@ -484,9 +467,23 @@ class OracleDialect(Dialect):
             left, right = self._as_compared(left, right), self._as_compared(right, left)
         return super()._compile_binary_op(left, op, right)
 
+    def null_safe_equal(self, left: Expr, right: Expr) -> Expr:
+        """The compiler's join on two values that may be NULL, as the ``CASE``
+        ``IS NOT DISTINCT FROM`` is (:meth:`_compile_distinct_from`).
+
+        The spelled-out ``OR`` lost rows as a join's condition: two grouped CTEs
+        keyed by a ``CAST(... AS TIMESTAMP)``, left-joined on it, with a
+        ``WHERE`` on the right side's value, returned only the NULL key's row
+        (probed on 23ai Free; the ``CASE`` returns every row). Built here, for
+        the compiler's conditions alone: a model's own ``a = b OR (...)`` is
+        NULL where ``a`` or ``b`` alone is, and stays so.
+        """
+        same = super().null_safe_equal(left, right)
+        distinct = CaseExpr(when_clauses=[(same, Literal.number(0))], else_clause=Literal.number(1))
+        return BinaryOp(left=distinct, op="=", right=Literal.number(0))
+
     def _compile_distinct_from(self, left: Expr, op: str, right: Expr) -> str:
-        """``IS [NOT] DISTINCT FROM``, which Oracle does not have (ORA-00908),
-        and the ``a = b OR (a IS NULL AND b IS NULL)`` the compiler joins on.
+        """``IS [NOT] DISTINCT FROM``, which Oracle does not have (ORA-00908).
 
         ``CASE WHEN a = b OR (a IS NULL AND b IS NULL) THEN 0 ELSE 1 END`` is 1
         exactly where *a* and *b* are distinct, and never NULL: a NULL against 1
@@ -497,10 +494,6 @@ class OracleDialect(Dialect):
         ``1`` against ``'01'`` and a ``CHAR`` against a literal, and the answer
         changes with the order of the two.
 
-        As a join's condition the ``OR`` itself lost rows: two grouped CTEs
-        keyed by a ``CAST(... AS TIMESTAMP)``, left-joined on it, with a
-        ``WHERE`` on the right side's value, returned only the NULL key's row
-        (probed on 23ai Free; the ``CASE`` returns every row).
         """
         equal = self._compile_binary_op(left, "=", right)
         both_null = super()._compile_binary_op(IsNull(expr=left), "AND", IsNull(expr=right))

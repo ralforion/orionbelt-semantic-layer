@@ -493,9 +493,9 @@ def _with_population(
     if periods:
         ctes.append(CTE(name=_PERIODS, query=_distinct(source, periods)))
         joins.append(Join(join_type=JoinType.CROSS, source=_PERIODS, alias=_PERIODS))
-    on = _join_on(_KEYS, source, member_keys) if member_keys else None
+    on = _join_on(_KEYS, source, member_keys, dialect) if member_keys else None
     if periods:
-        by_period = _join_on(_PERIODS, source, periods)
+        by_period = _join_on(_PERIODS, source, periods, dialect)
         on = by_period if on is None else BinaryOp(left=on, op="AND", right=by_period)
     joins.append(Join(join_type=JoinType.LEFT, source=source, alias=source, on=on))
     # The measure where the member has a row, and NULL where it has none: an
@@ -661,7 +661,7 @@ def _carried(
                     join_type=JoinType.INNER,
                     source=_SHOWN,
                     alias=_SHOWN,
-                    on=_join_on(_CARRIED, _SHOWN, layout.periods),
+                    on=_join_on(_CARRIED, _SHOWN, layout.periods, dialect),
                 )
             ]
             if shown
@@ -1064,10 +1064,10 @@ def _hoist_ctes(ctes: list[CTE], captured: list[CTE]) -> None:
             raise RuntimeError(f"CTE '{cte.name}' was rewritten after the components were taken")
 
 
-def _join_on(left: str, right: str, dim_names: list[str]) -> Expr:
+def _join_on(left: str, right: str, dim_names: list[str], dialect: Dialect) -> Expr:
     on: Expr | None = None
     for d in dim_names:
-        part = null_safe_eq(ColumnRef(name=d, table=left), ColumnRef(name=d, table=right))
+        part = null_safe_eq(ColumnRef(name=d, table=left), ColumnRef(name=d, table=right), dialect)
         on = part if on is None else BinaryOp(left=on, op="AND", right=part)
     assert on is not None
     return on
@@ -1415,7 +1415,7 @@ def wrap_with_reaggregate(
                 join_type=JoinType.LEFT if dim_names else JoinType.CROSS,
                 source=name,
                 alias=name,
-                on=_join_on(anchor, name, dim_names) if dim_names else None,
+                on=_join_on(anchor, name, dim_names, dialect) if dim_names else None,
             )
         )
 

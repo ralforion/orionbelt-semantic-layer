@@ -111,7 +111,9 @@ class SpanRows:
     a day ends at midnight on the clock."""
 
 
-def span_select(rows: SpanRows, keys: str, names: list[str], time_name: str, name: str) -> Select:
+def span_select(
+    rows: SpanRows, keys: str, names: list[str], time_name: str, name: str, dialect: Dialect
+) -> Select:
     """The metric *name* for each row of *keys*: its measure over the rows in the
     span ending at the end of the row's period, grouped by *names*."""
 
@@ -148,7 +150,7 @@ def span_select(rows: SpanRows, keys: str, names: list[str], time_name: str, nam
         right=BinaryOp(left=time, op="<", right=end),
     )
     for group in rows.groups:
-        on = BinaryOp(left=on, op="AND", right=null_safe_eq(key(group), row(group)))
+        on = BinaryOp(left=on, op="AND", right=null_safe_eq(key(group), row(group), dialect))
     if not rows.groups and rows.keyed:
         # True whenever the range holds: both times are then non-NULL.
         on = BinaryOp(
@@ -372,5 +374,7 @@ def _span_value(
     )
     resolved.span_rows[m.name] = span_rows
     name = f"span_value_{index}"
-    value = CTE(name=name, query=span_select(span_rows, keys_name, group_names, time_name, m.name))
+    value = CTE(
+        name=name, query=span_select(span_rows, keys_name, group_names, time_name, m.name, dialect)
+    )
     return name, [*row_ctes, keys, value], [m]

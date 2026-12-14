@@ -111,6 +111,7 @@ from orionbelt.compiler.resolution import (
     make_dimension_expr,
 )
 from orionbelt.compiler.star import grouped_by_name, grouping_flag_alias
+from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.compiler.window_wrap import _ddm_window_components
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, Grouping, QueryFilter, Subquery
@@ -1139,9 +1140,10 @@ def wrap_with_grain_dedup(
         for name in grain:
             # NULL grain values must match, or a dimension that is legitimately
             # NULL would drop its deduplicated measure.
-            condition: Expr = _null_safe_eq(
+            condition: Expr = null_safe_eq(
                 ColumnRef(name=name, table=outer_from),
                 ColumnRef(name=name, table=cte_name),
+                dialect,
             )
             if cte_name in rolled_up:
                 # Matched by its GROUPING() flag, which tells a subtotal from a
@@ -1382,9 +1384,10 @@ def _deduplicated_at(
     )
     on: Expr | None = None
     for dim in group_dims:
-        condition = _null_safe_eq(
+        condition = null_safe_eq(
             ColumnRef(name=dim.name, table=groups_alias),
             ColumnRef(name=dim.name, table=values_alias),
+            dialect,
         )
         on = condition if on is None else BinaryOp(on, "AND", condition)
     measure_names_out = [
@@ -1783,20 +1786,6 @@ def _aggregate_at_grain(
         joins=ast.joins,
         where=ast.where,
         group_by=dim_exprs,
-    )
-
-
-def _null_safe_eq(left: Expr, right: Expr) -> Expr:
-    """``left = right`` that also matches when both sides are NULL.
-
-    Rendered as ``a = b OR (a IS NULL AND b IS NULL)`` rather than a dialect
-    ``IS NOT DISTINCT FROM`` / ``<=>`` so it stays portable across all eight
-    dialects with no codegen change.
-    """
-    return BinaryOp(
-        left=BinaryOp(left, "=", right),
-        op="OR",
-        right=BinaryOp(IsNull(expr=left), "AND", IsNull(expr=right)),
     )
 
 

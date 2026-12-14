@@ -164,7 +164,9 @@ def wrap_with_fill(
                 left=on,
                 op="AND",
                 right=null_safe_eq(
-                    ColumnRef(name=name, table=_SOURCE), ColumnRef(name=name, table=_MEMBERS)
+                    ColumnRef(name=name, table=_SOURCE),
+                    ColumnRef(name=name, table=_MEMBERS),
+                    dialect,
                 ),
             )
     joins.append(Join(join_type=JoinType.LEFT, source=_SOURCE, alias=_SOURCE, on=on))
@@ -227,6 +229,7 @@ def wrap_with_fill(
                             null_safe_eq(
                                 ColumnRef(name=d.name, table=value_cte),
                                 ColumnRef(name=d.coalesce_alias or d.name, table=_MEMBERS),
+                                dialect,
                             )
                             for d in resolved.dimensions
                             if d.name != time.name

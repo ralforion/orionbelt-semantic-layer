@@ -670,6 +670,7 @@ def wrap_with_filter_context(
                 null_safe_eq(
                     ColumnRef(name=dim_name, table=anchor),
                     ColumnRef(name=dim_name, table=cte_name),
+                    dialect,
                 )
                 for dim_name in grain
             ]
