@@ -120,6 +120,10 @@ def test_postgres_value_search(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
 
 
+def test_oracle_value_search(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
 def test_mysql_value_search(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

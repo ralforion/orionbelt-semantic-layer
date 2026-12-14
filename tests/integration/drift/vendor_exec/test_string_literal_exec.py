@@ -146,6 +146,7 @@ TEXT = {
     "clickhouse": "Nullable(String)",
     "databricks": "STRING",
     "mysql": "CHAR",
+    "oracle": "VARCHAR2(40)",
 }
 
 
@@ -188,6 +189,10 @@ def test_postgres_string_literals(vendor_postgres: VendorTarget) -> None:
     _assert_round_trip(vendor_postgres)
 
 
+def test_oracle_string_literals(vendor_oracle: VendorTarget) -> None:
+    _assert_round_trip(vendor_oracle)
+
+
 def test_mysql_string_literals(vendor_mysql: VendorTarget) -> None:
     _assert_round_trip(vendor_mysql)
 
@@ -218,6 +223,10 @@ def test_duckdb_text_outside_latin1_in_a_model(vendor_duckdb: VendorTarget) -> N
 
 def test_postgres_text_outside_latin1_in_a_model(vendor_postgres: VendorTarget) -> None:
     _assert_model(vendor_postgres)
+
+
+def test_oracle_text_outside_latin1_in_a_model(vendor_oracle: VendorTarget) -> None:
+    _assert_model(vendor_oracle)
 
 
 def test_mysql_text_outside_latin1_in_a_model(vendor_mysql: VendorTarget) -> None:
