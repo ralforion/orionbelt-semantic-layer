@@ -36,7 +36,9 @@ engine says:
     and some only once rows are read, which ``LIMIT 0`` never does.
 
 Dremio is absent for the same reason as in ``test_nested_plan_exec``: it has no
-FROM-clause unnest and reads the ``code`` table, an ordinary table probe.
+FROM-clause unnest and reads the ``code`` table, an ordinary table probe. So is
+Oracle, which reads no nested field; its probe is run on an ordinary table of
+its own instead (``test_oracle_probe``).
 """
 
 from __future__ import annotations
@@ -55,6 +57,7 @@ from orionbelt.service.db_executor import ExecutionError
 from ._seed import SCHEMA as SEED_SCHEMA
 from .conftest import VendorTarget
 from .test_nested_plan_exec import DDL, QUALIFIED, TABLE
+from .test_reaggregate_exec import _create
 
 pytestmark = pytest.mark.docker
 
@@ -291,6 +294,51 @@ def test_postgres_probe(vendor_postgres: VendorTarget, monkeypatch: pytest.Monke
     _assert_probe(vendor_postgres, monkeypatch)
     _assert_types(vendor_postgres, monkeypatch)
     _assert_sample(vendor_postgres, monkeypatch)
+
+
+#: An ordinary table, a computed column and a boolean, for Oracle, which reads no
+#: nested field: ``render_unnest`` refuses, with the ``code`` workaround.
+FLAT_MODEL_YAML = """
+version: "1.0"
+name: probe_flat
+dataObjects:
+  Charges:
+    code: probe_flat
+    schema: {schema}
+    columns:
+      Charge Id: {{code: id, abstractType: string}}
+      Cost: {{code: cost, abstractType: float}}
+      Net Cost: {{expression: "{{Cost}} * 0.8", abstractType: float}}
+      Is Costly: {{expression: "{{Cost}} > 75", abstractType: boolean}}
+"""
+
+
+def test_oracle_probe(vendor_oracle: VendorTarget, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the fixture's connection and OBSL's own driver, with a sample too;
+    a misspelled column, a wrong type and a fraction declared a boolean are
+    reported."""
+    _create(vendor_oracle, "probe_flat", [("id", 0), ("cost", 1)], [("a", 50.0), ("b", 100.0)])
+    assert _findings(vendor_oracle, monkeypatch, FLAT_MODEL_YAML) == []
+    assert _driver_findings(vendor_oracle, monkeypatch, FLAT_MODEL_YAML) == []
+    assert _driver_findings(vendor_oracle, monkeypatch, FLAT_MODEL_YAML, "100") == []
+
+    columns = "dataObjects.Charges.columns"
+    missing = FLAT_MODEL_YAML.replace("code: cost,", "code: costs,")
+    assert _driver_findings(vendor_oracle, monkeypatch, missing) == [
+        ("DATASOURCE_COLUMN_MISSING", f"{columns}.Cost.code"),
+        ("DATASOURCE_EXPRESSION_FAILED", f"{columns}.Net Cost.expression"),
+        ("DATASOURCE_EXPRESSION_FAILED", f"{columns}.Is Costly.expression"),
+    ]
+    wrong = FLAT_MODEL_YAML.replace('0.8", abstractType: float', '0.8", abstractType: string')
+    assert _driver_findings(vendor_oracle, monkeypatch, wrong) == [
+        ("DATASOURCE_TYPE_MISMATCH", f"{columns}.Net Cost.abstractType")
+    ]
+    fraction = FLAT_MODEL_YAML.replace(
+        '> 75", abstractType: boolean', '* 0.5", abstractType: boolean'
+    )
+    assert _driver_findings(vendor_oracle, monkeypatch, fraction) == [
+        ("DATASOURCE_TYPE_MISMATCH", f"{columns}.Is Costly.abstractType")
+    ]
 
 
 def test_mysql_probe(vendor_mysql: VendorTarget, monkeypatch: pytest.MonkeyPatch) -> None:
