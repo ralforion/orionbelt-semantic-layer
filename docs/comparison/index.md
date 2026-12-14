@@ -68,6 +68,7 @@ How OrionBelt Semantic Layer (OBSL) stacks up against the leading semantic layer
 - [vs. LookML / Looker](lookml.md) — the proprietary modeling language behind Google Cloud Looker
 - [vs. Cube](cube.md) — the OSS production semantic layer with pre-aggregations and multi-API parity (Postgres wire, REST, GraphQL)
 - [vs. AtScale](atscale.md) — the enterprise universal semantic layer with native MDX/DAX for Excel and Power BI live connections
+- [vs. Snowflake Semantic Views and Databricks Metric Views](warehouse-semantics.md) — semantic capabilities compared, not products: the semantic objects inside one warehouse
 
 ## What "portable" means here
 

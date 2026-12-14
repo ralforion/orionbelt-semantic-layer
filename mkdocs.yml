@@ -183,6 +183,7 @@ nav:
       - vs. LookML / Looker: comparison/lookml.md
       - vs. Cube: comparison/cube.md
       - vs. AtScale: comparison/atscale.md
+      - vs. Snowflake / Databricks semantics: comparison/warehouse-semantics.md
   - Reference:
       - Python API:
           - Overview: reference/python-api.md
