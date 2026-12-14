@@ -339,14 +339,25 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     """The type of the value *dim* is projected as (:func:`make_dimension_expr`),
     for a NULL that stands in for it in another leg of a union.
 
-    The type the dimension declares, except where its column is a clock time
-    (:func:`_is_a_clock_time`) and the dimension casts it to no type of its own:
-    the time itself, or a period, the clock time it starts at, is a
-    ``timestamp`` then. BigQuery takes no union of a ``TIMESTAMP`` NULL with a
-    ``DATETIME`` period, PostgreSQL none of a ``VARCHAR`` NULL with a
-    ``timestamp``, and Databricks reads a ``TIMESTAMP_NTZ`` beside a
-    ``TIMESTAMP`` NULL as a moment in its session's zone. A computed column
-    whose result is no clock time, ``TIMESTAMP_SECONDS({Epoch})`` or
+    Where its column is a clock time (:func:`_is_a_clock_time`) and the
+    dimension casts it to no type of its own, the time itself, or a period, the
+    clock time it starts at, is a ``timestamp``. BigQuery takes no union of a
+    ``TIMESTAMP`` NULL with a ``DATETIME`` period, PostgreSQL none of a
+    ``VARCHAR`` NULL with a ``timestamp``, and Databricks reads a
+    ``TIMESTAMP_NTZ`` beside a ``TIMESTAMP`` NULL as a moment in its session's
+    zone.
+
+    Otherwise the type its form tells (:func:`join_key_type`): the type it is
+    cast to, or its column's, a date column's period being a date. Not the type
+    the dimension declares, which a ``resultType`` left out makes ``string``: a
+    ``VARCHAR`` NULL beside a date column's ``DATE`` is refused by PostgreSQL,
+    Oracle and BigQuery, and is a ``Variant`` on ClickHouse, which it does not
+    group by; so is a ``DATE`` NULL beside dates written as text. Where the form
+    tells none, a computed column's expression, the type the column declares it
+    returns: ``{Code} + 1`` is a number, whatever its dimension says, and a
+    ``VARCHAR`` NULL is refused beside it. Of a period of an expression, the
+    type the dimension declares: a computed column whose result is no clock
+    time, ``TIMESTAMP_SECONDS({Epoch})`` or
     ``TIMESTAMP(date_trunc('day', {At}), 'Europe/Berlin')`` declared
     ``timestamp_tz``, keeps the type it declares.
     """
@@ -362,6 +373,13 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
         and _is_a_clock_time(make_column_expr(model, declared.view, declared.column))
     ):
         return DataType.TIMESTAMP.value
+    known = join_key_type(model, dim)
+    if known is not None:
+        return known
+    obj = model.data_objects.get(declared.view)
+    column = obj.columns.get(declared.column) if obj is not None else None
+    if dim.grain is None and column is not None:
+        return column.abstract_type.value
     return declared.result_type.value
 
 
