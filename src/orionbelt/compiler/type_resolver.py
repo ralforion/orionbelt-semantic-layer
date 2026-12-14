@@ -1270,8 +1270,10 @@ def _declared_places(ref: DataColumnRef, model: SemanticModel) -> int | None:
     """The places of every value of the column *ref* names, when none is a float.
 
     0 for an integer column; the declared ``sqlScale`` of a column declared
-    with ``sqlPrecision`` and ``sqlScale``; ``None`` for a computed column or
-    any other.
+    with ``sqlPrecision`` and ``sqlScale``, and 0 for a negative one, whose
+    values are whole (Oracle's ``NUMBER(10, -3)`` holds thousands) and which no
+    driver reads as a type of that scale (DPY-4042); ``None`` for a computed
+    column or any other.
     """
     data_object = model.data_objects.get(ref.view or "")
     column = data_object.columns.get(ref.column) if data_object and ref.column else None
@@ -1283,7 +1285,7 @@ def _declared_places(ref: DataColumnRef, model: SemanticModel) -> int | None:
         return None
     if column.sql_precision is None or column.sql_scale is None:
         return None
-    return column.sql_scale
+    return max(column.sql_scale, 0)
 
 
 # Set while a federated query's fact leg compiles: see ``partial_squares``.

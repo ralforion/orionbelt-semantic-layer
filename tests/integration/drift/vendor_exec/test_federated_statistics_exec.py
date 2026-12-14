@@ -248,6 +248,42 @@ def test_oracle_federated_statistics(vendor_oracle: VendorTarget) -> None:
     _assert_exact(vendor_oracle)
 
 
+def test_oracle_a_negative_scale(vendor_oracle: VendorTarget) -> None:
+    """A ``NUMBER(10, -3)`` column holds thousands, whole values: its partial
+    sums and squares are cast at 0 places, as the driver reads no decimal of a
+    negative scale (DPY-4042)."""
+    model = MODEL.replace(
+        "D2: {code: d2, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}",
+        "D2: {code: d2, abstractType: decimal, sqlPrecision: 10, sqlScale: -3}",
+    )
+    measures = """\
+  Sum D2: {columns: [{dataObject: Facts, column: D2}], aggregation: sum, resultType: decimal}
+  Avg D2: {columns: [{dataObject: Facts, column: D2}], aggregation: avg, resultType: decimal}
+"""
+    facts = " UNION ALL ".join(
+        f'SELECT 1 AS "k", 1 AS "i", CAST({v} AS NUMBER(10, -3)) AS "d2", '
+        f'CAST(NULL AS NUMBER(18, 3)) AS "d3"'
+        for v in (1000, 2000)
+    )
+    tables = f'WITH "t" AS ({facts}), "g" AS (SELECT 1 AS "k", \'a\' AS "l")\n'
+    store = ModelStore()
+    model_id = store.load_model(model + measures).model_id
+    got = {}
+    for measure in ("Sum D2", "Avg D2", "Var D2"):
+        query = QueryObject.model_validate(
+            {"select": {"dimensions": ["Label"], "measures": [measure]}}
+        )
+        plan = store.compile_query(model_id, query, "oracle").federation
+        assert plan is not None
+        legs = {
+            leg.name: normalize_leg(leg, _arrow(vendor_oracle.execute(tables + leg.sql)))
+            for leg in plan.legs
+        }
+        (row,) = combine(plan, legs, None).arrow_table.to_pylist()
+        got[measure] = Decimal(str(row[measure]))
+    assert got == {"Sum D2": 3000, "Avg D2": 1500, "Var D2": 500000}
+
+
 def test_mysql_federated_statistics(vendor_mysql: VendorTarget) -> None:
     _assert_exact(vendor_mysql)
 

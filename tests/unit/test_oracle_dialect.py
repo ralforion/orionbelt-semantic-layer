@@ -1075,6 +1075,7 @@ dataObjects:
       Amt: {code: amt, abstractType: decimal, sqlPrecision: 30, sqlScale: 2}
       Loose: {code: loose, abstractType: decimal}
       Tiny: {code: tiny, abstractType: decimal, sqlPrecision: 4, sqlScale: 40}
+      Th: {code: th, abstractType: decimal, sqlPrecision: 10, sqlScale: -3}
       F: {code: f, abstractType: float}
       S: {code: s, abstractType: string}
       D: {code: d, abstractType: date}
@@ -1083,6 +1084,7 @@ dimensions:
 measures:
   Max Val: {columns: [{dataObject: V, column: Val}], aggregation: max}
   Max Tiny: {columns: [{dataObject: V, column: Tiny}], aggregation: max}
+  Max Th: {columns: [{dataObject: V, column: Th}], aggregation: max}
   Last Val:
     columns: [{dataObject: V, column: Val}]
     aggregation: last
@@ -1123,6 +1125,7 @@ class TestPassThroughNumbers:
             ("Max Expr", "AS NUMBER(19)) AS"),
             ("Max Amt", "AS DECIMAL(30, 2)) AS"),
             ("Mode Amt", "AS DECIMAL(30, 2)) AS"),
+            ("Max Th", "AS DECIMAL(13, 0)) AS"),
         ],
     )
     def test_an_integer_or_a_declared_decimal_is_cast(
@@ -1146,7 +1149,9 @@ class TestPartialSums:
     """A federated fact leg's partial ``SUM`` stays in the engine's own type
     (``partial_sums``): on Oracle a ``NUMBER`` of no width, which python-oracledb
     reads as a double, so 2^53 + 1 and 2 summed to 2^53 + 4. It is the widest
-    decimal at its values' places instead, twice those for a sum of squares."""
+    decimal at its values' places instead, twice those for a sum of squares.
+    A column of a negative scale (``NUMBER(10, -3)``) holds whole values: 0
+    places, as the driver reads no decimal of a negative scale (DPY-4042)."""
 
     @pytest.fixture(scope="class")
     def model(self) -> SemanticModel:
@@ -1173,6 +1178,8 @@ class TestPartialSums:
             ("Max Val", None, DecimalType(precision=38, scale=0)),
             ("Max Amt", None, DecimalType(precision=38, scale=2)),
             ("Max Amt", 2, DecimalType(precision=38, scale=4)),
+            ("Max Th", None, DecimalType(precision=38, scale=0)),
+            ("Max Th", 0, DecimalType(precision=38, scale=0)),
         ],
     )
     def test_an_integer_or_a_declared_decimal_is_cast(
