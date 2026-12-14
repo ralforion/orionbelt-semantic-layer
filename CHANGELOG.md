@@ -29,6 +29,7 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 ### Docs
 
 - **The Malloy comparison is refreshed against Malloy 0.0.443 and Publisher 0.25.0.** Malloy runs on Databricks since March 2026 and on SQL Server as an experiment, so the dialect table had both wrong; grand totals in Malloy are `all()` and `exclude()`, not `nest:` patterns; `percent` is a renderer tag, not an aggregation; and Malloy now materializes sources and rollups and filters rows per caller (givens, experimental), which the page and the overview said it could not. The page gains queries across databases (Malloy refuses a join between two connections since 0.0.429), access and security (Publisher authenticates no one; OrionBelt signs callers in and reaches the warehouse as them), licensing, fiscal years and time zones, and the fanout row now lists what grain deduplication covers today. Oracle is in the dialect and nested-data rows.
+- **The Malloy comparison no longer reads as if OBSL double counts across joins.** It listed symmetric aggregates as a Malloy win and marked OBSL without them, though OBSL deduplicates a measure whose rows a join repeats, for all 23 aggregations, and needs no key for a joined table. Both tools now read as keeping sums, counts and averages right. What Malloy has that OBSL has not is named instead: choosing in each expression which table an aggregate counts by, and a generated row key for the parent of a nested array that declares none.
 
 ## [3.3.1] - 2026-12-08
 
