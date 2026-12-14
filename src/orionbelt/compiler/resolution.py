@@ -415,7 +415,7 @@ def union_integer_type(
         return None
     obj = model.data_objects.get(declared.view)
     column = obj.columns.get(declared.column) if obj is not None else None
-    return dialect.union_integer_type(column.sql_precision if column is not None else None)
+    return dialect.union_integer_type(_integer_digits(column))
 
 
 def column_union_integer_type(
@@ -424,7 +424,17 @@ def column_union_integer_type(
     """:func:`union_integer_type` of a column a leg projects as it is (raw rows)."""
     if dialect is None or column is None or column.abstract_type is not DataType.INT:
         return None
-    return dialect.union_integer_type(column.sql_precision)
+    return dialect.union_integer_type(_integer_digits(column))
+
+
+def _integer_digits(column: DataObjectColumn | None) -> int | None:
+    """The integer digits of the width *column* declares, ``None`` without a
+    ``sqlPrecision``: of :func:`decimal_width`'s width, so ``NUMBER(2, -3)``,
+    which holds 12000, has five."""
+    if column is None or column.sql_precision is None:
+        return None
+    precision, scale = decimal_width(column.sql_precision, column.sql_scale or 0)
+    return max(precision - scale, 1)
 
 
 #: The OBML types of a time, whose period (:func:`join_key_type`) is a time too.

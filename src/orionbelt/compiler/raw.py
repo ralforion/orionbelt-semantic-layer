@@ -46,7 +46,8 @@ from orionbelt.compiler.resolution import (
     make_column_expr,
 )
 from orionbelt.compiler.star import CflLegInfo, QueryPlan, _nulls_last
-from orionbelt.models.semantic import DataObject, SemanticModel
+from orionbelt.compiler.union_integers import cast_padded_integers
+from orionbelt.models.semantic import DataObject, DataObjectColumn, SemanticModel
 
 if TYPE_CHECKING:
     from orionbelt.dialect.base import Dialect
@@ -191,7 +192,6 @@ class RawPlanner:
                 graph,
                 qualify,
                 union_by_name=union_by_name,
-                dialect=dialect,
             )
             union_legs.append(leg)
 
@@ -216,6 +216,17 @@ class RawPlanner:
 
         # Build the composite CTE and the outer wrapper.
         cte_name = "composite_raw_01"
+        # An integer field the union would widen beside another leg's NULL is
+        # cast alike in every leg.
+        union_legs = cast_padded_integers(
+            union_legs,
+            {
+                f.alias: as_integer
+                for f in resolved.fields
+                if (as_integer := column_union_integer_type(_column_of(model, f), dialect))
+                is not None
+            },
+        )
         union_cte = CTE(name=cte_name, query=UnionAll(queries=union_legs))
 
         outer = QueryBuilder()
@@ -285,7 +296,6 @@ class RawPlanner:
         qualify: Callable[[DataObject], str],
         *,
         union_by_name: bool = False,
-        dialect: Dialect | None = None,
     ) -> Select:
         """Construct a single UNION ALL leg rooted at *root*.
 
@@ -298,29 +308,17 @@ class RawPlanner:
         builder = QueryBuilder()
 
         for f in resolved.fields:
-            # An integer that a union would widen is cast on both sides.
-            obj = model.data_objects.get(f.object_name)
-            as_integer = (
-                None
-                if union_by_name
-                else column_union_integer_type(
-                    obj.columns.get(f.column_name) if obj is not None else None, dialect
-                )
-            )
             if f.object_name in leg_required:
-                value = make_column_expr(model, f.object_name, f.column_name)
                 builder.select(
                     AliasedExpr(
-                        expr=value if as_integer is None else Cast(value, type_name=as_integer),
+                        expr=make_column_expr(model, f.object_name, f.column_name),
                         alias=f.alias,
                     )
                 )
             elif not union_by_name:
                 builder.select(
                     AliasedExpr(
-                        expr=self._null_cast_for_field(f, model)
-                        if as_integer is None
-                        else Cast(Literal.null(), type_name=as_integer),
+                        expr=self._null_cast_for_field(f, model),
                         alias=f.alias,
                     )
                 )
@@ -439,3 +437,9 @@ class RawPlanner:
 
 
 __all__ = ["RawPlanner"]
+
+
+def _column_of(model: SemanticModel, field: ResolvedField) -> DataObjectColumn | None:
+    """The column *field* reads, ``None`` where the model has no such column."""
+    obj = model.data_objects.get(field.object_name)
+    return obj.columns.get(field.column_name) if obj is not None else None

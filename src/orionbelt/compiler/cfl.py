@@ -59,6 +59,7 @@ from orionbelt.compiler.type_resolver import (
     cast_measure_to_resolved_type,
     resolve_metric_data_type,
 )
+from orionbelt.compiler.union_integers import cast_padded_integers
 from orionbelt.dialect.base import Dialect, UnsupportedAggregationError
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.semantic import (
@@ -766,16 +767,12 @@ class CFLPlanner:
                 )
             for dim in resolved.dimensions:
                 via_ok = dim.via is None or dim.via in reachable
-                # An integer that a union would widen is cast on both sides.
-                as_integer = None if union_by_name else union_integer_type(model, dim, dialect)
                 if dim.object_name in reachable and via_ok:
                     col: Expr = make_dimension_expr(model, dim, dialect)
-                    if as_integer is not None:
-                        col = Cast(col, type_name=as_integer)
                     leg_builder.select(AliasedExpr(expr=col, alias=dim.name))
                     projected.add(dim.name)
                 elif not union_by_name:
-                    dim_type = as_integer or dimension_value_type(model, dim)
+                    dim_type = dimension_value_type(model, dim)
                     col = (
                         Cast(Literal.null(), type_name=_spelled(dim_type, dialect))
                         if dim_type
@@ -1019,6 +1016,16 @@ class CFLPlanner:
 
         # Create the UNION ALL CTE
         cte_name = "composite_01"
+        # An integer the union would widen beside another leg's NULL is cast
+        # alike in every leg.
+        union_legs = cast_padded_integers(
+            union_legs,
+            {
+                dim.name: as_integer
+                for dim in resolved.dimensions
+                if (as_integer := union_integer_type(model, dim, dialect)) is not None
+            },
+        )
         union_cte = CTE(name=cte_name, query=UnionAll(queries=union_legs))
         # All ColumnRefs that resolve to raw CTE columns inside outer-query
         # aggregate functions are qualified with *cte_name*. ClickHouse otherwise

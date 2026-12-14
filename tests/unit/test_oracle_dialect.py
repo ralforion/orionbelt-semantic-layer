@@ -1193,6 +1193,8 @@ class TestUnionInteger:
     def test_a_rollups_branches_at_the_declared_precision(
         self, union_integer_model: SemanticModel
     ) -> None:
+        """Each subtotal's branch pads the rolled-up batch, so every branch casts
+        it, at the column's ``sqlPrecision``."""
         sql = _compile(
             {
                 "select": {
@@ -1203,8 +1205,28 @@ class TestUnionInteger:
             },
             union_integer_model,
         )
-        assert 'CAST("Products"."BATCH" AS NUMBER(12)) AS "Batch"' in sql
+        assert 'CAST("__ob_dedup_src_0_0"."Batch" AS NUMBER(12)) AS "Batch"' in sql
         assert 'CAST(NULL AS NUMBER(12)) AS "Batch"' in sql
+
+    @pytest.mark.parametrize(
+        "measures",
+        [
+            # each product's stock once: the rows of products without sales
+            # are unioned, and project the batch too
+            ["Sold Units", "Total Stock"],
+            # two facts: the sales and the returns both reach the products
+            ["Sold Units", "Refunds"],
+        ],
+    )
+    def test_a_column_no_branch_pads_is_not_cast(
+        self, union_integer_model: SemanticModel, measures: list[str]
+    ) -> None:
+        """The union keeps its type, and a cast to a guessed width would only cut
+        a wider column: a NUMBER(30) of 21 digits raised ORA-01438."""
+        sql = _compile(
+            {"select": {"dimensions": ["Batch"], "measures": measures}}, union_integer_model
+        )
+        assert "NUMBER(12)" not in sql
 
     def test_other_engines_keep_their_sql(self, union_integer_model: SemanticModel) -> None:
         query = QueryObject.model_validate(

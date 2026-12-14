@@ -110,10 +110,12 @@ Some queries are a `UNION ALL` in which one part has a value and another has a
 a rollup whose measure is counted once per row of its own table. Oracle keeps a
 `NUMBER`'s precision through such a union only when both parts have the same
 `NUMBER(p)`. Otherwise the driver reads a double, and an ID such as
-9007199254740993 came back as 9007199254740992. OBSL casts an integer column on
-both sides to `NUMBER(p)`: `p` is the column's `sqlPrecision`, or 19 when the
-column declares none. A value with more digits than `p` raises ORA-01438
-instead of coming back rounded. A column of wider integers declares its width:
+9007199254740993 came back as 9007199254740992. Where one part has a `NULL` in
+an integer column's place, OBSL casts that column in every part to `NUMBER(p)`:
+`p` is the number of integer digits the column declares (`sqlPrecision`, five
+for `NUMBER(2, -3)`), or 19 when it declares none. A column that every part has
+is not cast. A value with more digits than `p` raises ORA-01438 instead of
+coming back rounded. A column of wider integers declares its width:
 
 ```yaml
 Account Number: {code: ACCOUNT_NO, abstractType: int, sqlPrecision: 30}

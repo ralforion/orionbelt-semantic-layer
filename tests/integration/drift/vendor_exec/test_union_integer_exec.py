@@ -195,6 +195,114 @@ def _assert_all(target: VendorTarget) -> None:
     assert not failures, f"{target.name}: {failures}"
 
 
+WIDTHS_YAML = """
+version: "1.0"
+name: union_integer_widths
+dataObjects:
+  Products:
+    code: union_wide_products
+    columns:
+      Product ID: {code: id, abstractType: string, primaryKey: true}
+      Batch: {code: batch, abstractType: int}
+      Stock: {code: stock, abstractType: float}
+  Sales:
+    code: union_wide_sales
+    columns:
+      Sale ID: {code: id, abstractType: string, primaryKey: true}
+      Product: {code: product_id, abstractType: string}
+      Thousands: {code: thousands, abstractType: int, sqlPrecision: 2, sqlScale: -3}
+      Units: {code: units, abstractType: int}
+    joins:
+      - joinType: many-to-one
+        joinTo: Products
+        columnsFrom: [Product]
+        columnsTo: [Product ID]
+  Returns:
+    code: union_wide_returns
+    columns:
+      Return ID: {code: id, abstractType: string, primaryKey: true}
+      Returned Product: {code: product_id, abstractType: string}
+      Refund: {code: refund, abstractType: float}
+    joins:
+      - joinType: many-to-one
+        joinTo: Products
+        columnsFrom: [Returned Product]
+        columnsTo: [Product ID]
+dimensions:
+  Thousands: {dataObject: Sales, column: Thousands}
+  Batch: {dataObject: Products, column: Batch}
+measures:
+  Sold Units: {columns: [{dataObject: Sales, column: Units}], aggregation: sum}
+  Refunds:
+    columns: [{dataObject: Returns, column: Refund}]
+    aggregation: sum
+    resultType: float
+  Total Stock:
+    columns: [{dataObject: Products, column: Stock}]
+    aggregation: sum
+    resultType: float
+"""
+
+WIDE = 100000000000000000001  # 21 digits: more than NUMBER(19) holds
+
+
+def test_oracle_union_integer_widths(vendor_oracle: VendorTarget) -> None:
+    """A width the cast must take from the column as stored, and a query with
+    no union, which needs no cast at all.
+
+    ``NUMBER(2, -3)`` holds 12000: five integer digits, which ``NUMBER(2)``
+    refused (ORA-01438). A ``NUMBER(30)`` that declares no ``sqlPrecision``,
+    grouped where each product's stock counts once but nothing is unioned,
+    keeps its 21 digits: a cast to ``NUMBER(19)`` there refused them.
+    """
+    target = vendor_oracle
+    _create(
+        target,
+        "union_wide_products",
+        [("id", 0), ("batch", "NUMBER(30)"), ("stock", 1)],
+        [("p1", WIDE, 100)],
+    )
+    _create(
+        target,
+        "union_wide_sales",
+        [("id", 0), ("product_id", 0), ("thousands", "NUMBER(2, -3)"), ("units", 2)],
+        [("s1", "p1", 12000, 1), ("s2", "p1", 13000, 2)],
+    )
+    _create(
+        target,
+        "union_wide_returns",
+        [("id", 0), ("product_id", 0), ("refund", 1)],
+        [("r1", "p1", 5)],
+    )
+    raw, source_map = TrackedLoader().load_string(WIDTHS_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    failures = {}
+    try:
+        rows = _rows(
+            target,
+            model,
+            {"select": {"dimensions": ["Thousands"], "measures": ["Sold Units", "Refunds"]}},
+        )
+        got = sorted((_integer(r["thousands"]) for r in rows), key=lambda v: (v is None, v or 0))
+        if got != [12000, 13000, None]:
+            failures["negative scale"] = got
+    except Exception as exc:  # each case's outcome, not just the first
+        failures["negative scale"] = str(exc).splitlines()[0][:120]
+    try:
+        rows = _rows(
+            target,
+            model,
+            {"select": {"dimensions": ["Batch"], "measures": ["Sold Units", "Total Stock"]}},
+        )
+        got = [(_integer(r["batch"]), _number(r["total stock"])) for r in rows]
+        if got != [(WIDE, _number(100))]:
+            failures["no union"] = got
+    except Exception as exc:
+        failures["no union"] = str(exc).splitlines()[0][:120]
+    assert not failures, failures
+
+
 def test_duckdb_union_integer(vendor_duckdb: VendorTarget) -> None:
     _assert_all(vendor_duckdb)
 
