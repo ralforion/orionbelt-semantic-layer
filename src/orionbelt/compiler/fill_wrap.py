@@ -72,7 +72,7 @@ from orionbelt.compiler.resolution import (
     ResolvedDimension,
     ResolvedMeasure,
     ResolvedQuery,
-    dimension_value_types,
+    join_key_types,
     make_column_expr,
     make_dimension_expr,
     make_period_expr,
@@ -168,7 +168,7 @@ def wrap_with_fill(
                     ColumnRef(name=name, table=_SOURCE),
                     ColumnRef(name=name, table=_MEMBERS),
                     dialect,
-                    dimension_value_types(model, resolved.dimensions).get(name),
+                    join_key_types(model, resolved.dimensions).get(name),
                 ),
             )
     joins.append(Join(join_type=JoinType.LEFT, source=_SOURCE, alias=_SOURCE, on=on))
@@ -232,7 +232,7 @@ def wrap_with_fill(
                                 ColumnRef(name=d.name, table=value_cte),
                                 ColumnRef(name=d.coalesce_alias or d.name, table=_MEMBERS),
                                 dialect,
-                                dimension_value_types(model, [d]).get(d.name),
+                                join_key_types(model, [d]).get(d.name),
                             )
                             for d in resolved.dimensions
                             if d.name != time.name

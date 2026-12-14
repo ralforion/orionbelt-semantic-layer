@@ -60,7 +60,7 @@ def null_safe_eq(
     """``left = right`` that also matches when both sides are NULL, so a NULL
     dimension value still finds its row: as *dialect* writes it
     (:meth:`Dialect.null_safe_equal`), spelled out without one. *value_type* is
-    the values' OBML type where it is known (:func:`dimension_value_types`).
+    the values' OBML type where it is known (:func:`join_key_types`).
 
     Spelled out rather than ``IS NOT DISTINCT FROM``, which not every engine
     accepts.

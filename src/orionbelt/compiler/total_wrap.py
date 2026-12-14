@@ -58,7 +58,7 @@ from orionbelt.compiler.filter_wrap import MAIN_CTE
 from orionbelt.compiler.having_hoist import apply_having_hoist, grouped_predicates
 from orionbelt.compiler.metric_expansion import expand_metric_expression, metric_leaf_components
 from orionbelt.compiler.outer_order_by import remap_order_by
-from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery, dimension_value_types
+from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery, join_key_types
 from orionbelt.compiler.star import grouping_flag_alias
 from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.compiler.window_wrap import _apply_metric_cast
@@ -410,7 +410,7 @@ def wrap_with_totals(
     # A CTE named like a table the plan reads hides it from every later CTE.
     relations = _relation_names(ast) | {"base"}
     total_ctes, apart, apart_components, total_joins = _total_ctes(
-        ast, resolved, taken, relations, dialect, dimension_value_types(model, resolved.dimensions)
+        ast, resolved, taken, relations, dialect, join_key_types(model, resolved.dimensions)
     )
     # The base columns of the sums and counts each windowed average divides.
     helpers: dict[str, tuple[str, str]] = {}

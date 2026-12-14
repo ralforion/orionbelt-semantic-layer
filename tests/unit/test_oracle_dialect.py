@@ -983,7 +983,9 @@ class TestDistinctFrom:
             ("date", "DATE '0001-01-01'"),
             ("timestamp", "TIMESTAMP '0001-01-01 00:00:00'"),
             ("timestamp_tz", "TIMESTAMP '0001-01-01 00:00:00'"),
-            ("boolean", "FALSE"),
+            ("time", "TIMESTAMP '0001-01-01 00:00:00'"),
+            ("time_tz", "TIMESTAMP '0001-01-01 00:00:00'"),
+            ("boolean", "'0'"),
         ],
     )
     def test_a_join_on_values_of_a_known_type_is_a_pair_of_equalities(
@@ -1027,6 +1029,92 @@ class TestDistinctFrom:
         before ``NOT``."""
         negated = UnaryOp(op="NOT", operand=BinaryOp(self.A, "IS DISTINCT FROM", self.B))
         assert ORACLE.compile_expr(negated) == f"NOT {self.SAME} = 1"
+
+
+JOIN_KEYS_YAML = """
+version: 1.0
+dataObjects:
+  F:
+    code: F
+    columns:
+      D: {code: D, abstractType: date}
+      S: {code: S, abstractType: date}
+      T: {code: T, abstractType: timestamp}
+      N: {code: N, abstractType: int}
+      V: {code: V, abstractType: string}
+      Next Day: {expression: "{D} + 1", abstractType: date}
+      Next: {expression: "{N} + 1", abstractType: int}
+      A: {code: A, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}
+dimensions:
+  Day: {dataObject: F, column: D, resultType: date, timeGrain: day}
+  Ship: {dataObject: F, column: S}
+  Ship Month: {dataObject: F, column: S, timeGrain: month}
+  Ship Label: {dataObject: F, column: S, resultType: string}
+  Ship Month Start: {dataObject: F, column: S, resultType: date, timeGrain: month}
+  Stamp: {dataObject: F, column: T}
+  Number: {dataObject: F, column: N, resultType: string}
+  Text: {dataObject: F, column: V}
+  Following Day: {dataObject: F, column: Next Day}
+  Following: {dataObject: F, column: Next}
+measures:
+  Revenue: {columns: [{dataObject: F, column: A}], aggregation: sum, resultType: decimal}
+metrics:
+  Running: {type: cumulative, measure: Revenue, timeDimension: Day}
+"""
+
+
+@pytest.fixture(scope="module")
+def join_keys_model() -> SemanticModel:
+    raw, source_map = TrackedLoader().load_string(JOIN_KEYS_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    return model
+
+
+class TestJoinKeyTypes:
+    """The stand-in for NULL in a join on a dimension's values is chosen by the
+    type of the value projected (:func:`join_key_type`), not the type the
+    dimension declares: ``'0'`` next to a ``DATE`` raised ORA-01840."""
+
+    @pytest.mark.parametrize(
+        ("dimension", "stand_in"),
+        [
+            # resultType defaults to string; the column is a date
+            ("Ship", "DATE '0001-01-01'"),
+            ("Ship Month", "DATE '0001-01-01'"),
+            ("Ship Label", "DATE '0001-01-01'"),
+            ("Ship Month Start", "DATE '0001-01-01'"),
+            ("Stamp", "TIMESTAMP '0001-01-01 00:00:00'"),
+            # a number declared as text is still a number, which '0' suits
+            ("Number", "'0'"),
+            ("Text", "'0'"),
+            # a computed date column is cast to its date
+            ("Following Day", "DATE '0001-01-01'"),
+        ],
+    )
+    def test_the_stand_in_is_of_the_projected_type(
+        self, join_keys_model: SemanticModel, dimension: str, stand_in: str
+    ) -> None:
+        on = self._join(join_keys_model, dimension)
+        assert on.startswith(f'NVL("cumulative_base"."{dimension}", {stand_in}) = '), on
+
+    def test_a_key_whose_form_tells_no_type_keeps_the_case(
+        self, join_keys_model: SemanticModel
+    ) -> None:
+        """A computed column's expression: its result is not known by its form."""
+        assert self._join(join_keys_model, "Following").startswith("CASE WHEN ")
+
+    @staticmethod
+    def _join(model: SemanticModel, dimension: str) -> str:
+        sql = _compile(
+            {
+                "select": {"dimensions": [dimension], "measures": ["Revenue", "Running"]},
+                "asOf": "2020-01-02",
+            },
+            model,
+        )
+        join = next(line for line in sql.splitlines() if line.startswith("LEFT JOIN"))
+        return join.split(" ON ", 1)[1]
 
 
 class TestAggregates:

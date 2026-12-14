@@ -365,24 +365,71 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     return declared.result_type.value
 
 
-def dimension_value_types(
+#: The OBML types of a time, whose period (:func:`join_key_type`) is a time too.
+_TEMPORAL_KINDS = frozenset(
+    t.value
+    for t in (
+        DataType.DATE,
+        DataType.TIMESTAMP,
+        DataType.TIMESTAMP_TZ,
+        DataType.TIME,
+        DataType.TIME_TZ,
+    )
+)
+
+
+def join_key_type(model: SemanticModel, dim: ResolvedDimension) -> str | None:
+    """The OBML type of the value *dim* is projected as (:func:`make_dimension_expr`)
+    by its form, for a join on it whose engine writes it by the type
+    (:meth:`~orionbelt.dialect.base.Dialect.null_safe_equal`): the type it is
+    cast to, the UTC time a period told apart is, or the type of the column it
+    reads, a time column's period being a time too. ``None`` where the form does
+    not tell: a computed column's expression, a period of a column that is no
+    time.
+
+    Not the type the dimension declares where nothing is cast to it: a
+    ``resultType`` defaults to ``string``, and a date column's dimension that
+    leaves it out still projects the date.
+    """
+    declared = model.dimensions.get(dim.dimension)
+    if declared is None:
+        return None
+    if told_apart(model, dim):
+        return DataType.TIMESTAMP.value  # the UTC time (:class:`UtcPeriod`)
+    if dim.grain and declared.result_type in CASTABLE_TEMPORAL_TYPES:
+        return declared.result_type.value
+    try:
+        column = make_column_expr(model, declared.view, declared.column)
+    except ResolutionError:  # a computed column whose body does not parse
+        return None
+    match column:
+        case ColumnRef(abstract_type=str() as stored):
+            kind = stored
+        case Cast(type_name=type_name):
+            kind = type_name
+        case _:
+            return None
+    if dim.grain and kind not in _TEMPORAL_KINDS:
+        return None
+    return kind
+
+
+def join_key_types(
     model: SemanticModel | None, dimensions: Iterable[ResolvedDimension]
 ) -> dict[str, str]:
-    """The type each of *dimensions* is projected as (:func:`dimension_value_type`),
-    by the names a CTE gives it: its own, and the alias a coalesce group
-    projects it under. For a join on them, whose engine may write it by the
-    type (:meth:`~orionbelt.dialect.base.Dialect.null_safe_equal`); empty
-    without a model."""
+    """:func:`join_key_type` of each of *dimensions* it tells, by the names a CTE
+    gives the dimension: its own, and the alias a coalesce group projects it
+    under. Empty without a model."""
     types: dict[str, str] = {}
     if model is None:
         return types
     for dim in dimensions:
-        value_type = dimension_value_type(model, dim)
-        if value_type is None:
+        key_type = join_key_type(model, dim)
+        if key_type is None:
             continue
         for name in (dim.name, dim.coalesce_alias):
             if name:
-                types.setdefault(name, value_type)
+                types.setdefault(name, key_type)
     return types
 
 

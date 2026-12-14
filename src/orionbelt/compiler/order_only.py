@@ -40,7 +40,7 @@ from orionbelt.ast.nodes import (
     OrderByItem,
     Select,
 )
-from orionbelt.compiler.resolution import dimension_value_types
+from orionbelt.compiler.resolution import join_key_types
 from orionbelt.compiler.star import _nulls_last
 from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.models.query import QueryObject, QuerySelect
@@ -110,7 +110,7 @@ def wrap_order_only(ast: Select, ctx: CompileContext) -> Select:
         # One row: there is nothing to sort.
         return ast
 
-    key_types = dimension_value_types(ctx.model, ctx.resolved.dimensions)
+    key_types = join_key_types(ctx.model, ctx.resolved.dimensions)
     on: Expr = null_safe_eq(
         ColumnRef(name=dimensions[0], table=SORTED_ROWS),
         ColumnRef(name=dimensions[0], table=SORT_KEYS),

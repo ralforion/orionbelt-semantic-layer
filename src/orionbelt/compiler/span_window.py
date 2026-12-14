@@ -62,7 +62,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     clock_of_utc,
-    dimension_value_types,
+    join_key_types,
     keeps_times_apart,
     query_timezone,
 )
@@ -394,7 +394,7 @@ def _span_value(
             time_name,
             m.name,
             dialect,
-            dimension_value_types(model, resolved.dimensions),
+            join_key_types(model, resolved.dimensions),
         ),
     )
     return name, [*row_ctes, keys, value], [m]

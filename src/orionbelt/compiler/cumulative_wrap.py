@@ -61,8 +61,8 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     clock_of_utc,
-    dimension_value_types,
     has_a_zone,
+    join_key_types,
     keeps_times_apart,
     query_timezone,
 )
@@ -395,7 +395,7 @@ def wrap_with_cumulative(
             value = zero_if_missing(value, m, model, dialect)
         joined_columns.append(AliasedExpr(expr=value, alias=m.name))
     # Without dimensions every value CTE is one row, the query's own total.
-    key_types = dimension_value_types(model, resolved.dimensions)
+    key_types = join_key_types(model, resolved.dimensions)
     joins: list[Join | Unnest] = [
         Join(
             join_type=JoinType.LEFT if resolved.dimensions else JoinType.CROSS,
@@ -607,7 +607,7 @@ def _value_ctes(
                 list(partitions),
                 resolved,
                 dialect,
-                dimension_value_types(model, resolved.dimensions),
+                join_key_types(model, resolved.dimensions),
             )
             ctes.append(CTE(name=name, query=query))
             values.append((name, ctes, same_axis))

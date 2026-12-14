@@ -47,7 +47,7 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler.having_hoist import windowed_aliases
 from orionbelt.compiler.metric_expansion import expand_metric_expression, metric_leaf_components
 from orionbelt.compiler.outer_order_by import outer_order_by
-from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery, dimension_value_types
+from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery, join_key_types
 from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.compiler.type_resolver import resolve_metric_data_type
 from orionbelt.compiler.window_wrap import _apply_metric_cast, _build_window_call
@@ -255,7 +255,7 @@ def _cumulative_ctes(
                 partitions,
                 resolved,
                 dialect,
-                dimension_value_types(model, resolved.dimensions),
+                join_key_types(model, resolved.dimensions),
             )
         else:
             value = Select(
@@ -279,7 +279,7 @@ def _cumulative_ctes(
         for name, table in value_of.items()
     ]
     joins: list[Join | Unnest] = []
-    key_types = dimension_value_types(model, resolved.dimensions)
+    key_types = join_key_types(model, resolved.dimensions)
     for table in value_of.values():
         on: Expr | None = None
         for d in dim_names:

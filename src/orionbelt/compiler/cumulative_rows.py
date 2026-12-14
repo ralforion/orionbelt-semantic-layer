@@ -42,7 +42,7 @@ from orionbelt.compiler.cumulative_wrap import (
     _rolling_query,
     _window_for,
 )
-from orionbelt.compiler.resolution import dimension_value_types
+from orionbelt.compiler.resolution import join_key_types
 from orionbelt.compiler.span_window import span_select
 from orionbelt.compiler.time_lookback import null_safe_eq
 
@@ -96,7 +96,7 @@ def cumulative_on_rows(
                         time_name,
                         m.name,
                         dialect,
-                        dimension_value_types(model, resolved.dimensions),
+                        join_key_types(model, resolved.dimensions),
                     ),
                 )
             )
@@ -120,7 +120,7 @@ def cumulative_on_rows(
                 ColumnRef(name=name, table=source),
                 ColumnRef(name=name, table=rows),
                 dialect,
-                dimension_value_types(model, resolved.dimensions).get(name),
+                join_key_types(model, resolved.dimensions).get(name),
             )
             for name in names
         )
@@ -177,7 +177,7 @@ def cumulative_on_rows(
                 list(partitions),
                 resolved,
                 dialect,
-                dimension_value_types(model, resolved.dimensions),
+                join_key_types(model, resolved.dimensions),
             )
             ctes.append(CTE(name=name, query=query))
             values.update((m.name, name) for m in same_axis)

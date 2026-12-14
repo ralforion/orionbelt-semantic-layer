@@ -251,18 +251,19 @@ def _day_of(value: Expr) -> datetime.date | None:
 
 #: The value standing in for NULL in the compiler's NULL-safe joins
 #: (:meth:`OracleDialect.null_safe_equal`), by the OBML type of the values: one
-#: Oracle reads as the column's type. ``'0'`` converts to a number and is text,
-#: so a key of either kind joins whichever it is declared; a JSON value is not
-#: compared with ``=`` at all.
+#: Oracle converts to whatever the column is stored as. ``'0'`` converts to a
+#: number, a ``BINARY_DOUBLE`` and a ``BOOLEAN`` and is text; a date or
+#: timestamp literal converts to every time type and to text, and neither
+#: converts to the other's. A time of day is text on Oracle, but a schema of its
+#: own may keep one in a ``DATE``, which only the literal suits. A JSON value is
+#: not compared with ``=`` at all.
 _NULL_STAND_IN: dict[str, Expr] = {
-    **{
-        kind: Literal.string("0")
-        for kind in ("string", "int", "float", "decimal", "time", "time_tz")
-    },
+    **{kind: Literal.string("0") for kind in ("string", "int", "float", "decimal", "boolean")},
     "date": Cast(expr=Literal.string("0001-01-01"), type_name="date"),
-    "timestamp": Cast(expr=Literal.string("0001-01-01 00:00:00"), type_name="timestamp"),
-    "timestamp_tz": Cast(expr=Literal.string("0001-01-01 00:00:00"), type_name="timestamp"),
-    "boolean": Literal.boolean(False),
+    **{
+        kind: Cast(expr=Literal.string("0001-01-01 00:00:00"), type_name="timestamp")
+        for kind in ("timestamp", "timestamp_tz", "time", "time_tz")
+    },
 }
 
 
@@ -503,8 +504,9 @@ class OracleDialect(Dialect):
         compared every row of one side with every row of the other, 86 s and
         51 s for 20,000 groups, where these took 0.01 s. The flag tells a NULL
         from a value equal to the stand-in, so any value of the type will do.
-        It is ``'0'`` for text and numbers alike, which Oracle reads as either,
-        so a number column declared ``string`` still joins. Of no known type,
+        The type must be the value's own (:func:`join_key_type`), not one the
+        model declares for it: ``'0'`` next to a ``DATE`` raises ORA-01847, a
+        date literal next to a number ORA-00932. Of no known type,
         the ``CASE`` that ``IS NOT DISTINCT FROM`` is (:meth:`_compile_distinct_from`):
         the spelled-out ``OR`` also lost rows as a join's condition, two grouped
         CTEs keyed by a ``CAST(... AS TIMESTAMP)``, left-joined on it, with a

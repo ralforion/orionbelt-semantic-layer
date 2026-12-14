@@ -107,7 +107,7 @@ from orionbelt.compiler.resolution import (
     ResolvedDimension,
     ResolvedMeasure,
     ResolvedQuery,
-    dimension_value_types,
+    join_key_types,
     make_column_expr,
     make_dimension_expr,
 )
@@ -1145,7 +1145,7 @@ def wrap_with_grain_dedup(
                 ColumnRef(name=name, table=outer_from),
                 ColumnRef(name=name, table=cte_name),
                 dialect,
-                dimension_value_types(model, resolved.dimensions).get(name),
+                join_key_types(model, resolved.dimensions).get(name),
             )
             if cte_name in rolled_up:
                 # Matched by its GROUPING() flag, which tells a subtotal from a
@@ -1390,7 +1390,7 @@ def _deduplicated_at(
             ColumnRef(name=dim.name, table=groups_alias),
             ColumnRef(name=dim.name, table=values_alias),
             dialect,
-            dimension_value_types(model, [dim]).get(dim.name),
+            join_key_types(model, [dim]).get(dim.name),
         )
         on = condition if on is None else BinaryOp(on, "AND", condition)
     measure_names_out = [

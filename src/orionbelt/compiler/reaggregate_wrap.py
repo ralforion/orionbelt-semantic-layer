@@ -78,8 +78,8 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     column_name,
-    dimension_value_types,
     grain_column,
+    join_key_types,
 )
 from orionbelt.compiler.time_lookback import (
     lookback_query,
@@ -495,15 +495,13 @@ def _with_population(
         ctes.append(CTE(name=_PERIODS, query=_distinct(source, periods)))
         joins.append(Join(join_type=JoinType.CROSS, source=_PERIODS, alias=_PERIODS))
     on = (
-        _join_on(
-            _KEYS, source, member_keys, dialect, dimension_value_types(model, resolved.dimensions)
-        )
+        _join_on(_KEYS, source, member_keys, dialect, join_key_types(model, resolved.dimensions))
         if member_keys
         else None
     )
     if periods:
         by_period = _join_on(
-            _PERIODS, source, periods, dialect, dimension_value_types(model, resolved.dimensions)
+            _PERIODS, source, periods, dialect, join_key_types(model, resolved.dimensions)
         )
         on = by_period if on is None else BinaryOp(left=on, op="AND", right=by_period)
     joins.append(Join(join_type=JoinType.LEFT, source=source, alias=source, on=on))
@@ -1440,7 +1438,7 @@ def wrap_with_reaggregate(
                     name,
                     dim_names,
                     dialect,
-                    dimension_value_types(model, resolved.dimensions),
+                    join_key_types(model, resolved.dimensions),
                 )
                 if dim_names
                 else None,
