@@ -1117,6 +1117,126 @@ class TestJoinKeyTypes:
         return join.split(" ON ", 1)[1]
 
 
+UNION_INTEGER_YAML = """
+version: "1.0"
+dataObjects:
+  Products:
+    code: PRODUCTS
+    columns:
+      Product ID: {code: ID, abstractType: string, primaryKey: true}
+      Batch: {code: BATCH, abstractType: int, sqlPrecision: 12}
+      Stock: {code: STOCK, abstractType: float}
+  Sales:
+    code: SALES
+    columns:
+      Sale ID: {code: ID, abstractType: string, primaryKey: true}
+      Product: {code: PRODUCT_ID, abstractType: string}
+      Order Number: {code: ORDER_NO, abstractType: int}
+      Region: {code: REGION, abstractType: string}
+      Units: {code: UNITS, abstractType: int}
+    joins:
+      - {joinType: many-to-one, joinTo: Products, columnsFrom: [Product], columnsTo: [Product ID]}
+  Returns:
+    code: RETURNS
+    columns:
+      Return ID: {code: ID, abstractType: string, primaryKey: true}
+      Returned Product: {code: PRODUCT_ID, abstractType: string}
+      Refund: {code: REFUND, abstractType: float}
+    joins:
+      - joinType: many-to-one
+        joinTo: Products
+        columnsFrom: [Returned Product]
+        columnsTo: [Product ID]
+dimensions:
+  Order Number: {dataObject: Sales, column: Order Number}
+  Region: {dataObject: Sales, column: Region, resultType: string}
+  Batch: {dataObject: Products, column: Batch}
+measures:
+  Sold Units: {columns: [{dataObject: Sales, column: Units}], aggregation: sum}
+  Refunds: {columns: [{dataObject: Returns, column: Refund}], aggregation: sum, resultType: float}
+  Total Stock:
+    columns: [{dataObject: Products, column: Stock}]
+    aggregation: sum
+    resultType: float
+"""
+
+
+@pytest.fixture(scope="module")
+def union_integer_model() -> SemanticModel:
+    raw, source_map = TrackedLoader().load_string(UNION_INTEGER_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    return model
+
+
+class TestUnionInteger:
+    """Oracle keeps a ``NUMBER``'s precision through a ``UNION ALL`` only where
+    both sides are the same ``NUMBER(p)``: beside another NULL the driver read
+    9007199254740993 as the double 9007199254740992.0. Both sides are cast to
+    ``NUMBER(p)``, *p* the column's ``sqlPrecision`` or 19."""
+
+    def test_two_facts(self, union_integer_model: SemanticModel) -> None:
+        sql = _compile(
+            {"select": {"dimensions": ["Order Number"], "measures": ["Sold Units", "Refunds"]}},
+            union_integer_model,
+        )
+        assert 'CAST("Sales"."ORDER_NO" AS NUMBER(19)) AS "Order Number"' in sql
+        assert 'CAST(NULL AS NUMBER(19)) AS "Order Number"' in sql
+
+    def test_raw_rows(self, union_integer_model: SemanticModel) -> None:
+        sql = _compile(
+            {"select": {"fields": ["Sales.Order Number", "Returns.Refund"]}}, union_integer_model
+        )
+        assert 'CAST("Sales"."ORDER_NO" AS NUMBER(19))' in sql
+        assert "CAST(NULL AS NUMBER(19))" in sql
+
+    def test_a_rollups_branches_at_the_declared_precision(
+        self, union_integer_model: SemanticModel
+    ) -> None:
+        """Each subtotal's branch pads the rolled-up batch, so every branch casts
+        it, at the column's ``sqlPrecision``."""
+        sql = _compile(
+            {
+                "select": {
+                    "dimensions": ["Region", "Batch"],
+                    "measures": ["Sold Units", "Total Stock"],
+                },
+                "grouping": "rollup",
+            },
+            union_integer_model,
+        )
+        assert 'CAST("__ob_dedup_src_0_0"."Batch" AS NUMBER(12)) AS "Batch"' in sql
+        assert 'CAST(NULL AS NUMBER(12)) AS "Batch"' in sql
+
+    @pytest.mark.parametrize(
+        "measures",
+        [
+            # each product's stock once: the rows of products without sales
+            # are unioned, and project the batch too
+            ["Sold Units", "Total Stock"],
+            # two facts: the sales and the returns both reach the products
+            ["Sold Units", "Refunds"],
+        ],
+    )
+    def test_a_column_no_branch_pads_is_not_cast(
+        self, union_integer_model: SemanticModel, measures: list[str]
+    ) -> None:
+        """The union keeps its type, and a cast to a guessed width would only cut
+        a wider column: a NUMBER(30) of 21 digits raised ORA-01438."""
+        sql = _compile(
+            {"select": {"dimensions": ["Batch"], "measures": measures}}, union_integer_model
+        )
+        assert "NUMBER(12)" not in sql
+
+    def test_other_engines_keep_their_sql(self, union_integer_model: SemanticModel) -> None:
+        query = QueryObject.model_validate(
+            {"select": {"dimensions": ["Order Number"], "measures": ["Sold Units", "Refunds"]}}
+        )
+        sql = CompilationPipeline().compile(query, union_integer_model, "postgres").sql
+        assert 'CAST(NULL AS INTEGER) AS "Order Number"' in sql
+        assert "AS NUMERIC(19" not in sql and "NUMBER(" not in sql
+
+
 class TestAggregates:
     def test_mode_is_stats_mode(self) -> None:
         """Whose tie was the smallest value in 200 of 200 groups; ``MODE()`` is

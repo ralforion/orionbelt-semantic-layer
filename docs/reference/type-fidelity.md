@@ -104,6 +104,23 @@ on Oracle:
 Amount: {code: AMOUNT, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}
 ```
 
+**Oracle integers through a union: declare a wide column's `sqlPrecision`.**
+Some queries are a `UNION ALL` in which one part has a value and another has a
+`NULL` in its place: measures of two facts, raw rows of fields of two facts, and
+a rollup whose measure is counted once per row of its own table. Oracle keeps a
+`NUMBER`'s precision through such a union only when both parts have the same
+`NUMBER(p)`. Otherwise the driver reads a double, and an ID such as
+9007199254740993 came back as 9007199254740992. Where one part has a `NULL` in
+an integer column's place, OBSL casts that column in every part to `NUMBER(p)`:
+`p` is the number of integer digits the column declares (`sqlPrecision`, five
+for `NUMBER(2, -3)`), or 19 when it declares none. A column that every part has
+is not cast. A value with more digits than `p` raises ORA-01438 instead of
+coming back rounded. A column of wider integers declares its width:
+
+```yaml
+Account Number: {code: ACCOUNT_NO, abstractType: int, sqlPrecision: 30}
+```
+
 Oracle has no type for a day alone: a `DATE` is a timestamp, which the driver
 returns at midnight. OBSL reads it back as a date where the query makes it a
 day (a dimension with a grain, a column declared a `date`), on every surface.

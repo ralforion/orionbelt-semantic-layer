@@ -534,6 +534,19 @@ class OracleDialect(Dialect):
             right=BinaryOp(left=present(left), op="=", right=present(right)),
         )
 
+    def union_integer_type(self, precision: int | None) -> str | None:
+        """``NUMBER(p)``, *p* the column's ``sqlPrecision`` or 19.
+
+        Oracle keeps a ``NUMBER``'s precision through a ``UNION ALL`` only
+        where every leg is the same ``NUMBER(p, s)``; beside a NULL of another
+        type, or an untyped one, the column is a ``NUMBER`` without a
+        precision, which python-oracledb reads as a double: 9007199254740993
+        arrived as 9007199254740992.0. Both sides cast to one ``NUMBER(p)`` keep
+        it an integer, exact; a value of more than *p* digits raises ORA-01438
+        rather than arriving rounded.
+        """
+        return f"NUMBER({min(max(precision or 19, 1), 38)})"
+
     def null_safe_equal_sql(
         self, left_sql: str, right_sql: str, value_type: str | None = None
     ) -> str:

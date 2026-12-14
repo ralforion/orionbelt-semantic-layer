@@ -2810,6 +2810,14 @@ class Dialect(ABC):
         """
         return spelled_null_safe_equal(left, right)
 
+    def union_integer_type(self, precision: int | None) -> str | None:
+        """The type both sides of a ``UNION ALL`` cast an integer to: the value
+        one leg projects and the NULL standing in for it in another
+        (:func:`~orionbelt.compiler.resolution.union_integer_type`). *precision*
+        is the column's ``sqlPrecision`` where it declares one. ``None`` where
+        the engine's union keeps an integer's type without a cast."""
+        return None
+
     def null_safe_equal_sql(
         self, left_sql: str, right_sql: str, value_type: str | None = None
     ) -> str:

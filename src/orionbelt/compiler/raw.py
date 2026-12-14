@@ -42,10 +42,12 @@ from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedField,
     ResolvedQuery,
+    column_union_integer_type,
     make_column_expr,
 )
 from orionbelt.compiler.star import CflLegInfo, QueryPlan, _nulls_last
-from orionbelt.models.semantic import DataObject, SemanticModel
+from orionbelt.compiler.union_integers import cast_padded_integers
+from orionbelt.models.semantic import DataObject, DataObjectColumn, SemanticModel
 
 if TYPE_CHECKING:
     from orionbelt.dialect.base import Dialect
@@ -66,7 +68,9 @@ class RawPlanner:
         union_by_name: bool = False,
     ) -> QueryPlan:
         if resolved.requires_cfl:
-            return self._plan_cfl(resolved, model, qualify_table, union_by_name=union_by_name)
+            return self._plan_cfl(
+                resolved, model, qualify_table, union_by_name=union_by_name, dialect=dialect
+            )
         return self._plan_single_fact(resolved, model, qualify_table, dialect)
 
     # ------------------------------------------------------------------
@@ -152,6 +156,7 @@ class RawPlanner:
         qualify_table: Callable[[DataObject], str] | None,
         *,
         union_by_name: bool = False,
+        dialect: Dialect | None = None,
     ) -> QueryPlan:
         graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
 
@@ -211,6 +216,17 @@ class RawPlanner:
 
         # Build the composite CTE and the outer wrapper.
         cte_name = "composite_raw_01"
+        # An integer field the union would widen beside another leg's NULL is
+        # cast alike in every leg.
+        union_legs = cast_padded_integers(
+            union_legs,
+            {
+                f.alias: as_integer
+                for f in resolved.fields
+                if (as_integer := column_union_integer_type(_column_of(model, f), dialect))
+                is not None
+            },
+        )
         union_cte = CTE(name=cte_name, query=UnionAll(queries=union_legs))
 
         outer = QueryBuilder()
@@ -421,3 +437,9 @@ class RawPlanner:
 
 
 __all__ = ["RawPlanner"]
+
+
+def _column_of(model: SemanticModel, field: ResolvedField) -> DataObjectColumn | None:
+    """The column *field* reads, ``None`` where the model has no such column."""
+    obj = model.data_objects.get(field.object_name)
+    return obj.columns.get(field.column_name) if obj is not None else None

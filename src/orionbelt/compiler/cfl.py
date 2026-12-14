@@ -52,12 +52,14 @@ from orionbelt.compiler.resolution import (
     dimension_value_type,
     make_column_expr,
     make_dimension_expr,
+    union_integer_type,
 )
 from orionbelt.compiler.star import CflLegInfo, QueryPlan, _nulls_last, grouping_flag_alias
 from orionbelt.compiler.type_resolver import (
     cast_measure_to_resolved_type,
     resolve_metric_data_type,
 )
+from orionbelt.compiler.union_integers import cast_padded_integers
 from orionbelt.dialect.base import Dialect, UnsupportedAggregationError
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.semantic import (
@@ -1014,6 +1016,16 @@ class CFLPlanner:
 
         # Create the UNION ALL CTE
         cte_name = "composite_01"
+        # An integer the union would widen beside another leg's NULL is cast
+        # alike in every leg.
+        union_legs = cast_padded_integers(
+            union_legs,
+            {
+                dim.name: as_integer
+                for dim in resolved.dimensions
+                if (as_integer := union_integer_type(model, dim, dialect)) is not None
+            },
+        )
         union_cte = CTE(name=cte_name, query=UnionAll(queries=union_legs))
         # All ColumnRefs that resolve to raw CTE columns inside outer-query
         # aggregate functions are qualified with *cte_name*. ClickHouse otherwise

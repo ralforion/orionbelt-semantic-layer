@@ -110,9 +110,11 @@ from orionbelt.compiler.resolution import (
     join_key_types,
     make_column_expr,
     make_dimension_expr,
+    union_integer_type,
 )
 from orionbelt.compiler.star import grouped_by_name, grouping_flag_alias
 from orionbelt.compiler.time_lookback import null_safe_eq
+from orionbelt.compiler.union_integers import cast_padded_integers
 from orionbelt.compiler.window_wrap import _ddm_window_components
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, Grouping, QueryFilter, Subquery
@@ -1332,7 +1334,11 @@ def _deduplicated_at(
         without = _rows_without_children(
             childless, ast, object_name, identity, refs, group_dims, resolved, model, dialect
         )
-        childless.ctes.append(CTE(name=rows_name, query=UnionAll(queries=[deduplicated, without])))
+        # A dimension of a child is NULL in the rows without children.
+        branches = cast_padded_integers(
+            [deduplicated, without], _integer_types(group_dims, model, dialect)
+        )
+        childless.ctes.append(CTE(name=rows_name, query=UnionAll(queries=branches)))
         source = rows_name
 
     # Outer: re-aggregate the measures against the deduplicated rows. The
@@ -1629,6 +1635,17 @@ def _as_childless(
     return None
 
 
+def _integer_types(
+    dims: list[ResolvedDimension], model: SemanticModel, dialect: Dialect | None
+) -> dict[str, str]:
+    """:func:`union_integer_type` of each of *dims* that has one, by name."""
+    return {
+        dim.name: as_integer
+        for dim in dims
+        if (as_integer := union_integer_type(model, dim, dialect)) is not None
+    }
+
+
 def _dimension_null(model: SemanticModel, dim: ResolvedDimension) -> Expr:
     """A dimension's NULL in the second branch of a positional union.
 
@@ -1760,7 +1777,10 @@ def _per_grouping_set(
         # Every row here is an aggregate's: marked, as a grouped CTE's are.
         columns.append(AliasedExpr(expr=Literal.number(1), alias=_MATCHED))
         branches.append(Select(columns=columns, from_=From(source=inner, alias=src_alias)))
-    return UnionAll(queries=branches)
+    # A rolled-up dimension is NULL in its sets' branches.
+    return UnionAll(
+        queries=cast_padded_integers(branches, _integer_types(resolved.dimensions, model, dialect))
+    )
 
 
 def _aggregate_at_grain(
