@@ -16,7 +16,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 - **Common ground**: all three declare tables, joins, dimensions and measures once, and compute each measure at the right grain. All have metrics over metrics, filtered measures (on Snowflake through the expression), semi-additive measures (a last balance), level-of-detail measures (on Snowflake in preview) and window-based running totals.
 - **The warehouse objects are ahead** where the data already lives: privileges, row-level policies, lineage, tags and certification in the warehouse's own catalog; sharing to other accounts; **pre-aggregation with automatic query rewrite** (both GA in 2026, which OBSL does not have); and their own AI assistants (Cortex Agents, Genie) and BI integrations (a Tableau data source from Snowflake *(Preview)*, a Power BI semantic model from Databricks).
-- **OBSL is ahead** on reach and on semantics: one model on **nine engines**, and **across databases** in one query with each part run on its own engine (Databricks reaches other databases through Lakehouse Federation, on its own compute); **join topology** (several roles of one table in one query, the path chosen per query or per dimension, measures of several facts by any shared dimension); **double counting refused, never silent** (Databricks takes the first match of a many-to-many join); **first-class metric types** (period over period against calendar periods, re-aggregation with `population` and `carryForward`); **fiscal years, time zones and empty periods**, which neither warehouse object documents; aggregations with **one meaning on every engine**; any BI tool over **Arrow Flight SQL and the PostgreSQL wire protocol**; and **lineage per query**, business rules, ontology links and a result cache.
+- **OBSL is ahead** on reach and on semantics: one model on **nine engines**, and **across databases** in one query with each part run on its own engine (Databricks reaches other databases through Lakehouse Federation, on its own compute); **governed extension** (a session or an agent adds measures and metrics to a curated model, never tables or joins); **join topology** (several roles of one table in one query, the path chosen per query or per dimension, measures of several facts by any shared dimension); **double counting refused, never silent** (Databricks takes the first match of a many-to-many join); **first-class metric types** (period over period against calendar periods, re-aggregation with `population` and `carryForward`); **fiscal years, time zones and empty periods**, which neither warehouse object documents; aggregations with **one meaning on every engine**; any BI tool over **Arrow Flight SQL and the PostgreSQL wire protocol**; and **lineage per query**, business rules, ontology links and a result cache.
 
 ---
 
@@ -28,7 +28,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 | Object | A model loaded into OBSL from a file, the API or `MODEL_FILES`; one model spans many tables, and may span several databases | A schema-level object in one Snowflake account; shared or replicated to other accounts | A Unity Catalog view; shared with other Databricks accounts through OpenSharing (Databricks recipients only) |
 | Engines it runs on | 9: BigQuery, ClickHouse, Databricks, Dremio, DuckDB, MySQL, Oracle, Postgres, Snowflake | Snowflake | Databricks |
 | Authoring | YAML in any editor, validated on load (`obsl validate`, also online against the warehouse); Gradio playground; Jupyter notebook | DDL, YAML, Snowsight, Semantic View Autopilot (a wizard, which also imports Tableau, Power BI and Looker models *(Preview)*), Semantic Studio (Git-backed) | SQL, Catalog Explorer (a builder and a YAML editor), Genie Code from natural language, which also imports Tableau and Power BI files |
-| Composing models | `extends` fragments and `inherits` between models | `IMPORTS (...)` of other semantic views *(Preview, December 2026)* | A metric view can be the `source` of another, reusing its measures with `MEASURE(source.m)` and its fields with `source.*` |
+| Composing models | `extends` fragments and `inherits` of a parent model ([section 3](#3-composing-models)) | `IMPORTS (...)` of other semantic views *(Preview, December 2026)* | A metric view can be the `source` of another, reusing its measures with `MEASURE(source.m)` and its fields with `source.*` |
 
 ---
 
@@ -50,13 +50,33 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 3. Dimensions and metadata
+## 3. Composing models
+
+Snowflake added composable semantic views on 2026-12-11 *(Preview)*: one semantic view `IMPORTS` others. All three can now build a model on another one, but each composes something different. OBSL keeps tables and joins in one curated model: a child or fragment adds measures, metrics, rules and filters on top, never tables or joins, so whoever extends the model, an agent included, queries over the joins its owner curated. Snowflake combines several whole views, each possibly owned by another team, and a composed view can add tables and relationships of its own. Databricks builds one metric view on top of another.
+
+| | OBSL | Snowflake Semantic Views | Databricks Metric Views |
+|---|---|---|---|
+| How | `inherits` names a parent model; `extends` lists fragment files, merged in order ([composing models](../guide/model-format.md#composing-models-extends-and-inherits)) | `IMPORTS (sv_a, sv_b)` before the view's own `TABLES` *(Preview)* | A metric view as the `source` of another: `source.*` brings in its fields and measures (Databricks Runtime 18.2, YAML 1.1), `MEASURE(source.m)` uses one measure |
+| Several models in one | One parent per model, by design: its tables and joins are the curated ones | ✅ several views imported into one. A view reached along two import paths is imported once; two imports that define one name differently (a table alias on two tables, a calculation with two SQL expressions) refuse the view | One `source`; separate metric views are combined in a query, by query-time joins *(Beta)* |
+| Tables of its own | None, by design: a child or fragment declares no `dataObjects`, so it adds no tables and no joins | ✅ local `TABLES`, with relationships from them to the imported tables | Not documented |
+| A subset | [Perspectives](../guide/model-format.md#perspectives) name subsets inside one model | `IMPORTS (sv DIMENSIONS (...) METRICS (...))` imports the items named, what they depend on, and the tables and joins between them; `*` and `table.*` import all | The fields and measures it names (`source.x`, `MEASURE(source.m)`), or `source.*` with `EXCEPT (...)` |
+| Adding on top | ✅ dimensions, measures, metrics, rules and examples; a child's `filters` add to the parent's with AND, so it can narrow the model, never widen it. With `CURATED_EXTENSIONS_ENABLED`, a session adds measures and metrics to a curated model and queries them, and the curated model stays as it is | ✅ metrics on the imported tables (`orders.m_total * 2`) | ✅ measures over the source's (`MEASURE(source.total_revenue) / MEASURE(source.order_count)`) |
+| Replacing an inherited item | ✅ by name, with a warning | No override documented; imported tables cannot be renamed, nor their join keys changed | Not documented; names are unique within a metric view |
+| Chains | `extends` nests up to 5 deep; a parent model neither inherits nor extends | ✅ A imports B, which imports C | A metric view on a metric view; no depth limit documented |
+| Cycles | Refused | Refused | Not documented for sources |
+| When the parent changes | The child is merged and validated whole when it loads; a change to the parent reaches it when the child is loaded again | Resolved at query time: `*` picks up items added later, and an item removed from the source makes the composed view's queries fail (error 000904) | Wildcards expand when the view is created: recreate it (`CREATE OR REPLACE`, `ALTER`) to pick up new fields and measures |
+| Privileges | The child is a model like any other: API keys, scopes and single sign-on apply to it | `REFERENCES` on each imported view to create one. Its tables are read with the source view owner's privileges, so the querying user needs none on them. A view with owner's rights cannot import one with caller's rights | Not documented for a metric view on a metric view |
+| Where it is supported | Everywhere: the merged model is the model, on every surface and in the Ossie export | Not in Snowsight. Tableau and Ossie exports leave out what a view imports, and variables are not imported | Query-time joins cannot use a composed view whose source chain has a `one_to_many` join |
+
+---
+
+## 4. Dimensions and metadata
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
 | Expressions | Computed columns with a [portable function catalog](../guide/functions.md), one meaning on every engine | Snowflake SQL, window functions included; `FACTS` for row-level values that are not grouping columns | Databricks SQL; a field may reference earlier fields; wildcards (`<join>.*`, `EXCEPT`) |
 | Descriptions, synonyms, display format | `description`, `synonyms`, `owner`, `format` | `COMMENT`, `WITH SYNONYMS` | `comment`, `display_name`, `synonyms`, `format` (number, currency, percentage, byte, date) |
-| Hiding items, subsets | [Perspectives](../guide/model-format.md#perspectives): named subsets with a description for agents, each a table on the BI surfaces | `PRIVATE` facts and metrics (not dimensions) | Not documented |
+| Hiding items, subsets | [Perspectives](../guide/model-format.md#perspectives): named subsets with a description for agents, each a table on the BI surfaces | `PRIVATE` facts and metrics (not dimensions); a view importing some items of another *(Preview)* ([section 3](#3-composing-models)) | A metric view on another that names only some of its fields and measures ([section 3](#3-composing-models)) |
 | Sample values | `POST /v1/values` searches a column's values (exact, prefix, contains, fuzzy) | `SAMPLE_VALUES`, `IS_ENUM`, a Cortex Search service per dimension | Not documented |
 | Guidance for AI | Descriptions, perspectives, `examples` (named queries) | `AI_SQL_GENERATION`, `AI_QUESTION_CATEGORIZATION`, `AI_VERIFIED_QUERIES` | `comment`, `display_name`, `synonyms`, read by Genie and AI/BI dashboards |
 | Named filters | Static model filters, applied to every query; `enforce: always` refuses a query they cannot reach | `LABELS = (FILTER)` on facts and dimensions | One `filter` on the whole view, applied to every query |
@@ -65,7 +85,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 4. Measures
+## 5. Measures
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
@@ -81,7 +101,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 5. Metric types
+## 6. Metric types
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
@@ -92,7 +112,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 6. Time
+## 7. Time
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
@@ -105,7 +125,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 7. Query surface
+## 8. Query surface
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
@@ -118,18 +138,18 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 8. Who can query it
+## 9. Who can query it
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
 | AI assistants | Any MCP client (first-party MCP server), and agents over REST | Cortex Analyst and Cortex Agents (Snowflake recommends Agents since August 2026) | Genie (up to 50 tables or metric views per Genie Agent), Genie Code, AI/BI dashboards |
-| BI tools | Over Arrow Flight SQL and the PostgreSQL wire protocol: Tableau, Power BI, DBeaver, Superset, Metabase | Tableau through an exported data source (`SYSTEM$EXPORT_TDS_FROM_SEMANTIC_VIEW`, live connections only, *Preview*); partners such as Sigma, Hex and ThoughtSpot | Power BI: published as a DirectQuery semantic model (GA December 2026; not for several facts). Tableau and Sigma: custom SQL with `MEASURE()`; a BI compatibility mode *(Beta)* rewrites `SUM` only. Excel and Google Sheets |
+| BI tools | Over Arrow Flight SQL and the PostgreSQL wire protocol: Tableau, Power BI, DBeaver, Superset, Metabase | Tableau through an exported data source (`SYSTEM$EXPORT_TDS_FROM_SEMANTIC_VIEW`, live connections only, *Preview*), without what a view imports; partners such as Sigma, Hex and ThoughtSpot | Power BI: published as a DirectQuery semantic model (GA December 2026; not for several facts). Tableau and Sigma: custom SQL with `MEASURE()`; a BI compatibility mode *(Beta)* rewrites `SUM` only. Excel and Google Sheets |
 | Drivers | JDBC and ODBC through Flight SQL and PostgreSQL drivers; 9 Python DB-API drivers | Snowflake's JDBC, ODBC and SQL API (not the REST APIs) | Databricks JDBC and ODBC |
 | Engines outside the vendor | Any of the 9 | ❌ executes in Snowflake only | ❌ executes on Databricks compute only |
 
 ---
 
-## 9. Governance
+## 10. Governance
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
@@ -141,17 +161,17 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 10. Interchange
+## 11. Interchange
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
 | Read the definition back | The OBML YAML | `SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW` | `DESCRIBE TABLE EXTENDED mv AS JSON` (`view_text`), `SHOW CREATE TABLE` |
-| Apache Ossie (formerly OSI) | ✅ import and export, writing the current spec (`0.3.0.dev0`) and reading `0.1.1` too | Import (`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML`) and export (`SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`), spec `0.1.1` only *(Preview)*; ASOF and range joins are dropped on export | Not documented: `export_to_ossie` and `import_from_ossie` appear only on error-message pages (December 2026) |
+| Apache Ossie (formerly OSI) | ✅ import and export, writing the current spec (`0.3.0.dev0`) and reading `0.1.1` too | Import (`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML`) and export (`SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`), spec `0.1.1` only *(Preview)*; ASOF and range joins, and what a view imports, are dropped on export | Not documented: `export_to_ossie` and `import_from_ossie` appear only on error-message pages (December 2026) |
 | Other tools | Reads a Databricks metric view's measures in place (`aggregation: measure`) | dbt (`dbt_semantic_view` package, Snowflake Labs), Terraform | Genie Code imports Tableau and Power BI files |
 
 ---
 
-## 11. Performance
+## 12. Performance
 
 | | OBSL | Snowflake Semantic Views | Databricks Metric Views |
 |---|---|---|---|
@@ -160,7 +180,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 
 ---
 
-## 12. Where each is ahead
+## 13. Where each is ahead
 
 | | Ahead | Why |
 |---|---|---|
@@ -169,6 +189,7 @@ Captured 2026-12-14 from the Snowflake and Databricks documentation and release 
 | AI assistants and BI publishing | Snowflake, Databricks | Cortex Agents and Genie read the objects natively; Databricks publishes a Power BI semantic model, Snowflake a Tableau data source |
 | Engines and databases | OBSL | Nine engines from one model, and one query across several databases, each part run on its own engine. Each warehouse object runs only on its own warehouse's compute, which Databricks extends to other databases through Lakehouse Federation |
 | Join topology | OBSL | Several roles of one table in one query, the join path chosen per query or per dimension, and measures of several facts grouped by any shared dimension. Snowflake pins a path per metric *(Preview)*; Databricks models one fact per metric view |
+| Governed extension | OBSL | A curated model is extended only by measures, metrics, rules and filters that narrow it, never by tables or joins. An agent defines the measure a question needs (`CURATED_EXTENSIONS_ENABLED`) and queries it over the joins the model's owner curated, and the merged model is validated whole when it loads. A Snowflake composed view *(Preview)* can add tables and relationships and combine the views of several teams, and it resolves its imports at query time, so an item removed from a source fails the query |
 | Correctness under joins | OBSL | Fan-out is detected when the query compiles: deduplicated or refused with a named error. Databricks takes the first match of a many-to-many join and trusts an unchecked `rely` assertion |
 | Metric types | OBSL | Period over period on a calendar spine with four comparison modes, re-aggregation with `population: dimension` and `carryForward`, `rank` / `ntile` / moving aggregates declared once. Snowflake's `LAG` compares rows; Databricks has `offset` windows, close to OBSL here |
 | Time | OBSL | Fiscal years, week start, query time zones and filled empty periods: neither warehouse object documents them |
@@ -189,6 +210,7 @@ OBSL is not an alternative to the warehouse objects so much as a layer that can 
 ## References
 
 - Snowflake semantic views overview: https://docs.snowflake.com/en/user-guide/views-semantic/overview
+- Snowflake composable semantic views (`IMPORTS`): https://docs.snowflake.com/en/user-guide/views-semantic/composable-semantic-views
 - Snowflake `CREATE SEMANTIC VIEW`: https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view
 - Snowflake semantic view SQL (derived, window and level-of-detail metrics, `USING`): https://docs.snowflake.com/en/user-guide/views-semantic/sql
 - Snowflake querying semantic views: https://docs.snowflake.com/en/user-guide/views-semantic/querying
@@ -202,7 +224,7 @@ OBSL is not an alternative to the warehouse objects so much as a layer that can 
 - Databricks metric view joins: https://docs.databricks.com/aws/en/uc-semantics/metric-views/joins
 - Databricks modeling (sources, arrays and maps): https://docs.databricks.com/aws/en/uc-semantics/metric-views/basic-modeling
 - Databricks Lakehouse Federation: https://docs.databricks.com/aws/en/query-federation/
-- Databricks window measures and advanced techniques: https://docs.databricks.com/aws/en/uc-semantics/metric-views/advanced-techniques
+- Databricks window measures and advanced techniques (composability): https://docs.databricks.com/aws/en/uc-semantics/metric-views/advanced-techniques
 - Databricks level of detail: https://docs.databricks.com/aws/en/uc-semantics/metric-views/level-of-detail
 - Databricks materialization: https://docs.databricks.com/aws/en/uc-semantics/metric-views/materialization
 - Databricks managing metric views (privileges, policies): https://docs.databricks.com/aws/en/uc-semantics/metric-views/manage
