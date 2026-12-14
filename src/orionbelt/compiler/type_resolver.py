@@ -1377,6 +1377,30 @@ def combined_variance(measure: Measure, count: Expr, total: Expr, squares: Expr)
     return variance
 
 
+def _partial_sum_type(measure: Measure, dialect: Dialect, model: SemanticModel) -> OBMLType | None:
+    """A federated fact leg's partial sum, in the engine's own range at its
+    input's places, where the engine's own ``SUM`` is a number of no width.
+
+    Oracle's is a ``NUMBER`` without a precision, which python-oracledb reads
+    as a double: a sum of squares far from zero came back with its 9th digit
+    wrong, and the combined variance with it. Cast to the widest decimal at the
+    places of its values (:func:`exact_input_scale`), twice those for a sum of
+    squares (:func:`partial_squares`), no partial is rounded, and one past the
+    engine's precision is refused (ORA-01438), not rounded as Oracle's own
+    ``NUMBER`` arithmetic would. ``None`` where the places are not known: a
+    float, or a decimal declared without a width, stays the double it is.
+    """
+    places = exact_input_scale(measure, model)
+    if places is None:
+        return None
+    squared = _partial_squares.get()
+    if squared is not None and measure.name in squared[1]:
+        places *= 2
+    if places > dialect.max_decimal_precision:
+        return None
+    return DecimalType(precision=dialect.max_decimal_precision, scale=places)
+
+
 def _passthrough_number_type(
     measure: Measure, settings: ModelSettings | None, dialect: Dialect, model: SemanticModel | None
 ) -> OBMLType | None:
@@ -1426,10 +1450,13 @@ def resolve_measure_cast_type(
     number's width (:attr:`~orionbelt.dialect.base.Dialect.aggregates_lose_number_width`):
     then it is cast back to the column's type.
 
-    ``None`` for a ``SUM`` inside :func:`partial_sums`.
+    ``None`` for a ``SUM`` inside :func:`partial_sums`, but where the
+    dialect's aggregates lose a number's width (:func:`_partial_sum_type`).
     """
     if _partial_sums.get() and measure.aggregation.upper() == "SUM":
-        return None
+        if dialect is None or model is None or not dialect.aggregates_lose_number_width:
+            return None
+        return _partial_sum_type(measure, dialect, model)
     resolved = resolve_measure_data_type(measure, settings, model)
     if measure.data_type:
         return resolved

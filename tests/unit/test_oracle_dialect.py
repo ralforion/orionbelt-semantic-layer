@@ -39,12 +39,17 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.compiler.time_lookback import null_safe_eq
+from orionbelt.compiler.type_resolver import (
+    partial_squares,
+    partial_sums,
+    resolve_measure_cast_type,
+)
 from orionbelt.dialect.base import UnsupportedNestedAccessError
 from orionbelt.dialect.oracle import OracleDialect
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
-from orionbelt.models.semantic import SemanticModel, TimeGrain
-from orionbelt.models.types import parse_data_type
+from orionbelt.models.semantic import AggregationType, SemanticModel, TimeGrain
+from orionbelt.models.types import DecimalType, OBMLType, parse_data_type
 from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
 
@@ -1135,6 +1140,54 @@ class TestPassThroughNumbers:
 
     def test_another_engine_keeps_the_columns_type(self, model: SemanticModel) -> None:
         assert "CAST(" not in self._column(model, "Max Val", "postgres")
+
+
+class TestPartialSums:
+    """A federated fact leg's partial ``SUM`` stays in the engine's own type
+    (``partial_sums``): on Oracle a ``NUMBER`` of no width, which python-oracledb
+    reads as a double, so 2^53 + 1 and 2 summed to 2^53 + 4. It is the widest
+    decimal at its values' places instead, twice those for a sum of squares."""
+
+    @pytest.fixture(scope="class")
+    def model(self) -> SemanticModel:
+        raw, source_map = TrackedLoader().load_string(PASSTHROUGH_YAML)
+        model, result = ReferenceResolver().resolve(raw, source_map)
+        assert result.valid, result.errors
+        return model
+
+    @staticmethod
+    def _cast(
+        model: SemanticModel, of: str, *, squares: int | None = None, dialect: str = "oracle"
+    ) -> OBMLType | None:
+        engine = DialectRegistry.get(dialect)
+        part = model.measures[of].model_copy(
+            update={"name": "Part", "aggregation": AggregationType.SUM}
+        )
+        squared = {} if squares is None else {"Part": squares}
+        with partial_sums(), partial_squares(engine, squared):
+            return resolve_measure_cast_type(part, model.settings, engine, model)
+
+    @pytest.mark.parametrize(
+        ("of", "squares", "cast"),
+        [
+            ("Max Val", None, DecimalType(precision=38, scale=0)),
+            ("Max Amt", None, DecimalType(precision=38, scale=2)),
+            ("Max Amt", 2, DecimalType(precision=38, scale=4)),
+        ],
+    )
+    def test_an_integer_or_a_declared_decimal_is_cast(
+        self, model: SemanticModel, of: str, squares: int | None, cast: DecimalType
+    ) -> None:
+        assert self._cast(model, of, squares=squares) == cast
+
+    @pytest.mark.parametrize("of", ["Max Loose", "Max Tiny", "Max F"])
+    def test_one_of_unknown_places_is_not(self, model: SemanticModel, of: str) -> None:
+        """A decimal without a width, one of more places than 38 digits keep,
+        and a double stay as they are."""
+        assert self._cast(model, of) is None
+
+    def test_another_engine_keeps_its_own_sum(self, model: SemanticModel) -> None:
+        assert self._cast(model, "Max Val", dialect="postgres") is None
 
 
 INHERITED_YAML = """

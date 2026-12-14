@@ -108,6 +108,7 @@ TYPES = {
     "dremio": ("VARCHAR", "DOUBLE", "INTEGER"),
     "databricks": ("STRING", "DOUBLE", "INT"),
     "duckdb": ("VARCHAR", "DOUBLE", "INTEGER"),
+    "oracle": ("VARCHAR2(10)", "BINARY_DOUBLE", "NUMBER(10)"),
 }
 
 
@@ -268,6 +269,10 @@ def test_duckdb_federated_equality(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_federated_equality(vendor_postgres: VendorTarget) -> None:
     _assert_equality(vendor_postgres)
+
+
+def test_oracle_federated_equality(vendor_oracle: VendorTarget) -> None:
+    _assert_equality(vendor_oracle)
 
 
 def test_mysql_federated_equality(vendor_mysql: VendorTarget) -> None:

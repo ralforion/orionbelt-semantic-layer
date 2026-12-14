@@ -197,6 +197,7 @@ TYPES = {
     "dremio": ("BIGINT", "DECIMAL(18,2)", "DOUBLE", "VARCHAR"),
     "databricks": ("BIGINT", "DECIMAL(18,2)", "DOUBLE", "STRING"),
     "duckdb": ("BIGINT", "DECIMAL(18,2)", "DOUBLE", "VARCHAR"),
+    "oracle": ("NUMBER(19)", "NUMBER(18,2)", "BINARY_DOUBLE", "VARCHAR2(20)"),
 }
 
 
@@ -422,6 +423,10 @@ def test_duckdb_federated_rows(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_federated_rows(vendor_postgres: VendorTarget) -> None:
     _assert_exact(vendor_postgres)
+
+
+def test_oracle_federated_rows(vendor_oracle: VendorTarget) -> None:
+    _assert_exact(vendor_oracle)
 
 
 def test_mysql_federated_rows(vendor_mysql: VendorTarget) -> None:

@@ -142,6 +142,14 @@ def test_postgres_key_maps(vendor_postgres: VendorTarget) -> None:
     _assert_mapped(vendor_postgres)
 
 
+@pytest.mark.skip(
+    reason="Oracle's fact legs join no key map: pushes_key_maps is off, as its key "
+    "injection limit is 0, until both are measured on Oracle"
+)
+def test_oracle_key_maps(vendor_oracle: VendorTarget) -> None:
+    _assert_mapped(vendor_oracle)
+
+
 def test_mysql_key_maps(vendor_mysql: VendorTarget) -> None:
     _assert_mapped(vendor_mysql)
 

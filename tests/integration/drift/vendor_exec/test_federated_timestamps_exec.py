@@ -84,6 +84,7 @@ TIMESTAMP = {
     "dremio": "TIMESTAMP",
     "databricks": "TIMESTAMP_NTZ",
     "duckdb": "TIMESTAMP",
+    "oracle": "TIMESTAMP",
 }
 
 QUERIES: dict[str, dict[str, Any]] = {
@@ -175,6 +176,12 @@ def test_postgres_federated_timestamps(
     vendor_postgres: VendorTarget, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _assert_in_the_query_zone(vendor_postgres, monkeypatch)
+
+
+def test_oracle_federated_timestamps(
+    vendor_oracle: VendorTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _assert_in_the_query_zone(vendor_oracle, monkeypatch)
 
 
 def test_mysql_federated_timestamps(
