@@ -10,7 +10,7 @@ A feature comparison between **OrionBelt Semantic Layer (OBSL)** and **Malloy** 
 
 ## TL;DR
 
-- **Malloy wins on**: an expressive query language (pipelines with `->`, refinements, nesting), **symmetric aggregates** that keep sums, counts and averages right across joins, hierarchical query results via `nest:`, **ungrouped aggregates** (`all()`, `exclude()`) for percent of total in any query, a polished VS Code extension with autocomplete, inline visualizations and a no-code Explorer, a chart and dashboard renderer, **materialization** of sources and rollups (persistence in Malloy, `#(materialize)` in Publisher), and Trino / Presto support.
+- **Malloy wins on**: an expressive query language (pipelines with `->`, refinements, nesting), **symmetric aggregates** that keep sums, counts and averages right across joins, hierarchical query results via `nest:`, **ungrouped aggregates** (`all()`, `exclude()`) for totals and percent of total, written in a single query or once as a source measure, a polished VS Code extension with autocomplete, inline visualizations and a no-code Explorer, a chart and dashboard renderer, **materialization** of sources and rollups (persistence in Malloy, `#(materialize)` in Publisher), and Trino / Presto support.
 - **OBSL wins on**: **queries across databases** (a model whose tables live in several warehouses, answered as one query; Malloy refuses a join between two connections), more dialects where they differ (ClickHouse, Dremio and Oracle in OBSL; Malloy adds Trino, Presto and an experimental SQL Server), **richer modeling topologies** (multi-rooted DAG with first-class named secondary join paths) where Malloy roots each source at one table, **first-class metric types** for cumulative, period-over-period, window and re-aggregation where Malloy writes these per query or per view, **23 aggregations** on every engine that has them (median, percentiles, mode, first / last, correlation, covariance, regression) where Malloy's portable set is the basic six plus `stddev` and `string_agg`, **fiscal years** and **empty periods filled**, **SQL wire protocols** for BI tools (Arrow Flight SQL, PostgreSQL wire) and DB-API drivers, **built-in sign-in** (API keys, OpenID Connect, BI tokens) with **warehouse single sign-on**, a result cache with freshness contracts, **lineage** of every artefact and query, business rules, an RDF / SPARQL view of the model, and Apache Ossie interchange.
 - **Different niches**: Malloy is "a new query language with semantic modeling baked in", best for analyst-driven exploration and BI development. OBSL is "an API-first semantic compiler", best for embedding into SaaS products and exposing metrics to LLMs, agents, BI tools and external apps without teaching them a DSL.
 
@@ -144,9 +144,9 @@ OBSL has no named-view-with-refinements concept. Queries are constructed fresh e
 
 ### 3.4 Ungrouped aggregates (`all()`, `exclude()`)
 
-Malloy's `all(flight_count)` is the grand total in every row of a query, `all(flight_count, carrier)` the total per carrier ignoring the other `group_by` fields, and `exclude(flight_count, origin)` the value with one grouping removed. Percent of total is `flight_count / all(flight_count)`, written in the query or a view. Since 0.0.443 they also work in `having:`.
+Malloy's `all(flight_count)` is the grand total in every row of a query, `all(flight_count, carrier)` the total per carrier ignoring the other `group_by` fields, and `exclude(flight_count, origin)` the value with one grouping removed. Percent of total is `flight_count / all(flight_count)`, written in a query, in a view, or once as a measure of the source (`measure: pct_of_flights is flight_count / all(flight_count)`) that every query reuses. Since 0.0.443 they also work in `having:`.
 
-OBSL declares the same on the measure instead: `total: true` is the grand total in every row, a `grain` override aggregates at a coarser set of dimensions, and `filterContext` keeps or drops filters for that measure. A derived metric over them gives percent of total, reusable in every query. The two are equivalent in power for this case; Malloy's is per query, OBSL's per measure.
+OBSL declares the same on the measure instead: `total: true` is the grand total in every row, a `grain` override aggregates at a coarser set of dimensions, and `filterContext` keeps or drops filters for that measure. A derived metric over them gives percent of total. Both define it once in the model and reuse it in every query: Malloy as a source measure, OBSL as a measure with `total` or `grain` plus a derived metric. The difference is that Malloy can also write one inside a single query without touching the model; an OBSL query selects only what the model declares.
 
 ---
 
@@ -160,7 +160,7 @@ OBSL declares the same on the measure instead: `total: true` is the grand total 
 | Shape | `any_value`, `median`, `percentile_cont`, `percentile_disc`, `first`, `last`, `mode`, `listagg` | `string_agg` (every dialect) and `string_agg_distinct` (all but SQL Server). Per dialect only: `count_approx`, `max_by` / `min_by`, `approx_percentile` (Trino / Presto). No median, exact percentile, mode, any_value or first / last aggregate |
 | Statistical | `stddev`, `stddev_pop`, `variance`, `var_pop` | `stddev` on every dialect; `variance` on Trino / Presto only |
 | Association / regression | `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept` | `corr` on Trino / Presto only; elsewhere a raw SQL call such as `corr!number(x, y)`, which the compiler does not treat as an aggregate, and which restricted mode rejects |
-| Grand totals | `total: true` on the measure; `grain` override for a subtotal | `all()` / `exclude()` in a query or view (see 3.4) |
+| Grand totals | `total: true` on the measure; `grain` override for a subtotal | `all()` / `exclude()`, in a query, a view or a source measure (see 3.4) |
 
 **The honest difference**: both expose declarative measure aggregations (closer parity than with Cube / LookML / AtScale). The gap is everything past the basic six: Malloy's portable set adds `stddev` and `string_agg`, and the rest is a dialect function or a raw `!` call. In OBSL each of the 23 aggregations is first-class, written once and compiled per engine, with a compile-time error on an engine that lacks one (`UNSUPPORTED_AGGREGATION_FOR_DIALECT`, e.g. `mode` on MySQL) instead of a database error. (`# percent` in Malloy is a renderer tag for formatting a number, not an aggregation.)
 
@@ -326,7 +326,8 @@ Malloy's givens put a per-caller filter into the model itself, which OBSL does n
 | Hierarchical / nested results | ❌ flat tables only | ✅ `nest:` is a headline feature |
 | Symmetric aggregates | ❌ static fanout detection + CFL, plus a grain-dedup CTE covering the one-side-measure case | ✅ for `count`, `sum`, `avg`, `stddev` |
 | Pipeline operator / refinements | ❌ JSON queries are atomic | ✅ `->` and `+ { ... }` |
-| Percent of total in any query | Through `total` / `grain` measures and a derived metric | ✅ `all()` / `exclude()` |
+| Percent of total, defined once and reused | ✅ `total` / `grain` measures and a derived metric | ✅ a source measure with `all()` / `exclude()` |
+| Percent of total written ad hoc in one query | ❌ a query selects what the model declares | ✅ `all()` / `exclude()` |
 | Queries across databases | ✅ federated across data sources | ❌ one connection per query |
 | RDF/SPARQL graph view | ✅ | ❌ |
 | Lineage of artefacts and queries | ✅ REST, CLI, UI | ❌ |
