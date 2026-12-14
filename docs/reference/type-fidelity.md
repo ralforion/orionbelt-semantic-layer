@@ -88,15 +88,25 @@ were exact, because `db_executor` parses the text to `Decimal` for rows. A
 Parquet file written from the Arrow data held a string column. This page said
 the text cost nothing; that was true only of JSON.
 
-**Oracle `LOSSY` on `SUM` and `date` are not what OBSL's SQL delivers.** Oracle
+**Oracle `LOSSY` on `SUM` and `date`: declare a decimal column's width.** Oracle
 describes an aggregate of a `NUMBER` as a `NUMBER` without a precision, which
-python-oracledb reads as a double, as the `SUM` row shows. OBSL casts every sum
-it writes on Oracle back to its declared type (`CAST(SUM(x) AS DECIMAL(18, 2))`),
-and every measure that returns its column's values, so a query's sum arrives
-as a decimal. Oracle has no type for a day alone: a `DATE` is a timestamp,
-which the driver returns at midnight. OBSL reads it back as a date where the
-query makes it a day (a dimension with a grain, a column declared a `date`),
-on every surface.
+python-oracledb reads as a double, as the `SUM` row shows. OBSL casts a query's
+sum to the measure's declared type (`CAST(SUM(x) AS DECIMAL(18, 2))`), so it
+arrives as a decimal. Two other aggregates are cast to the column's own width:
+a `min`, `max` or other measure that returns its column's values, and the sums
+each database returns for a [federated query](../guide/federation.md). For a
+decimal column declared without `sqlPrecision` and `sqlScale` that width is
+unknown, so they arrive as doubles: a federated sum of 1234567890123456.01 and
+0.02 came back as 1234567890123456.00. Declare the width of every decimal column
+on Oracle:
+
+```yaml
+Amount: {code: AMOUNT, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}
+```
+
+Oracle has no type for a day alone: a `DATE` is a timestamp, which the driver
+returns at midnight. OBSL reads it back as a date where the query makes it a
+day (a dimension with a grain, a column declared a `date`), on every surface.
 
 **ClickHouse `ZONED` on `timestamp` is intrinsic.** ClickHouse has no naive
 `DateTime` - the type is an instant rendered against the server timezone. Every
