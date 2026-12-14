@@ -16,6 +16,7 @@ Two strategies:
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.builder import QueryBuilder
@@ -67,6 +68,7 @@ class RawPlanner:
         dialect: Dialect | None = None,
         union_by_name: bool = False,
     ) -> QueryPlan:
+        resolved = _named_by(resolved, dialect)
         if resolved.requires_cfl:
             return self._plan_cfl(
                 resolved, model, qualify_table, union_by_name=union_by_name, dialect=dialect
@@ -443,3 +445,30 @@ def _column_of(model: SemanticModel, field: ResolvedField) -> DataObjectColumn |
     """The column *field* reads, ``None`` where the model has no such column."""
     obj = model.data_objects.get(field.object_name)
     return obj.columns.get(field.column_name) if obj is not None else None
+
+
+def _named_by(resolved: ResolvedQuery, dialect: Dialect | None) -> ResolvedQuery:
+    """*resolved* with each field's column named as *dialect* names it
+    (:meth:`~orionbelt.dialect.base.Dialect.raw_field_name`), and the default
+    ordering by those columns renamed with it: ``Events__Event`` on BigQuery,
+    which takes no dot in any column's name. The SQL names the column so, and
+    OBSL returns it under that name. The query's own names, which its
+    ``orderBy`` was matched against, stay on *resolved* itself.
+    """
+    if dialect is None:
+        return resolved
+    names = {f.alias: dialect.raw_field_name(f.alias) for f in resolved.fields}
+    if all(alias == name for alias, name in names.items()):
+        return resolved
+
+    def renamed(expr: Expr) -> Expr:
+        match expr:
+            case ColumnRef(name=name, table=None) if name in names:
+                return ColumnRef(name=names[name])
+        return expr
+
+    return replace(
+        resolved,
+        fields=[replace(f, alias=names[f.alias]) for f in resolved.fields],
+        order_by_exprs=[(renamed(e), desc, nulls) for e, desc, nulls in resolved.order_by_exprs],
+    )

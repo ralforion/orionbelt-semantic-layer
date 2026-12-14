@@ -64,6 +64,13 @@ class BigQueryDialect(Dialect):
         "boolean": "BOOL",
     }
 
+    def raw_field_name(self, ref: str) -> str:
+        """``Events__Event`` for ``Events.Event``: BigQuery takes no dot in any
+        column's name, a result's alias included ('Invalid field name'). The SQL
+        names the column so, and OBSL returns it under that name, as the SQL
+        does when run on its own."""
+        return ref.replace(".", "__")
+
     def exact_integer_avg(self, arg: Expr, obml_type: OBMLType) -> Expr | None:
         """Casting the input is enough here; the aggregate itself is exact.
 

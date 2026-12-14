@@ -482,22 +482,18 @@ def test_every_surface_answers_alike(surfaces: Surfaces, dimension: str) -> None
             _check_zoned(rows, dimension, surface)
 
 
-def test_a_raw_field_keeps_its_wall_clock(
-    surfaces: Surfaces, request: pytest.FixtureRequest
-) -> None:
+def test_a_raw_field_keeps_its_wall_clock(surfaces: Surfaces) -> None:
     """``select.fields`` reads the physical column, a ``timestamp`` written in
     Berlin: its clock time, labelled with Berlin's offset, as the dimension's.
     Raw mode is a QueryObject's, so REST's and the CLI's: pgwire and Flight take
     OBSQL, and Flight's OBML only with dimensions or measures."""
-    if surfaces.target.dialect == "bigquery":
-        reason = "BigQuery takes no dot in a column's name, 'Events.Wall'"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     want = sorted(datetime.fromisoformat(at).replace(tzinfo=BERLIN) for _, at, _ in ROWS)
     query = {"select": {"fields": ["Events.Wall"]}}
     answers = {
         "rest": [row[0] for row in surfaces.rest_rows(query)],
         "cli": [
-            row[0] if isinstance(row, list) else row["Events.Wall"]
+            # Events__Wall on BigQuery, which takes no dot in a column's name
+            row[0] if isinstance(row, list) else next(iter(row.values()))
             for row in surfaces.cli_rows(query)
         ],
     }

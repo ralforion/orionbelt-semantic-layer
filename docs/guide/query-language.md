@@ -189,6 +189,8 @@ Each entry in `fields` is a qualified `DataObject.Column` reference to a physica
 
 The output column is aliased to the original `"DataObject.Column"` reference so result rows are self-describing.
 
+On BigQuery the column is named without the dot: `Events.Event` is the column `Events__Event`. BigQuery takes no dot in any column name, so the SQL names it that way, and OBSL returns it under that name. An `orderBy` still names the field `Events.Event`. A [federated](federation.md#raw-mode) query's columns keep the dot: their final step runs in DuckDB.
+
 ### `distinct`
 
 Set `select.distinct: true` to emit `SELECT DISTINCT`, deduplicating rows after projection. Outside raw mode this flag is rejected.

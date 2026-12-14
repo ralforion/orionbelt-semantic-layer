@@ -1977,7 +1977,10 @@ def _plan_raw(
         sorted_field = next(f for f in resolved.fields if f.alias == alias)
         value = read(sorted_field.object_name, sorted_field.column_name).split(".", 1)[1]
         in_leg[home][rank] = _rank_of(value)
-        ranks[alias] = (leg_of[home], value, rank)
+        # The combine step reads the leg's table, whose column has the name the
+        # leg's SQL gives it (:func:`_raw_named`).
+        named = planner.leg_dialect(islands[home]).raw_field_name(value)
+        ranks[alias] = (leg_of[home], named, rank)
 
     combine_filters_static: list[ModelFilter] = []
     legs: list[FederatedLeg] = []
@@ -1999,13 +2002,18 @@ def _plan_raw(
                         _static_after_join(f, leg_name, tested or column, tested=tested is not None)
                     )
         own = keys[island]
-        columns = [
-            *[_raw_column(model, ref) for ref in reads[island]],
-            *[_key_column(model, f"{obj}.{name}", obj, col) for name, (obj, col) in own.items()],
-            *[
-                DataObjectColumn(name=name, code=name, abstract_type=DataType.INT)
-                for name in in_leg[island]
+        columns = _raw_named(
+            [
+                *[_raw_column(model, ref) for ref in reads[island]],
+                *[
+                    _key_column(model, f"{obj}.{name}", obj, col)
+                    for name, (obj, col) in own.items()
+                ],
             ],
+            planner.leg_dialect(objects),
+        ) + [
+            DataObjectColumn(name=name, code=name, abstract_type=DataType.INT)
+            for name in in_leg[island]
         ]
         leg_query = QueryObject(
             select=QuerySelect(fields=[c.name for c in columns if c.name not in in_leg[island]]),
@@ -2706,6 +2714,14 @@ def _item_conjuncts(item: QueryFilterItem) -> list[QueryFilterItem]:
     if item.logic == FilterLogic.AND or len(filters) == 1:
         return [condition for sub in filters for condition in _item_conjuncts(sub)]
     return [item]
+
+
+def _raw_named(columns: list[DataObjectColumn], dialect: Dialect) -> list[DataObjectColumn]:
+    """*columns*, fields of a raw leg, each with the name its leg's SQL gives it
+    as its code (:meth:`~orionbelt.dialect.base.Dialect.raw_field_name`):
+    ``Orders__Amount`` on BigQuery, which takes no dot in a column's name. The
+    combine step reads the leg's column by its code and names it as asked."""
+    return [c.model_copy(update={"code": dialect.raw_field_name(c.name)}) for c in columns]
 
 
 def _raw_column(model: SemanticModel, ref: str) -> DataObjectColumn:
@@ -5130,7 +5146,7 @@ class _Planner:
             dialect=dialect.name,
             sql=sql,
             data_objects=tuple(sorted(island)),
-            columns=tuple((c.name, c.abstract_type.value) for c in columns),
+            columns=tuple((c.code, c.abstract_type.value) for c in columns),
             physical_tables=_physical_tables(self.model, island),
             exact_sums=exact_sums,
             integer_sums=integer_sums,
@@ -5358,19 +5374,30 @@ def _rewrite_leg(
     leg's own columns (:func:`_leg_predicates`).
     """
     projection: list[tuple[str, Expr]] = []
+    # A column is named as the leg returns it, its code: a raw field's without
+    # its dot on BigQuery (:func:`_raw_named`). A predicate reads the leg's
+    # columns by their names, which become their codes too.
+    codes = {c.name: c.code for c in columns if c.code != c.name}
+
+    def leg_column(node: Expr) -> Expr | None:
+        match node:
+            case ColumnRef(name=name, table=table) if table == _LEG_ALIAS and name in codes:
+                return ColumnRef(name=codes[name], table=_LEG_ALIAS)
+        return None
+
     for column in columns:
         if predicates and column.name in predicates:
-            projection.append((column.name, predicates[column.name]))
+            projection.append((column.code, map_nodes(predicates[column.name], leg_column)))
             continue
-        source = kept.get(column.name, column.name)
+        source = kept.get(column.name, column.code)
         ref = ColumnRef(name=source, table=_LEG_ALIAS)
         if column.name in rekeyed:
             kind, counted = rekeyed[column.name]
             key = dialect.equality_key(ref, kind, counted=counted)
             assert key is not None
-            projection.append((column.name, key[0]))
+            projection.append((column.code, key[0]))
         else:
-            projection.append((column.name, ref))
+            projection.append((column.code, ref))
     return dialect.wrap_leg(sql, projection, _LEG_ALIAS)
 
 
