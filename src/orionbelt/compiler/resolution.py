@@ -355,8 +355,11 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     group by; so is a ``DATE`` NULL beside dates written as text. Where the form
     tells none, a computed column's expression, the type the column declares it
     returns: ``{Code} + 1`` is a number, whatever its dimension says, and a
-    ``VARCHAR`` NULL is refused beside it. Of a period of an expression, the
-    type the dimension declares: a computed column whose result is no clock
+    ``VARCHAR`` NULL is refused beside it. A decimal is ``decimal(p, s)`` of the
+    width its column declares (:func:`_declared_decimal`); of no declared width,
+    the type the dimension declares, since a NULL of a guessed width changes
+    the values beside it. Of a period of an expression, the type the dimension
+    declares: a computed column whose result is no clock
     time, ``TIMESTAMP_SECONDS({Epoch})`` or
     ``TIMESTAMP(date_trunc('day', {At}), 'Europe/Berlin')`` declared
     ``timestamp_tz``, keeps the type it declares.
@@ -374,13 +377,27 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     ):
         return DataType.TIMESTAMP.value
     known = join_key_type(model, dim)
-    if known is not None:
-        return known
     obj = model.data_objects.get(declared.view)
     column = obj.columns.get(declared.column) if obj is not None else None
-    if dim.grain is None and column is not None:
-        return column.abstract_type.value
-    return declared.result_type.value
+    if known is None and dim.grain is None and column is not None:
+        known = column.abstract_type.value
+    if known == DataType.DECIMAL.value:
+        # A decimal's type is its width too. Beside a NULL of another width
+        # Databricks cut a DECIMAL(38, 18) key's scale to fit 38 digits, and
+        # two keys became one group. The width is known only where the column
+        # declares both sqlPrecision and sqlScale.
+        return _declared_decimal(column) or declared.result_type.value
+    return known or declared.result_type.value
+
+
+def _declared_decimal(column: DataObjectColumn | None) -> str | None:
+    """``decimal(p, s)`` of the width *column* declares, ``None`` unless it
+    declares both ``sqlPrecision`` and ``sqlScale``. A negative scale (Oracle's
+    ``NUMBER(5, -3)``) keeps its integer digits at scale 0."""
+    if column is None or column.sql_precision is None or column.sql_scale is None:
+        return None
+    scale = max(column.sql_scale, 0)
+    return f"decimal({column.sql_precision - column.sql_scale + scale}, {scale})"
 
 
 #: The OBML types of a time, whose period (:func:`join_key_type`) is a time too.

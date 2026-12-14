@@ -37,6 +37,8 @@ dataObjects:
       Code: {code: code, abstractType: int}
       Next Code: {expression: "{Code} + 1", abstractType: int}
       Day Text: {code: day_text, abstractType: string}
+      Exact: {code: exact, abstractType: decimal, sqlPrecision: 38, sqlScale: 18}
+      Rough: {code: rough, abstractType: decimal}
       Amount: {code: amount, abstractType: float}
     joins:
       - joinType: many-to-one
@@ -63,6 +65,8 @@ dimensions:
   Code Label: {dataObject: Orders, column: Code, resultType: string}
   Next Label: {dataObject: Orders, column: Next Code, resultType: string}
   Day Written: {dataObject: Orders, column: Day Text, resultType: date}
+  Exact Key: {dataObject: Orders, column: Exact}
+  Rough Key: {dataObject: Orders, column: Rough, resultType: decimal}
 measures:
   Revenue: {columns: [{dataObject: Orders, column: Amount}], aggregation: sum, resultType: float}
   Refunds: {columns: [{dataObject: Returns, column: Refund}], aggregation: sum, resultType: float}
@@ -94,8 +98,35 @@ def model() -> SemanticModel:
     ],
 )
 def test_the_pad_has_the_projected_type(model: SemanticModel, dimension: str, pad: str) -> None:
+    assert f'CAST(NULL AS {pad}) AS "{dimension}"' in _sql(model, dimension, "postgres")
+
+
+@pytest.mark.parametrize(
+    ("dialect", "pad"),
+    [
+        ("postgres", 'CAST(NULL AS DECIMAL(38, 18)) AS "Exact Key"'),
+        ("databricks", "CAST(NULL AS DECIMAL(38, 18)) AS `Exact Key`"),
+        ("bigquery", "CAST(NULL AS BIGNUMERIC) AS `Exact Key`"),
+        ("oracle", 'CAST(NULL AS DECIMAL(38, 18)) AS "Exact Key"'),
+    ],
+)
+def test_a_decimal_pad_has_the_width_its_column_declares(
+    model: SemanticModel, dialect: str, pad: str
+) -> None:
+    """Beside a NULL of another width, Databricks cut a ``DECIMAL(38, 18)``
+    key's scale to fit 38 digits, and two keys became one group."""
+    assert pad in _sql(model, "Exact Key", dialect)
+
+
+def test_a_decimal_of_no_declared_width_pads_with_the_declared_type(
+    model: SemanticModel,
+) -> None:
+    """Its width is not known, and a NULL of a guessed one changes the values."""
+    assert 'CAST(NULL AS DECIMAL(38, 10)) AS "Rough Key"' in _sql(model, "Rough Key", "postgres")
+
+
+def _sql(model: SemanticModel, dimension: str, dialect: str) -> str:
     query = QueryObject.model_validate(
         {"select": {"dimensions": ["Customer", dimension], "measures": ["Revenue", "Refunds"]}}
     )
-    sql = CompilationPipeline().compile(query, model, "postgres").sql
-    assert f'CAST(NULL AS {pad}) AS "{dimension}"' in sql
+    return CompilationPipeline().compile(query, model, dialect).sql

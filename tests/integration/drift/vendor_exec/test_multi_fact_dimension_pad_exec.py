@@ -25,8 +25,9 @@ error on PostgreSQL, Oracle (ORA-01790) and BigQuery, and ClickHouse made a
 
 from __future__ import annotations
 
+import contextlib
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import pytest
@@ -60,6 +61,7 @@ dataObjects:
       Code: {{code: code, abstractType: int}}
       Next Code: {{expression: "{{Code}} + 1", abstractType: int}}
       Day Text: {{code: day_text, abstractType: string}}
+      Exact: {{code: exact, abstractType: decimal, sqlPrecision: 38, sqlScale: 18}}
       Amount: {{code: amount, abstractType: float}}
     joins:
       - joinType: many-to-one
@@ -88,6 +90,7 @@ dimensions:
   Code Label: {{dataObject: Orders, column: Code, resultType: string}}
   Next Label: {{dataObject: Orders, column: Next Code, resultType: string}}
   Day Written: {{dataObject: Orders, column: Day Text, resultType: date}}
+  Exact Key: {{dataObject: Orders, column: Exact}}
 measures:
   Revenue:
     columns: [{{dataObject: Orders, column: Amount}}]
@@ -110,6 +113,20 @@ DIMENSIONS = {
     "Code Label": "7",
     "Next Label": "8",
     "Day Written": "2020-01-15",
+}
+
+
+#: A ``DECIMAL(38, 18)`` as each engine spells it.
+EXACT = {
+    "duckdb": "DECIMAL(38, 18)",
+    "postgres": "NUMERIC(38, 18)",
+    "mysql": "DECIMAL(38, 18)",
+    "clickhouse": "Nullable(Decimal(38, 18))",
+    "snowflake": "NUMBER(38, 18)",
+    "bigquery": "BIGNUMERIC",
+    "databricks": "DECIMAL(38, 18)",
+    "dremio": "DECIMAL(38, 18)",
+    "oracle": "NUMBER(38, 18)",
 }
 
 
@@ -136,11 +153,12 @@ def _prepare(target: VendorTarget) -> SemanticModel:
             ("shipped_at", timestamp),
             ("code", "Nullable(Int64)" if clickhouse else 2),
             ("day_text", "CHAR(10)" if target.dialect == "mysql" else 0),
+            ("exact", EXACT[target.dialect]),
             ("amount", 1),
         ],
         [
-            ("c1", "2020-01-15", "2020-01-15 10:00:00", 7, "2020-01-15", 1),
-            ("c2", None, None, None, None, 2),
+            ("c1", "2020-01-15", "2020-01-15 10:00:00", 7, "2020-01-15", "1.00000000001", 1),
+            ("c2", None, None, None, None, "1.00000000002", 2),
         ],
     )
     _create(target, "pad_returns", [("customer_id", 0), ("refund", 1)], [("c1", 5)])
@@ -160,13 +178,15 @@ def _key(value: Any) -> str | None:
     """
     if value is None:
         return None
-    if isinstance(value, float | Decimal) and value == int(value):
-        return str(int(value))
+    if isinstance(value, int | float | Decimal) and not isinstance(value, bool):
+        return format(Decimal(str(value)).normalize(), "f")
     if isinstance(value, datetime):
         return value.date().isoformat() if value.time() == datetime.min.time() else str(value)
     if isinstance(value, date):
         return value.isoformat()
     text = str(value)
+    with contextlib.suppress(InvalidOperation):  # a number carried as text
+        return format(Decimal(text).normalize(), "f")
     return text[:10] if text.endswith("00:00:00") else text
 
 
@@ -190,6 +210,16 @@ def _by(target: VendorTarget, model: SemanticModel, dimension: str) -> list[tupl
     return sorted(rows, key=lambda r: (r[0], r[1] is None, r[1] or ""))
 
 
+def _by_exact_key(target: VendorTarget, model: SemanticModel) -> list[tuple[Any, ...]]:
+    """By a ``DECIMAL(38, 18)`` alone: two values one part in 10**11 apart."""
+    query = QueryObject(select={"dimensions": ["Exact Key"], "measures": ["Revenue", "Refunds"]})
+    rows = [
+        (_key(row["exact key"]), _amount(row["revenue"]), _amount(row["refunds"]))
+        for row in _run(target, model, query)
+    ]
+    return sorted(rows, key=lambda r: (r[0] is None, r[0] or ""))
+
+
 def _assert_all(target: VendorTarget) -> None:
     model = _prepare(target)
     one, two, five = (Decimal(v).quantize(Decimal("0.01")) for v in (1, 2, 5))
@@ -203,6 +233,20 @@ def _assert_all(target: VendorTarget) -> None:
         expected = [("c1", shown, one, None), ("c1", None, None, five), ("c2", None, two, None)]
         if rows != expected:
             failures[dimension] = f"{rows} != {expected}"
+    # Padded with a NULL of another width, Databricks cut the union's scale
+    # to fit 38 digits, and the two keys became one group of 3.
+    try:
+        rows = _by_exact_key(target, model)
+    except Exception as exc:
+        failures["Exact Key"] = str(exc).splitlines()[0][:160]
+    else:
+        expected_exact = [
+            ("1.00000000001", one, None),
+            ("1.00000000002", two, None),
+            (None, None, five),
+        ]
+        if rows != expected_exact:
+            failures["Exact Key"] = f"{rows} != {expected_exact}"
     assert not failures, f"{target.name}: {failures}"
 
 
