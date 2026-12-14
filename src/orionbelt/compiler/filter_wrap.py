@@ -51,6 +51,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     dimension_reference,
+    join_key_types,
     make_column_expr,
     make_dimension_expr,
 )
@@ -671,6 +672,7 @@ def wrap_with_filter_context(
                     ColumnRef(name=dim_name, table=anchor),
                     ColumnRef(name=dim_name, table=cte_name),
                     dialect,
+                    join_key_types(model, resolved.dimensions).get(dim_name),
                 )
                 for dim_name in grain
             ]

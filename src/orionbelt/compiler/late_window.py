@@ -47,7 +47,7 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler.having_hoist import windowed_aliases
 from orionbelt.compiler.metric_expansion import expand_metric_expression, metric_leaf_components
 from orionbelt.compiler.outer_order_by import outer_order_by
-from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery
+from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery, join_key_types
 from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.compiler.type_resolver import resolve_metric_data_type
 from orionbelt.compiler.window_wrap import _apply_metric_cast, _build_window_call
@@ -249,7 +249,13 @@ def _cumulative_ctes(
         if _is_rolling(m):
             partitions = _partition_names(m, resolved)
             value = _rolling_query(
-                source, [m], m.cumulative_time_dimension, partitions, resolved, dialect
+                source,
+                [m],
+                m.cumulative_time_dimension,
+                partitions,
+                resolved,
+                dialect,
+                join_key_types(model, resolved.dimensions),
             )
         else:
             value = Select(
@@ -273,11 +279,15 @@ def _cumulative_ctes(
         for name, table in value_of.items()
     ]
     joins: list[Join | Unnest] = []
+    key_types = join_key_types(model, resolved.dimensions)
     for table in value_of.values():
         on: Expr | None = None
         for d in dim_names:
             eq = null_safe_eq(
-                ColumnRef(table=_BASE, name=d), ColumnRef(table=table, name=d), dialect
+                ColumnRef(table=_BASE, name=d),
+                ColumnRef(table=table, name=d),
+                dialect,
+                key_types.get(d),
             )
             on = eq if on is None else _and(on, eq)
         joins.append(Join(join_type=JoinType.LEFT, source=table, alias=table, on=on))

@@ -33,7 +33,7 @@ Re-aggregation by window:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Mapping
 from dataclasses import fields, is_dataclass, replace
 from itertools import count
 from typing import TYPE_CHECKING, cast
@@ -58,7 +58,7 @@ from orionbelt.compiler.filter_wrap import MAIN_CTE
 from orionbelt.compiler.having_hoist import apply_having_hoist, grouped_predicates
 from orionbelt.compiler.metric_expansion import expand_metric_expression, metric_leaf_components
 from orionbelt.compiler.outer_order_by import remap_order_by
-from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery
+from orionbelt.compiler.resolution import ResolvedMeasure, ResolvedQuery, join_key_types
 from orionbelt.compiler.star import grouping_flag_alias
 from orionbelt.compiler.time_lookback import null_safe_eq
 from orionbelt.compiler.window_wrap import _apply_metric_cast
@@ -410,7 +410,7 @@ def wrap_with_totals(
     # A CTE named like a table the plan reads hides it from every later CTE.
     relations = _relation_names(ast) | {"base"}
     total_ctes, apart, apart_components, total_joins = _total_ctes(
-        ast, resolved, taken, relations, dialect
+        ast, resolved, taken, relations, dialect, join_key_types(model, resolved.dimensions)
     )
     # The base columns of the sums and counts each windowed average divides.
     helpers: dict[str, tuple[str, str]] = {}
@@ -658,6 +658,7 @@ def _total_ctes(
     taken: set[str],
     relations: set[str],
     dialect: Dialect | None,
+    key_types: Mapping[str, str] | None = None,
 ) -> tuple[list[CTE], dict[str, Expr], dict[str, Expr], list[Join | Unnest]]:
     """The CTEs computing the measures :func:`computed_apart` asks for.
 
@@ -742,6 +743,7 @@ def _total_ctes(
                 ColumnRef(name=dimension, table="base"),
                 ColumnRef(name=alias, table=name),
                 dialect,
+                (key_types or {}).get(dimension),
             )
             on = match if on is None else BinaryOp(left=on, op="AND", right=match)
         joins.append(

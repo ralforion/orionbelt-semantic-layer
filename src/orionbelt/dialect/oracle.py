@@ -249,6 +249,24 @@ def _day_of(value: Expr) -> datetime.date | None:
         return None
 
 
+#: The value standing in for NULL in the compiler's NULL-safe joins
+#: (:meth:`OracleDialect.null_safe_equal`), by the OBML type of the values: one
+#: Oracle converts to whatever the column is stored as. ``'0'`` converts to a
+#: number, a ``BINARY_DOUBLE`` and a ``BOOLEAN`` and is text; a date or
+#: timestamp literal converts to every time type and to text, and neither
+#: converts to the other's. A time of day is text on Oracle, but a schema of its
+#: own may keep one in a ``DATE``, which only the literal suits. A JSON value is
+#: not compared with ``=`` at all.
+_NULL_STAND_IN: dict[str, Expr] = {
+    **{kind: Literal.string("0") for kind in ("string", "int", "float", "decimal", "boolean")},
+    "date": Cast(expr=Literal.string("0001-01-01"), type_name="date"),
+    **{
+        kind: Cast(expr=Literal.string("0001-01-01 00:00:00"), type_name="timestamp")
+        for kind in ("timestamp", "timestamp_tz", "time", "time_tz")
+    },
+}
+
+
 def _is_whole_date(expr: Expr) -> bool:
     """Whether *expr* is a midnight already: a truncation to a day or longer,
     or a column declared a date, which is read as its day."""
@@ -477,20 +495,58 @@ class OracleDialect(Dialect):
             left, right = self._as_compared(left, right), self._as_compared(right, left)
         return super()._compile_binary_op(left, op, right)
 
-    def null_safe_equal(self, left: Expr, right: Expr) -> Expr:
-        """The compiler's join on two values that may be NULL, as the ``CASE``
-        ``IS NOT DISTINCT FROM`` is (:meth:`_compile_distinct_from`).
+    def null_safe_equal(self, left: Expr, right: Expr, value_type: str | None = None) -> Expr:
+        """The compiler's join on two values that may be NULL, as equalities
+        Oracle joins by hash: ``NVL(a, s) = NVL(b, s) AND NVL2(a, 1, 0) =
+        NVL2(b, 1, 0)``, *s* a stand-in of *value_type* (:data:`_NULL_STAND_IN`).
 
-        The spelled-out ``OR`` lost rows as a join's condition: two grouped CTEs
-        keyed by a ``CAST(... AS TIMESTAMP)``, left-joined on it, with a
-        ``WHERE`` on the right side's value, returned only the NULL key's row
-        (probed on 23ai Free; the ``CASE`` returns every row). Built here, for
-        the compiler's conditions alone: a model's own ``a = b OR (...)`` is
-        NULL where ``a`` or ``b`` alone is, and stays so.
+        The spelled-out ``OR``, or a ``CASE`` around it, is no equality: Oracle
+        compared every row of one side with every row of the other, 86 s and
+        51 s for 20,000 groups, where these took 0.01 s. The flag tells a NULL
+        from a value equal to the stand-in, so any value of the type will do.
+        The type must be the value's own (:func:`join_key_type`), not one the
+        model declares for it: ``'0'`` next to a ``DATE`` raises ORA-01847, a
+        date literal next to a number ORA-00932. Of no known type,
+        the ``CASE`` that ``IS NOT DISTINCT FROM`` is (:meth:`_compile_distinct_from`):
+        the spelled-out ``OR`` also lost rows as a join's condition, two grouped
+        CTEs keyed by a ``CAST(... AS TIMESTAMP)``, left-joined on it, with a
+        ``WHERE`` on the right side's value, returning only the NULL key's row.
+        Built here, for the compiler's conditions alone: a model's own
+        ``a = b OR (...)`` is NULL where ``a`` or ``b`` alone is, and stays so.
         """
-        same = super().null_safe_equal(left, right)
-        distinct = CaseExpr(when_clauses=[(same, Literal.number(0))], else_clause=Literal.number(1))
-        return BinaryOp(left=distinct, op="=", right=Literal.number(0))
+        stand_in = _NULL_STAND_IN.get(value_type or "")
+        if stand_in is None:
+            same = super().null_safe_equal(left, right)
+            distinct = CaseExpr(
+                when_clauses=[(same, Literal.number(0))], else_clause=Literal.number(1)
+            )
+            return BinaryOp(left=distinct, op="=", right=Literal.number(0))
+
+        def value(side: Expr) -> Expr:
+            return FunctionCall(name="NVL", args=[side, stand_in])
+
+        def present(side: Expr) -> Expr:
+            return FunctionCall(name="NVL2", args=[side, Literal.number(1), Literal.number(0)])
+
+        return BinaryOp(
+            left=BinaryOp(left=value(left), op="=", right=value(right)),
+            op="AND",
+            right=BinaryOp(left=present(left), op="=", right=present(right)),
+        )
+
+    def null_safe_equal_sql(
+        self, left_sql: str, right_sql: str, value_type: str | None = None
+    ) -> str:
+        """:meth:`null_safe_equal` of two operands written already."""
+        stand_in = _NULL_STAND_IN.get(value_type or "")
+        if stand_in is None:
+            same = f"{left_sql} = {right_sql} OR {left_sql} IS NULL AND {right_sql} IS NULL"
+            return f"(CASE WHEN {same} THEN 0 ELSE 1 END = 0)"
+        s = self.compile_expr(stand_in)
+        return (
+            f"(NVL({left_sql}, {s}) = NVL({right_sql}, {s})"
+            f" AND NVL2({left_sql}, 1, 0) = NVL2({right_sql}, 1, 0))"
+        )
 
     def _compile_distinct_from(self, left: Expr, op: str, right: Expr) -> str:
         """``IS [NOT] DISTINCT FROM``, which Oracle does not have (ORA-00908).
