@@ -10,8 +10,8 @@ A feature comparison between **OrionBelt Semantic Layer (OBSL)** and **Malloy** 
 
 ## TL;DR
 
-- **Malloy wins on**: an expressive query language (pipelines with `->`, refinements, nesting), **symmetric aggregates** that keep sums, counts and averages right across joins, hierarchical query results via `nest:`, **ungrouped aggregates** (`all()`, `exclude()`) for totals and percent of total, written in a single query or once as a source measure, a polished VS Code extension with autocomplete, inline visualizations and a no-code Explorer, a chart and dashboard renderer, **materialization** of sources and rollups (persistence in Malloy, `#(materialize)` in Publisher), and Trino / Presto support.
-- **OBSL wins on**: **queries across databases** (a model whose tables live in several warehouses, answered as one query; Malloy refuses a join between two connections), more dialects where they differ (ClickHouse, Dremio and Oracle in OBSL; Malloy adds Trino, Presto and an experimental SQL Server), **richer modeling topologies** (multi-rooted DAG with first-class named secondary join paths) where Malloy roots each source at one table, **first-class metric types** for cumulative, period-over-period, window and re-aggregation where Malloy writes these per query or per view, **23 aggregations** on every engine that has them (median, percentiles, mode, first / last, correlation, covariance, regression) where Malloy's portable set is the basic six plus `stddev` and `string_agg`, **fiscal years** and **empty periods filled**, **SQL wire protocols** for BI tools (Arrow Flight SQL, PostgreSQL wire) and DB-API drivers, **built-in sign-in** (API keys, OpenID Connect, BI tokens) with **warehouse single sign-on**, a result cache with freshness contracts, **lineage** of every artefact and query, business rules, an RDF / SPARQL view of the model, and Apache Ossie interchange.
+- **Malloy wins on**: an expressive query language (pipelines with `->`, refinements, nesting), **aggregate locality**, which picks in each expression the table a sum or an average counts by (both tools keep sums, counts and averages right across joins, see 3.1), hierarchical query results via `nest:`, **ungrouped aggregates** (`all()`, `exclude()`) for totals and percent of total, written in a single query or once as a source measure, a polished VS Code extension with autocomplete, inline visualizations and a no-code Explorer, a chart and dashboard renderer, **materialization** of sources and rollups (persistence in Malloy, `#(materialize)` in Publisher), and Trino / Presto support.
+- **OBSL wins on**: **queries across databases** (a model whose tables live in several warehouses, answered as one query; Malloy refuses a join between two connections), more dialects where they differ (ClickHouse, Dremio and Oracle in OBSL; Malloy adds Trino, Presto and an experimental SQL Server), **richer modeling topologies** (multi-rooted DAG with first-class named secondary join paths) where Malloy roots each source at one table, **first-class metric types** for cumulative, period-over-period, window and re-aggregation where Malloy writes these per query or per view, **23 aggregations** on every engine that has them (median, percentiles, mode, first / last, correlation, covariance, regression), each deduplicated when a join repeats its rows, where Malloy's portable set is the basic six plus `stddev` and `string_agg`, **fiscal years** and **empty periods filled**, **SQL wire protocols** for BI tools (Arrow Flight SQL, PostgreSQL wire) and DB-API drivers, **built-in sign-in** (API keys, OpenID Connect, BI tokens) with **warehouse single sign-on**, a result cache with freshness contracts, **lineage** of every artefact and query, business rules, an RDF / SPARQL view of the model, and Apache Ossie interchange.
 - **Different niches**: Malloy is "a new query language with semantic modeling baked in", best for analyst-driven exploration and BI development. OBSL is "an API-first semantic compiler", best for embedding into SaaS products and exposing metrics to LLMs, agents, BI tools and external apps without teaching them a DSL.
 
 ---
@@ -83,16 +83,18 @@ These are genuinely distinctive, and OBSL has no direct equivalent for most of t
 
 Malloy computes `count`, `sum` and `avg` (and `stddev`, except on BigQuery) at the grain of the table the value comes from, which it calls *aggregate locality*: `line_items.amount.sum()` is right however the joins fan out, and `min`, `max` and distinct counts are safe anyway. It is not entirely hands-off: a bare `sum(join.x)` draws a warning asking for `join.x.sum()` or `source.sum(join.x)`, and some paths across a `join_many` or a `join_cross` are compile errors. Since 0.0.439 the sums are exact on engines with 38-digit decimals.
 
-OBSL takes a different route: it **detects** fanout statically (`compiler/fanout.py` raises `FanoutError`), uses the **CFL planner** to emit `UNION ALL` legs across independent fact paths, and rewrites measures sourced from the *one* side of a join into a [grain-dedup CTE](../guide/compilation.md#phase-22-grain-deduplication-wrap) aggregated over rows deduplicated on that object's key. Different mechanism, same goal: correctness on multi-fact queries.
+OBSL takes a different route: it **detects** fanout statically (`compiler/fanout.py` raises `FanoutError`), uses the **CFL planner** to emit `UNION ALL` legs across independent fact paths, and rewrites measures sourced from the *one* side of a join into a [grain-dedup CTE](../guide/compilation.md#phase-22-grain-deduplication-wrap) aggregated over rows deduplicated on that object's key. Different mechanism, same result in the common case. A measure of the *one* side grouped by a field of the *many* side, such as an order's shipping by the product on its line items, counts each order once per product in both tools, and so does an average. Neither needs a declared key for it: OBSL deduplicates on the columns the join reaches the table by, and Malloy generates a row key.
 
 | | Malloy | OBSL |
 |---|---|---|
 | Strategy | Symmetric aggregates (aggregate locality, per-aggregate path qualification) | Static fanout detection + CFL `UNION ALL` planner + grain-dedup CTE for one-side measures |
-| Visibility | Implicit, with a warning where the grain is ambiguous | Explicit error or plan; CFL is inspectable |
-| User experience | "It just works" for sum, count and average | "Compiler tells you what it did" |
+| Visibility | Implicit, with a warning where the grain is ambiguous | Explicit error or plan; CFL is inspectable; a warning that deduplicated groups overlap, so they do not add up to the grand total |
+| User experience | "It just works" for sum, count and average | "It just works" for every aggregation, and the compiler tells you what it did |
+| Keys | None needed: a table without `primary_key` gets a generated row key, also as the parent of a nested array | None needed for a joined table, whose join columns identify its rows; the parent of a nested array needs a `primaryKey` (see 3.2a) |
+| Which table an aggregate counts by | Chosen in each expression: `aircraft_models.seats.avg()` averages over models, `source.avg(aircraft_models.seats)` over aircraft | Chosen per measure: deduplicated on its own table by default, or every repeated row counted with `allowFanOut: true` |
 | Coverage | `count`, `sum`, `avg`, `stddev` across the join graph; Malloy has no median, percentile or other aggregate that would need it | A curated envelope: a deduplicated measure composes with `total`, a `grain` override, `filterContext`, cumulative, window, derived and period-over-period metrics, `ROLLUP` / `CUBE` (each grouping set deduplicated on its own rows), multi-fact queries and `HAVING`, for every aggregation. A few combinations are refused rather than answered wrong, such as period-over-period together with a total or a window, or `ROLLUP` / `CUBE` with a `grain` override on the deduplicated measure ([the full list](../guide/compilation.md#refused-combinations)). `allowFanOut: true` opts a measure out |
 
-The trade is worth stating plainly: Malloy answers fanout-sensitive sums, counts and averages without the modeler thinking about it. OBSL answers most such queries, for every aggregation, and names the reason when it won't, which is a worse experience than an answer and a better one than a silently inflated number.
+The trade, stated plainly: where both answer, the numbers agree, and neither asks the modeler to think about fanout. Malloy also lets a query choose the table an aggregate counts by, and reads a nested array without a key. OBSL protects every aggregation rather than only sums, counts and averages, says when the groups overlap, and names the reason when it refuses a combination, which is a worse experience than an answer and a better one than a silently inflated number.
 
 ### 3.2 Nested queries (`nest:`)
 
@@ -122,7 +124,7 @@ Both tools handle it, and both treat it as a join rather than an accessor.
 | How it is modelled | A repeated record is a built-in `join_many`; read with dot notation | Declared as a data object with `nestedIn: {dataObject, column}` |
 | Ceremony | None: it is simply there in the schema | One declaration per array column |
 | Dialect reach | DuckDB, BigQuery, Snowflake, Trino and Presto read record and array columns; Postgres, MySQL, Databricks and SQL Server do not | 7 of 9 dialects unnest natively; Dremio and Oracle, which have no `FROM`-clause unnest, read a flattening view declared as `code` beside `nestedIn` |
-| Double counting a parent measure | Handled by symmetric aggregates | Deduplicated on the parent's `primaryKey`; refused if it has none |
+| Double counting a parent measure | Handled by symmetric aggregates; a parent without `primary_key` gets a generated row key | Deduplicated on the parent's `primaryKey`; refused if it has none |
 
 Malloy has the nicer ergonomics here, and it is the tool's home ground: reading
 nested data is a founding use case rather than a later addition. What OBSL adds
@@ -324,7 +326,9 @@ Malloy's givens put a per-caller filter into the model itself, which OBSL does n
 | Feature | OBSL | Malloy |
 |---|---|---|
 | Hierarchical / nested results | ❌ flat tables only | ✅ `nest:` is a headline feature |
-| Symmetric aggregates | ❌ static fanout detection + CFL, plus a grain-dedup CTE covering the one-side-measure case | ✅ for `count`, `sum`, `avg`, `stddev` |
+| Sums, counts and averages kept right across joins | ✅ deduplicated on the table's key or join columns, for every aggregation; independent facts as CFL legs | ✅ symmetric aggregates, for `count`, `sum`, `avg`, `stddev` |
+| Choosing in a query which table an aggregate counts by | ❌ fixed per measure (`allowFanOut`) | ✅ aggregate locality |
+| A parent measure by a nested array field, with no key declared | ❌ refused; declare a `primaryKey` | ✅ generated row key |
 | Pipeline operator / refinements | ❌ JSON queries are atomic | ✅ `->` and `+ { ... }` |
 | Percent of total, defined once and reused | ✅ `total` / `grain` measures and a derived metric | ✅ a source measure with `all()` / `exclude()` |
 | Percent of total written ad hoc in one query | ❌ a query selects what the model declares | ✅ `all()` / `exclude()` |
@@ -362,7 +366,7 @@ Malloy's givens put a per-caller filter into the model itself, which OBSL does n
 
 - Your audience is analysts/engineers who'll write queries by hand and care about expressiveness.
 - You need **hierarchical / nested** result shapes for dashboards (this is the killer feature).
-- You want **symmetric aggregates** to remove fanout as a class of bug for sums, counts and averages without thinking about it.
+- You want to choose **in each query** which table a sum or an average counts by (aggregate locality).
 - You want **materialized** sources and rollups managed by the semantic layer.
 - You're heavy on Trino / Presto, or on SQL Server.
 - You want a **language-aware** VS Code editor with autocomplete, inline visualizations and a no-code Explorer (OBSL has a Jupyter-notebook path in VS Code / Colab, which is a great Python-driven loop but not a language-aware editor for OBML itself).
@@ -391,7 +395,7 @@ It's plausible to use both: Malloy as the analyst-facing modeling/exploration la
 ### To match Malloy, OBSL would need:
 
 1. **Nested query results**: return tree-shaped data structures from a single query. This is the biggest functional gap and would require new AST nodes (`NestedQuery`) and result shape changes.
-2. **Symmetric aggregates**: as an alternative to (or in addition to) the current static fanout + CFL + grain-dedup approach. Would let users join across fanout without thinking.
+2. **Aggregate locality in a query**: choosing in each expression which table an aggregate counts by, where OBSL fixes it per measure; and a generated row key for the parent of a nested array that declares none. OBSL already keeps sums, counts and averages right across joins, for every aggregation (see 3.1).
 3. **Materialization**: persisted sources and rollups the layer builds and routes queries to.
 4. **Per-caller filters in the model**, like Malloy's givens, for row-level access without warehouse single sign-on.
 5. **Trino / Presto and SQL Server dialects**: straightforward to add given the existing dialect plugin system.
