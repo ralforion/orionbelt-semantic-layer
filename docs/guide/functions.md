@@ -1,5 +1,5 @@
 ---
-description: "The portable scalar-function catalog: 41 entries whose meaning OBSL pins across all eight dialects, with the engine disagreements each one settles."
+description: "The portable scalar-function catalog: 41 entries whose meaning OBSL pins across all nine dialects, with the engine disagreements each one settles."
 ---
 
 # Portable functions
@@ -141,7 +141,7 @@ Canonical names are lowercase and snake_case; OBML is case-insensitive about
 them, so `SUBSTRING(...)` and `substring(...)` are the same entry. `?` marks an
 optional argument.
 
-Every entry renders on all eight dialects. On Databricks `json_value` reads
+Every entry renders on all nine dialects. On Databricks `json_value` reads
 through `try_variant_get` behind a `schema_of_variant` guard, available on
 Databricks SQL and on Runtime 15.3 or
 above; on Dremio through `TRY_CONVERT_FROM(x AS ROW(...))`, whose row type is
@@ -157,7 +157,7 @@ since Dremio is the one dialect that puts them in identifier position.
 | `length(x)` | int | **Characters, not bytes** |
 | `replace(x, from, to)` | string | All occurrences |
 | `position(needle, haystack)` | int | 1-based, `0` when absent; needle first |
-| `split_part(x, delim, n)` | string | 1-based; an `n` past the last field yields `''` |
+| `split_part(x, delim, n)` | string | 1-based; an `n` past the last field yields `''` (NULL on Oracle, which stores the empty string as NULL) |
 | `lpad(x, len, fill)` / `rpad(x, len, fill)` | string | Longer input is truncated to `len` |
 | `starts_with(x, prefix)` / `ends_with(x, suffix)` | boolean | Case-sensitive |
 | `abs(x)`, `sign(x)`, `floor(x)`, `ceil(x)`, `sqrt(x)`, `ln(x)`, `exp(x)` | numeric | `sign` is -1, 0 or 1 |
@@ -234,10 +234,10 @@ Measured, one `SELECT` per engine. A JSON field is exactly this case, since
 ## to_number, where NULL is the pinned answer
 
 `to_number(x)` is the other half of `cast`: **text that does not name a number
-is NULL, on all eight dialects**. Every dialect tests the text against a pattern
-for a decimal numeral **before** converting it. Five have a safe cast — `TRY_CAST`
+is NULL, on all nine dialects**. Every dialect tests the text against a pattern
+for a decimal numeral **before** converting it. Six have a safe cast — `TRY_CAST`
 on DuckDB, Snowflake and Databricks, `SAFE_CAST` on BigQuery, `toFloat64OrNull`
-on ClickHouse — and it stays *inside* the test, since a pattern says whether the
+on ClickHouse, `CAST(... DEFAULT NULL ON CONVERSION ERROR)` on Oracle — and it stays *inside* the test, since a pattern says whether the
 text is a numeral and not whether the numeral fits. PostgreSQL, MySQL and Dremio
 have none at any version, and on MySQL the test is the only thing between the
 query and a wrong number: `CAST('abc' AS DOUBLE)` is `0.0` there, which nothing
@@ -245,9 +245,9 @@ downstream can tell from a genuine zero.
 
 Testing everywhere is also what settles the special float tokens.
 `TRY_CAST('NaN' AS DOUBLE)` is `nan` on DuckDB and ClickHouse, and a numeral
-pattern matches neither `NaN` nor `Infinity`, so without it the five engines
+pattern matches neither `NaN` nor `Infinity`, so without it the six engines
 with a safe cast would answer one thing and the three without it another. They
-are NULL on all eight: they do not name a number in decimal notation, which is
+are NULL on all nine: they do not name a number in decimal notation, which is
 what this entry converts.
 
 The argument is read through the dialect's string type, because it is not always
@@ -278,8 +278,8 @@ catalog only carries what it can pin:
 
 | target | what splits |
 |---|---|
-| `integer`, `bigint` | 2.5 is **3** on DuckDB, PostgreSQL, MySQL, BigQuery and Snowflake, **2** on ClickHouse and Databricks |
-| `string` | 2.50 is **'2.50'** on DuckDB, PostgreSQL, MySQL and Databricks, **'2.5'** on BigQuery, ClickHouse and Snowflake |
+| `integer`, `bigint` | 2.5 is **3** on DuckDB, PostgreSQL, MySQL, BigQuery, Snowflake and Oracle, **2** on ClickHouse and Databricks |
+| `string` | 2.50 is **'2.50'** on DuckDB, PostgreSQL, MySQL and Databricks, **'2.5'** on BigQuery, ClickHouse, Snowflake and Oracle |
 | `date` | `'08/15/2026'` is accepted on PostgreSQL — because its `DateStyle` says MDY, which OBSL does not set — and on Snowflake, NULL on MySQL and ClickHouse, an error on the rest |
 | `timestamp` | the value agrees, the type does not: zoned on PostgreSQL, Snowflake, BigQuery and Databricks |
 | `boolean` | MySQL has no cast target for it at all |
@@ -300,7 +300,7 @@ A path resolving to an **object or array** is NULL, and that rule is enforced
 rather than inherited: DuckDB, Postgres, Snowflake, MySQL and Databricks all
 return the *serialized JSON* for a non-scalar path, so each is wrapped in a
 type guard (`json_type`, `json_typeof`, `TYPEOF`, `JSON_TYPE`,
-`schema_of_variant`). BigQuery and ClickHouse already answer NULL. Dremio alone
+`schema_of_variant`). BigQuery, ClickHouse and Oracle already answer NULL. Dremio alone
 gets the rule from a cast that declines rather than fails,
 `TRY_CONVERT_FROM(x AS ROW(… VARCHAR))`, whose innermost `VARCHAR` will not
 accept an object or an array. Reach an array element with a subscript instead —
@@ -309,7 +309,8 @@ accept an object or an array. Reach an array element with a subscript instead �
 ClickHouse is the one remaining deviation: it returns the empty string for an
 absent path, so the call is wrapped in `nullIf(..., '')`. That restores NULL for
 the common case but cannot distinguish an absent path from a genuine
-empty-string value — both are NULL there.
+empty-string value — both are NULL there. On Oracle an empty-string value is
+NULL too, as Oracle stores the empty string as NULL.
 
 A path that is not a literal from the accepted subset is rejected with
 `INVALID_JSON_PATH`. Without that check the call would still compile, falling
@@ -339,7 +340,8 @@ so every engine gives the catalog's answer:
   render `lengthUTF8` and `CHAR_LENGTH`.
 - `split_part('a,b,c', ',', 9)` is `''`. MySQL's `SUBSTRING_INDEX` would hand
   back the *last* field and BigQuery's `SPLIT` would return NULL, so both get a
-  guard.
+  guard. On Oracle it is NULL: Oracle stores the empty string as NULL, so no
+  query there can return `''`.
 - `round(2.5)` is 3. ClickHouse, PostgreSQL and MySQL round ties to even for
   floats and away from zero for decimals. PostgreSQL gets an exact-decimal cast
   and its own `ROUND` does the rest; MySQL and ClickHouse add half of the last

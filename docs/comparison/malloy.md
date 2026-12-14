@@ -212,7 +212,7 @@ OBSL is built on a **directed join graph (DAG)** with explicit support for riche
 | Dremio | ✅ | ❌ |
 | Trino / Presto | ❌ | ✅ |
 
-**OBSL: 8 dialects, Malloy: ~6.** OBSL covers a wider modern-warehouse footprint (ClickHouse, Databricks, Dremio); Malloy adds Trino/Presto. Both projects have strong DuckDB stories.
+**OBSL: 9 dialects, Malloy: ~6.** OBSL covers a wider warehouse footprint (ClickHouse, Databricks, Dremio, Oracle); Malloy adds Trino/Presto. Both projects have strong DuckDB stories.
 
 ---
 
@@ -228,7 +228,7 @@ OBSL is built on a **directed join graph (DAG)** with explicit support for riche
 | REST API | Yes — first-party FastAPI service in this repo | Yes — via the **Publisher** companion project (`malloydata/publisher`) |
 | Arrow Flight SQL | Yes — gRPC server on port 8815; BI tools (DBeaver, Tableau, Power BI) connect via Arrow Flight SQL JDBC. Multi-model addressing via the `database` gRPC header. | No |
 | JDBC | Yes — via Arrow Flight SQL JDBC driver | No |
-| DB-API 2.0 drivers | Yes — 8 drivers shipped | No |
+| DB-API 2.0 drivers | Yes — 9 drivers shipped | No |
 | MCP | Yes — first-party server | Yes — via Publisher |
 | GraphQL | No | No |
 | Native SDK | Python (FastAPI client) | TypeScript (`@malloydata/malloy`, `@malloydata/malloy-query-builder`) |

@@ -283,6 +283,7 @@ OBSL runs, so you can tell them apart from other tools' queries.
 | Databricks | Inside the User-Agent | The Source column of Query History, and `user_agent` in `system.access.audit` |
 | DuckDB, MotherDuck | DuckDB's `custom_user_agent` | MotherDuck: `USER_AGENT` in `MD_INFORMATION_SCHEMA.QUERY_HISTORY` (Business plan). Files read over HTTP: the User-Agent of each request |
 | MySQL | The `program_name` connection attribute | `performance_schema.session_connect_attrs` |
+| Oracle | The session's `PROGRAM` | `PROGRAM` in `V$SESSION` |
 | Postgres | `application_name` | `pg_stat_activity` |
 | Snowflake | Nothing | Snowflake's `application` setting is for its registered partners |
 | Dremio | Nothing | |
@@ -299,6 +300,7 @@ database itself refuses a write.
 | --- | --- | --- |
 | Postgres | Yes | Yes, `default_transaction_read_only=on`, sent as a startup option |
 | MySQL | Yes | Yes, `SET SESSION TRANSACTION READ ONLY` |
+| Oracle | No transaction stays open between reads: a query opens none | Yes, `ALTER SESSION SET READ_ONLY = TRUE` (Oracle refuses a write with ORA-28193) |
 | Snowflake | Yes, also where an account or user turned `AUTOCOMMIT` off | No. What OBSL may write is what its role may write |
 | Dremio | Yes | No. What OBSL may write is what its user may write |
 | DuckDB, MotherDuck | Yes | Yes, the database is opened read-only |
@@ -358,7 +360,7 @@ delimiter (`^;^` makes `;` separate the variables).
 
 Pick an image with the drivers your sources need. The published API image
 (`orionbelt-semantic-layer-api`) carries the DuckDB driver only; the Flight
-image (`orionbelt-semantic-layer-flight`) carries all eight, and so does an API
+image (`orionbelt-semantic-layer-flight`) carries all nine, and so does an API
 image built with `docker build --build-arg OB_EXTRA=flight .`:
 
 ```bash

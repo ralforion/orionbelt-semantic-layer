@@ -4,7 +4,7 @@ description: Query the OrionBelt Semantic Layer from a plain DuckDB shell, over 
 
 # Using DuckDB as a client
 
-DuckDB is one of the eight warehouses OBSL compiles *to*. It can also sit in
+DuckDB is one of the nine warehouses OBSL compiles *to*. It can also sit in
 front of OBSL and query the model, which is a different and often more useful
 thing: measures stay governed and resolved by the semantic layer, and the rows
 that come back are an ordinary DuckDB relation you can join to a local Parquet

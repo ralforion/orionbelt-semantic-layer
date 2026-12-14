@@ -278,18 +278,18 @@ matched on the parent's primary key, and unnests its array there; a parent
 without a key is refused (`NESTED_OBJECT_IN_SUBQUERY`). An empty array is no
 row, so it does not satisfy `exists`. A subquery that walks through the nested
 object, or filters on it, unnests it from the parent already in the subquery.
-Dremio, which has no `FROM`-clause unnest, refuses such a filter.
+Dremio and Oracle, which have no `FROM`-clause unnest, refuse such a filter.
 
 #### Dialect support
 
-Seven of the eight dialects unnest in the `FROM` clause, each in its own way —
+Seven of the nine dialects unnest in the `FROM` clause, each in its own way —
 `UNNEST` on BigQuery and DuckDB, `LATERAL FLATTEN` on Snowflake, `LATERAL VIEW
 explode` on Databricks, `ARRAY JOIN` on ClickHouse, `LATERAL UNNEST` on
 PostgreSQL, `JSON_TABLE` on MySQL. You write the model once; OBSL renders the
 right shape.
 
-Dremio has no `FROM`-clause unnest. Declare `code` alongside `nestedIn` and it
-reads that flattening view there instead, warning you which source it used:
+Dremio and Oracle have no `FROM`-clause unnest. Declare `code` alongside `nestedIn` and
+OBSL reads that flattening view there instead, warning you which source it used:
 
 ```yaml
   Charge Labels:
@@ -344,7 +344,7 @@ its exact decimal type:
 | BigQuery | `BIGNUMERIC` |
 | ClickHouse | `Decimal(38, 10)` |
 | MySQL | `DECIMAL(65, 10)` |
-| PostgreSQL, DuckDB, Snowflake, Databricks, Dremio | `DECIMAL(38, 10)` |
+| PostgreSQL, DuckDB, Snowflake, Databricks, Dremio, Oracle | `DECIMAL(38, 10)` |
 
 A column the database stores as a floating-point number should stay `float`.
 
@@ -516,7 +516,7 @@ ORDER BY (("Date"."d_year" * 100) + "Date"."d_moy") ASC
 - Both halves of a column reference are required wherever one appears (`dimensions`, a measure's `columns`, `withinGroup`, measure filters). Omitting `dataObject` or `column` is rejected with `INCOMPLETE_COLUMN_REF`, because an omitted half would otherwise reach SQL as an empty identifier.
 - A computed column is row-level: it is read once per row, so an aggregate (`SUM`, `COUNT`, `AVG`, ...) or a window function in its body is refused at load with `AGGREGATE_IN_COLUMN_EXPRESSION`. As a dimension it would be taken for a measure and the query would return one row over everything. Aggregate in a [measure](#measures); to band rows by a grouped value, use a [reaggregate metric](#reaggregate-metrics) with `having`.
 - A computed column must carry its own guards. Filters do not protect it: engines are free to evaluate the projection before, or regardless of, a predicate that would have made it safe. `({Dependent Count} * 1.000) / {Vehicle Count}` alongside a `Vehicle Count > 0` filter is tolerated by DuckDB and raises `Division by zero` on ClickHouse. Write the guard into the expression — `CASE WHEN {Vehicle Count} > 0 THEN ... ELSE NULL END`, or `NULLIF({Vehicle Count}, 0)` as the divisor — and it holds everywhere.
-- A computed column declaring `abstractType: date` returns a date on every engine. The engines disagree about what a date function returns: over a `DATE`, `date_trunc` comes back a timestamp on DuckDB and Databricks and a timestamptz on PostgreSQL, and `date_add` a timestamp on DuckDB and PostgreSQL and a `DATETIME` on BigQuery, where MySQL, ClickHouse, Snowflake and Dremio keep the date. So the column is cast to a date, as a dimension with a `timeGrain` is; a body that is already a date column is left as it is. On ClickHouse the cast is to `Date32`, which holds every date that engine does, where `Date` stops at 1970. A computed `timestamp` is not cast, so it keeps the precision the engine computes it with: a cast would have to pick one, and ClickHouse's `DateTime64(3)` and MySQL's `DATETIME` would drop digits. The cast is on the column, so it applies wherever the column is a dimension, a filter subject or a raw field. Another expression that references the column inlines its body as written, and is typed by its own declaration.
+- A computed column declaring `abstractType: date` returns a date on every engine. The engines disagree about what a date function returns: over a `DATE`, `date_trunc` comes back a timestamp on DuckDB and Databricks and a timestamptz on PostgreSQL, and `date_add` a timestamp on DuckDB and PostgreSQL and a `DATETIME` on BigQuery, where MySQL, ClickHouse, Snowflake, Dremio and Oracle keep the date. So the column is cast to a date, as a dimension with a `timeGrain` is; a body that is already a date column is left as it is. On ClickHouse the cast is to `Date32`, which holds every date that engine does, where `Date` stops at 1970. A computed `timestamp` is not cast, so it keeps the precision the engine computes it with: a cast would have to pick one, and ClickHouse's `DateTime64(3)` and MySQL's `DATETIME` would drop digits. The cast is on the column, so it applies wherever the column is a dimension, a filter subject or a raw field. Another expression that references the column inlines its body as written, and is typed by its own declaration.
 - ORDER BY on a computed column works correctly — the planner emits the inlined expression, not the alias, in `ORDER BY` (the recent compiler fix in the [Compilation guide](compilation.md)).
 
 ### Portable functions in expressions
@@ -907,7 +907,7 @@ declared one does.
 | `percentile_disc` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)` | Exact, discrete percentile: the first value whose cumulative share of the group reaches `p`, a value from the data; see [Percentiles](#percentiles) |
 | `first` | the value at the least `withinGroup` key | Opening price, first status of each group; see [First and last](#first-and-last) |
 | `last` | the value at the greatest `withinGroup` key | Closing price, latest status of each group; see [First and last](#first-and-last) |
-| `mode` | `MODE(expr)` | Most frequent value, NULLs ignored. Of values as frequent as each other, the smallest on PostgreSQL, DuckDB, ClickHouse and Databricks; one of them on Snowflake, whose `MODE` picks, and on BigQuery, whose `APPROX_TOP_COUNT` is approximate. Not supported on MySQL and Dremio |
+| `mode` | `MODE(expr)` | Most frequent value, NULLs ignored. Of values as frequent as each other, the smallest on PostgreSQL, DuckDB, ClickHouse, Databricks and Oracle; one of them on Snowflake, whose `MODE` picks, and on BigQuery, whose `APPROX_TOP_COUNT` is approximate. Not supported on MySQL and Dremio |
 | `listagg` | `LISTAGG(expr, sep)` | Concatenated values (dialect-specific: `STRING_AGG` in Postgres, `ARRAY_JOIN(COLLECT_LIST(...))` in Databricks, `arrayStringConcat(groupArray(...))` in ClickHouse) |
 | `measure` | `MEASURE(col)` | A measure of a Databricks metric view, evaluated by the engine; Databricks only, see [Engine-evaluated measures](#engine-evaluated-measures) |
 
@@ -1097,7 +1097,7 @@ Filtered measures compile to `CASE WHEN` inside the aggregate function. The impl
 -- THEN "extendedprice" * (1 - "discount") END)
 ```
 
-This works with all planners (star, CFL, cumulative, period-over-period) and all 8 dialects. Filtered measures can be combined with unfiltered measures in ratio metrics:
+This works with all planners (star, CFL, cumulative, period-over-period) and all 9 dialects. Filtered measures can be combined with unfiltered measures in ratio metrics:
 
 ```yaml
 metrics:
@@ -1962,13 +1962,13 @@ measures:
 
 ### Dialect-Specific Type Mapping
 
-| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks |
-|-----------|----------|-----------|------------|----------|-------|------------|
-| `decimal(18, 2)` | `NUMERIC(18, 2)` | `NUMBER(18, 2)` | `Decimal(18, 2)` | `NUMERIC(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` |
-| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` |
-| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` |
+| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks | Oracle |
+|-----------|----------|-----------|------------|----------|-------|------------|--------|
+| `decimal(18, 2)` | `NUMERIC(18, 2)` | `NUMBER(18, 2)` | `Decimal(18, 2)` | `NUMERIC(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` |
+| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` | `NUMBER(19)` |
+| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` | `BINARY_DOUBLE` |
 
-Each dialect enforces its own maximum decimal precision (Postgres: 131072; Snowflake/DuckDB/Databricks/Dremio: 38; ClickHouse: 76; MySQL: 65). Values exceeding the limit are automatically clamped.
+Each dialect enforces its own maximum decimal precision (Postgres: 131072; Snowflake/DuckDB/Databricks/Dremio/Oracle: 38; ClickHouse: 76; MySQL: 65). Values exceeding the limit are automatically clamped.
 
 ### Generated SQL Example
 
@@ -2071,7 +2071,7 @@ settings:
 |---------|------|---------|-------------|
 | `defaultTimezone` | string | — | IANA zone (e.g. `Europe/Zagreb`, `America/New_York`, `UTC`) the model's `timestamp` columns (without a zone) were written in. Without a `queryTimezone`, the model's queries are in it too. |
 | `overrideDatabaseTimezone` | boolean | `false` | Deprecated, no effect: results are labeled with the zone written into the SQL, never the database session's. |
-| `defaultDialect` | string | — | One of the 8 registered dialects (`bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mysql`, `postgres`, `snowflake`). Used by `/v1/query/{sql,execute}` when the request omits `dialect`. Resolution order at request time: explicit `dialect` → `settings.defaultDialect` → `DB_VENDOR` env → `postgres`. |
+| `defaultDialect` | string | — | One of the 9 registered dialects (`bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mysql`, `oracle`, `postgres`, `snowflake`). Used by `/v1/query/{sql,execute}` when the request omits `dialect`. Resolution order at request time: explicit `dialect` → `settings.defaultDialect` → `DB_VENDOR` env → `postgres`. |
 | `defaultDataSource` | string | — | Name of the configured data source the model's queries run on (`OBSL_DATABASES`, listed by [`GET /v1/datasources`](../api/endpoints.md#get-v1datasources) and `obsl datasources`). A name only, never credentials: the server's environment says where the source is and how to connect, so one model file runs unchanged against a test and a production database. Unset, a query runs on the sole data source of its dialect. Where queries execute, a name that is not configured, or a source of another dialect than the model's, fails the load. |
 | `defaultLocale` | string | — | BCP-47 locale tag (e.g. `en-US`, `de-DE`). Default locale for result value formatting (thousand/decimal separators) on `/v1/query/execute?format_values=true`. Resolution order at request time: explicit `?locale=` → `settings.defaultLocale` → `DEFAULT_LOCALE` env. |
 | `expressionMode` | `permissive` \| `portable` | `permissive` | How function calls in expressions are held to the catalog. See [The escape hatch](functions.md#the-escape-hatch). |

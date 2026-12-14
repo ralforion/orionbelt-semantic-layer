@@ -1,10 +1,10 @@
 ---
-description: "PEP 249 DB-API 2.0 drivers for 8 databases plus an Arrow Flight SQL server extension, so DBeaver, Tableau and Python clients query OrionBelt models directly."
+description: "PEP 249 DB-API 2.0 drivers for 9 databases plus an Arrow Flight SQL server extension, so DBeaver, Tableau and Python clients query OrionBelt models directly."
 ---
 
 # DB-API 2.0 Drivers & Arrow Flight SQL
 
-OrionBelt provides PEP 249 DB-API 2.0 drivers for 8 databases and an Arrow Flight SQL server extension that enables BI tools like DBeaver, Tableau, and Power BI to run OBML queries directly.
+OrionBelt provides PEP 249 DB-API 2.0 drivers for 9 databases and an Arrow Flight SQL server extension that enables BI tools like DBeaver, Tableau, and Power BI to run OBML queries directly.
 
 All drivers work against the **OrionBelt REST API in admin-curated mode** (`MODEL_FILES=<path>`). OBML queries are compiled transparently via `POST /v1/query/sql` — the user writes OBML, the driver returns SQL results.
 
@@ -20,6 +20,8 @@ All drivers work against the **OrionBelt REST API in admin-curated mode** (`MODE
 | `ob-clickhouse`       | ClickHouse              | `clickhouse-connect`         | `clickhouse` | `pyformat` | `query_arrow()`       |
 | `ob-dremio`           | Dremio                  | `adbc-driver-flightsql`      | `dremio`     | `qmark`    | ADBC native           |
 | `ob-databricks`       | Databricks              | `databricks-sql-connector`   | `databricks` | `pyformat` | `fetchall_arrow()`    |
+| `ob-mysql`            | MySQL                   | ADBC MySQL driver (PyMySQL without it) | `mysql` | `format` | ADBC native |
+| `ob-oracle`           | Oracle 23ai and later   | `oracledb` (thin mode)       | `oracle`     | `named`    | `fetch_arrow_table()` |
 | `ob-flight-extension` | Arrow Flight SQL server | `pyarrow.flight`             | all          | —          | —                     |
 
 `ob-driver-core` is the shared foundation — PEP 249 exceptions, type codes, OBML detection, and the REST compilation bridge. All vendor drivers depend on it.
@@ -172,6 +174,32 @@ with conn.cursor() as cur:
     print(cur.fetchall())
 ```
 
+### Oracle
+
+```python
+import ob_oracle
+
+conn = ob_oracle.connect(
+    host="oracle.example.com",
+    port=1521,
+    service_name="FREEPDB1",
+    user="obsl",
+    password="secret",
+    schema="SALES",
+)
+with conn.cursor() as cur:
+    cur.execute("select:\n  dimensions:\n    - Region\n  measures:\n    - Revenue\n")
+    print(cur.fetchall())
+```
+
+`ob-oracle` reads Oracle through python-oracledb in thin mode, so no Oracle
+Instant Client is needed, and it refuses a server older than 23ai, naming its
+version. Every query is fetched as Arrow. A `NUMBER(p, s)` arrives as the exact
+decimal it is, and a whole `NUMBER` of up to 19 digits as `int64`; a `NUMBER`
+without a precision arrives as a double, as python-oracledb reads it. Each
+session sets ISO date formats, a point as the decimal character and a binary
+sort, so a value does not depend on the client machine's language settings.
+
 ### Custom API URL
 
 All drivers default to `http://localhost:8000`. Override with `ob_api_url`:
@@ -200,9 +228,10 @@ conn = ob_duckdb.connect(ob_api_url="http://my-api:9000")
 | `ob-clickhouse` | `host`, `port`, `username`, `password`, `database`, `secure`, `read_only`, `settings` |
 | `ob-dremio`     | `host`, `port`, `username`, `password`, `tls`, `db_kwargs`                                |
 | `ob-databricks` | `server_hostname`, `http_path`, `access_token`, `catalog`, `schema`                       |
+| `ob-oracle`     | `dsn`, `host`, `port`, `service_name`, `user`, `password`, `schema`, `client_name`, `autocommit`, `read_only`, `options`, `batch_size` |
 
 The drivers' defaults are unchanged, so a program can write through them:
-`ob-postgres` and `ob-mysql` keep `autocommit` and `read_only` off, as the
+`ob-postgres`, `ob-mysql` and `ob-oracle` keep `autocommit` and `read_only` off, as the
 DB-API specifies, `ob-clickhouse` keeps `read_only` off, and `ob-snowflake`
 keeps the account's or user's `AUTOCOMMIT` unless `autocommit` is passed. OBSL
 turns them on for its own connections: see
@@ -210,8 +239,8 @@ turns them on for its own connections: see
 
 ### Client name
 
-`ob-bigquery`, `ob-clickhouse`, `ob-databricks`, `ob-duckdb`, `ob-mysql` and
-`ob-postgres` take `client_name`, a `name/version` string that the database
+`ob-bigquery`, `ob-clickhouse`, `ob-databricks`, `ob-duckdb`, `ob-mysql`,
+`ob-oracle` and `ob-postgres` take `client_name`, a `name/version` string that the database
 shows next to the connection's queries. If you leave it unset, the driver sends
 its vendor library's default. OBSL's own connections send
 `orionbelt-semantic-layer/<version>`. The
@@ -231,7 +260,7 @@ Drivers are workspace packages. Tests run without external services — all nati
 uv run --package ob-duckdb --with pytest python -m pytest drivers/ob-duckdb/tests/ -v
 
 # All drivers
-for pkg in ob-driver-core ob-bigquery ob-duckdb ob-postgres ob-snowflake ob-clickhouse ob-dremio ob-databricks ob-flight-extension; do
+for pkg in ob-driver-core ob-bigquery ob-duckdb ob-postgres ob-snowflake ob-clickhouse ob-dremio ob-databricks ob-mysql ob-oracle ob-flight-extension; do
   echo "=== $pkg ==="
   uv run --package $pkg --with pytest python -m pytest drivers/$pkg/tests/ -v
 done
@@ -241,7 +270,7 @@ done
 
 ## DuckDB as a client
 
-Besides being one of the eight warehouses OBSL compiles *to*, DuckDB can sit in
+Besides being one of the nine warehouses OBSL compiles *to*, DuckDB can sit in
 front of it and query the model, over either surface:
 
 ```sql
@@ -278,7 +307,7 @@ DBeaver / Tableau / Power BI
 └────────────┬───────────────────┘
              │ outbound TCP/HTTPS
              ▼
-   Snowflake / PostgreSQL / ClickHouse / Databricks / Dremio / DuckDB
+   Snowflake / PostgreSQL / ClickHouse / Databricks / Dremio / DuckDB / MySQL / Oracle
    (cloud or on-premise, wherever the database is)
 ```
 
