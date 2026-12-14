@@ -250,6 +250,96 @@ def _assert_all(target: VendorTarget) -> None:
     assert not failures, f"{target.name}: {failures}"
 
 
+WIDTHS_YAML = """
+version: "1.0"
+name: multi_fact_pad_widths
+dataObjects:
+  Customers:
+    code: pad_customers
+    schema: '{schema}'
+    columns:
+      Customer Id: {{code: id, abstractType: string, primaryKey: true}}
+  Orders:
+    code: pad_widths
+    schema: '{schema}'
+    columns:
+      Order Customer: {{code: customer_id, abstractType: string}}
+      Tiny: {{code: tiny, abstractType: decimal, sqlPrecision: 3, sqlScale: 5}}
+      Thousands: {{code: thousands, abstractType: decimal, sqlPrecision: 2, sqlScale: -3}}
+      Amount: {{code: amount, abstractType: float}}
+    joins:
+      - joinType: many-to-one
+        joinTo: Customers
+        columnsFrom: [Order Customer]
+        columnsTo: [Customer Id]
+  Returns:
+    code: pad_returns
+    schema: '{schema}'
+    columns:
+      Return Customer: {{code: customer_id, abstractType: string}}
+      Refund: {{code: refund, abstractType: float}}
+    joins:
+      - joinType: many-to-one
+        joinTo: Customers
+        columnsFrom: [Return Customer]
+        columnsTo: [Customer Id]
+dimensions:
+  Tiny Key: {{dataObject: Orders, column: Tiny, resultType: decimal}}
+  Thousands Key: {{dataObject: Orders, column: Thousands}}
+measures:
+  Revenue:
+    columns: [{{dataObject: Orders, column: Amount}}]
+    aggregation: sum
+    resultType: float
+  Refunds:
+    columns: [{{dataObject: Returns, column: Refund}}]
+    aggregation: sum
+    resultType: float
+"""
+
+
+def _assert_widths(target: VendorTarget, number: str) -> None:
+    """A scale beyond the precision, ``NUMERIC(3, 5)``, and a negative one,
+    ``NUMERIC(2, -3)``: PostgreSQL and Oracle take both. The pad of the width
+    rebuilt from them (``decimal_width``) is ``DECIMAL(5, 5)`` and
+    ``DECIMAL(5, 0)``; ``DECIMAL(3, 5)`` did not compile."""
+    _prepare(target)  # the customers and the returns
+    _create(
+        target,
+        "pad_widths",
+        [("customer_id", 0), ("tiny", f"{number}(3, 5)"), ("thousands", f"{number}(2, -3)")]
+        + [("amount", 1)],
+        [("c1", "0.00123", "12000", 1), ("c2", "0.00124", "13000", 2)],
+    )
+    raw, source_map = TrackedLoader().load_string(
+        WIDTHS_YAML.format(schema=SCHEMAS.get(target.dialect, ""))
+    )
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    one, two, five = (Decimal(v).quantize(Decimal("0.01")) for v in (1, 2, 5))
+    for key, first, second in (
+        ("Tiny Key", "0.00123", "0.00124"),
+        ("Thousands Key", "12000", "13000"),
+    ):
+        query = QueryObject(select={"dimensions": [key], "measures": ["Revenue", "Refunds"]})
+        rows = sorted(
+            (
+                (_key(row[key.lower()]), _amount(row["revenue"]), _amount(row["refunds"]))
+                for row in _run(target, model, query)
+            ),
+            key=lambda r: (r[0] is None, r[0] or ""),
+        )
+        assert rows == [(first, one, None), (second, two, None), (None, None, five)], key
+
+
+def test_postgres_multi_fact_dimension_pad_widths(vendor_postgres: VendorTarget) -> None:
+    _assert_widths(vendor_postgres, "NUMERIC")
+
+
+def test_oracle_multi_fact_dimension_pad_widths(vendor_oracle: VendorTarget) -> None:
+    _assert_widths(vendor_oracle, "NUMBER")
+
+
 def test_duckdb_multi_fact_dimension_pad(vendor_duckdb: VendorTarget) -> None:
     _assert_all(vendor_duckdb)
 

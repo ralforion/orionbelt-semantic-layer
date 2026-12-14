@@ -39,6 +39,8 @@ dataObjects:
       Day Text: {code: day_text, abstractType: string}
       Exact: {code: exact, abstractType: decimal, sqlPrecision: 38, sqlScale: 18}
       Rough: {code: rough, abstractType: decimal}
+      Tiny: {code: tiny, abstractType: decimal, sqlPrecision: 3, sqlScale: 5}
+      Thousands: {code: thousands, abstractType: decimal, sqlPrecision: 2, sqlScale: -3}
       Amount: {code: amount, abstractType: float}
     joins:
       - joinType: many-to-one
@@ -67,6 +69,8 @@ dimensions:
   Day Written: {dataObject: Orders, column: Day Text, resultType: date}
   Exact Key: {dataObject: Orders, column: Exact}
   Rough Key: {dataObject: Orders, column: Rough, resultType: decimal}
+  Tiny Key: {dataObject: Orders, column: Tiny, resultType: decimal}
+  Thousands Key: {dataObject: Orders, column: Thousands}
 measures:
   Revenue: {columns: [{dataObject: Orders, column: Amount}], aggregation: sum, resultType: float}
   Refunds: {columns: [{dataObject: Returns, column: Refund}], aggregation: sum, resultType: float}
@@ -116,6 +120,22 @@ def test_a_decimal_pad_has_the_width_its_column_declares(
     """Beside a NULL of another width, Databricks cut a ``DECIMAL(38, 18)``
     key's scale to fit 38 digits, and two keys became one group."""
     assert pad in _sql(model, "Exact Key", dialect)
+
+
+@pytest.mark.parametrize(
+    ("dimension", "pad"),
+    [
+        # NUMERIC(3, 5) holds up to 0.00999; DECIMAL(3, 5) raised a ValueError
+        ("Tiny Key", "DECIMAL(5, 5)"),
+        # NUMERIC(2, -3) rounds to thousands and holds up to 99000
+        ("Thousands Key", "DECIMAL(5, 0)"),
+    ],
+)
+def test_a_width_postgresql_takes_and_others_do_not_is_rebuilt(
+    model: SemanticModel, dimension: str, pad: str
+) -> None:
+    """A scale beyond the precision, or a negative one, by :func:`decimal_width`."""
+    assert f'CAST(NULL AS {pad}) AS "{dimension}"' in _sql(model, dimension, "postgres")
 
 
 def test_a_decimal_of_no_declared_width_pads_with_the_declared_type(

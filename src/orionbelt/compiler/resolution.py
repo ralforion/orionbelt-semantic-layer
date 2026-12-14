@@ -110,7 +110,7 @@ from orionbelt.models.suggestions import (
     measure_names,
     suggest_names,
 )
-from orionbelt.models.types import DecimalType, SimpleType, parse_data_type
+from orionbelt.models.types import DecimalType, SimpleType, decimal_width, parse_data_type
 from orionbelt.models.warnings import WarningCode, warning
 
 if TYPE_CHECKING:
@@ -392,12 +392,13 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
 
 def _declared_decimal(column: DataObjectColumn | None) -> str | None:
     """``decimal(p, s)`` of the width *column* declares, ``None`` unless it
-    declares both ``sqlPrecision`` and ``sqlScale``. A negative scale (Oracle's
-    ``NUMBER(5, -3)``) keeps its integer digits at scale 0."""
+    declares both ``sqlPrecision`` and ``sqlScale``: :func:`decimal_width`'s,
+    which holds a negative scale (``NUMERIC(2, -3)``) and a scale beyond the
+    precision (``NUMERIC(3, 5)``) in a width every engine takes."""
     if column is None or column.sql_precision is None or column.sql_scale is None:
         return None
-    scale = max(column.sql_scale, 0)
-    return f"decimal({column.sql_precision - column.sql_scale + scale}, {scale})"
+    precision, scale = decimal_width(column.sql_precision, column.sql_scale)
+    return f"decimal({precision}, {scale})"
 
 
 #: The OBML types of a time, whose period (:func:`join_key_type`) is a time too.
