@@ -42,6 +42,7 @@ from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedField,
     ResolvedQuery,
+    column_union_integer_type,
     make_column_expr,
 )
 from orionbelt.compiler.star import CflLegInfo, QueryPlan, _nulls_last
@@ -66,7 +67,9 @@ class RawPlanner:
         union_by_name: bool = False,
     ) -> QueryPlan:
         if resolved.requires_cfl:
-            return self._plan_cfl(resolved, model, qualify_table, union_by_name=union_by_name)
+            return self._plan_cfl(
+                resolved, model, qualify_table, union_by_name=union_by_name, dialect=dialect
+            )
         return self._plan_single_fact(resolved, model, qualify_table, dialect)
 
     # ------------------------------------------------------------------
@@ -152,6 +155,7 @@ class RawPlanner:
         qualify_table: Callable[[DataObject], str] | None,
         *,
         union_by_name: bool = False,
+        dialect: Dialect | None = None,
     ) -> QueryPlan:
         graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
 
@@ -187,6 +191,7 @@ class RawPlanner:
                 graph,
                 qualify,
                 union_by_name=union_by_name,
+                dialect=dialect,
             )
             union_legs.append(leg)
 
@@ -280,6 +285,7 @@ class RawPlanner:
         qualify: Callable[[DataObject], str],
         *,
         union_by_name: bool = False,
+        dialect: Dialect | None = None,
     ) -> Select:
         """Construct a single UNION ALL leg rooted at *root*.
 
@@ -292,17 +298,29 @@ class RawPlanner:
         builder = QueryBuilder()
 
         for f in resolved.fields:
+            # An integer that a union would widen is cast on both sides.
+            obj = model.data_objects.get(f.object_name)
+            as_integer = (
+                None
+                if union_by_name
+                else column_union_integer_type(
+                    obj.columns.get(f.column_name) if obj is not None else None, dialect
+                )
+            )
             if f.object_name in leg_required:
+                value = make_column_expr(model, f.object_name, f.column_name)
                 builder.select(
                     AliasedExpr(
-                        expr=make_column_expr(model, f.object_name, f.column_name),
+                        expr=value if as_integer is None else Cast(value, type_name=as_integer),
                         alias=f.alias,
                     )
                 )
             elif not union_by_name:
                 builder.select(
                     AliasedExpr(
-                        expr=self._null_cast_for_field(f, model),
+                        expr=self._null_cast_for_field(f, model)
+                        if as_integer is None
+                        else Cast(Literal.null(), type_name=as_integer),
                         alias=f.alias,
                     )
                 )

@@ -401,6 +401,32 @@ def _declared_decimal(column: DataObjectColumn | None) -> str | None:
     return f"decimal({precision}, {scale})"
 
 
+def union_integer_type(
+    model: SemanticModel, dim: ResolvedDimension, dialect: Dialect | None
+) -> str | None:
+    """The type both sides of a ``UNION ALL`` cast *dim* to, where it is an
+    integer (:func:`dimension_value_type`) and *dialect* needs one
+    (:meth:`~orionbelt.dialect.base.Dialect.union_integer_type`): its value in
+    the leg that projects it, and the NULL standing in for it in another."""
+    declared = model.dimensions.get(dim.dimension)
+    if dialect is None or declared is None:
+        return None
+    if dimension_value_type(model, dim) != DataType.INT.value:
+        return None
+    obj = model.data_objects.get(declared.view)
+    column = obj.columns.get(declared.column) if obj is not None else None
+    return dialect.union_integer_type(column.sql_precision if column is not None else None)
+
+
+def column_union_integer_type(
+    column: DataObjectColumn | None, dialect: Dialect | None
+) -> str | None:
+    """:func:`union_integer_type` of a column a leg projects as it is (raw rows)."""
+    if dialect is None or column is None or column.abstract_type is not DataType.INT:
+        return None
+    return dialect.union_integer_type(column.sql_precision)
+
+
 #: The OBML types of a time, whose period (:func:`join_key_type`) is a time too.
 _TEMPORAL_KINDS = frozenset(
     t.value

@@ -52,6 +52,7 @@ from orionbelt.compiler.resolution import (
     dimension_value_type,
     make_column_expr,
     make_dimension_expr,
+    union_integer_type,
 )
 from orionbelt.compiler.star import CflLegInfo, QueryPlan, _nulls_last, grouping_flag_alias
 from orionbelt.compiler.type_resolver import (
@@ -765,12 +766,16 @@ class CFLPlanner:
                 )
             for dim in resolved.dimensions:
                 via_ok = dim.via is None or dim.via in reachable
+                # An integer that a union would widen is cast on both sides.
+                as_integer = None if union_by_name else union_integer_type(model, dim, dialect)
                 if dim.object_name in reachable and via_ok:
                     col: Expr = make_dimension_expr(model, dim, dialect)
+                    if as_integer is not None:
+                        col = Cast(col, type_name=as_integer)
                     leg_builder.select(AliasedExpr(expr=col, alias=dim.name))
                     projected.add(dim.name)
                 elif not union_by_name:
-                    dim_type = dimension_value_type(model, dim)
+                    dim_type = as_integer or dimension_value_type(model, dim)
                     col = (
                         Cast(Literal.null(), type_name=_spelled(dim_type, dialect))
                         if dim_type

@@ -110,6 +110,7 @@ from orionbelt.compiler.resolution import (
     join_key_types,
     make_column_expr,
     make_dimension_expr,
+    union_integer_type,
 )
 from orionbelt.compiler.star import grouped_by_name, grouping_flag_alias
 from orionbelt.compiler.time_lookback import null_safe_eq
@@ -1298,7 +1299,10 @@ def _deduplicated_at(
     of the query and drives it.
     """
     inner_columns: list[Expr] = [
-        AliasedExpr(expr=make_dimension_expr(model, dim, dialect), alias=dim.name)
+        AliasedExpr(
+            expr=_unioned(make_dimension_expr(model, dim, dialect), model, dim, dialect),
+            alias=dim.name,
+        )
         for dim in group_dims
     ]
     identity = dedup_identity(object_name, measure_names, resolved, model)
@@ -1544,9 +1548,11 @@ def _rows_without_children(
         collect_referenced_tables(column, tables)
         if tables <= reachable and (dim.via is None or dim.via in reachable):
             needed |= tables
-            value = make_dimension_expr(model, dim, dialect, column=column)
+            value = _unioned(
+                make_dimension_expr(model, dim, dialect, column=column), model, dim, dialect
+            )
         else:
-            value = _dimension_null(model, dim)
+            value = _unioned(_dimension_null(model, dim), model, dim, dialect)
         columns.append(AliasedExpr(expr=value, alias=dim.name))
     columns.extend(
         AliasedExpr(expr=make_column_expr(model, object_name, key), alias=f"{_KEY_PREFIX}{i}")
@@ -1627,6 +1633,22 @@ def _as_childless(
         # 1 = 0 / 1 = 1: a boolean literal every dialect accepts.
         return BinaryOp(Literal.number(1), "=", Literal.number(1 if node.negated else 0))
     return None
+
+
+def _unioned(
+    value: Expr, model: SemanticModel, dim: ResolvedDimension, dialect: Dialect | None
+) -> Expr:
+    """*value*, a dimension's in one branch of a union or the NULL standing in
+    for it, cast to the type every branch casts it to where the engine would
+    widen an integer (:func:`union_integer_type`). A NULL is cast to that type
+    alone."""
+    as_integer = union_integer_type(model, dim, dialect)
+    if as_integer is None:
+        return value
+    match value:
+        case Literal(value=None) | Cast(expr=Literal(value=None)):
+            return Cast(expr=Literal.null(), type_name=as_integer)
+    return Cast(expr=value, type_name=as_integer)
 
 
 def _dimension_null(model: SemanticModel, dim: ResolvedDimension) -> Expr:
@@ -1743,7 +1765,7 @@ def _per_grouping_set(
             value: Expr = (
                 ColumnRef(name=dim.name, table=src_alias)
                 if dim.name in kept_names
-                else Literal.null()
+                else _unioned(Literal.null(), model, dim, dialect)
             )
             columns.append(AliasedExpr(expr=value, alias=dim.name))
         columns.extend(
