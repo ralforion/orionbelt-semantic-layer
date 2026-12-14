@@ -120,11 +120,12 @@ TYPES = {
     "dremio": ("BIGINT", "DECIMAL(18,2)", "DECIMAL(18,3)", "VARCHAR"),
     "databricks": ("BIGINT", "DECIMAL(18,2)", "DECIMAL(18,3)", "STRING"),
     "duckdb": ("BIGINT", "DECIMAL(18,2)", "DECIMAL(18,3)", "VARCHAR"),
+    "oracle": ("NUMBER(19)", "NUMBER(18,2)", "NUMBER(18,3)", "VARCHAR2(20)"),
 }
 
 
-def _tables(dialect: str) -> str:
-    """``WITH t AS (...), g AS (...)``: the rows, as tables of this engine."""
+def _tables(dialect: str, rows: list[tuple[Any, ...]] = ROWS) -> str:
+    """``WITH t AS (...), g AS (...)``: *rows*, as tables of this engine."""
     whole, two, three, text = TYPES[dialect]
     q = DialectRegistry.get(dialect).quote_identifier
 
@@ -134,11 +135,11 @@ def _tables(dialect: str) -> str:
     facts = " UNION ALL ".join(
         f"SELECT {value(k, whole)} AS {q('k')}, {value(i, whole)} AS {q('i')}, "
         f"{value(d2, two)} AS {q('d2')}, {value(d3, three)} AS {q('d3')}"
-        for _, k, i, d2, d3 in ROWS
+        for _, k, i, d2, d3 in rows
     )
     groups = " UNION ALL ".join(
         f"SELECT {value(k, whole)} AS {q('k')}, {value(label, text)} AS {q('l')}"
-        for k, label in sorted({(k, label) for label, k, *_ in ROWS})
+        for k, label in sorted({(k, label) for label, k, *_ in rows})
     )
     return f"WITH {q('t')} AS ({facts}), {q('g')} AS ({groups})\n"
 
@@ -195,8 +196,44 @@ def _mismatches(target: VendorTarget) -> list[str]:
     return wrong
 
 
+#: (label, key, i, d2, d3): sums past 2^53, of integers and of decimals. A fact
+#: leg's partial sums are exact too: Oracle's own ``SUM`` is a ``NUMBER`` of no
+#: width, which its driver reads as a double, so 2^53 + 1 and 2 summed to 2^53 + 4.
+SUM_ROWS: list[tuple[Any, ...]] = [
+    ("a", 1, 2**53 + 1, "1234567890123456.01", None),
+    ("a", 1, 2, "0.02", None),
+    ("b", 2, 5, "1.00", None),
+]
+SUMS = """\
+  Sum I: {columns: [{dataObject: Facts, column: I}], aggregation: sum, resultType: int}
+  Sum D2: {columns: [{dataObject: Facts, column: D2}], aggregation: sum, resultType: decimal}
+"""
+
+
+def _sums(target: VendorTarget) -> list[tuple[str, int, Decimal]]:
+    """Each label's federated sums of ``i`` and ``d2``, from :data:`SUM_ROWS`."""
+    store = ModelStore()
+    query = QueryObject.model_validate(
+        {"select": {"dimensions": ["Label"], "measures": ["Sum I", "Sum D2"]}}
+    )
+    plan = store.compile_query(store.load_model(MODEL + SUMS).model_id, query, target.dialect)
+    assert plan.federation is not None
+    tables = {
+        leg.name: normalize_leg(
+            leg, _arrow(target.execute(_tables(target.dialect, SUM_ROWS) + leg.sql))
+        )
+        for leg in plan.federation.legs
+    }
+    rows = combine(plan.federation, tables, None).arrow_table.to_pylist()
+    return sorted((r["Label"], int(r["Sum I"]), Decimal(str(r["Sum D2"]))) for r in rows)
+
+
 def _assert_exact(target: VendorTarget) -> None:
     assert _mismatches(target) == [], f"{target.name}: combined statistics differ"
+    assert _sums(target) == [
+        ("a", 2**53 + 3, Decimal("1234567890123456.03")),
+        ("b", 5, Decimal("1.00")),
+    ], f"{target.name}: combined sums differ"
 
 
 def test_duckdb_federated_statistics(vendor_duckdb: VendorTarget) -> None:
@@ -205,6 +242,46 @@ def test_duckdb_federated_statistics(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_federated_statistics(vendor_postgres: VendorTarget) -> None:
     _assert_exact(vendor_postgres)
+
+
+def test_oracle_federated_statistics(vendor_oracle: VendorTarget) -> None:
+    _assert_exact(vendor_oracle)
+
+
+def test_oracle_a_negative_scale(vendor_oracle: VendorTarget) -> None:
+    """A ``NUMBER(10, -3)`` column holds thousands, whole values: its partial
+    sums and squares are cast at 0 places, as the driver reads no decimal of a
+    negative scale (DPY-4042)."""
+    model = MODEL.replace(
+        "D2: {code: d2, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}",
+        "D2: {code: d2, abstractType: decimal, sqlPrecision: 10, sqlScale: -3}",
+    )
+    measures = """\
+  Sum D2: {columns: [{dataObject: Facts, column: D2}], aggregation: sum, resultType: decimal}
+  Avg D2: {columns: [{dataObject: Facts, column: D2}], aggregation: avg, resultType: decimal}
+"""
+    facts = " UNION ALL ".join(
+        f'SELECT 1 AS "k", 1 AS "i", CAST({v} AS NUMBER(10, -3)) AS "d2", '
+        f'CAST(NULL AS NUMBER(18, 3)) AS "d3"'
+        for v in (1000, 2000)
+    )
+    tables = f'WITH "t" AS ({facts}), "g" AS (SELECT 1 AS "k", \'a\' AS "l")\n'
+    store = ModelStore()
+    model_id = store.load_model(model + measures).model_id
+    got = {}
+    for measure in ("Sum D2", "Avg D2", "Var D2"):
+        query = QueryObject.model_validate(
+            {"select": {"dimensions": ["Label"], "measures": [measure]}}
+        )
+        plan = store.compile_query(model_id, query, "oracle").federation
+        assert plan is not None
+        legs = {
+            leg.name: normalize_leg(leg, _arrow(vendor_oracle.execute(tables + leg.sql)))
+            for leg in plan.legs
+        }
+        (row,) = combine(plan, legs, None).arrow_table.to_pylist()
+        got[measure] = Decimal(str(row[measure]))
+    assert got == {"Sum D2": 3000, "Avg D2": 1500, "Var D2": 500000}
 
 
 def test_mysql_federated_statistics(vendor_mysql: VendorTarget) -> None:

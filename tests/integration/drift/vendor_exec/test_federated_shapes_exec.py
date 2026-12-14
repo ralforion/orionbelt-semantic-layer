@@ -777,6 +777,10 @@ def test_postgres_federated_shapes(vendor_postgres: VendorTarget) -> None:
     _assert_shapes(vendor_postgres)
 
 
+def test_oracle_federated_shapes(vendor_oracle: VendorTarget) -> None:
+    _assert_shapes(vendor_oracle)
+
+
 def test_mysql_federated_shapes(vendor_mysql: VendorTarget) -> None:
     _assert_shapes(vendor_mysql)
 

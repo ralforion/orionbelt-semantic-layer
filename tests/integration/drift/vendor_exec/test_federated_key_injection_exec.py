@@ -135,6 +135,10 @@ def test_postgres_key_injection(vendor_postgres: VendorTarget) -> None:
     _assert_injected(vendor_postgres)
 
 
+def test_oracle_key_injection(vendor_oracle: VendorTarget) -> None:
+    _assert_injected(vendor_oracle)
+
+
 def test_mysql_key_injection(vendor_mysql: VendorTarget) -> None:
     _assert_injected(vendor_mysql)
 

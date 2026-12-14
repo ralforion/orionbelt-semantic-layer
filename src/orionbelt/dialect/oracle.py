@@ -1184,6 +1184,11 @@ class OracleDialect(Dialect):
     #: digits or more in units is left out of the sums, and its group keeps
     #: Oracle's own; one of 19 digits squared already passes the 10^37 limit.
     _MOMENTS_ROW_DIGITS = 19
+    #: A federated fact leg's squares (:meth:`Dialect.exact_square`). Their sum
+    #: is cast to ``NUMBER(38, 2 * places)`` (``type_resolver._partial_sum_type``),
+    #: so a square or a sum past 38 digits is refused (ORA-01438), not rounded
+    #: as Oracle's own ``NUMBER`` arithmetic would.
+    _EXACT_SQUARE = ("NUMBER(38, {scale})", 19)
 
     def exact_statistic(self, aggregate: FunctionCall, scales: tuple[int, ...]) -> Expr | None:
         """Every statistic from exact moments (:meth:`Dialect._statistic_from_moments`).
