@@ -365,6 +365,27 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     return declared.result_type.value
 
 
+def dimension_value_types(
+    model: SemanticModel | None, dimensions: Iterable[ResolvedDimension]
+) -> dict[str, str]:
+    """The type each of *dimensions* is projected as (:func:`dimension_value_type`),
+    by the names a CTE gives it: its own, and the alias a coalesce group
+    projects it under. For a join on them, whose engine may write it by the
+    type (:meth:`~orionbelt.dialect.base.Dialect.null_safe_equal`); empty
+    without a model."""
+    types: dict[str, str] = {}
+    if model is None:
+        return types
+    for dim in dimensions:
+        value_type = dimension_value_type(model, dim)
+        if value_type is None:
+            continue
+        for name in (dim.name, dim.coalesce_alias):
+            if name:
+                types.setdefault(name, value_type)
+    return types
+
+
 def is_date_column(model: SemanticModel, object_name: str | None, column_label: str | None) -> bool:
     """Whether :func:`make_column_expr` reads *column_label* of *object_name* as a
     date by its form: a :class:`ColumnRef` of a column stored as one, or the cast

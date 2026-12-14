@@ -42,6 +42,7 @@ from orionbelt.compiler.cumulative_wrap import (
     _rolling_query,
     _window_for,
 )
+from orionbelt.compiler.resolution import dimension_value_types
 from orionbelt.compiler.span_window import span_select
 from orionbelt.compiler.time_lookback import null_safe_eq
 
@@ -87,7 +88,16 @@ def cumulative_on_rows(
             name = f"{prefix}_span_{len(values) + 1}"
             ctes.append(
                 CTE(
-                    name=name, query=span_select(span_rows, rows, names, time_name, m.name, dialect)
+                    name=name,
+                    query=span_select(
+                        span_rows,
+                        rows,
+                        names,
+                        time_name,
+                        m.name,
+                        dialect,
+                        dimension_value_types(model, resolved.dimensions),
+                    ),
                 )
             )
             values[m.name] = name
@@ -107,7 +117,10 @@ def cumulative_on_rows(
             )
             if name == time_name
             else null_safe_eq(
-                ColumnRef(name=name, table=source), ColumnRef(name=name, table=rows), dialect
+                ColumnRef(name=name, table=source),
+                ColumnRef(name=name, table=rows),
+                dialect,
+                dimension_value_types(model, resolved.dimensions).get(name),
             )
             for name in names
         )
@@ -158,7 +171,13 @@ def cumulative_on_rows(
         for count, (partitions, same_axis) in enumerate(rolling.items(), 1):
             name = f"{prefix}_rolling{suffix}" + ("" if count == 1 else f"_{count}")
             query = _rolling_query(
-                union_name, same_axis, time_name, list(partitions), resolved, dialect
+                union_name,
+                same_axis,
+                time_name,
+                list(partitions),
+                resolved,
+                dialect,
+                dimension_value_types(model, resolved.dimensions),
             )
             ctes.append(CTE(name=name, query=query))
             values.update((m.name, name) for m in same_axis)

@@ -28,7 +28,7 @@ the cumulative window functions.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -61,6 +61,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     clock_of_utc,
+    dimension_value_types,
     has_a_zone,
     keeps_times_apart,
     query_timezone,
@@ -394,6 +395,7 @@ def wrap_with_cumulative(
             value = zero_if_missing(value, m, model, dialect)
         joined_columns.append(AliasedExpr(expr=value, alias=m.name))
     # Without dimensions every value CTE is one row, the query's own total.
+    key_types = dimension_value_types(model, resolved.dimensions)
     joins: list[Join | Unnest] = [
         Join(
             join_type=JoinType.LEFT if resolved.dimensions else JoinType.CROSS,
@@ -404,6 +406,7 @@ def wrap_with_cumulative(
                     ColumnRef(table=cte_name, name=d.name),
                     ColumnRef(table=name, name=d.name),
                     dialect,
+                    key_types.get(d.name),
                 )
                 for d in resolved.dimensions
             ),
@@ -598,7 +601,13 @@ def _value_ctes(
             rolling_count += 1
             name = "cumulative_rolling" + ("" if rolling_count == 1 else f"_{rolling_count}")
             query = _rolling_query(
-                source, same_axis, time_dim_name, list(partitions), resolved, dialect
+                source,
+                same_axis,
+                time_dim_name,
+                list(partitions),
+                resolved,
+                dialect,
+                dimension_value_types(model, resolved.dimensions),
             )
             ctes.append(CTE(name=name, query=query))
             values.append((name, ctes, same_axis))
@@ -823,6 +832,7 @@ def _rolling_query(
     partitions: list[str],
     resolved: ResolvedQuery,
     dialect: Dialect | None,
+    key_types: Mapping[str, str] | None = None,
 ) -> Select:
     """Rolling windows of *metrics* over *source*, counting calendar periods.
 
@@ -866,7 +876,10 @@ def _rolling_query(
         [
             *(
                 null_safe_eq(
-                    ColumnRef(table=current, name=p), ColumnRef(table=prior, name=p), dialect
+                    ColumnRef(table=current, name=p),
+                    ColumnRef(table=prior, name=p),
+                    dialect,
+                    (key_types or {}).get(p),
                 )
                 for p in partitions
             ),

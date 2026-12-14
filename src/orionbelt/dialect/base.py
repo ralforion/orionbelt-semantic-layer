@@ -2797,16 +2797,26 @@ class Dialect(ABC):
         """
         return dividend_sql
 
-    def null_safe_equal(self, left: Expr, right: Expr) -> Expr:
+    def null_safe_equal(self, left: Expr, right: Expr, value_type: str | None = None) -> Expr:
         """``left = right`` that also holds where both are NULL: what the
         compiler joins the parts of a query on, so a NULL group finds its row.
 
         Spelled out (:func:`spelled_null_safe_equal`), which every engine reads.
-        A dialect writes it otherwise where its engine answers this one wrongly.
-        Only the compiler's own conditions come here: an expression a model
-        writes the same way is compiled as written.
+        A dialect writes it otherwise where its engine answers this one wrongly
+        or slowly. *value_type* is the OBML type of the values, where the
+        compiler knows it (a dimension's, :func:`dimension_value_type`). Only
+        the compiler's own conditions come here: an expression a model writes
+        the same way is compiled as written.
         """
         return spelled_null_safe_equal(left, right)
+
+    def null_safe_equal_sql(
+        self, left_sql: str, right_sql: str, value_type: str | None = None
+    ) -> str:
+        """:meth:`null_safe_equal` of two operands written already, for a
+        planner that assembles its SQL as text (period-over-period's join of a
+        period to its prior one)."""
+        return f"({left_sql} = {right_sql} OR ({left_sql} IS NULL AND {right_sql} IS NULL))"
 
     def guard_zero_divisor(self, right: Expr | None, right_sql: str) -> str:
         """Wrap a divisor so that dividing by zero yields NULL, not chaos.

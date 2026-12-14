@@ -54,17 +54,20 @@ def time_filters(resolved: ResolvedQuery, time_dim_name: str) -> list[Expr]:
     return [f.expression for f in resolved.where_filters if f.subject == axis]
 
 
-def null_safe_eq(left: Expr, right: Expr, dialect: Dialect | None) -> Expr:
+def null_safe_eq(
+    left: Expr, right: Expr, dialect: Dialect | None, value_type: str | None = None
+) -> Expr:
     """``left = right`` that also matches when both sides are NULL, so a NULL
     dimension value still finds its row: as *dialect* writes it
-    (:meth:`Dialect.null_safe_equal`), spelled out without one.
+    (:meth:`Dialect.null_safe_equal`), spelled out without one. *value_type* is
+    the values' OBML type where it is known (:func:`dimension_value_types`).
 
     Spelled out rather than ``IS NOT DISTINCT FROM``, which not every engine
     accepts.
     """
     if dialect is None:
         return spelled_null_safe_equal(left, right)
-    return dialect.null_safe_equal(left, right)
+    return dialect.null_safe_equal(left, right, value_type)
 
 
 def lookback_query(

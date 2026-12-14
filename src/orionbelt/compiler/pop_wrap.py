@@ -64,6 +64,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     clock_of_utc,
+    dimension_value_type,
     keeps_times_apart,
     make_column_expr,
     make_dimension_expr,
@@ -1498,7 +1499,7 @@ def _build_pop_compare_sql(
         for d in non_time_dims:
             here = f"{base_cte}.{dialect.quote_identifier(d.name)}"
             there = f"{alias}.{dialect.quote_identifier(d.name)}"
-            parts.append(f"({here} = {there} OR ({here} IS NULL AND {there} IS NULL))")
+            parts.append(dialect.null_safe_equal_sql(here, there, dimension_value_type(model, d)))
         return (" AND " + " AND ".join(parts)) if parts else ""
 
     # The periods the comparison can read: a prior period outside them is

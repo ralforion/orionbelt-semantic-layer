@@ -37,7 +37,7 @@ Every other filter applies to the rows.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -62,6 +62,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     clock_of_utc,
+    dimension_value_types,
     keeps_times_apart,
     query_timezone,
 )
@@ -112,7 +113,13 @@ class SpanRows:
 
 
 def span_select(
-    rows: SpanRows, keys: str, names: list[str], time_name: str, name: str, dialect: Dialect
+    rows: SpanRows,
+    keys: str,
+    names: list[str],
+    time_name: str,
+    name: str,
+    dialect: Dialect,
+    key_types: Mapping[str, str] | None = None,
 ) -> Select:
     """The metric *name* for each row of *keys*: its measure over the rows in the
     span ending at the end of the row's period, grouped by *names*."""
@@ -150,7 +157,11 @@ def span_select(
         right=BinaryOp(left=time, op="<", right=end),
     )
     for group in rows.groups:
-        on = BinaryOp(left=on, op="AND", right=null_safe_eq(key(group), row(group), dialect))
+        on = BinaryOp(
+            left=on,
+            op="AND",
+            right=null_safe_eq(key(group), row(group), dialect, (key_types or {}).get(group)),
+        )
     if not rows.groups and rows.keyed:
         # True whenever the range holds: both times are then non-NULL.
         on = BinaryOp(
@@ -375,6 +386,15 @@ def _span_value(
     resolved.span_rows[m.name] = span_rows
     name = f"span_value_{index}"
     value = CTE(
-        name=name, query=span_select(span_rows, keys_name, group_names, time_name, m.name, dialect)
+        name=name,
+        query=span_select(
+            span_rows,
+            keys_name,
+            group_names,
+            time_name,
+            m.name,
+            dialect,
+            dimension_value_types(model, resolved.dimensions),
+        ),
     )
     return name, [*row_ctes, keys, value], [m]
