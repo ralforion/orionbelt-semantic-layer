@@ -64,6 +64,7 @@ from orionbelt.models.semantic import (
     DataObject,
     SemanticModel,
 )
+from orionbelt.models.types import parse_data_type
 from orionbelt.models.warnings import WarningCode, warning
 
 
@@ -770,7 +771,11 @@ class CFLPlanner:
                     projected.add(dim.name)
                 elif not union_by_name:
                     dim_type = dimension_value_type(model, dim)
-                    col = Cast(Literal.null(), type_name=dim_type) if dim_type else Literal.null()
+                    col = (
+                        Cast(Literal.null(), type_name=_spelled(dim_type, dialect))
+                        if dim_type
+                        else Literal.null()
+                    )
                     leg_builder.select(AliasedExpr(expr=col, alias=dim.name))
 
             # SELECT this fact's measures (raw expressions, no aggregation).
@@ -1401,3 +1406,12 @@ class CFLPlanner:
         return cfl_exclude.build_existing_pairs_select(
             self, resolved, model, graph, qualify, dialect, root
         )
+
+
+def _spelled(type_name: str, dialect: Dialect | None) -> str:
+    """*type_name* as *dialect* spells it where it has a width, ``decimal(p, s)``
+    (:func:`dimension_value_type`): BigQuery's ``NUMERIC`` holds 9 places, a
+    wider one is a ``BIGNUMERIC``. Other names the dialect resolves itself."""
+    if dialect is None or not type_name.startswith("decimal("):
+        return type_name
+    return dialect.render_obml_type(parse_data_type(type_name))

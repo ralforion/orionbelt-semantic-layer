@@ -110,7 +110,7 @@ from orionbelt.models.suggestions import (
     measure_names,
     suggest_names,
 )
-from orionbelt.models.types import DecimalType, SimpleType, parse_data_type
+from orionbelt.models.types import DecimalType, SimpleType, decimal_width, parse_data_type
 from orionbelt.models.warnings import WarningCode, warning
 
 if TYPE_CHECKING:
@@ -339,14 +339,28 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
     """The type of the value *dim* is projected as (:func:`make_dimension_expr`),
     for a NULL that stands in for it in another leg of a union.
 
-    The type the dimension declares, except where its column is a clock time
-    (:func:`_is_a_clock_time`) and the dimension casts it to no type of its own:
-    the time itself, or a period, the clock time it starts at, is a
-    ``timestamp`` then. BigQuery takes no union of a ``TIMESTAMP`` NULL with a
-    ``DATETIME`` period, PostgreSQL none of a ``VARCHAR`` NULL with a
-    ``timestamp``, and Databricks reads a ``TIMESTAMP_NTZ`` beside a
-    ``TIMESTAMP`` NULL as a moment in its session's zone. A computed column
-    whose result is no clock time, ``TIMESTAMP_SECONDS({Epoch})`` or
+    Where its column is a clock time (:func:`_is_a_clock_time`) and the
+    dimension casts it to no type of its own, the time itself, or a period, the
+    clock time it starts at, is a ``timestamp``. BigQuery takes no union of a
+    ``TIMESTAMP`` NULL with a ``DATETIME`` period, PostgreSQL none of a
+    ``VARCHAR`` NULL with a ``timestamp``, and Databricks reads a
+    ``TIMESTAMP_NTZ`` beside a ``TIMESTAMP`` NULL as a moment in its session's
+    zone.
+
+    Otherwise the type its form tells (:func:`join_key_type`): the type it is
+    cast to, or its column's, a date column's period being a date. Not the type
+    the dimension declares, which a ``resultType`` left out makes ``string``: a
+    ``VARCHAR`` NULL beside a date column's ``DATE`` is refused by PostgreSQL,
+    Oracle and BigQuery, and is a ``Variant`` on ClickHouse, which it does not
+    group by; so is a ``DATE`` NULL beside dates written as text. Where the form
+    tells none, a computed column's expression, the type the column declares it
+    returns: ``{Code} + 1`` is a number, whatever its dimension says, and a
+    ``VARCHAR`` NULL is refused beside it. A decimal is ``decimal(p, s)`` of the
+    width its column declares (:func:`_declared_decimal`); of no declared width,
+    the type the dimension declares, since a NULL of a guessed width changes
+    the values beside it. Of a period of an expression, the type the dimension
+    declares: a computed column whose result is no clock
+    time, ``TIMESTAMP_SECONDS({Epoch})`` or
     ``TIMESTAMP(date_trunc('day', {At}), 'Europe/Berlin')`` declared
     ``timestamp_tz``, keeps the type it declares.
     """
@@ -362,7 +376,29 @@ def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | 
         and _is_a_clock_time(make_column_expr(model, declared.view, declared.column))
     ):
         return DataType.TIMESTAMP.value
-    return declared.result_type.value
+    known = join_key_type(model, dim)
+    obj = model.data_objects.get(declared.view)
+    column = obj.columns.get(declared.column) if obj is not None else None
+    if known is None and dim.grain is None and column is not None:
+        known = column.abstract_type.value
+    if known == DataType.DECIMAL.value:
+        # A decimal's type is its width too. Beside a NULL of another width
+        # Databricks cut a DECIMAL(38, 18) key's scale to fit 38 digits, and
+        # two keys became one group. The width is known only where the column
+        # declares both sqlPrecision and sqlScale.
+        return _declared_decimal(column) or declared.result_type.value
+    return known or declared.result_type.value
+
+
+def _declared_decimal(column: DataObjectColumn | None) -> str | None:
+    """``decimal(p, s)`` of the width *column* declares, ``None`` unless it
+    declares both ``sqlPrecision`` and ``sqlScale``: :func:`decimal_width`'s,
+    which holds a negative scale (``NUMERIC(2, -3)``) and a scale beyond the
+    precision (``NUMERIC(3, 5)``) in a width every engine takes."""
+    if column is None or column.sql_precision is None or column.sql_scale is None:
+        return None
+    precision, scale = decimal_width(column.sql_precision, column.sql_scale)
+    return f"decimal({precision}, {scale})"
 
 
 #: The OBML types of a time, whose period (:func:`join_key_type`) is a time too.
