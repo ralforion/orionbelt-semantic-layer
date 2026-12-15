@@ -655,6 +655,53 @@ class TestSemanticResultSchemaDecimals:
         assert schema.field("Huge").type == pa.float64()
 
 
+class TestSemanticResultSchemaRawFields:
+    """A raw field's column is advertised under the name its SQL gives it:
+    without the dot on BigQuery, or the stream contradicts the schema ("endpoint
+    0 returned inconsistent schema"). An orionbelt that takes no dialect is
+    asked without one."""
+
+    MODEL = """
+version: 1.0
+dataObjects:
+  Events:
+    code: events
+    columns:
+      Event ID: {code: id, abstractType: string, primaryKey: true}
+      At: {code: at_tz, abstractType: timestamp_tz}
+"""
+
+    def _schema(self, dialect: str) -> pa.Schema:
+        from orionbelt.models.query import QueryObject
+
+        raw, source_map = TrackedLoader().load_string(self.MODEL)
+        model, result = ReferenceResolver().resolve(raw, source_map)
+        assert result.valid, result.errors
+        query = QueryObject.model_validate({"select": {"fields": ["Events.At"]}})
+        return semantic_result_schema(None, query, model, dialect=dialect)
+
+    def test_bigquery_names_the_column_without_the_dot(self) -> None:
+        schema = self._schema("bigquery")
+        assert schema.names == ["Events__At"]
+        assert schema.field(0).type.tz is not None
+
+    def test_another_engine_keeps_the_reference(self) -> None:
+        assert self._schema("duckdb").names == ["Events.At"]
+
+    def test_an_earlier_orionbelt_is_asked_without_a_dialect(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from orionbelt.service import result_schema
+
+        declared = result_schema.declared_result_schema
+
+        def earlier(query: Any, model: Any, zone: str | None = None) -> pa.Schema:
+            return declared(query, model, zone)
+
+        monkeypatch.setattr(result_schema, "declared_result_schema", earlier)
+        assert self._schema("duckdb").names == ["Events.At"]
+
+
 class _Context:
     """A call context whose routing middleware selects ``model``, as the header does."""
 

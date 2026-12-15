@@ -64,6 +64,34 @@ class BigQueryDialect(Dialect):
         "boolean": "BOOL",
     }
 
+    def raw_field_names(self, refs: Sequence[str]) -> list[str]:
+        """``Events__Event`` for ``Events.Event``: BigQuery takes no dot in any
+        column's name, a result's alias included ('Invalid field name'). The SQL
+        names the column so, and OBSL returns it under that name, as the SQL
+        does when run on its own.
+
+        Each name is one no other field has. ``Events.a__b`` and ``Events__a.b``
+        would both be ``Events__a__b``, and BigQuery refused the two in one
+        union ('Column name Events__a__b is ambiguous'); it tells names apart
+        without their case, so ``Events.A`` and ``Events.a`` would be one name
+        too. A name met again takes the first suffix, ``_2``, ``_3`` and on, that
+        names no other field: ``Events__a__b_2``.
+        """
+        names = [ref.replace(".", "__") for ref in refs]
+        taken = {name.casefold() for name in names}
+        seen: set[str] = set()
+        distinct: list[str] = []
+        for name in names:
+            if name.casefold() in seen:
+                n = 2
+                while f"{name}_{n}".casefold() in taken:
+                    n += 1
+                name = f"{name}_{n}"
+                taken.add(name.casefold())
+            seen.add(name.casefold())
+            distinct.append(name)
+        return distinct
+
     def exact_integer_avg(self, arg: Expr, obml_type: OBMLType) -> Expr | None:
         """Casting the input is enough here; the aggregate itself is exact.
 

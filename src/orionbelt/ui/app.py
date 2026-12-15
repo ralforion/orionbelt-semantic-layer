@@ -2545,7 +2545,7 @@ def create_blocks(
                 outputs=[filter_chip],
             ).then(
                 fn=header_states,
-                inputs=[query_input],
+                inputs=[query_input, meta_code],
                 outputs=[sort_state, filter_state],
             ).then(
                 # Header JS runs LAST so it can read the freshly-set states.
@@ -2653,6 +2653,7 @@ def create_blocks(
                         api_url,
                         session_state,
                         model_state,
+                        meta_code,
                     ],
                     outputs=_filter_outputs,
                 )

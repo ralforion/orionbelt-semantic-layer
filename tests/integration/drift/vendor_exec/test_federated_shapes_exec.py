@@ -700,7 +700,11 @@ ORDERED_QUERIES: dict[str, Any] = {
 
 
 def _canonical(row: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
-    """*row* as compared: names without case, decimals without their scale."""
+    """*row* as compared: names without case, decimals without their scale.
+
+    A raw field's name with its dot: BigQuery's own answer names the column
+    ``Orders__Order ID``, the combine step, in DuckDB, ``Orders.Order ID``.
+    """
 
     def value(v: Any) -> Any:
         if isinstance(v, Decimal):
@@ -711,7 +715,7 @@ def _canonical(row: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
             return v.date()
         return v
 
-    return tuple(sorted((k.lower(), value(v)) for k, v in row.items()))
+    return tuple(sorted((k.lower().replace("__", "."), value(v)) for k, v in row.items()))
 
 
 def _rows(rows: list[dict[str, Any]]) -> list[tuple[tuple[str, Any], ...]]:
@@ -747,10 +751,6 @@ def _wrong_shapes(
     federated_id = store.load_model(_model(True, static)).model_id
     wrong = []
     for name, raw in queries.items():
-        if raw["select"].get("fields") and target.dialect == "bigquery":
-            # BigQuery refuses the dot of a raw field's name, Orders.Order ID,
-            # as a column name: raw mode fails there on one source too.
-            continue
         query = QueryObject.model_validate(raw)
         single = store.compile_query(single_id, query, target.dialect)
         plan = store.compile_query(federated_id, query, target.dialect).federation

@@ -406,7 +406,8 @@ async def _run_query(
             # nothing. Without this a cached unsafe boolean reported
             # ``type=boolean`` beside rows of 0/1/7 and warned about neither.
             hit_table, hit_skips = reconcile_to_declared(
-                cached_hit.data_table, declared_arrow_types(model, item.query)
+                cached_hit.data_table,
+                declared_arrow_types(model, item.query, dialect=compile_result.dialect),
             )
             hit_exec = execution_result_from_data(
                 hit_table,
@@ -584,7 +585,7 @@ async def _run_federated(
     timed out stops being waited for; its legs run to their end, holding their
     federation slot until then.
     """
-    declared = declared_arrow_types(model, item.query)
+    declared = declared_arrow_types(model, item.query, dialect=compile_result.dialect)
     try:
         ran = await asyncio.wait_for(
             execute_federated_with_cache(

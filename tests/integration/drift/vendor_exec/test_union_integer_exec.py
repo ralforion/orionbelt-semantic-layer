@@ -184,11 +184,6 @@ def _assert_all(target: VendorTarget) -> None:
         "raw rows": (_fields, [(FIRST, None), (SECOND, None), (None, five)]),
         "rollup": (_rollup_batches, [FIRST, SECOND]),
     }
-    if target.dialect == "bigquery":
-        # BigQuery refuses raw rows of fields of two facts on its own: the
-        # union names its column after the field, and a name with a dot is no
-        # column name there ('Invalid field name "Sales.Order Number"').
-        del expected["raw rows"]
     failures = {
         case: got for case, (run, want) in expected.items() if (got := run(target, model)) != want
     }

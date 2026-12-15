@@ -294,6 +294,25 @@ def raw_field_arrow_type(reference: str, model: Any) -> Any:
 _raw_field_arrow_type = raw_field_arrow_type
 
 
+def raw_field_labels(query: Any, dialect: str | None = None) -> list[tuple[str, str]]:
+    """Each raw field of *query* (``select.fields``), its reference beside the
+    name its column has in the result.
+
+    The name *dialect* gives it, the dialect the query's SQL is written in
+    (``CompilationResult.dialect``): ``Events__At`` for ``Events.At`` on BigQuery,
+    which takes no dot in a column's name
+    (:meth:`~orionbelt.dialect.base.Dialect.raw_field_names`). Without
+    *dialect*, the reference itself.
+    """
+    refs = [str(entry) for entry in getattr(getattr(query, "select", None), "fields", None) or []]
+    if dialect is None or not refs:
+        return [(ref, ref) for ref in refs]
+    from orionbelt.dialect import DialectRegistry
+
+    names = DialectRegistry.get(dialect).raw_field_names(refs)
+    return list(zip(refs, names, strict=True))
+
+
 #: Field metadata marking a column a query returns as the UTC time of each
 #: moment where it returns no zone (:func:`utc_time_labels`).
 UTC_TIMES = b"obsl.utc_times"
@@ -303,7 +322,8 @@ class DeclaredTypes(dict[str, Any]):
     """Column label -> the Arrow type declared for it (:func:`declared_arrow_types`),
     with the model and query it was declared for: which columns arrive as UTC
     times depends on the zone the query is in (:meth:`utc_times`), the request's
-    *zone* where the reader is told none."""
+    *zone* where the reader is told none. *dialect* names the query's raw fields
+    (:func:`raw_field_labels`)."""
 
     def __init__(
         self,
@@ -311,11 +331,13 @@ class DeclaredTypes(dict[str, Any]):
         model: Any = None,
         query: Any = None,
         zone: str | None = None,
+        dialect: str | None = None,
     ) -> None:
         super().__init__(types or {})
         self._model = model
         self._query = query
         self._zone = zone
+        self._dialect = dialect
 
     def utc_times(self, zone: str | None) -> frozenset[str]:
         """The columns whose values arrive as UTC times where they arrive without
@@ -330,12 +352,13 @@ class DeclaredTypes(dict[str, Any]):
         (:func:`day_labels`)."""
         if self._model is None:
             return frozenset()
-        return day_labels(self._model, self._query)
+        return day_labels(self._model, self._query, self._dialect)
 
 
-def day_labels(model: Any, query: Any = None) -> frozenset[str]:
+def day_labels(model: Any, query: Any = None, dialect: str | None = None) -> frozenset[str]:
     """The columns of *query*, else of *model*, declared a ``date`` whose SQL
-    makes each value a day.
+    makes each value a day. A raw field's is named as *dialect* names it
+    (:func:`raw_field_labels`).
 
     A dimension with a grain, whose period is cast to its date, or over a date
     column, stored or computed
@@ -381,10 +404,10 @@ def day_labels(model: Any, query: Any = None) -> frozenset[str]:
         label for label, measure in model.effective_measures.items() if is_a_day_measure(measure)
     )
     select = getattr(query, "select", None)
-    for entry in getattr(select, "fields", None) or []:
-        obj_name, _, column_name = str(entry).partition(".")
+    for ref, name in raw_field_labels(query, dialect):
+        obj_name, _, column_name = ref.partition(".")
         if is_date_column(model, obj_name, column_name):
-            labels.add(str(entry))
+            labels.add(name)
     entries = getattr(select, "dimensions", None) or []
     for entry, (label, _) in zip(entries, dimension_labels(entries, model), strict=True):
         if label is None:
@@ -436,7 +459,9 @@ def utc_time_labels(model: Any, query: Any, zone: str | None = None) -> frozense
     return frozenset(labels)
 
 
-def declared_result_schema(query: Any, model: Any, zone: str | None = None) -> Any:
+def declared_result_schema(
+    query: Any, model: Any, zone: str | None = None, dialect: str | None = None
+) -> Any:
     """The Arrow schema *model* declares for *query*, without touching a database.
 
     Reads ``result_type`` from each selected dimension / measure / metric,
@@ -444,10 +469,12 @@ def declared_result_schema(query: Any, model: Any, zone: str | None = None) -> A
     (issue #136). With *zone*, the zone the query's SQL is in, a
     ``timestamp_tz`` is declared in it (:func:`in_zone`). A column the query
     returns as UTC times where it returns no zone carries :data:`UTC_TIMES`.
+    A raw field is named as *dialect*, the one the SQL is written in, names it
+    (:func:`raw_field_labels`).
     """
     import pyarrow as pa
 
-    schema = _declared_result_schema(query, model)
+    schema = _declared_result_schema(query, model, dialect)
     utc_times = utc_time_labels(model, query, zone)
     if utc_times:
         fields = [
@@ -478,11 +505,11 @@ def in_zone(schema: Any, zone: str) -> Any:
     return pa.schema(fields, metadata=schema.metadata)
 
 
-def _declared_result_schema(query: Any, model: Any) -> Any:
+def _declared_result_schema(query: Any, model: Any, dialect: str | None = None) -> Any:
     import pyarrow as pa
 
     fields: list[Any] = []
-    raw_fields = getattr(query.select, "fields", None)
+    raw_fields = raw_field_labels(query, dialect)
     if raw_fields:
         # Raw mode: the query projects physical columns rather than the
         # dimension/measure layer, so the types come from the data objects
@@ -490,8 +517,8 @@ def _declared_result_schema(query: Any, model: Any) -> Any:
         # *empty* schema for these - and an empty schema is not "unknown" to a
         # client, it is a promise of no columns, which Flight then contradicts
         # by streaming one ("endpoint 0 returned inconsistent schema").
-        for entry in raw_fields:
-            fields.append(pa.field(str(entry), _raw_field_arrow_type(str(entry), model)))
+        for ref, name in raw_fields:
+            fields.append(pa.field(name, _raw_field_arrow_type(ref, model)))
         return pa.schema(fields)
 
     dims = getattr(query.select, "dimensions", [])
@@ -521,7 +548,9 @@ def _declared_result_schema(query: Any, model: Any) -> Any:
     return pa.schema(fields)
 
 
-def declared_arrow_types(model: Any, query: Any = None, zone: str | None = None) -> DeclaredTypes:
+def declared_arrow_types(
+    model: Any, query: Any = None, zone: str | None = None, dialect: str | None = None
+) -> DeclaredTypes:
     """Column label -> the Arrow type declared for it.
 
     Keyed by name rather than built from a query, because the surfaces that
@@ -537,9 +566,11 @@ def declared_arrow_types(model: Any, query: Any = None, zone: str | None = None)
     columns a query invents. The alias takes its type from its members, which
     the model requires to agree. *zone*, the request's, decides which columns
     arrive as UTC times where the reader is told no zone (:meth:`DeclaredTypes.
-    utc_times`).
+    utc_times`). *dialect*, the one the query's SQL is written in
+    (``CompilationResult.dialect``), names its raw fields: ``Events__At`` on
+    BigQuery (:func:`raw_field_labels`).
     """
-    types = DeclaredTypes(model=model, query=query, zone=zone)
+    types = DeclaredTypes(model=model, query=query, zone=zone, dialect=dialect)
     for label, dim in model.dimensions.items():
         types[label] = dimension_arrow_type(dim, model)
     for label, measure in model.effective_measures.items():
@@ -552,8 +583,8 @@ def declared_arrow_types(model: Any, query: Any = None, zone: str | None = None)
         select = getattr(query, "select", None)
         # A raw projection is its column, typed as its data object declares it,
         # as Flight's schema types it (:func:`declared_result_schema`).
-        for entry in getattr(select, "fields", None) or []:
-            types[str(entry)] = raw_field_arrow_type(str(entry), model)
+        for ref, name in raw_field_labels(query, dialect):
+            types[name] = raw_field_arrow_type(ref, model)
         for label, declared in dimension_labels(getattr(select, "dimensions", None), model):
             if label in model.dimensions:
                 continue  # a dimension's own name, already in the model map under it
