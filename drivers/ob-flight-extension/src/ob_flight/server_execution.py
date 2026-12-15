@@ -408,6 +408,7 @@ def semantic_result_schema(
     query: Any,
     model: Any,
     context: flight.ServerCallContext | None = None,
+    dialect: str | None = None,
 ) -> pa.Schema:
     """The result schema for a semantic query, from the model, without DB I/O.
 
@@ -415,15 +416,20 @@ def semantic_result_schema(
     which REST and pgwire share. ``server`` is unused and kept so the Flight
     call sites do not have to change. A ``timestamp_tz`` is declared in the zone
     the query is compiled in: the call's ``x-obsl-timezone``, else the model's.
+    *dialect*, the one the query is compiled in, names a raw field's column as
+    its SQL does: without the dot on BigQuery.
     """
     from orionbelt.service.result_schema import declared_result_schema
 
-    schema = declared_result_schema(query, model)
+    # Passed only for raw fields: an orionbelt naming them by their reference
+    # alone takes no dialect.
+    named = {"dialect": dialect} if dialect and getattr(query.select, "fields", None) else {}
+    schema = declared_result_schema(query, model, **named)
     if not any(pa.types.is_timestamp(f.type) and f.type.tz is not None for f in schema):
         return schema
     # The zone it is compiled in also decides which columns are UTC times.
     zone = model_timezone(getattr(model, "settings", None), timezone_from_context(context))
-    return declared_result_schema(query, model, zone.key)
+    return declared_result_schema(query, model, zone.key, **named)
 
 
 def prepare_sql(
@@ -535,7 +541,7 @@ def _prepare_sql(
         # And the same declared schema. Without it the OBML path fell back to
         # probing the rows, so a model-declared ``timestamp`` streamed with
         # whatever zone the engine attached rather than as the wall clock.
-        schema_hint = server._semantic_result_schema(query, model, context)
+        schema_hint = server._semantic_result_schema(query, model, context, dialect)
         return sql, dialect, model, schema_hint, _MODE_SEMANTIC, cache_meta
 
     # A connection reads only the model its header selects: a statement naming
@@ -577,7 +583,7 @@ def _prepare_sql(
             return _federated(server, compiled, model, query, dialect, context)
         sql = compiled.sql
         logger.info("Compiled SQL:\n%s", sql)
-        schema_hint = server._semantic_result_schema(query, model, context)
+        schema_hint = server._semantic_result_schema(query, model, context, dialect)
         cache_meta = server._build_cache_meta(
             compiled_sql=sql,
             dialect=dialect,
@@ -641,7 +647,7 @@ def _federated(
         # The zone the call asks for, which it is compiled in.
         "requested_zone": timezone_from_context(context),
     }
-    schema_hint = server._semantic_result_schema(query, model, context)
+    schema_hint = server._semantic_result_schema(query, model, context, dialect)
     return compiled.sql, dialect, model, schema_hint, _MODE_SEMANTIC, {"federated": federated}
 
 

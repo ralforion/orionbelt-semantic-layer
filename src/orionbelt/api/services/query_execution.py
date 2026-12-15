@@ -487,7 +487,9 @@ def _build_execute_response(
     skips = (
         list(declared_skips)
         if declared_skips is not None
-        else exec_result.reconcile_to_declared(declared_arrow_types(model, query))
+        else exec_result.reconcile_to_declared(
+            declared_arrow_types(model, query, dialect=compile_result.dialect)
+        )
     )
     declared_warnings = _declared_type_warnings(skips)
     columns_meta, fmt_map, type_map = _columns_and_maps(
@@ -585,7 +587,7 @@ async def _run_with_cache(
     # under a sidecar that says boolean. Where that is possible the blob is
     # decoded and reconciled like any other hit; where it is not, which is
     # almost every query, the zero-copy path is unchanged.
-    declared_for_query = declared_arrow_types(model, query)
+    declared_for_query = declared_arrow_types(model, query, dialect=compile_result.dialect)
     decode_payload = not (
         response_format == "arrow"
         and not format_values
@@ -706,7 +708,7 @@ async def _run_with_cache(
         # re-examining it names them again, and a hit reports the same warnings
         # as the miss that filled it without the entry having to carry them.
         hit_table, hit_skips = reconcile_to_declared(
-            cached.data_table, declared_arrow_types(model, query)
+            cached.data_table, declared_arrow_types(model, query, dialect=compile_result.dialect)
         )
         hit_exec_result = execution_result_from_data(
             hit_table,

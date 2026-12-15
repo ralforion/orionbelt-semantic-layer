@@ -30,6 +30,7 @@ on every surface, pgwire's a ``timestamptz`` in Berlin.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 import os
 import socket
@@ -318,6 +319,25 @@ class Surfaces:
         rows: list[list[Any]] = answer["rows"]
         return rows
 
+    def rest_arrow(self, query: dict[str, Any], model: str = "surfaces") -> Any:
+        """REST's ``format=arrow`` answer: its Arrow table."""
+        pa = pytest.importorskip("pyarrow")
+        models = urllib.request.urlopen(
+            f"http://127.0.0.1:{self.rest_port}/v1/sessions/{model}/models"
+        )
+        body = {"model_id": json.load(models)[0]["model_id"], "query": query}
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.rest_port}/v1/sessions/{model}/query/execute?format=arrow",
+            json.dumps(body).encode(),
+            {"Content-Type": "application/json"},
+        )
+        try:
+            content = urllib.request.urlopen(request, timeout=300).read()
+        except urllib.error.HTTPError as exc:
+            raise AssertionError(exc.read().decode()[:2000]) from None
+        size = int.from_bytes(content[:4], "big")
+        return pa.ipc.open_stream(gzip.decompress(content[4 + size :])).read_all()
+
     def pgwire(
         self,
         dimension: str,
@@ -501,6 +521,50 @@ def test_a_raw_field_keeps_its_wall_clock(surfaces: Surfaces) -> None:
         shown = sorted(_as_shown(value) for value in raw)
         assert shown == want, (surface, raw)
         assert [v.utcoffset() for v in shown] == [v.utcoffset() for v in want], (surface, raw)
+
+
+def test_a_raw_zoned_field_is_its_moment(surfaces: Surfaces) -> None:
+    """``select.fields`` of the ``timestamp_tz`` column: each moment in Berlin,
+    the same on every surface.
+
+    BigQuery returns the clock time in Berlin without a zone, which is read as
+    its moment there by the type the model declares for the column. The column
+    is ``Events__At`` there, and the declaration was looked for under
+    ``Events.At``: REST's Arrow column came back without its zone, and Flight
+    advertised a column it did not send. Flight takes raw fields beside an
+    empty ``dimensions``.
+
+    The two moments Berlin's clocks show 02:30 at are compared between the
+    surfaces only: ClickHouse returns each, the other engines one of them for
+    both, as they return the clock time.
+    """
+    query = {"select": {"fields": ["Events.At"]}}
+    arrow = surfaces.rest_arrow(query)
+    assert arrow.schema.field(0).type.tz == "Europe/Berlin", ("rest arrow", arrow.schema)
+    flight = surfaces.flight_table("select:\n  dimensions: []\n  fields: [Events.At]\n")
+    assert flight.schema.field(0).type.tz == "Europe/Berlin", ("flight", flight.schema)
+    assert flight.schema.names == arrow.schema.names, (flight.schema, arrow.schema)
+    answers = {
+        "rest": [row[0] for row in surfaces.rest_rows(query)],
+        "rest arrow": arrow.column(0).to_pylist(),
+        "flight": flight.column(0).to_pylist(),
+        "cli": [
+            row[0] if isinstance(row, list) else next(iter(row.values()))
+            for row in surfaces.cli_rows(query)
+        ],
+    }
+    # In UTC: Python finds no time in the repeated hour equal to another zone's.
+    shown = {
+        surface: sorted((v.astimezone(UTC), v.utcoffset()) for v in map(_as_shown, raw))
+        for surface, raw in answers.items()
+    }
+    assert all(rows == shown["rest"] for rows in shown.values()), answers
+    moments = [datetime.fromisoformat(at).replace(tzinfo=UTC) for _, at, _ in ROWS]
+    repeated = {m for m in moments if m.astimezone(BERLIN).strftime("%m-%d %H") == "10-27 02"}
+    assert len(repeated) == 2 and len(shown["rest"]) == len(ROWS), answers
+    assert [row for row in shown["rest"] if row[0] not in repeated] == sorted(
+        (m, m.astimezone(BERLIN).utcoffset()) for m in moments if m not in repeated
+    ), answers
 
 
 def test_a_skipped_midnight_starts_its_day_when_the_clocks_jump(surfaces: Surfaces) -> None:

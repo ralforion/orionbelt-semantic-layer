@@ -1977,10 +1977,7 @@ def _plan_raw(
         sorted_field = next(f for f in resolved.fields if f.alias == alias)
         value = read(sorted_field.object_name, sorted_field.column_name).split(".", 1)[1]
         in_leg[home][rank] = _rank_of(value)
-        # The combine step reads the leg's table, whose column has the name the
-        # leg's SQL gives it (:func:`_raw_named`).
-        named = planner.leg_dialect(islands[home]).raw_field_name(value)
-        ranks[alias] = (leg_of[home], named, rank)
+        ranks[alias] = (leg_of[home], value, rank)
 
     combine_filters_static: list[ModelFilter] = []
     legs: list[FederatedLeg] = []
@@ -2059,6 +2056,12 @@ def _plan_raw(
         ]
         combine_objects[parent] = combine_objects[parent].model_copy(update={"joins": joins})
 
+    # The combine step reads a leg's table, whose column has the name the leg's
+    # SQL gives it (:func:`_raw_named`).
+    ranks = {
+        alias: (leg, combine_objects[leg].columns[value].code, rank)
+        for alias, (leg, value, rank) in ranks.items()
+    }
     combine_model = SemanticModel(
         name=model.name,
         settings=_combine_settings(model),
@@ -2717,11 +2720,13 @@ def _item_conjuncts(item: QueryFilterItem) -> list[QueryFilterItem]:
 
 
 def _raw_named(columns: list[DataObjectColumn], dialect: Dialect) -> list[DataObjectColumn]:
-    """*columns*, fields of a raw leg, each with the name its leg's SQL gives it
-    as its code (:meth:`~orionbelt.dialect.base.Dialect.raw_field_name`):
-    ``Orders__Amount`` on BigQuery, which takes no dot in a column's name. The
-    combine step reads the leg's column by its code and names it as asked."""
-    return [c.model_copy(update={"code": dialect.raw_field_name(c.name)}) for c in columns]
+    """*columns*, the fields of a raw leg in the order its query names them, each
+    with the name its leg's SQL gives it as its code
+    (:meth:`~orionbelt.dialect.base.Dialect.raw_field_names`): ``Orders__Amount``
+    on BigQuery, which takes no dot in a column's name. The combine step reads
+    the leg's column by its code and names it as asked."""
+    names = dialect.raw_field_names([c.name for c in columns])
+    return [c.model_copy(update={"code": name}) for c, name in zip(columns, names, strict=True)]
 
 
 def _raw_column(model: SemanticModel, ref: str) -> DataObjectColumn:

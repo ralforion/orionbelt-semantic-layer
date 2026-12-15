@@ -449,7 +449,7 @@ def _column_of(model: SemanticModel, field: ResolvedField) -> DataObjectColumn |
 
 def _named_by(resolved: ResolvedQuery, dialect: Dialect | None) -> ResolvedQuery:
     """*resolved* with each field's column named as *dialect* names it
-    (:meth:`~orionbelt.dialect.base.Dialect.raw_field_name`), and the default
+    (:meth:`~orionbelt.dialect.base.Dialect.raw_field_names`), and the default
     ordering by those columns renamed with it: ``Events__Event`` on BigQuery,
     which takes no dot in any column's name. The SQL names the column so, and
     OBSL returns it under that name. The query's own names, which its
@@ -457,9 +457,14 @@ def _named_by(resolved: ResolvedQuery, dialect: Dialect | None) -> ResolvedQuery
     """
     if dialect is None:
         return resolved
-    names = {f.alias: dialect.raw_field_name(f.alias) for f in resolved.fields}
-    if all(alias == name for alias, name in names.items()):
+    aliases = [f.alias for f in resolved.fields]
+    named = dialect.raw_field_names(aliases)
+    if named == aliases:
         return resolved
+    # An ordering by a field named twice is by its first column.
+    names: dict[str, str] = {}
+    for alias, name in zip(aliases, named, strict=True):
+        names.setdefault(alias, name)
 
     def renamed(expr: Expr) -> Expr:
         match expr:
@@ -469,6 +474,6 @@ def _named_by(resolved: ResolvedQuery, dialect: Dialect | None) -> ResolvedQuery
 
     return replace(
         resolved,
-        fields=[replace(f, alias=names[f.alias]) for f in resolved.fields],
+        fields=[replace(f, alias=name) for f, name in zip(resolved.fields, named, strict=True)],
         order_by_exprs=[(renamed(e), desc, nulls) for e, desc, nulls in resolved.order_by_exprs],
     )

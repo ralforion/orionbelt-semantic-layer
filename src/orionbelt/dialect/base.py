@@ -2810,11 +2810,11 @@ class Dialect(ABC):
         """
         return spelled_null_safe_equal(left, right)
 
-    def raw_field_name(self, ref: str) -> str:
-        """The name a raw-mode field's column has in the result (``select.fields``):
-        its reference, ``DataObject.Column``, where the engine takes a dot in a
-        column's name."""
-        return ref
+    def raw_field_names(self, refs: Sequence[str]) -> list[str]:
+        """The name each raw-mode field's column has in the result
+        (``select.fields``), in the order of *refs*: its reference,
+        ``DataObject.Column``, where the engine takes a dot in a column's name."""
+        return list(refs)
 
     def union_integer_type(self, precision: int | None) -> str | None:
         """The type both sides of a ``UNION ALL`` cast an integer to: the value
