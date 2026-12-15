@@ -542,6 +542,10 @@ class CompilationPipeline:
         # rules live in ``compiler/passes.py``.
         if resolved.is_raw:
             wrapped_ast = plan.ast
+            # As below: a raw field's time is shown with its offset, or as its
+            # moment, outside a federated leg.
+            if not (as_leg and query_timezone(model)):
+                wrapped_ast = with_period_offsets(wrapped_ast, resolved, model, dialect)
         else:
             ctx = CompileContext(
                 resolved=resolved,

@@ -2120,6 +2120,10 @@ twice: 02:30 at 00:30 and again at 01:30 UTC. `repeatedDSTHour` says how a
 A day and longer is one period either way. A `timestamp` column holds no offset,
 so its two 02:30s are one value in both.
 
+Raw rows (`select.fields`) show such a time as the dimension without a grain
+over its column does: with `merge` both rows show `02:30+02:00`, with `separate`
+one shows `02:30+02:00` and the other `02:30+01:00`, on every engine.
+
 Some times are grouped by their clock time with `separate` too:
 
 | What | Grouped by | Why |

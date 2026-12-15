@@ -527,11 +527,16 @@ def test_a_static_filter() -> None:
 
 
 def test_raw_rows() -> None:
-    """The filter compares the column as stored; the value shown keeps its offset."""
+    """The filter compares the column as stored. The value is shown as the
+    dimension over the column shows it (``repeatedDSTHour: merge``): its clock
+    time in Berlin with that time's offset, so the two 02:30s are one moment, as
+    on every engine. It kept each value's own offset here and on ClickHouse
+    alone."""
     sql = _sql(_model(), select={"fields": ["Events.At"]}, where=_where("Events.At"))
     select, where = sql.split("WHERE ")
-    assert "TIMESTAMP_NTZ" not in select
     assert f"{STORED} >= {FIRST}" in where
+    dimension = _sql(_model(), select={"dimensions": ["At"]})
+    assert select.split(' AS "Events.At"')[0] == dimension.split(' AS "At"')[0]
 
 
 @pytest.mark.parametrize("field", ["Back", "Returns.Back"])

@@ -325,21 +325,76 @@ def make_dimension_expr(
     declared = model.dimensions.get(dim.dimension)
     if told_apart(model, dim):
         return utc_period(col, query_timezone(model) or "UTC", dim.grain)
-    wall_clock = declared is not None and period_is_wall_clock(model, declared)
     if not dim.grain:
-        # The time itself is grouped by its clock time too, where the engine
-        # shows it with its offset: the hour the clocks go back over shows each
-        # of its times once, as it shows itself once.
-        zone = query_timezone(model)
-        if wall_clock and dialect.shows_period_offset(None, zone):
-            return WallClock(expr=col, zone=zone)
-        return col
+        return _the_time_itself(model, declared, col, dialect)
+    wall_clock = declared is not None and period_is_wall_clock(model, declared)
     if wall_clock:
         col = WallClock(expr=col, zone=query_timezone(model))
     col = dialect.render_time_grain(col, dim.grain)
     if declared is None or declared.result_type not in CASTABLE_TEMPORAL_TYPES:
         return col
     return dialect.cast_to_obml_type(col, parse_data_type(declared.result_type.value))
+
+
+def _the_time_itself(
+    model: SemanticModel, declared: Dimension | None, col: Expr, dialect: Dialect
+) -> Expr:
+    """*col*, a time without a grain, as a dimension *declared* so projects it.
+
+    Grouped by its clock time, where the engine shows it with its offset too:
+    the hour the clocks go back over shows each of its times once, as it shows
+    itself once.
+    """
+    zone = query_timezone(model)
+    if (
+        declared is not None
+        and period_is_wall_clock(model, declared)
+        and dialect.shows_period_offset(None, zone)
+    ):
+        return WallClock(expr=col, zone=zone)
+    return col
+
+
+def column_as_dimension(model: SemanticModel, object_name: str, column_label: str) -> Dimension:
+    """The column as a dimension without a grain, of the column's own type: what a
+    raw field (``select.fields``) of it is projected and shown as."""
+    column = model.data_objects[object_name].columns[column_label]
+    return Dimension(
+        name=f"{object_name}.{column_label}",
+        view=object_name,
+        column=column_label,
+        result_type=column.abstract_type,
+    )
+
+
+def raw_field_keeps_times_apart(model: SemanticModel, object_name: str, column_label: str) -> bool:
+    """Whether a raw field (``select.fields``) of the column tells apart the two
+    times the clocks show twice (``repeatedDSTHour: separate``), as a dimension
+    over it does (:func:`keeps_times_apart`)."""
+    return keeps_times_apart(model, column_as_dimension(model, object_name, column_label), None)
+
+
+def make_raw_field_expr(
+    model: SemanticModel, object_name: str, column_label: str, dialect: Dialect | None = None
+) -> Expr:
+    """The column a raw field (``select.fields``) projects.
+
+    A time is projected as a dimension without a grain over its column is
+    (:func:`make_dimension_expr`), so ``repeatedDSTHour`` decides the hour the
+    clocks go back over for its rows as for its groups: with ``separate`` each
+    row shows its own moment, with ``merge`` the two 02:30s one moment. A raw
+    field read only its clock time, which ClickHouse showed with its offset, so
+    there each row kept its moment and elsewhere both had one, whatever the
+    setting.
+    """
+    col = make_column_expr(model, object_name, column_label)
+    if dialect is None:
+        return col
+    if raw_field_keeps_times_apart(model, object_name, column_label):
+        return utc_period(col, query_timezone(model) or "UTC", None)
+    return _the_time_itself(
+        model, column_as_dimension(model, object_name, column_label), col, dialect
+    )
 
 
 def dimension_value_type(model: SemanticModel, dim: ResolvedDimension) -> str | None:

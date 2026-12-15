@@ -45,6 +45,7 @@ from orionbelt.compiler.resolution import (
     ResolvedQuery,
     column_union_integer_type,
     make_column_expr,
+    make_raw_field_expr,
 )
 from orionbelt.compiler.star import CflLegInfo, QueryPlan, _nulls_last
 from orionbelt.compiler.union_integers import cast_padded_integers
@@ -101,7 +102,7 @@ class RawPlanner:
         for f in resolved.fields:
             builder.select(
                 AliasedExpr(
-                    expr=make_column_expr(model, f.object_name, f.column_name),
+                    expr=make_raw_field_expr(model, f.object_name, f.column_name, dialect),
                     alias=f.alias,
                 )
             )
@@ -138,7 +139,11 @@ class RawPlanner:
             builder.where(wf.expression)
 
         for expr, desc, nulls in resolved.order_by_exprs:
-            builder.order_by(expr, desc=desc, nulls_last=_nulls_last(nulls))
+            builder.order_by(
+                self._remap_order_by(expr, resolved, model),
+                desc=desc,
+                nulls_last=_nulls_last(nulls),
+            )
 
         if resolved.limit is not None:
             builder.limit(resolved.limit)
@@ -194,6 +199,7 @@ class RawPlanner:
                 graph,
                 qualify,
                 union_by_name=union_by_name,
+                dialect=dialect,
             )
             union_legs.append(leg)
 
@@ -298,6 +304,7 @@ class RawPlanner:
         qualify: Callable[[DataObject], str],
         *,
         union_by_name: bool = False,
+        dialect: Dialect | None = None,
     ) -> Select:
         """Construct a single UNION ALL leg rooted at *root*.
 
@@ -313,7 +320,7 @@ class RawPlanner:
             if f.object_name in leg_required:
                 builder.select(
                     AliasedExpr(
-                        expr=make_column_expr(model, f.object_name, f.column_name),
+                        expr=make_raw_field_expr(model, f.object_name, f.column_name, dialect),
                         alias=f.alias,
                     )
                 )
@@ -418,6 +425,13 @@ class RawPlanner:
         expressions) are out of scope. Match each field by structural equality
         with its column expression so plain *and* computed columns map back
         to the field alias.
+
+        A query of one object sorts by the alias too: by what the field shows
+        (:func:`~orionbelt.compiler.resolution.make_raw_field_expr`), not the
+        column read as its clock time, which sorted the hour the clocks go back
+        over by its clock time where the model keeps its moments apart; and by
+        the column ``SELECT DISTINCT`` returns, which PostgreSQL requires ('ORDER
+        BY expressions must appear in select list').
         """
         for f in resolved.fields:
             if expr == make_column_expr(model, f.object_name, f.column_name):
