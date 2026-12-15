@@ -74,9 +74,11 @@ class TestRegex:
         sql = _compile(FilterOperator.REGEX, "^[A-Z]+$", dialect="duckdb")
         assert "regexp_matches(" in sql
 
-    def test_snowflake_uses_regexp_like(self) -> None:
+    def test_snowflake_uses_regexp_instr(self) -> None:
+        """Snowflake's REGEXP_LIKE anchors at both ends; REGEXP_INSTR searches."""
         sql = _compile(FilterOperator.REGEX, "^[A-Z]+$", dialect="snowflake")
-        assert "REGEXP_LIKE(" in sql
+        assert "REGEXP_INSTR(" in sql
+        assert "REGEXP_LIKE(" not in sql
 
     def test_dremio_uses_regexp_like(self) -> None:
         sql = _compile(FilterOperator.REGEX, "^[A-Z]+$", dialect="dremio")
@@ -88,6 +90,20 @@ class TestRegex:
         with pytest.raises(ResolutionError) as excinfo:
             _compile(FilterOperator.REGEX, 42)
         assert any(e.code == "INVALID_FILTER_VALUE" for e in excinfo.value.errors)
+
+    @pytest.mark.parametrize("op", [FilterOperator.REGEX, FilterOperator.NOT_REGEX])
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "oracle", "snowflake"])
+    def test_empty_pattern_rejected(self, op: FilterOperator, dialect: str) -> None:
+        """Engines disagree on an empty pattern (all rows, none, or an error),
+        so it is refused on every engine."""
+        from orionbelt.compiler.resolution import ResolutionError
+
+        with pytest.raises(ResolutionError) as excinfo:
+            _compile(op, "", dialect=dialect)
+        messages = [e.message for e in excinfo.value.errors if e.code == "INVALID_FILTER_VALUE"]
+        assert messages == [
+            f"'{op.value}' needs a pattern that is not empty: an empty pattern is not supported"
+        ]
 
 
 # ---------------------------------------------------------------------------

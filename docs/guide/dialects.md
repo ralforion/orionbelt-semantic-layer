@@ -15,7 +15,7 @@ OrionBelt compiles semantic queries into SQL for nine database dialects. Each di
 | Databricks SQL | `databricks` | Spark SQL semantics with backtick identifiers |
 | Dremio | `dremio` | Data lakehouse with reduced function surface |
 | DuckDB / MotherDuck | `duckdb` | Embedded analytics engine with PostgreSQL-like syntax, QUALIFY, UNION ALL BY NAME |
-| MySQL | `mysql` | MySQL 8.0+ with backtick identifiers, DATE_FORMAT time grains, GROUP_CONCAT |
+| MySQL | `mysql` | MySQL 8.0.17+ with backtick identifiers, DATE_FORMAT time grains, GROUP_CONCAT |
 | Oracle | `oracle` | Oracle Database 23ai and later, with `TRUNC` time grains and `FETCH NEXT` for a limit; the empty string is NULL ([Oracle](#oracle)) |
 | PostgreSQL | `postgres` | Standard PostgreSQL with strict GROUP BY |
 | Snowflake | `snowflake` | Cloud data warehouse with QUALIFY, semi-structured types |
@@ -238,7 +238,7 @@ The `timeGrain` is rendered differently per dialect:
 | Oracle | `"column" LIKE '%search%' ESCAPE '\'` | `LOWER("column") LIKE LOWER('%search%') ESCAPE '\'` |
 | MySQL | `` `column` LIKE CONVERT('%search%' USING utf8mb4) COLLATE utf8mb4_bin `` | `` LOWER(`column`) LIKE CONVERT(LOWER('%search%') USING utf8mb4) COLLATE utf8mb4_bin `` |
 
-MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern is converted to `utf8mb4` and takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column and over a `latin1` or `utf8mb3` connection as well. `ilike` lowers both sides and compares them in `utf8mb4_bin`: case folded, accents apart, as every other engine's `ILIKE` does. An equality (`=`, `in`) still follows the column's collation on MySQL.
+MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern is converted to `utf8mb4` and takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column and over a `latin1` or `utf8mb3` connection as well. `ilike` lowers both sides and compares them in `utf8mb4_bin`: case folded, accents apart, as every other engine's `ILIKE` does. A `regex` filter (`REGEXP_LIKE(..., 'c')`) and the `starts_with`, `ends_with` and `position` functions tell case and accents apart on MySQL too; `starts_with` and `ends_with` compare in `utf8mb4_0900_bin`, where a trailing space counts. An equality still follows the column's collation on MySQL: a `=` or `in` filter, and `nullif`, so `nullif('smith', 'SMITH')` is NULL there.
 
 ## CAST Handling
 

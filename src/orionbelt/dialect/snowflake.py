@@ -169,6 +169,18 @@ class SnowflakeDialect(Dialect):
             unsupported_aggregations=["measure"],
         )
 
+    def compile_regex_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
+        """``REGEXP_INSTR(x, p) > 0``: the pattern found anywhere in the value,
+        as on every other engine. Snowflake's ``REGEXP_LIKE`` anchors the
+        pattern at both ends, so ``regex 'mith'`` found nothing here where it
+        finds ``Smith`` elsewhere. ``REGEXP_INSTR`` searches, case-sensitively
+        by default, and is 0 where nothing matches; ``^`` and ``$`` still
+        anchor."""
+        col_sql = self.compile_expr(column)
+        pat_sql = self.compile_expr(Literal.string(pattern))
+        op = "=" if negated else ">"
+        return f"(REGEXP_INSTR({col_sql}, {pat_sql}) {op} 0)"
+
     def quote_identifier(self, name: str) -> str:
         escaped = name.replace('"', '""')
         return f'"{escaped}"'

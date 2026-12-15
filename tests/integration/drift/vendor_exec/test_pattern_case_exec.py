@@ -27,6 +27,7 @@ p7     axb
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -77,6 +78,30 @@ CASES: list[tuple[str, str, set[str]]] = [
     ("icontains", "É", {"Café"}),
     # The value is plain text: its _ matches itself.
     ("icontains", "A_B", {"a_b"}),
+    # A regex matches case, and accents, as the pattern filters do.
+    ("regex", "^Sm", {"Smith"}),
+    ("regex", "SMITH", {"SMITH"}),
+    ("notregex", "mith", {"SMITH", "Café", "Cafe", "a_b", "axb"}),
+    ("regex", "é", {"Café"}),
+]
+
+#: Catalog text functions that compare text, and what each answers on every
+#: engine: case and accents told apart, positions in characters.
+FUNCTIONS: list[tuple[str, object]] = [
+    ("position('S', 'smith')", 0),
+    ("position('s', 'smith')", 1),
+    ("position('Ä', 'äbcÄ')", 4),
+    ("position('é', 'Cafe')", 0),
+    ("starts_with('smith', 'SM')", False),
+    ("starts_with('Smith', 'Sm')", True),
+    ("ends_with('Smith', 'TH')", False),
+    ("ends_with('Smith', 'th')", True),
+    # A trailing space counts: MySQL's utf8mb4_bin pads with spaces.
+    ("starts_with('abc', 'abc ')", False),
+    ("ends_with('abc', 'abc ')", False),
+    ("position('c ', 'abc')", 0),
+    # NULL stays NULL, for an empty needle too.
+    ("position('', NULL)", None),
 ]
 
 
@@ -93,6 +118,34 @@ def _prepare(target: VendorTarget) -> SemanticModel:
     model, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
     return model
+
+
+def _answer(value: Any) -> object:
+    """A function's answer as the test compares it: a boolean as one, whether
+    the engine returns it as a boolean or as 0 and 1."""
+    if isinstance(value, bool) or value is None:
+        return value
+    return int(value)
+
+
+def _function_failures(dialect: str, scalar: Callable[[str], object]) -> dict[str, object]:
+    """Each of :data:`FUNCTIONS` over literals, as *dialect* compiles it, run by
+    *scalar* (SQL to its one value); the calls that answer otherwise. On MySQL a
+    literal takes the connection's collation, which ignores case."""
+    from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
+    from orionbelt.dialect.registry import DialectRegistry
+
+    engine = DialectRegistry.get(dialect)
+    failures: dict[str, object] = {}
+    for call, want in FUNCTIONS:
+        sql = engine.compile_expr(parse_expression(tokenize_metric_formula(call)))
+        try:
+            got = _answer(scalar(f"SELECT {sql} AS answer"))
+        except Exception as exc:  # each call's outcome, not just the first
+            got = str(exc).splitlines()[0][:160]
+        if got != _answer(want):
+            failures[call] = got
+    return failures
 
 
 def _assert_all(target: VendorTarget) -> None:
@@ -112,6 +165,9 @@ def _assert_all(target: VendorTarget) -> None:
             got = str(exc).splitlines()[0][:160]
         if got != kept:
             failures[f"{op} {value!r}"] = got
+    failures |= _function_failures(
+        target.dialect, lambda sql: next(iter(target.execute(sql)[0].values()))
+    )
     assert not failures, f"{target.name}: {failures}"
 
 
@@ -170,6 +226,13 @@ def test_mysql_pattern_case_on_another_connection_charset(
                 got = str(exc).splitlines()[0][:160]
             if got != kept:
                 failures[f"{op} {value!r}"] = got
+
+        def scalar(sql: str) -> object:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                return cur.fetchone()[0]
+
+        failures |= _function_failures("mysql", scalar)
     finally:
         conn.close()
     assert not failures, f"mysql over {charset}: {failures}"
