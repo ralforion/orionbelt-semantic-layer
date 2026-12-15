@@ -573,9 +573,9 @@ class MySQLDialect(Dialect):
 
     def _render_starts_with(self, args: list[Expr]) -> str:
         """MySQL has no ``STARTS_WITH``; compare the leading characters, in
-        ``utf8mb4_bin`` (:meth:`_binary`) so the match tells case and accents
-        apart, as every other engine's does. Compared by the text's collation,
-        ``starts_with('smith', 'SM')`` was true here.
+        ``utf8mb4_0900_bin`` (:meth:`_exact`) so the match tells case, accents
+        and trailing spaces apart, as every other engine's does. Compared by the
+        text's collation, ``starts_with('smith', 'SM')`` was true here.
 
         NULL propagates through both operands: ``CHAR_LENGTH(NULL)`` is NULL,
         so ``LEFT(x, NULL)`` is NULL and the comparison yields NULL — the same
@@ -583,14 +583,14 @@ class MySQLDialect(Dialect):
         """
         haystack = self.compile_expr(args[0])
         prefix = self.compile_expr(args[1])
-        return f"(LEFT({haystack}, CHAR_LENGTH({prefix})) = {self._binary(prefix)})"
+        return f"(LEFT({haystack}, CHAR_LENGTH({prefix})) = {self._exact(prefix)})"
 
     def _render_ends_with(self, args: list[Expr]) -> str:
         """MySQL has no ``ENDS_WITH``; compare the trailing characters, in
-        ``utf8mb4_bin`` (:meth:`_render_starts_with`)."""
+        ``utf8mb4_0900_bin`` (:meth:`_render_starts_with`)."""
         haystack = self.compile_expr(args[0])
         suffix = self.compile_expr(args[1])
-        return f"(RIGHT({haystack}, CHAR_LENGTH({suffix})) = {self._binary(suffix)})"
+        return f"(RIGHT({haystack}, CHAR_LENGTH({suffix})) = {self._exact(suffix)})"
 
     def _render_position(self, args: list[Expr]) -> str:
         """``position(needle, haystack)`` matching case, as every other engine's.
@@ -602,13 +602,15 @@ class MySQLDialect(Dialect):
         position is the length of the haystack before the needle, plus one, from
         ``SUBSTRING_INDEX``, which matches case and accents under any collation,
         and 0 where that is the whole haystack. An empty needle is at 1, as
-        ``POSITION`` has it; NULL stays NULL.
+        ``POSITION`` has it, but not in a NULL haystack: NULL stays NULL, so that
+        is tested first.
         """
         needle = self.compile_expr(args[0])
         haystack = self.compile_expr(args[1])
         before = f"CHAR_LENGTH(SUBSTRING_INDEX({haystack}, {needle}, 1))"
         return (
-            f"(CASE WHEN CHAR_LENGTH({needle}) = 0 THEN 1"
+            f"(CASE WHEN {haystack} IS NULL THEN NULL"
+            f" WHEN CHAR_LENGTH({needle}) = 0 THEN 1"
             f" WHEN {before} = CHAR_LENGTH({haystack}) THEN 0"
             f" ELSE {before} + 1 END)"
         )
@@ -1065,6 +1067,16 @@ class MySQLDialect(Dialect):
         literal is in the connection's character set, and a ``latin1`` or
         ``utf8mb3`` one takes no ``utf8mb4`` collation (error 1253)."""
         return f"CONVERT({text_sql} USING utf8mb4) COLLATE utf8mb4_bin"
+
+    @staticmethod
+    def _exact(text_sql: str) -> str:
+        """*text_sql* for an equality that tells case, accents and trailing
+        spaces apart: in ``utf8mb4_0900_bin``, converted as :meth:`_binary`.
+        ``utf8mb4_bin`` pads with spaces (``PAD SPACE``), so ``'abc' = 'abc '``
+        is true in it; ``utf8mb4_0900_bin`` (MySQL 8.0.17) does not. ``LIKE``
+        matches character by character, padding nothing, so a pattern keeps
+        :meth:`_binary`."""
+        return f"CONVERT({text_sql} USING utf8mb4) COLLATE utf8mb4_0900_bin"
 
     def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """MySQL has no ILIKE: compare ``LOWER`` of both sides, in ``utf8mb4_bin``.

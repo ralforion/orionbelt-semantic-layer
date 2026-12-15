@@ -1375,12 +1375,15 @@ class TestArgumentRewrites:
         )
 
     def test_prefix_and_suffix_tests_fall_back_to_comparison_on_mysql(self) -> None:
-        """Compared in utf8mb4_bin, so case and accents count, as elsewhere."""
+        """Compared in utf8mb4_0900_bin, so case, accents and trailing spaces count,
+        as elsewhere; utf8mb4_bin pads with spaces."""
         assert _render("starts_with('abcd', 'ab')", "mysql") == (
-            "(LEFT('abcd', CHAR_LENGTH('ab')) = CONVERT('ab' USING utf8mb4) COLLATE utf8mb4_bin)"
+            "(LEFT('abcd', CHAR_LENGTH('ab')) ="
+            " CONVERT('ab' USING utf8mb4) COLLATE utf8mb4_0900_bin)"
         )
         assert _render("ends_with('abcd', 'cd')", "mysql") == (
-            "(RIGHT('abcd', CHAR_LENGTH('cd')) = CONVERT('cd' USING utf8mb4) COLLATE utf8mb4_bin)"
+            "(RIGHT('abcd', CHAR_LENGTH('cd')) ="
+            " CONVERT('cd' USING utf8mb4) COLLATE utf8mb4_0900_bin)"
         )
 
     def test_position_matches_case_on_mysql_and_counts_characters_on_clickhouse(
@@ -1389,7 +1392,8 @@ class TestArgumentRewrites:
         """MySQL's POSITION ignores case under its default collation; ClickHouse's
         counts bytes."""
         assert _render("position('S', 'smith')", "mysql") == (
-            "(CASE WHEN CHAR_LENGTH('S') = 0 THEN 1"
+            "(CASE WHEN 'smith' IS NULL THEN NULL"
+            " WHEN CHAR_LENGTH('S') = 0 THEN 1"
             " WHEN CHAR_LENGTH(SUBSTRING_INDEX('smith', 'S', 1)) = CHAR_LENGTH('smith') THEN 0"
             " ELSE CHAR_LENGTH(SUBSTRING_INDEX('smith', 'S', 1)) + 1 END)"
         )

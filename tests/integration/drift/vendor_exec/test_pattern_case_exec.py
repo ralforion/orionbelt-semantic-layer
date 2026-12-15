@@ -96,6 +96,12 @@ FUNCTIONS: list[tuple[str, object]] = [
     ("starts_with('Smith', 'Sm')", True),
     ("ends_with('Smith', 'TH')", False),
     ("ends_with('Smith', 'th')", True),
+    # A trailing space counts: MySQL's utf8mb4_bin pads with spaces.
+    ("starts_with('abc', 'abc ')", False),
+    ("ends_with('abc', 'abc ')", False),
+    ("position('c ', 'abc')", 0),
+    # NULL stays NULL, for an empty needle too.
+    ("position('', NULL)", None),
 ]
 
 
