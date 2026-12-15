@@ -507,6 +507,22 @@ def _build_filter_expr(
                     )
                 )
                 return None
+            if not val:
+                # The engines disagree on an empty pattern: most match every
+                # value, Oracle (which reads '' as NULL) none, MySQL raises and
+                # Snowflake's REGEXP_INSTR finds nothing. It filters nothing
+                # anyway, so it is refused alike on every engine.
+                errors.append(
+                    SemanticError(
+                        code="INVALID_FILTER_VALUE",
+                        message=(
+                            f"'{op}' needs a pattern that is not empty: an empty "
+                            "pattern matches every value, so leave the filter out"
+                        ),
+                        path="filters",
+                    )
+                )
+                return None
             return RegexMatch(column=col, pattern=val, negated=(op == FilterOperator.NOT_REGEX))
         case FilterOperator.BLANK:
             # NULL OR TRIM(col) = ''

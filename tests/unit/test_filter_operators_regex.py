@@ -91,6 +91,21 @@ class TestRegex:
             _compile(FilterOperator.REGEX, 42)
         assert any(e.code == "INVALID_FILTER_VALUE" for e in excinfo.value.errors)
 
+    @pytest.mark.parametrize("op", [FilterOperator.REGEX, FilterOperator.NOT_REGEX])
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "oracle", "snowflake"])
+    def test_empty_pattern_rejected(self, op: FilterOperator, dialect: str) -> None:
+        """Engines disagree on an empty pattern (all rows, none, or an error),
+        and it filters nothing, so it is refused on every engine."""
+        from orionbelt.compiler.resolution import ResolutionError
+
+        with pytest.raises(ResolutionError) as excinfo:
+            _compile(op, "", dialect=dialect)
+        messages = [e.message for e in excinfo.value.errors if e.code == "INVALID_FILTER_VALUE"]
+        assert messages == [
+            f"'{op.value}' needs a pattern that is not empty: an empty pattern matches"
+            " every value, so leave the filter out"
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Blank / not blank
