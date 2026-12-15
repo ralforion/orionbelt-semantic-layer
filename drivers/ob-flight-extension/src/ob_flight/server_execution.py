@@ -12,6 +12,7 @@ functions take the ``OBFlightServer`` instance as their first argument
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import time
@@ -421,9 +422,10 @@ def semantic_result_schema(
     """
     from orionbelt.service.result_schema import declared_result_schema
 
-    # Passed only for raw fields: an orionbelt naming them by their reference
-    # alone takes no dialect.
-    named = {"dialect": dialect} if dialect and getattr(query.select, "fields", None) else {}
+    # Passed only to an orionbelt that takes it: an earlier one names a raw field
+    # by its reference on every engine, and its BigQuery runs no raw field.
+    takes_dialect = "dialect" in inspect.signature(declared_result_schema).parameters
+    named = {"dialect": dialect} if dialect and takes_dialect else {}
     schema = declared_result_schema(query, model, **named)
     if not any(pa.types.is_timestamp(f.type) and f.type.tz is not None for f in schema):
         return schema

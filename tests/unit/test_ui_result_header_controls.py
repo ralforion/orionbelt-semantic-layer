@@ -195,3 +195,30 @@ def test_a_query_loaded_from_a_file_is_checked_for_the_title() -> None:
     followers = [f for f in fns if f.trigger_after == upload._id]
     assert [f.name for f in followers] == ["_highlight_pickers"]
     assert ids["ob-query"] in [o._id for o in followers[0].outputs]
+
+
+RAW_QUERY = """\
+select:
+  fields:
+    - Events.a__b
+    - Events__a.b
+"""
+
+
+@pytest.mark.parametrize(
+    ("dialect", "header", "field"),
+    [
+        ("bigquery", "Events__a__b", "Events.a__b"),
+        ("bigquery", "Events__a__b_2", "Events__a.b"),  # the name met again
+        ("duckdb", "Events__a.b", "Events__a.b"),
+        (None, "Events.a__b", "Events.a__b"),
+    ],
+)
+def test_a_raw_columns_sort_names_its_field(dialect: str | None, header: str, field: str) -> None:
+    """A raw field's column is named as its engine names it, ``Events__a__b`` on
+    BigQuery, which takes no dot in a column's name; an ``orderBy`` names the
+    field. Sorting by the header's name was refused ('ORDER BY field
+    'Events__a__b' is not a dimension in the query's SELECT')."""
+    out = _apply_header_signal(RAW_QUERY, f"{header}|desc|1", dialect)
+    assert yaml.safe_load(out)["orderBy"] == [{"field": field, "direction": "desc"}]
+    assert header_states(out, dialect)[0] == f"{header}|desc"

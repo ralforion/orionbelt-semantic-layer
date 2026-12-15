@@ -13,6 +13,7 @@ query-editor insertion helpers. They depend on the HTTP client helpers in
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import tempfile
 import time
@@ -447,7 +448,7 @@ _ExecTuple = tuple[
 _RewriteTuple = tuple[str, *_ExecTuple, object, str, str]
 
 
-def _rewritten(new_query: str, result: _ExecTuple) -> _RewriteTuple:
+def _rewritten(new_query: str, result: _ExecTuple, dialect: str | None = None) -> _RewriteTuple:
     """The shared return of the rewrite-and-execute handlers.
 
     The chip and both header states are computed from the query in hand, not
@@ -457,14 +458,36 @@ def _rewritten(new_query: str, result: _ExecTuple) -> _RewriteTuple:
         new_query,
         *result,
         filter_chip_update(new_query),
-        sort_state_str(new_query),
+        sort_state_str(new_query, dialect),
         filter_state_str(new_query),
     )
 
 
-def header_states(query_yaml: str) -> tuple[str, str]:
+def header_states(query_yaml: str, dialect: str | None = None) -> tuple[str, str]:
     """The sort state and the filter state the header JS reads, after an execute."""
-    return sort_state_str(query_yaml), filter_state_str(query_yaml)
+    return sort_state_str(query_yaml, dialect), filter_state_str(query_yaml)
+
+
+def _raw_field_columns(node: Any, dialect: str | None) -> dict[str, str]:
+    """Each raw field of the query *node* (``select.fields``) beside the column
+    its result has for it, as *dialect* names it: ``Events__At`` for
+    ``Events.At`` on BigQuery, which takes no dot in a column's name
+    (:meth:`~orionbelt.dialect.base.Dialect.raw_field_names`). A result header
+    names the column; an ``orderBy`` names the field.
+    """
+    select = node.get("select") if isinstance(node, dict) else None
+    fields = [str(f) for f in (select.get("fields") or [])] if isinstance(select, dict) else []
+    names = fields
+    if fields and dialect:
+        from orionbelt.dialect import DialectRegistry
+        from orionbelt.dialect.registry import UnsupportedDialectError
+
+        with contextlib.suppress(UnsupportedDialectError):  # its fields keep their names
+            names = DialectRegistry.get(dialect).raw_field_names(fields)
+    columns: dict[str, str] = {}
+    for field, name in zip(fields, names, strict=True):
+        columns.setdefault(field, name)
+    return columns
 
 
 def filter_and_execute(
@@ -489,7 +512,7 @@ def filter_and_execute(
     result = execute_query(
         model_yaml, new_query, dialect, api_url, session_state, model_state, request
     )
-    return _rewritten(new_query, result)
+    return _rewritten(new_query, result, dialect)
 
 
 def clear_filters_and_execute(
@@ -506,10 +529,10 @@ def clear_filters_and_execute(
     result = execute_query(
         model_yaml, new_query, dialect, api_url, session_state, model_state, request
     )
-    return _rewritten(new_query, result)
+    return _rewritten(new_query, result, dialect)
 
 
-def _apply_header_signal(query_yaml: str, signal: str | None) -> str:
+def _apply_header_signal(query_yaml: str, signal: str | None, dialect: str | None = None) -> str:
     """Rewrite the query from a click on a result column's header controls.
 
     ``signal`` is ``"<column>|<action>|<nonce>"``. The sort icon cycles a
@@ -517,7 +540,8 @@ def _apply_header_signal(query_yaml: str, signal: str | None) -> str:
     add-or-replace that column's ``orderBy`` entry (keeping the other columns'
     ordering), ``clear`` removes it, and with no ordering left ``orderBy`` is
     dropped. ``unfilter`` (the ✕ next to a column's filter icon) removes that
-    column's click-added filter.
+    column's click-added filter. A raw field's column, which *dialect* may name
+    otherwise (``Events__At`` on BigQuery), is sorted by its field.
     """
     from io import StringIO
 
@@ -540,6 +564,8 @@ def _apply_header_signal(query_yaml: str, signal: str | None) -> str:
     node = _query_node(root)
     if node is None:
         return query_yaml
+    fields = {column: field for field, column in _raw_field_columns(node, dialect).items()}
+    col = fields.get(col, col)
 
     # Drop this column's existing entry, then (for asc/desc) re-add it at the end.
     order = [
@@ -558,14 +584,15 @@ def _apply_header_signal(query_yaml: str, signal: str | None) -> str:
     return buf.getvalue()
 
 
-def sort_state_str(query_yaml: str) -> str:
-    """Compact ``field|direction`` newline-list of the active ``orderBy``.
+def sort_state_str(query_yaml: str, dialect: str | None = None) -> str:
+    """Compact ``column|direction`` newline-list of the active ``orderBy``.
 
     Fed to the header JS, which shows each column's sort icon in its state and
     picks the next one on a click. Newline-separated so a value can't collide
     with the delimiter. A direction the query leaves out is ``asc``, as the
     query runs it (``QueryOrderBy.direction``); reading it as ``desc`` made the
-    next click stop sorting instead of sorting descending.
+    next click stop sorting instead of sorting descending. A raw field is
+    listed by its column, as *dialect* names it (``Events__At`` on BigQuery).
     """
     from ruamel.yaml import YAML
 
@@ -575,10 +602,12 @@ def sort_state_str(query_yaml: str) -> str:
         node = None
     parts: list[str] = []
     if isinstance(node, dict):
+        columns = _raw_field_columns(node, dialect)
         for o in node.get("orderBy") or []:
             if isinstance(o, dict) and o.get("field"):
                 direction = str(o.get("direction") or "asc").lower()
-                parts.append(f"{o.get('field')}|{direction}")
+                field = str(o.get("field"))
+                parts.append(f"{columns.get(field, field)}|{direction}")
     return "\n".join(parts)
 
 
@@ -597,11 +626,11 @@ def header_action_and_execute(
     One handler (rewrite + execute) so the execute runs the just-rewritten query
     directly — the same fix that made click-to-filter apply on the first click.
     """
-    new_query = _apply_header_signal(query_yaml, signal)
+    new_query = _apply_header_signal(query_yaml, signal, dialect)
     result = execute_query(
         model_yaml, new_query, dialect, api_url, session_state, model_state, request
     )
-    return _rewritten(new_query, result)
+    return _rewritten(new_query, result, dialect)
 
 
 #: Sections whose children are listed: mappings by key, lists by ``name``.

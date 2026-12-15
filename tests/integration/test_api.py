@@ -1969,9 +1969,11 @@ class TestDeclaredTypeReconciliationWiring:
         assert "'boolean'" in self._source("api/schemas.py")
 
     def test_the_query_reaches_the_declared_type_map(self) -> None:
-        """Without it a coalesce alias is never declared."""
+        """Without it a coalesce alias is never declared, and without the
+        dialect it is compiled in a raw field is declared under its reference
+        where BigQuery returns it without the dot."""
         source = self._source("api/services/query_execution.py")
-        assert "declared_arrow_types(model, query)" in source
+        assert "declared_arrow_types(model, query, dialect=compile_result.dialect)" in source
 
     def test_reconciliation_is_opt_in_not_defaulted(self) -> None:
         """Defaulting enrolled every caller of the shared cache helper -
