@@ -81,7 +81,7 @@ query = QueryObject(
     LIMIT 1000
     ```
 
-    **Key traits:** Backtick-quoted identifiers (Spark SQL), `DECIMAL` type, `date_trunc()` for time grains, `lower()` + `LIKE` for case-insensitive matching.
+    **Key traits:** Backtick-quoted identifiers (Spark SQL), `DECIMAL` type, `date_trunc()` for time grains, `ILIKE` for case-insensitive matching.
 
 === "Dremio"
 
@@ -166,7 +166,7 @@ query = QueryObject(
     LIMIT 1000
     ```
 
-    **Key traits:** Double-quoted identifiers (case-sensitive), `NUMBER` type, `DATE_TRUNC()` (uppercase), `CONTAINS()` for string matching, supports `QUALIFY` and window filters.
+    **Key traits:** Double-quoted identifiers (case-sensitive), `NUMBER` type, `DATE_TRUNC()` (uppercase), supports `QUALIFY` and window filters.
 
 ## Key Differences
 
@@ -231,36 +231,42 @@ If the query included `"Order Date:month"` as a dimension:
 
 ### String Contains Filter
 
-If the query filtered with `{ field: "Customer Country", op: "contains", value: "United" }`:
+If the query filtered with `{ field: "Customer Country", op: "contains", value: "United" }`, the match tells case apart on every engine (use `ilike` to ignore it):
 
 === "BigQuery"
 
     ```sql
-    LOWER(`Customers`.`COUNTRY`) LIKE '%' || LOWER('United') || '%'
+    `Customers`.`COUNTRY` LIKE '%United%'
     ```
 
 === "ClickHouse"
 
     ```sql
-    "Customers"."COUNTRY" ILIKE '%' || 'United' || '%'
+    "Customers"."COUNTRY" LIKE '%United%'
     ```
 
 === "Databricks"
 
     ```sql
-    lower(`Customers`.`COUNTRY`) LIKE '%' || lower('United') || '%'
+    `Customers`.`COUNTRY` LIKE '%United%'
     ```
 
 === "Dremio"
 
     ```sql
-    LOWER("Customers"."COUNTRY") LIKE '%' || LOWER('United') || '%'
+    "Customers"."COUNTRY" LIKE '%United%' ESCAPE '\'
     ```
 
 === "DuckDB"
 
     ```sql
-    "Customers"."COUNTRY" ILIKE '%' || 'United' || '%'
+    "Customers"."COUNTRY" LIKE '%United%' ESCAPE '\'
+    ```
+
+=== "MySQL"
+
+    ```sql
+    `Customers`.`COUNTRY` LIKE '%United%' COLLATE utf8mb4_bin
     ```
 
 === "Oracle"
@@ -272,13 +278,13 @@ If the query filtered with `{ field: "Customer Country", op: "contains", value: 
 === "Postgres"
 
     ```sql
-    "Customers"."COUNTRY" ILIKE '%' || 'United' || '%'
+    "Customers"."COUNTRY" LIKE '%United%'
     ```
 
 === "Snowflake"
 
     ```sql
-    CONTAINS("Customers"."COUNTRY", 'United')
+    "Customers"."COUNTRY" LIKE '%United%' ESCAPE '\\'
     ```
 
 ## Compiling for All Dialects

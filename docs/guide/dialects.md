@@ -96,7 +96,6 @@ What is different on Oracle:
 | A sum, minimum or maximum of a `NUMBER` has no width, and its driver reads it as a double | OrionBelt casts it back to a decimal. For a measure that returns its column's values (`min`, `max`, `first`) and for a federated query's sums, the width is the column's: declare `sqlPrecision` and `sqlScale` on every decimal column, or those arrive as doubles | `Amount: {code: AMOUNT, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}` |
 | The session's time zone is the client machine's | OrionBelt does not read it. Set `DB_TIMEZONE` to the zone that times without a zone were written in | `DB_TIMEZONE=Europe/Berlin` |
 | No `UNNEST` | A [nested data object](model-format.md#nested-data-objects-nestedin) cannot take its rows from an array column. Declare `code` beside `nestedIn` to read a flattening view instead, as on Dremio | `code: V_CHARGE_LABELS` |
-| `contains` is `LIKE '%value%'`, which matches case | `Name contains 'smith'` does not find `Smith`, as on Snowflake. Use `ilike` for a match that ignores case | `Name ilike '%smith%'` |
 
 ## Capabilities Matrix
 
@@ -224,67 +223,22 @@ The `timeGrain` is rendered differently per dialect:
     DATE_TRUNC('quarter', "order_date")
     ```
 
-## String Contains
+## Pattern Filters
 
-The `contains` filter operator is rendered per dialect:
+`contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` are a `LIKE`, and match case on every engine: `Name contains 'smith'` does not find `Smith`. `ilike` and `notilike` ignore case on every engine.
 
-=== "BigQuery"
+| Engine | `contains 'search'` | `ilike '%search%'` |
+|---|---|---|
+| Postgres, ClickHouse | `"column" LIKE '%search%'` | `"column" ILIKE '%search%'` |
+| DuckDB | `"column" LIKE '%search%' ESCAPE '\'` | `"column" ILIKE '%search%' ESCAPE '\'` |
+| Snowflake | `"column" LIKE '%search%' ESCAPE '\\'` | `"column" ILIKE '%search%' ESCAPE '\\'` |
+| Databricks | `` `column` LIKE '%search%' `` | `` `column` ILIKE '%search%' `` |
+| Dremio | `"column" LIKE '%search%' ESCAPE '\'` | `ILIKE("column", '%search%', '\')` |
+| BigQuery | `` `column` LIKE '%search%' `` | `` LOWER(`column`) LIKE LOWER('%search%') `` |
+| Oracle | `"column" LIKE '%search%' ESCAPE '\'` | `LOWER("column") LIKE LOWER('%search%') ESCAPE '\'` |
+| MySQL | `` `column` LIKE '%search%' COLLATE utf8mb4_bin `` | `` LOWER(`column`) LIKE LOWER('%search%') `` |
 
-    ```sql
-    LOWER(`column`) LIKE '%' || LOWER('search') || '%'
-    ```
-
-=== "ClickHouse"
-
-    ```sql
-    "column" ILIKE '%' || 'search' || '%'
-    ```
-
-=== "Databricks"
-
-    ```sql
-    lower(`column`) LIKE '%' || lower('search') || '%'
-    ```
-
-=== "Dremio"
-
-    ```sql
-    LOWER("column") LIKE '%' || LOWER('search') || '%'
-    ```
-
-=== "DuckDB"
-
-    ```sql
-    "column" ILIKE '%' || 'search' || '%'
-    ```
-
-=== "MySQL"
-
-    ```sql
-    `column` LIKE CONCAT('%', 'search', '%')
-    ```
-
-    MySQL string comparisons are case-insensitive by default with `utf8mb4_general_ci` collation, so `LIKE` is sufficient (no `ILIKE` needed).
-
-=== "Oracle"
-
-    ```sql
-    "column" LIKE '%search%' ESCAPE '\'
-    ```
-
-    Oracle compares text by its characters, so the match is case-sensitive, as Snowflake's is.
-
-=== "Postgres"
-
-    ```sql
-    "column" ILIKE '%' || 'search' || '%'
-    ```
-
-=== "Snowflake"
-
-    ```sql
-    CONTAINS("column", 'search')
-    ```
+MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column as well. An equality (`=`, `in`) still follows the column's collation on MySQL.
 
 ## CAST Handling
 
@@ -581,8 +535,6 @@ class Dialect(ABC):
 
     @abstractmethod
     def render_cast(self, expr: Expr, target_type: str) -> Expr: ...
-
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr: ...
 
     def compile(self, ast: Select) -> str: ...
 ```

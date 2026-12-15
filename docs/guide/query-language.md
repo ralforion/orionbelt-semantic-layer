@@ -719,7 +719,7 @@ OrionBelt supports two operator naming conventions — OBML style and SQL style.
 
 | Operator | SQL Output | Value Type |
 |----------|------------|------------|
-| `contains` | `LIKE '%value%'` (dialect-specific) | string |
+| `contains` | `LIKE '%value%'` | string |
 | `notcontains` | `NOT LIKE '%value%'` | string |
 | `starts_with` | `LIKE 'value%'` | string |
 | `ends_with` | `LIKE '%value'` | string |
@@ -727,6 +727,11 @@ OrionBelt supports two operator naming conventions — OBML style and SQL style.
 | `notlike` | `NOT LIKE 'pattern'` | string |
 | `ilike` | `ILIKE 'pattern'` (dialect-specific) | string |
 | `notilike` | `NOT ILIKE 'pattern'` (dialect-specific) | string |
+
+`contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` match
+case on every engine: `Name contains 'smith'` does not find `Smith`. MySQL
+compares text by the column's collation, which ignores case by default, so there
+the pattern takes `COLLATE utf8mb4_bin`. Use `ilike` for a match that ignores case.
 
 `ilike` / `notilike` match case-insensitively. Postgres, Snowflake, DuckDB,
 Databricks and ClickHouse use `ILIKE`; Dremio uses its `ILIKE(value, pattern, escape)`
@@ -842,13 +847,6 @@ A fiscal year (`'FY2027'`) or fiscal quarter (`'FY2027-Q1'`) follows the model's
 With the default January start, `'FY2027'` is `'2027'`.
 
 `=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not_in`, `between` and `notbetween` take periods, and a period can sit beside an ISO date in a list. Another operator with a period value is `INVALID_FILTER_VALUE`. A value that is not one of these shapes, such as `'2025-01-15'`, is compared as before, and a field that is not a date keeps the value as it is: `Batch = '2025'` compares the string. Periods are read the same way wherever a filter names a date field: in `where`, inside an `exists` subquery's `filter`, in a measure's `filterContext.include` and in a static model filter. A period whose bounds fall outside 0001-01-01 to 9999-12-31 (`'0000'`, `'9999-12'`) is `INVALID_FILTER_VALUE`.
-
-!!! info "String contains is dialect-aware"
-    The `contains` operator generates different SQL per dialect:
-
-    - **Postgres/ClickHouse**: `ILIKE '%' || value || '%'`
-    - **Snowflake**: `CONTAINS(column, value)`
-    - **Dremio/Databricks**: `LOWER(column) LIKE '%' || LOWER(value) || '%'`
 
 #### Values with an Offset
 

@@ -422,19 +422,6 @@ class DuckDBDialect(Dialect):
     def render_cast(self, expr: Expr, target_type: str) -> Expr:
         return Cast(expr=expr, type_name=target_type)
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-        from orionbelt.ast.nodes import BinaryOp
-
-        return BinaryOp(
-            left=column,
-            op="ILIKE",
-            right=BinaryOp(
-                left=BinaryOp(left=Literal.string("%"), op="||", right=pattern),
-                op="||",
-                right=Literal.string("%"),
-            ),
-        )
-
     def _render_concat(self, args: list[Expr]) -> str:
         """DuckDB's ``CONCAT`` skips NULL arguments (``concat('a', NULL, 'c')``
         is ``'ac'``); the catalog says NULL propagates, and ``||`` propagates

@@ -1,0 +1,142 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
+"""``contains``, ``starts_with``, ``ends_with`` and ``like`` match case, and
+``ilike`` ignores it, on every engine.
+
+Each pattern filter is a ``LIKE``. MySQL compares text by the column's
+collation, whose default ignores case and accents, so ``contains 'Smith'``
+found ``smith`` and ``SMITH`` there alone. The rows are read as they are
+(``select.fields``): grouped by the name, MySQL's collation would also make
+``Smith`` and ``smith`` one group, which is its equality, not the filter's.
+
+=====  ======
+id     name
+=====  ======
+p1     Smith
+p2     smith
+p3     SMITH
+p4     Café
+p5     Cafe
+p6     a_b
+p7     axb
+=====  ======
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from orionbelt.models.query import QueryObject
+from orionbelt.models.semantic import SemanticModel
+from orionbelt.parser.loader import TrackedLoader
+from orionbelt.parser.resolver import ReferenceResolver
+
+from .conftest import VendorTarget
+from .test_reaggregate_exec import SCHEMAS, _create, _run
+
+pytestmark = pytest.mark.docker
+
+MODEL_YAML = """
+version: "1.0"
+name: pattern_case
+dataObjects:
+  People:
+    code: pattern_case_people
+    schema: '{schema}'
+    columns:
+      Person ID: {{code: id, abstractType: string, primaryKey: true}}
+      Name: {{code: name, abstractType: string}}
+dimensions:
+  Name: {{dataObject: People, column: Name}}
+"""
+
+NAMES = ["Smith", "smith", "SMITH", "Café", "Cafe", "a_b", "axb"]
+
+#: (operator, value, the names kept).
+CASES: list[tuple[str, str, set[str]]] = [
+    ("contains", "Smith", {"Smith"}),
+    ("contains", "mith", {"Smith", "smith"}),
+    ("notcontains", "mith", {"SMITH", "Café", "Cafe", "a_b", "axb"}),
+    ("starts_with", "sm", {"smith"}),
+    ("ends_with", "TH", {"SMITH"}),
+    ("like", "S%", {"Smith", "SMITH"}),
+    ("contains", "é", {"Café"}),
+    ("like", "Caf_", {"Café", "Cafe"}),
+    ("contains", "_", {"a_b"}),
+    ("ilike", "%smith%", {"Smith", "smith", "SMITH"}),
+]
+
+
+def _prepare(target: VendorTarget) -> SemanticModel:
+    _create(
+        target,
+        "pattern_case_people",
+        [("id", 0), ("name", 0)],
+        [(f"p{n}", name) for n, name in enumerate(NAMES, start=1)],
+    )
+    raw, source_map = TrackedLoader().load_string(
+        MODEL_YAML.format(schema=SCHEMAS.get(target.dialect, ""))
+    )
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    return model
+
+
+def _assert_all(target: VendorTarget) -> None:
+    model = _prepare(target)
+    named = {f"p{n}": name for n, name in enumerate(NAMES, start=1)}
+    failures: dict[str, Any] = {}
+    for op, value, kept in CASES:
+        query = {
+            "select": {"fields": ["People.Person ID"]},
+            "where": [{"field": "Name", "op": op, "value": value}],
+        }
+        try:
+            rows = _run(target, model, QueryObject.model_validate(query))
+            # One column, People.Person ID (People__Person ID on BigQuery).
+            got: Any = {named[str(next(iter(row.values()))).strip()] for row in rows}
+        except Exception as exc:  # each case's outcome, not just the first
+            got = str(exc).splitlines()[0][:160]
+        if got != kept:
+            failures[f"{op} {value!r}"] = got
+    assert not failures, f"{target.name}: {failures}"
+
+
+def test_duckdb_pattern_case(vendor_duckdb: VendorTarget) -> None:
+    _assert_all(vendor_duckdb)
+
+
+def test_postgres_pattern_case(vendor_postgres: VendorTarget) -> None:
+    _assert_all(vendor_postgres)
+
+
+def test_oracle_pattern_case(vendor_oracle: VendorTarget) -> None:
+    _assert_all(vendor_oracle)
+
+
+def test_mysql_pattern_case(vendor_mysql: VendorTarget) -> None:
+    _assert_all(vendor_mysql)
+
+
+def test_clickhouse_pattern_case(vendor_clickhouse: VendorTarget) -> None:
+    _assert_all(vendor_clickhouse)
+
+
+def test_bigquery_pattern_case(vendor_bigquery: VendorTarget) -> None:
+    _assert_all(vendor_bigquery)
+
+
+def test_snowflake_pattern_case(vendor_snowflake: VendorTarget) -> None:
+    _assert_all(vendor_snowflake)
+
+
+def test_databricks_pattern_case(vendor_databricks: VendorTarget) -> None:
+    _assert_all(vendor_databricks)
+
+
+def test_dremio_pattern_case(vendor_dremio: VendorTarget) -> None:
+    _assert_all(vendor_dremio)

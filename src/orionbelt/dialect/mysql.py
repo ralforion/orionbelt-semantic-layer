@@ -541,19 +541,6 @@ class MySQLDialect(Dialect):
             resolved = _MYSQL_CAST_TARGET_REWRITES.get(resolved.upper(), resolved)
         return f"CAST({self.compile_expr(inner)} AS {resolved})"
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-        """MySQL: LIKE with CONCAT (MySQL's || is logical OR by default)."""
-        from orionbelt.ast.nodes import BinaryOp
-
-        return BinaryOp(
-            left=column,
-            op="LIKE",
-            right=FunctionCall(
-                name="CONCAT",
-                args=[Literal.string("%"), pattern, Literal.string("%")],
-            ),
-        )
-
     # ``LENGTH`` counts bytes on MySQL (``LENGTH('äbcd')`` is 5); the catalog
     # counts characters, which is ``CHAR_LENGTH``.
     def _render_safe_number_cast(self, trimmed: str) -> str:
@@ -1029,6 +1016,23 @@ class MySQLDialect(Dialect):
         right_sql = self.compile_expr(right, _parent_prec=self._PREC_CMP + 1)
         same = f"{left_sql} <=> {right_sql}"
         return f"NOT ({same})" if op.upper() == "IS DISTINCT FROM" else same
+
+    def compile_like_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
+        """``LIKE`` that matches case, as on every other engine.
+
+        MySQL compares text by the column's collation, and the default
+        (``utf8mb4_0900_ai_ci``) ignores case and accents, so ``contains
+        'smith'`` found ``Smith``. The pattern takes ``utf8mb4_bin``, which the
+        comparison then follows: on a ``latin1`` column too, which MySQL
+        converts, where a ``COLLATE`` on the column is refused ('COLLATION
+        utf8mb4_bin is not valid for CHARACTER SET latin1'). ``_`` still
+        matches one character, and a backslash still escapes. ``ilike``
+        ignores case (:meth:`compile_ilike_match`).
+        """
+        col_sql = self.compile_expr(column, _parent_prec=self._PREC_CMP)
+        pat_sql = self.compile_expr(Literal.string(pattern))
+        op = "NOT LIKE" if negated else "LIKE"
+        return f"{col_sql} {op} {pat_sql} COLLATE utf8mb4_bin{self._like_escape_sql()}"
 
     def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """MySQL has no ILIKE: compare ``LOWER`` of both sides."""

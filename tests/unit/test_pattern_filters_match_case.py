@@ -1,0 +1,103 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
+"""``contains``, ``starts_with``, ``ends_with`` and ``like`` match case on every
+engine; ``ilike`` ignores it on every engine.
+
+Each is a ``LIKE``, which matches case on every engine but MySQL: MySQL compares
+text by the column's collation, whose default ignores case, so ``contains
+'smith'`` found ``Smith`` there alone. The pattern takes ``utf8mb4_bin`` there.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from orionbelt.compiler.pipeline import CompilationPipeline
+from orionbelt.models.query import QueryObject
+from orionbelt.models.semantic import SemanticModel
+from orionbelt.parser.loader import TrackedLoader
+from orionbelt.parser.resolver import ReferenceResolver
+
+MODEL_YAML = """
+version: "1.0"
+dataObjects:
+  People:
+    code: people
+    columns:
+      Person ID: {code: id, abstractType: string, primaryKey: true}
+      Name: {code: name, abstractType: string}
+dimensions:
+  Name: {dataObject: People, column: Name}
+"""
+
+DIALECTS = (
+    "bigquery",
+    "clickhouse",
+    "databricks",
+    "dremio",
+    "duckdb",
+    "mysql",
+    "oracle",
+    "postgres",
+    "snowflake",
+)
+
+
+@pytest.fixture(scope="module")
+def model() -> SemanticModel:
+    raw, source_map = TrackedLoader().load_string(MODEL_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    return model
+
+
+def _where(model: SemanticModel, dialect: str, op: str, value: str) -> str:
+    query = QueryObject.model_validate(
+        {"select": {"dimensions": ["Name"]}, "where": [{"field": "Name", "op": op, "value": value}]}
+    )
+    sql = CompilationPipeline().compile(query, model, dialect).sql
+    return next(line for line in sql.splitlines() if line.startswith("WHERE"))
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize(
+    ("op", "pattern"),
+    [
+        ("contains", "'%Smith%'"),
+        ("notcontains", "'%Smith%'"),
+        ("starts_with", "'Smith%'"),
+        ("ends_with", "'%Smith'"),
+        ("like", "'Smith'"),
+    ],
+)
+def test_a_pattern_matches_case(model: SemanticModel, dialect: str, op: str, pattern: str) -> None:
+    """A plain ``LIKE``: no ``ILIKE`` and no ``LOWER``, and on MySQL a pattern
+    in a collation that tells case apart."""
+    where = _where(model, dialect, op, "Smith")
+    assert f"LIKE {pattern}" in where, where
+    assert "ILIKE" not in where.upper() and "LOWER" not in where.upper(), where
+    assert ("COLLATE utf8mb4_bin" in where) is (dialect == "mysql"), where
+
+
+def test_mysql_negates_the_match(model: SemanticModel) -> None:
+    assert _where(model, "mysql", "notcontains", "Smith").endswith(
+        "NOT LIKE '%Smith%' COLLATE utf8mb4_bin"
+    )
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_ilike_ignores_case(model: SemanticModel, dialect: str) -> None:
+    where = _where(model, dialect, "ilike", "%smith%")
+    assert "ILIKE" in where.upper() or "LOWER" in where.upper(), where
+    assert "utf8mb4_bin" not in where, where
+
+
+def test_an_obsql_like_on_mysql_matches_case(model: SemanticModel) -> None:
+    """OBSQL's ``LIKE`` is the same match."""
+    from orionbelt.compiler.sql_translator import translate_sql_to_query
+
+    query = translate_sql_to_query('SELECT "Name" FROM model WHERE "Name" LIKE \'Sm%\'', model)
+    sql = CompilationPipeline().compile(query, model, "mysql").sql
+    assert "LIKE 'Sm%' COLLATE utf8mb4_bin" in sql
