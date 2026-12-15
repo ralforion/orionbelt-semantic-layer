@@ -493,9 +493,13 @@ class OBFlightServer(flight.FlightServerBase):  # type: ignore[misc]
         return server_execution.classify_sql(self, sql, model)
 
     def _semantic_result_schema(
-        self, query: Any, model: Any, context: flight.ServerCallContext | None = None
+        self,
+        query: Any,
+        model: Any,
+        context: flight.ServerCallContext | None = None,
+        dialect: str | None = None,
     ) -> pa.Schema:
-        return server_execution.semantic_result_schema(self, query, model, context)
+        return server_execution.semantic_result_schema(self, query, model, context, dialect)
 
     def _prepare_sql(
         self,

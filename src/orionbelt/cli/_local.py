@@ -255,7 +255,7 @@ def _run_compiled(
             tz=tz,
             override_db_tz=True,
         )
-    result.reconcile_to_declared(declared_arrow_types(model, query))
+    result.reconcile_to_declared(declared_arrow_types(model, query, dialect=compiled.dialect))
     return result
 
 

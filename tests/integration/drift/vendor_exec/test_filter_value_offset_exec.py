@@ -477,10 +477,7 @@ def test_a_filter_context_and_exists(target: VendorTarget) -> None:
 
 
 @pytest.mark.parametrize("field", ["At", "Period"])
-def test_raw_rows(target: VendorTarget, field: str, request: pytest.FixtureRequest) -> None:
-    if target.dialect == "bigquery":
-        reason = "BigQuery takes no dot in a column's name, 'Events.Event'"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_raw_rows(target: VendorTarget, field: str) -> None:
     shown = None if field == "At" else _midnight("day")
     for op, values in (("=", [APRIL]), (">=", [APRIL])):
         rows = _run(

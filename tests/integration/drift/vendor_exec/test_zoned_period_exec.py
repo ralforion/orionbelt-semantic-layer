@@ -524,10 +524,7 @@ def test_a_filter_inside_exists(target: VendorTarget, field: str) -> None:
         assert {r["region"] for r in rows} == regions
 
 
-def test_a_filter_on_raw_rows(target: VendorTarget, request: pytest.FixtureRequest) -> None:
-    if target.dialect == "bigquery":
-        reason = "BigQuery takes no dot in a column's name, 'Events.Event ID'"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_a_filter_on_raw_rows(target: VendorTarget) -> None:
     rows = _run(
         target,
         _model(target, "day"),

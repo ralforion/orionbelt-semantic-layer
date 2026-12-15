@@ -18,6 +18,7 @@ import yaml
 
 pytest.importorskip("gradio", reason="gradio required by the UI handlers")
 
+from orionbelt.ui import handlers  # noqa: E402
 from orionbelt.ui.handlers import (  # noqa: E402
     _apply_header_signal,
     filter_state_str,
@@ -195,3 +196,56 @@ def test_a_query_loaded_from_a_file_is_checked_for_the_title() -> None:
     followers = [f for f in fns if f.trigger_after == upload._id]
     assert [f.name for f in followers] == ["_highlight_pickers"]
     assert ids["ob-query"] in [o._id for o in followers[0].outputs]
+
+
+RAW_QUERY = """\
+select:
+  fields:
+    - Events.a__b
+    - Events__a.b
+"""
+
+
+@pytest.mark.parametrize(
+    ("dialect", "header", "field"),
+    [
+        ("bigquery", "Events__a__b", "Events.a__b"),
+        ("bigquery", "Events__a__b_2", "Events__a.b"),  # the name met again
+        ("duckdb", "Events__a.b", "Events__a.b"),
+        (None, "Events.a__b", "Events.a__b"),
+    ],
+)
+def test_a_raw_columns_sort_names_its_field(dialect: str | None, header: str, field: str) -> None:
+    """A raw field's column is named as its engine names it, ``Events__a__b`` on
+    BigQuery, which takes no dot in a column's name; an ``orderBy`` names the
+    field. Sorting by the header's name was refused ('ORDER BY field
+    'Events__a__b' is not a dimension in the query's SELECT')."""
+    out = _apply_header_signal(RAW_QUERY, f"{header}|desc|1", dialect)
+    assert yaml.safe_load(out)["orderBy"] == [{"field": field, "direction": "desc"}]
+    meta = f"dialect: {dialect}\n" if dialect else None
+    assert header_states(out, meta)[0] == f"{header}|desc"
+
+
+@pytest.mark.parametrize(
+    ("dropdown", "ran_in", "header", "state"),
+    [
+        # A model whose data source is BigQuery, the dropdown on the API's DuckDB.
+        ("duckdb", "bigquery", "Events__a__b_2", "Events__a__b_2|desc"),
+        # A federated query, combined in DuckDB, the dropdown on BigQuery.
+        ("bigquery", "duckdb", "Events__a.b", "Events__a.b|desc"),
+    ],
+)
+def test_a_raw_column_is_named_as_its_result_names_it(
+    monkeypatch: pytest.MonkeyPatch, dropdown: str, ran_in: str, header: str, state: str
+) -> None:
+    """The result's own dialect names its columns, which its Response Metadata
+    reports, not the SQL Dialect dropdown's: the column was sorted by its own
+    name, and the header's icon looked for a name the result does not have."""
+    meta = f"dialect: {ran_in}\nrow_count: 3\n"
+    result = ("sql", "", None, None, None, None, "", None, "", meta)
+    monkeypatch.setattr(handlers, "execute_query", lambda *args, **kwargs: result)
+    out = handlers.header_action_and_execute(
+        f"{header}|desc|1", RAW_QUERY, "", dropdown, "", None, None, meta
+    )
+    assert yaml.safe_load(out[0])["orderBy"] == [{"field": "Events__a.b", "direction": "desc"}]
+    assert out[-2] == state
