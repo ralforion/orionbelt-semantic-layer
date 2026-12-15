@@ -56,6 +56,13 @@ ROWS = [
     ("r7", "north", "2024-11-03 01:30:00", 64),  # a week after the second
     ("r8", "south", "2024-10-27 01:45:00", 128),  # 02:45+01:00
 ]
+#: Three times in the hour Berlin's clocks go back over, whose clock times sort
+#: otherwise than their moments: 02:45+02:00, 02:15+01:00 and 02:30+01:00.
+RAW_ORDER = [
+    ("o1", "2024-10-27 00:45:00"),
+    ("o2", "2024-10-27 01:15:00"),
+    ("o3", "2024-10-27 01:30:00"),
+]
 RETURNS = [
     ("q1", "north", "2024-10-27 00:30:00", 1),
     ("q2", "south", "2024-10-27 01:30:00", 2),
@@ -194,6 +201,12 @@ def target(request: pytest.FixtureRequest) -> VendorTarget:
     for name, rows in ((TABLE, ROWS), (f"{TABLE}_returns", RETURNS)):
         _create(vendor, name, columns, [(i, r, f"{t}{suffix}", a) for i, r, t, a in rows])
     _create(vendor, f"{TABLE}_regions", [("region", 0)], [("north",), ("south",)])
+    _create(
+        vendor,
+        f"{TABLE}_raw_order",
+        [("id", 0), ("event_time", MOMENT[vendor.dialect])],
+        [(i, f"{t}{suffix}") for i, t in RAW_ORDER],
+    )
     lord_howe = [(i, t, a) for i, _, t, a in LORD_HOWE_ROWS]
     _create(
         vendor,
@@ -426,3 +439,42 @@ def test_an_hour_the_clocks_go_back_half_an_hour_over(target: VendorTarget) -> N
             target, yaml, select={"dimensions": [field], "measures": ["Revenue"]}, having=condition
         )
         assert sum(_number(r["revenue"]) or 0 for r in having) == kept, (field, value)
+
+
+def test_raw_rows_sort_by_their_moments(target: VendorTarget) -> None:
+    """Raw rows of the column, ordered by it: by each row's moment, which the
+    model keeps apart, so 02:45+02:00 comes before 02:15+01:00. Read as its
+    clock time, the column put 02:15 first, a limit of one keeping the later
+    moment."""
+    schema = SCHEMAS.get(target.dialect, "")
+    yaml = f"""
+version: "1.0"
+name: raw_order
+settings:
+  queryTimezone: Europe/Berlin
+  repeatedDSTHour: separate
+dataObjects:
+  Events:
+    code: {TABLE}_raw_order
+    schema: '{schema}'
+    columns:
+      Event ID: {{code: id, abstractType: string, primaryKey: true}}
+      At: {{code: event_time, abstractType: timestamp_tz}}
+"""
+    moments = sorted(datetime.fromisoformat(t).replace(tzinfo=UTC) for _, t in RAW_ORDER)
+    for direction, want in (("asc", moments), ("desc", moments[::-1])):
+        rows = _run(
+            target,
+            yaml,
+            select={"fields": ["Events.At"]},
+            orderBy=[{"field": "Events.At", "direction": direction}],
+        )
+        assert [_moment(next(iter(row.values()))) for row in rows] == want, direction
+    first = _run(
+        target,
+        yaml,
+        select={"fields": ["Events.At"]},
+        orderBy=[{"field": "Events.At", "direction": "asc"}],
+        limit=1,
+    )
+    assert [_moment(next(iter(row.values()))) for row in first] == moments[:1]

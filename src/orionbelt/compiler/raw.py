@@ -139,7 +139,11 @@ class RawPlanner:
             builder.where(wf.expression)
 
         for expr, desc, nulls in resolved.order_by_exprs:
-            builder.order_by(expr, desc=desc, nulls_last=_nulls_last(nulls))
+            builder.order_by(
+                self._projected(expr, resolved, model, dialect),
+                desc=desc,
+                nulls_last=_nulls_last(nulls),
+            )
 
         if resolved.limit is not None:
             builder.limit(resolved.limit)
@@ -411,6 +415,23 @@ class RawPlanner:
             return Literal.null()
         type_name = column.abstract_type.value
         return Cast(Literal.null(), type_name=type_name)
+
+    @staticmethod
+    def _projected(
+        expr: Expr, resolved: ResolvedQuery, model: SemanticModel, dialect: Dialect | None
+    ) -> Expr:
+        """*expr*, an ordering by a field's column, as the value the field
+        projects (:func:`~orionbelt.compiler.resolution.make_raw_field_expr`).
+
+        The column is read in the query's zone, its clock time: a time kept
+        apart (``repeatedDSTHour: separate``) sorted by it, so in the hour the
+        clocks go back over 02:15+01:00 came before 02:45+02:00, the earlier
+        moment.
+        """
+        for f in resolved.fields:
+            if expr == make_column_expr(model, f.object_name, f.column_name):
+                return make_raw_field_expr(model, f.object_name, f.column_name, dialect)
+        return expr
 
     @staticmethod
     def _remap_order_by(expr: Expr, resolved: ResolvedQuery, model: SemanticModel) -> Expr:
