@@ -364,6 +364,34 @@ class TestDatasetScopedMetrics:
         formula = obml["metrics"]["revenue_per_customer"]["expression"]
         assert formula.startswith("{[total_revenue]} /")
 
+    def test_agg_in_a_dialect_the_dataset_metric_lacks_reads_its_first_form(self) -> None:
+        # The referencing metric is ANSI_SQL only and the dataset metric has no
+        # ANSI_SQL form: the inlining falls back to its first form, `sql`, the
+        # one its measure was read from, not to a later SNOWFLAKE entry.
+        doc = _shop(
+            metrics=[
+                {
+                    "name": "revenue_per_customer",
+                    "expression": {
+                        "nonportable_dialects": [
+                            {
+                                "dialect": "ANSI_SQL",
+                                "expression": "AGG(orders.total_revenue) "
+                                "/ COUNT(DISTINCT customers.customer_id)",
+                            }
+                        ]
+                    },
+                }
+            ]
+        )
+        doc["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"] = [
+            {"dialect": "SNOWFLAKE", "expression": "MAX(amount)"}
+        ]
+        obml, _ = _convert(doc)
+        assert obml["measures"]["total_revenue"]["aggregation"] == "sum"
+        formula = obml["metrics"]["revenue_per_customer"]["expression"]
+        assert formula.startswith("{[total_revenue]} /")
+
     def test_agg_of_a_source_measure_is_kept_not_read_as_a_column(self) -> None:
         # apache/ossie#726: a source that is a measure relation lends its
         # measures through AGG(source.<measure>). OBML reads a source as a table.

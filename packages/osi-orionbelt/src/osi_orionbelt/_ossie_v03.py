@@ -293,13 +293,14 @@ def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) ->
                     for d in _list(expression.get("dialects"))
                 ]
                 lifted["expression"] = {**expression, "dialects": dialects}
-                # Reversed, so the first entry of a dialect wins: ``sql`` before
-                # an opaque ``OSSIE_SQL_2026`` entry.
-                targets[(ds_name.lower(), name.lower())] = {
-                    str(d.get("dialect")): str(d.get("expression"))
-                    for d in reversed(dialects)
-                    if d.get("dialect") in _OSI_DIALECT_TO_SQLGLOT
-                }
+                # The first entry of a dialect wins (``sql`` before an opaque
+                # ``OSSIE_SQL_2026`` entry), and the dialects keep their order:
+                # ``_agg_inlined`` falls back to the first form.
+                forms: dict[str, str] = {}
+                for d in dialects:
+                    if d.get("dialect") in _OSI_DIALECT_TO_SQLGLOT:
+                        forms.setdefault(str(d.get("dialect")), str(d.get("expression")))
+                targets[(ds_name.lower(), name.lower())] = forms
             model_metrics.append(lifted)
     if targets:
         for metric in own:
