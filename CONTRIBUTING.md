@@ -24,6 +24,9 @@ email, is taken only after you have signed through CLA Assistant or confirmed th
 For anything bigger than a small fix, open an issue first and describe what you want to change,
 so the approach is agreed before you write the code.
 
+Security problems are the exception: report them privately, as [SECURITY.md](SECURITY.md)
+describes, not in an issue.
+
 ## Development setup
 
 ```bash
