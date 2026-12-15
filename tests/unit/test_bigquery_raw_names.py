@@ -79,7 +79,7 @@ def test_an_order_names_the_field_as_the_query_does(model: SemanticModel) -> Non
         },
         "bigquery",
     )
-    assert "ORDER BY `Sales`.`order_no` DESC" in sql
+    assert "ORDER BY `Sales__Order Number` DESC" in sql
 
 
 def test_two_facts(model: SemanticModel) -> None:

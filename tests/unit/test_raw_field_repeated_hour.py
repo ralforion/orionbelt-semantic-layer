@@ -17,7 +17,6 @@ import pyarrow as pa
 import pytest
 
 from orionbelt.compiler.pipeline import CompilationPipeline
-from orionbelt.compiler.resolution import make_raw_field_expr
 from orionbelt.dialect import DialectRegistry
 from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel
@@ -110,20 +109,22 @@ def test_moments_are_shown_in_the_query_zone() -> None:
         assert shown.column(name).cast(pa.int64()).to_pylist() == [0, 3_600_000_000]
 
 
+@pytest.mark.parametrize("distinct", [False, True])
 @pytest.mark.parametrize("repeated", ["merge", "separate"])
 @pytest.mark.parametrize("dialect", DIALECTS)
-def test_a_raw_time_sorts_by_what_it_projects(dialect: str, repeated: str) -> None:
-    """An ``orderBy`` on the field sorts by the value it projects: kept apart,
-    the UTC time, so the earlier of two moments shown as 02:45+02:00 and
-    02:15+01:00 comes first. The column read as its clock time put 02:15 first."""
-    model = _model(repeated)
+def test_a_raw_time_sorts_by_what_it_shows(dialect: str, repeated: str, distinct: bool) -> None:
+    """An ``orderBy`` on the field sorts by its column, under the name the SQL
+    gives it: by the value it shows, kept apart the moment, so the earlier of
+    two moments shown as 02:45+02:00 and 02:15+01:00 comes first; and by a column
+    ``SELECT DISTINCT`` returns, which PostgreSQL requires. The column read as
+    its clock time put 02:15 first."""
     query = QueryObject.model_validate(
         {
-            "select": {"fields": ["Events.At"]},
+            "select": {"fields": ["Events.At"], "distinct": distinct},
             "orderBy": [{"field": "Events.At", "direction": "desc"}],
         }
     )
-    sql = CompilationPipeline().compile(query, model, dialect).sql
-    ordered = sql.rsplit("ORDER BY ", 1)[1]
-    inner = make_raw_field_expr(model, "Events", "At", DialectRegistry.get(dialect))
-    assert ordered.startswith(DialectRegistry.get(dialect).compile_expr(inner)), ordered
+    sql = CompilationPipeline().compile(query, _model(repeated), dialect).sql
+    engine = DialectRegistry.get(dialect)
+    alias = engine.quote_identifier(engine.raw_field_names(["Events.At"])[0])
+    assert sql.rsplit("ORDER BY ", 1)[1].startswith(f"{alias} DESC"), sql

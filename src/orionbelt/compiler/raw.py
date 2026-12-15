@@ -140,7 +140,7 @@ class RawPlanner:
 
         for expr, desc, nulls in resolved.order_by_exprs:
             builder.order_by(
-                self._projected(expr, resolved, model, dialect),
+                self._remap_order_by(expr, resolved, model),
                 desc=desc,
                 nulls_last=_nulls_last(nulls),
             )
@@ -417,23 +417,6 @@ class RawPlanner:
         return Cast(Literal.null(), type_name=type_name)
 
     @staticmethod
-    def _projected(
-        expr: Expr, resolved: ResolvedQuery, model: SemanticModel, dialect: Dialect | None
-    ) -> Expr:
-        """*expr*, an ordering by a field's column, as the value the field
-        projects (:func:`~orionbelt.compiler.resolution.make_raw_field_expr`).
-
-        The column is read in the query's zone, its clock time: a time kept
-        apart (``repeatedDSTHour: separate``) sorted by it, so in the hour the
-        clocks go back over 02:15+01:00 came before 02:45+02:00, the earlier
-        moment.
-        """
-        for f in resolved.fields:
-            if expr == make_column_expr(model, f.object_name, f.column_name):
-                return make_raw_field_expr(model, f.object_name, f.column_name, dialect)
-        return expr
-
-    @staticmethod
     def _remap_order_by(expr: Expr, resolved: ResolvedQuery, model: SemanticModel) -> Expr:
         """Convert column references to the field alias for the CTE outer query.
 
@@ -442,6 +425,13 @@ class RawPlanner:
         expressions) are out of scope. Match each field by structural equality
         with its column expression so plain *and* computed columns map back
         to the field alias.
+
+        A query of one object sorts by the alias too: by what the field shows
+        (:func:`~orionbelt.compiler.resolution.make_raw_field_expr`), not the
+        column read as its clock time, which sorted the hour the clocks go back
+        over by its clock time where the model keeps its moments apart; and by
+        the column ``SELECT DISTINCT`` returns, which PostgreSQL requires ('ORDER
+        BY expressions must appear in select list').
         """
         for f in resolved.fields:
             if expr == make_column_expr(model, f.object_name, f.column_name):

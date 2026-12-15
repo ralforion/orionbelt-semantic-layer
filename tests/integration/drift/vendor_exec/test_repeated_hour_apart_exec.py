@@ -445,7 +445,8 @@ def test_raw_rows_sort_by_their_moments(target: VendorTarget) -> None:
     """Raw rows of the column, ordered by it: by each row's moment, which the
     model keeps apart, so 02:45+02:00 comes before 02:15+01:00. Read as its
     clock time, the column put 02:15 first, a limit of one keeping the later
-    moment."""
+    moment. Distinct too, whose ordering PostgreSQL requires to be a column it
+    returns ('ORDER BY expressions must appear in select list')."""
     schema = SCHEMAS.get(target.dialect, "")
     yaml = f"""
 version: "1.0"
@@ -463,13 +464,15 @@ dataObjects:
 """
     moments = sorted(datetime.fromisoformat(t).replace(tzinfo=UTC) for _, t in RAW_ORDER)
     for direction, want in (("asc", moments), ("desc", moments[::-1])):
-        rows = _run(
-            target,
-            yaml,
-            select={"fields": ["Events.At"]},
-            orderBy=[{"field": "Events.At", "direction": direction}],
-        )
-        assert [_moment(next(iter(row.values()))) for row in rows] == want, direction
+        for distinct in (False, True):
+            rows = _run(
+                target,
+                yaml,
+                select={"fields": ["Events.At"], "distinct": distinct},
+                orderBy=[{"field": "Events.At", "direction": direction}],
+            )
+            got = [_moment(next(iter(row.values()))) for row in rows]
+            assert got == want, (direction, distinct)
     first = _run(
         target,
         yaml,

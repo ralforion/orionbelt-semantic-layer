@@ -9646,9 +9646,7 @@ class TestNullOrder:
             {"select": {"fields": ["Orders.Order ID", "Customers.Region"]}, "limit": 2},
         )
 
-        assert sort == (
-            '"leg_0"."Orders.Order ID" ASC NULLS FIRST, "leg_1"."Customers.Region" ASC NULLS FIRST'
-        )
+        assert sort == '"Orders.Order ID" ASC NULLS FIRST, "Customers.Region" ASC NULLS FIRST'
 
     def test_independent_facts_on_one_engine_place_it_as_it_does(
         self, sources: Callable[..., str]

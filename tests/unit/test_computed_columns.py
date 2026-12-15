@@ -206,9 +206,11 @@ class TestComputedColumnInOrderBy:
         ob_idx = sql.upper().rfind("ORDER BY")
         assert ob_idx > 0
         ob_clause = sql[ob_idx:]
+        # By the field's column, which the SELECT computes: no empty identifier
+        # for the computed column, whose ``code`` is empty.
         assert '""' not in ob_clause
-        assert "REPORTINGDATEYEAR" in ob_clause
-        assert "REPORTINGDATEMONTH" in ob_clause
+        assert ob_clause.startswith('ORDER BY "Orders.Reporting Period" ASC')
+        assert "REPORTINGDATEYEAR" in sql[:ob_idx]
 
 
 _STRING_LITERAL_MODEL_YAML = """\
