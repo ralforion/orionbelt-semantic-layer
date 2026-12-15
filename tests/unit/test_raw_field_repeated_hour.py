@@ -6,8 +6,8 @@
 over as ``repeatedDSTHour`` says, as a dimension over the column does.
 
 With ``merge`` the two 02:30s are one moment, with ``separate`` each row's own.
-A raw field read only its clock time, which ClickHouse showed with its offset,
-so there each row kept its moment and elsewhere both had one, whatever the
+A raw field read only its clock time, which ClickHouse and Snowflake showed with
+its offset, so there each row kept its moment and elsewhere both had one, whatever the
 setting.
 """
 
