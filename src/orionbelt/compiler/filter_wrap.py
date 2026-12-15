@@ -41,7 +41,11 @@ from orionbelt.ast.nodes import (
 )
 from orionbelt.compiler.count_zero import counts, zero_if_missing
 from orionbelt.compiler.expr_rewrite import map_column_refs, map_nodes
-from orionbelt.compiler.filters import build_filter_expr
+from orionbelt.compiler.filters import (
+    build_filter_expr,
+    column_holds_numbers,
+    dimension_holds_numbers,
+)
 from orionbelt.compiler.having_hoist import windowed_aliases
 from orionbelt.compiler.metric_expansion import metric_leaf_components, metric_over_components
 from orionbelt.compiler.period_literals import column_is_date_bearing, dimension_is_date_bearing
@@ -153,6 +157,7 @@ def _resolve_include_filters(
                     date_bearing=dimension_is_date_bearing(dim),
                     fiscal_start=model.fiscal_start_month,
                     week_start=model.week_start,
+                    numeric=dimension_holds_numbers(model, dim),
                 )
                 if filter_expr:
                     results.append(
@@ -179,6 +184,7 @@ def _resolve_include_filters(
                     date_bearing=column_is_date_bearing(model, obj_name, col_name),
                     fiscal_start=model.fiscal_start_month,
                     week_start=model.week_start,
+                    numeric=column_holds_numbers(model, obj_name, col_name),
                 )
                 if filter_expr:
                     results.append(

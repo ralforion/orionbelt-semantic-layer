@@ -25,6 +25,8 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler.filters import (
     build_exists_filter_expr,
     build_filter_expr,
+    column_holds_numbers,
+    dimension_holds_numbers,
     static_filter_predicate,
     static_filter_unreachable_error,
 )
@@ -394,6 +396,7 @@ def resolve_filter(
         ResolvedFilter,
         apart_period,
         clock_of_utc,
+        compares_as_number,
         compares_as_time,
         make_filter_column_expr,
         make_filter_subject_expr,
@@ -415,6 +418,9 @@ def resolve_filter(
     shown_in: str | None = None
     dates = False
     temporal = False
+    # Where the field's values are numbers, a value written as text is the
+    # number it spells: BigQuery compares no number with text.
+    numeric = False
     dim = ctx.model.dimensions.get(qf.field)
     if dim:
         obj_name = dim.view
@@ -429,6 +435,7 @@ def resolve_filter(
         col_expr = make_filter_subject_expr(ctx.model, dim)
         subject_object, subject_column = obj_name, col_name
         date_bearing = dimension_is_date_bearing(dim)
+        numeric = dimension_holds_numbers(ctx.model, dim)
         utc = apart_period(ctx.model, dim)
         if utc is not None and is_having:
             # What the rows are grouped by is the UTC time: a value without an
@@ -442,6 +449,7 @@ def resolve_filter(
         shown_in = measure_zone(ctx.model, qf.field)
         dates = measure_holds_dates(ctx.model, qf.field)
         temporal = compares_as_time(ctx.model, qf.field)
+        numeric = not temporal and compares_as_number(ctx.model, qf.field)
 
     # 3. Try qualified column: "DataObject.Column"
     elif "." in qf.field:
@@ -476,6 +484,7 @@ def resolve_filter(
         col_expr = make_filter_column_expr(ctx.model, obj_name, col_name)
         subject_object, subject_column = obj_name, col_name
         date_bearing = column_is_date_bearing(ctx.model, obj_name, col_name)
+        numeric = column_holds_numbers(ctx.model, obj_name, col_name)
 
     else:
         ctx.errors.append(_unknown_filter_field(ctx.model, qf.field, filter_path, is_having))
@@ -540,6 +549,7 @@ def resolve_filter(
             utc=utc if is_having else None,
             apart=apart and not is_having,
             temporal=temporal,
+            numeric=numeric,
         )
 
     if filter_expr is None:

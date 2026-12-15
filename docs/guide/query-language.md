@@ -508,6 +508,8 @@ Multiple top-level filters are combined with **AND**. For **OR** logic or more c
 | `op` | string | Filter operator (see table below) |
 | `value` | any | Comparison value (string, number, boolean, date, list, etc.) |
 
+**Number values** can be written as numbers or as text. On a field whose values are numbers, text that spells a plain number is read as that number on every engine: `"0"` is `0`, `"1.5"` is `1.5`, and a list such as `["1", "3"]` is `[1, 3]`. The field is a measure, a metric, a column whose `abstractType` is `int`, `float` or `decimal`, or a dimension without a time grain over such a column. Other text, such as `"1e3"` or `"abc"`, is left as text. Patterns (`like`, `contains`, `starts_with`, `regex`) are always text.
+
 **Date and timestamp values** are supported as ISO 8601 strings. All variants work: `"2026-01-01"`, `"2026-01-01T14:30:00"`, `"2026-01-01T00:00:00Z"`, `"2026-01-01T14:30:00+02:00"`. When constructing queries in Python, `datetime.date` and `datetime.datetime` objects are automatically coerced to ISO strings.
 
 ```json

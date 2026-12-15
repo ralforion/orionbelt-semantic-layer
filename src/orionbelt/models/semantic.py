@@ -236,6 +236,9 @@ CASTABLE_TEMPORAL_TYPES = frozenset({DataType.DATE, DataType.TIMESTAMP, DataType
 #: to hold the bucket that truncation makes.
 DATE_BEARING_TYPES = frozenset({DataType.DATE, DataType.TIMESTAMP, DataType.TIMESTAMP_TZ})
 
+#: The types whose values are numbers.
+NUMBER_TYPES = frozenset({DataType.INT, DataType.FLOAT, DataType.DECIMAL})
+
 #: The narrower set that carries a time of day as well.
 _TIMESTAMP_TYPES = frozenset({DataType.TIMESTAMP, DataType.TIMESTAMP_TZ})
 
