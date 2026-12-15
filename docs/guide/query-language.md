@@ -774,7 +774,7 @@ Regex syntax is delegated to the target dialect's native regex engine, so the *f
 
 On every engine a regex finds the pattern anywhere in the value, and matches case and accents: `regex 'mith'` finds `Smith`, `regex 'SMITH'` does not find `smith`. To match the whole value, anchor the pattern with `^` and `$`: `regex '^Smith$'`.
 
-An empty pattern (`regex ''`, `notregex ''`) is refused with `INVALID_FILTER_VALUE`. It would match every value, so it filters nothing, and the engines disagree on it: most match every row, Oracle none, and MySQL raises an error. Leave the filter out instead.
+An empty pattern (`regex ''`, `notregex ''`) is not supported and is refused with `INVALID_FILTER_VALUE`: the engines disagree on it (most match every row, Oracle none, and MySQL raises an error). Give a pattern that is not empty.
 
 Use only the common subset of regex features (anchors, character classes, alternation, basic quantifiers) if a query has to be portable across dialects. Backreferences, lookarounds, and named groups are not portable.
 
