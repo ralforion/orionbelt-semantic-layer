@@ -280,10 +280,17 @@ def _written_value(argument: str) -> str | int | float | None:
     parser reads it: ``('')`` is ``''`` and ``- 2`` is -2, with parentheses
     removed and a sign folded in. ``None`` when the argument refers to data,
     calls a function or is not one value, such as ``1 - 1``: that is computed,
-    and left to the engine."""
+    and left to the engine.
+
+    A brace marks a reference, so it is decided first: the metric-formula
+    tokenizer drops braces, and ``{0}`` or ``{2024.01}``, columns named so,
+    would read as numbers. A brace inside text (``'{'``) is skipped with them,
+    which costs nothing: such text is neither empty nor a number."""
     from orionbelt.ast.nodes import Literal
     from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 
+    if "{" in argument:
+        return None
     try:
         tokens = tokenize_metric_formula(argument)
         if any(token.kind not in _WRITTEN_TOKEN_KINDS for token in tokens):

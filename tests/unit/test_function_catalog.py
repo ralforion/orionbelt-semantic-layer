@@ -223,6 +223,12 @@ dataObjects:
       Zip:
         code: ZIP
         abstractType: string
+      "0":
+        code: FIELD_NO
+        abstractType: int
+      "2024.01":
+        code: PERIOD
+        abstractType: int
       Bad Zip:
         abstractType: string
         expression: "{EXPRESSION}"
@@ -417,6 +423,11 @@ class TestLiteralArguments:
             "lpad({Zip}, 8, {Zip})",
             "lpad({Zip}, 8, concat('', ''))",
             "split_part({Zip}, '-', 1 - 1)",
+            # A column named with digits is a reference, not a number.
+            "split_part({Zip}, '-', {0})",
+            "split_part({Zip}, '-', {2024.01})",
+            "split_part({Zip}, '-', ({0}))",
+            "lpad({Zip}, 8, {0})",
         ],
     )
     def test_accepted(self, expression: str) -> None:
