@@ -26,7 +26,13 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import AliasedExpr, Expr, PeriodOffset, Select, UtcMoment
-from orionbelt.compiler.resolution import period_is_wall_clock, query_timezone, told_apart
+from orionbelt.compiler.resolution import (
+    column_as_dimension,
+    period_is_wall_clock,
+    query_timezone,
+    raw_field_keeps_times_apart,
+    told_apart,
+)
 from orionbelt.models.semantic import SUB_DAY_GRAINS, TimeGrain
 
 if TYPE_CHECKING:
@@ -53,6 +59,17 @@ def with_period_offsets(
         and dialect.shows_period_offset(dim.grain, zone)
         and period_is_wall_clock(model, model.dimensions[dim.dimension])
     }
+    # A raw field's time is shown as a dimension without a grain over its column
+    # is (:func:`~orionbelt.compiler.resolution.make_raw_field_expr`), under the
+    # name its column has in the SQL.
+    fields = resolved.fields
+    for field, name in zip(fields, dialect.raw_field_names([f.alias for f in fields]), strict=True):
+        if raw_field_keeps_times_apart(model, field.object_name, field.column_name):
+            apart.add(name)
+        elif dialect.shows_period_offset(None, zone) and period_is_wall_clock(
+            model, column_as_dimension(model, field.object_name, field.column_name)
+        ):
+            periods[name] = None
     if not periods and not apart:
         return ast
 

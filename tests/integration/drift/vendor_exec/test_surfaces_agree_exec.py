@@ -523,9 +523,14 @@ def test_a_raw_field_keeps_its_wall_clock(surfaces: Surfaces) -> None:
         assert [v.utcoffset() for v in shown] == [v.utcoffset() for v in want], (surface, raw)
 
 
-def test_a_raw_zoned_field_is_its_moment(surfaces: Surfaces) -> None:
+@pytest.mark.parametrize("model", ["surfaces", "apart"])
+def test_a_raw_zoned_field_is_its_moment(surfaces: Surfaces, model: str) -> None:
     """``select.fields`` of the ``timestamp_tz`` column: each moment in Berlin,
-    the same on every surface.
+    the same on every surface, its two 02:30s as ``repeatedDSTHour`` says, as
+    the dimension over the column shows them: one moment with ``merge``
+    (``surfaces``), each its own with ``separate`` (``apart``). A raw field read
+    only its clock time, which ClickHouse showed with its offset, so there each
+    row kept its moment and elsewhere both had one, whatever the setting.
 
     BigQuery returns the clock time in Berlin without a zone, which is read as
     its moment there by the type the model declares for the column. The column
@@ -533,38 +538,34 @@ def test_a_raw_zoned_field_is_its_moment(surfaces: Surfaces) -> None:
     ``Events.At``: REST's Arrow column came back without its zone, and Flight
     advertised a column it did not send. Flight takes raw fields beside an
     empty ``dimensions``.
-
-    The two moments Berlin's clocks show 02:30 at are compared between the
-    surfaces only: ClickHouse returns each, the other engines one of them for
-    both, as they return the clock time.
     """
     query = {"select": {"fields": ["Events.At"]}}
-    arrow = surfaces.rest_arrow(query)
+    model_file = surfaces.apart_file if model == "apart" else None
+    arrow = surfaces.rest_arrow(query, model)
     assert arrow.schema.field(0).type.tz == "Europe/Berlin", ("rest arrow", arrow.schema)
-    flight = surfaces.flight_table("select:\n  dimensions: []\n  fields: [Events.At]\n")
+    flight = surfaces.flight_table("select:\n  dimensions: []\n  fields: [Events.At]\n", model)
     assert flight.schema.field(0).type.tz == "Europe/Berlin", ("flight", flight.schema)
     assert flight.schema.names == arrow.schema.names, (flight.schema, arrow.schema)
     answers = {
-        "rest": [row[0] for row in surfaces.rest_rows(query)],
+        "rest": [row[0] for row in surfaces.rest_rows(query, model)],
         "rest arrow": arrow.column(0).to_pylist(),
         "flight": flight.column(0).to_pylist(),
         "cli": [
             row[0] if isinstance(row, list) else next(iter(row.values()))
-            for row in surfaces.cli_rows(query)
+            for row in surfaces.cli_rows(query, model_file)
         ],
     }
+    moments = [
+        datetime.fromisoformat(at).replace(tzinfo=UTC).astimezone(BERLIN) for _, at, _ in ROWS
+    ]
+    if model == "surfaces":
+        # The clock time, read as the first of its moments.
+        moments = [m.replace(tzinfo=None, fold=0).replace(tzinfo=BERLIN) for m in moments]
     # In UTC: Python finds no time in the repeated hour equal to another zone's.
-    shown = {
-        surface: sorted((v.astimezone(UTC), v.utcoffset()) for v in map(_as_shown, raw))
-        for surface, raw in answers.items()
-    }
-    assert all(rows == shown["rest"] for rows in shown.values()), answers
-    moments = [datetime.fromisoformat(at).replace(tzinfo=UTC) for _, at, _ in ROWS]
-    repeated = {m for m in moments if m.astimezone(BERLIN).strftime("%m-%d %H") == "10-27 02"}
-    assert len(repeated) == 2 and len(shown["rest"]) == len(ROWS), answers
-    assert [row for row in shown["rest"] if row[0] not in repeated] == sorted(
-        (m, m.astimezone(BERLIN).utcoffset()) for m in moments if m not in repeated
-    ), answers
+    want = sorted((m.astimezone(UTC), m.utcoffset()) for m in moments)
+    for surface, raw in answers.items():
+        shown = sorted((v.astimezone(UTC), v.utcoffset()) for v in map(_as_shown, raw))
+        assert shown == want, (surface, raw)
 
 
 def test_a_skipped_midnight_starts_its_day_when_the_clocks_jump(surfaces: Surfaces) -> None:

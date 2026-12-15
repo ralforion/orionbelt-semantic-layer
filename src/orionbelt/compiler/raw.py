@@ -45,6 +45,7 @@ from orionbelt.compiler.resolution import (
     ResolvedQuery,
     column_union_integer_type,
     make_column_expr,
+    make_raw_field_expr,
 )
 from orionbelt.compiler.star import CflLegInfo, QueryPlan, _nulls_last
 from orionbelt.compiler.union_integers import cast_padded_integers
@@ -101,7 +102,7 @@ class RawPlanner:
         for f in resolved.fields:
             builder.select(
                 AliasedExpr(
-                    expr=make_column_expr(model, f.object_name, f.column_name),
+                    expr=make_raw_field_expr(model, f.object_name, f.column_name, dialect),
                     alias=f.alias,
                 )
             )
@@ -194,6 +195,7 @@ class RawPlanner:
                 graph,
                 qualify,
                 union_by_name=union_by_name,
+                dialect=dialect,
             )
             union_legs.append(leg)
 
@@ -298,6 +300,7 @@ class RawPlanner:
         qualify: Callable[[DataObject], str],
         *,
         union_by_name: bool = False,
+        dialect: Dialect | None = None,
     ) -> Select:
         """Construct a single UNION ALL leg rooted at *root*.
 
@@ -313,7 +316,7 @@ class RawPlanner:
             if f.object_name in leg_required:
                 builder.select(
                     AliasedExpr(
-                        expr=make_column_expr(model, f.object_name, f.column_name),
+                        expr=make_raw_field_expr(model, f.object_name, f.column_name, dialect),
                         alias=f.alias,
                     )
                 )

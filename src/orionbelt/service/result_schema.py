@@ -345,7 +345,7 @@ class DeclaredTypes(dict[str, Any]):
         (:func:`utc_time_labels`)."""
         if self._model is None:
             return frozenset()
-        return utc_time_labels(self._model, self._query, zone or self._zone)
+        return utc_time_labels(self._model, self._query, zone or self._zone, self._dialect)
 
     def days(self) -> frozenset[str]:
         """The columns declared a date whose SQL makes each value a day
@@ -420,10 +420,14 @@ def day_labels(model: Any, query: Any = None, dialect: str | None = None) -> fro
     return frozenset(labels)
 
 
-def utc_time_labels(model: Any, query: Any, zone: str | None = None) -> frozenset[str]:
+def utc_time_labels(
+    model: Any, query: Any, zone: str | None = None, dialect: str | None = None
+) -> frozenset[str]:
     """The columns of *query* that keep apart the two times the clocks show twice
     (``repeatedDSTHour: separate``), the query in *zone*, the request's, or else
     the model's own: whether a period is kept apart depends on the zone it is in.
+    A raw field (``select.fields``) of such a time is one, under the name
+    *dialect* gives its column (:func:`raw_field_labels`).
 
     The query groups each by the UTC time of its moment and shows it as that
     moment, where the engine has a type that holds one. MySQL and Dremio have
@@ -435,17 +439,30 @@ def utc_time_labels(model: Any, query: Any, zone: str | None = None) -> frozense
         coalesce_keeps_times_apart,
         in_query_zone,
         keeps_times_apart,
+        raw_field_keeps_times_apart,
     )
     from orionbelt.models.query import DimensionRef
     from orionbelt.models.semantic import RepeatedDSTHour
 
     select = getattr(query, "select", None)
     entries = getattr(select, "dimensions", None) or []
+    fields = raw_field_labels(query, dialect)
     settings = getattr(model, "settings", None)
-    if not entries or getattr(settings, "repeated_dst_hour", None) != RepeatedDSTHour.SEPARATE:
+    if getattr(settings, "repeated_dst_hour", None) != RepeatedDSTHour.SEPARATE:
+        return frozenset()
+    if not entries and not fields:
         return frozenset()
     zoned = in_query_zone(model, zone)
     labels: set[str] = set()
+    for ref, name in fields:
+        obj_name, _, column_name = (part.strip() for part in ref.partition("."))
+        obj = zoned.data_objects.get(obj_name)
+        if (
+            obj is not None
+            and column_name in obj.columns
+            and raw_field_keeps_times_apart(zoned, obj_name, column_name)
+        ):
+            labels.add(name)
     for entry, (label, declared) in zip(entries, dimension_labels(entries, model), strict=True):
         if label is None or declared is None:
             continue
@@ -475,7 +492,7 @@ def declared_result_schema(
     import pyarrow as pa
 
     schema = _declared_result_schema(query, model, dialect)
-    utc_times = utc_time_labels(model, query, zone)
+    utc_times = utc_time_labels(model, query, zone, dialect)
     if utc_times:
         fields = [
             f.with_metadata({**(f.metadata or {}), UTC_TIMES: b"true"})
@@ -873,6 +890,12 @@ def moments_where_zoned(
     Labelled as a clock time, that skipped 00:00 took the offset from before
     the jump, -04:00: the same moment, named apart from Flight's, and a cached
     result answered as whichever surface had written it.
+
+    A column that arrives as moments (the two times the clocks show twice kept
+    apart, ``repeatedDSTHour: separate``), or as UTC times, is labelled with that
+    zone too, as Flight's declared schema labels it (:func:`in_zone`): it came
+    in the engine's session zone, UTC on PostgreSQL and the machine's own on
+    DuckDB. The moments stay what they are.
     """
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -884,12 +907,15 @@ def moments_where_zoned(
         column = table.column(i)
         if pa.types.is_date(column.type):
             column = column.cast(pa.timestamp(target.unit))
-        if pa.types.is_timestamp(column.type) and column.type.tz is None:
-            read_in = "UTC" if field.name in utc_times else zone or target.tz
-            moments = pc.assume_timezone(
-                column, read_in, ambiguous="earliest", nonexistent="latest"
-            )
-            table = table.set_column(i, field.name, moments)
+        if not pa.types.is_timestamp(column.type):
+            continue
+        shown = zone or target.tz
+        if column.type.tz is None:
+            read_in = "UTC" if field.name in utc_times else shown
+            column = pc.assume_timezone(column, read_in, ambiguous="earliest", nonexistent="latest")
+        if column.type.tz != shown:
+            column = column.cast(pa.timestamp(column.type.unit, tz=shown))
+        table = table.set_column(i, field.name, column)
     return table
 
 
