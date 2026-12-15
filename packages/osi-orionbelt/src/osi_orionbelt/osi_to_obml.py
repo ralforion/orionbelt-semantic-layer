@@ -690,15 +690,52 @@ class OSItoOBML:
                     {"vendor": vendor, "data": ext.get("data", "")}
                 )
 
-    def _parse_source(self, source: str) -> tuple[str, str, str]:
-        """Parse 'database.schema.table' into parts."""
-        parts = source.split(".")
+    def _parse_source(self, source: object, dataset: str) -> tuple[str, str, str]:
+        """The database, schema and table that a dataset's ``source`` names.
+
+        A string is read as ``database.schema.table``, split at each dot. A
+        table source (apache/ossie#704) is ``{kind: table, identifier: [...]}``.
+        """
+        if isinstance(source, dict):
+            return self._table_source(source, dataset)
+        parts = str(source).split(".")
         if len(parts) == 3:
             return parts[0], parts[1], parts[2]
         elif len(parts) == 2:
             return self.default_database, parts[0], parts[1]
         else:
             return self.default_database, self.default_schema, parts[0]
+
+    def _table_source(self, source: dict, dataset: str) -> tuple[str, str, str]:
+        """The database, schema and table of a table source, each as stored.
+
+        The identifier's parts come outermost first and may contain a dot. One
+        part is the table, two are the schema and the table, and three add the
+        database. OBML names a table by these three, so a source with more
+        parts, or of another kind, is refused rather than read as another table.
+        """
+        kind = source.get("kind")
+        if kind != "table":
+            raise ValueError(
+                f"Dataset '{dataset}': a source of kind {kind!r} is not supported; "
+                f"the converter reads a string source or one of kind 'table'"
+            )
+        parts = source.get("identifier")
+        if not (isinstance(parts, list) and parts and all(isinstance(p, str) and p for p in parts)):
+            raise ValueError(
+                f"Dataset '{dataset}': a table source needs an 'identifier', "
+                f"a list of one or more names"
+            )
+        if len(parts) > 3:
+            raise ValueError(
+                f"Dataset '{dataset}': source identifier {parts} has {len(parts)} parts; "
+                f"OBML names a table by at most three (database, schema and table)"
+            )
+        if len(parts) == 1:
+            return self.default_database, self.default_schema, parts[0]
+        if len(parts) == 2:
+            return self.default_database, parts[0], parts[1]
+        return parts[0], parts[1], parts[2]
 
     def _convert_dataset(
         self, ds: dict, joins_by_object: dict[str, list[dict[str, Any]]]
@@ -709,8 +746,7 @@ class OSItoOBML:
         """
         name = ds["name"]
 
-        source = ds.get("source", name)
-        database, schema, table = self._parse_source(source)
+        database, schema, table = self._parse_source(ds.get("source", name), name)
 
         do: dict[str, Any] = {
             "code": table,
@@ -1487,8 +1523,12 @@ class OSItoOBML:
         field_codes: dict[str, dict[str, list[str]]] = {}
         for ds_name, ds in ds_map.items():
             # Unquote so a quoted source table (Snowflake/Databricks style,
-            # e.g. WH.PUBLIC."fact_orders") is indexed by its bare code.
-            table_code = self._unquote_identifier(self._parse_source(ds.get("source", ds_name))[2])
+            # e.g. WH.PUBLIC."fact_orders") is indexed by its bare code. A table
+            # source names its parts as stored, with no quotes to take off.
+            source = ds.get("source", ds_name)
+            table_code = self._parse_source(source, ds_name)[2]
+            if not isinstance(source, dict):
+                table_code = self._unquote_identifier(table_code)
             if table_code:
                 dataset_codes.setdefault(table_code.lower(), []).append(ds_name)
             names: list[str] = []
@@ -1956,12 +1996,12 @@ class OSItoOBML:
         """
         if not isinstance(expr_obj, dict):
             return "", ""
-        dialects = expr_obj.get("dialects", [])
-        by_name = {
-            d.get("dialect"): d.get("expression", "")
-            for d in dialects
-            if isinstance(d, dict) and d.get("expression")
-        }
+        # The first entry of a dialect wins: ``sql`` comes before an
+        # ``OSSIE_SQL_2026`` entry of ``nonportable_dialects`` (see _ossie_v03).
+        by_name: dict[str, str] = {}
+        for d in expr_obj.get("dialects", []) or []:
+            if isinstance(d, dict) and isinstance(d.get("dialect"), str) and d.get("expression"):
+                by_name.setdefault(d["dialect"], d["expression"])
         for dialect in _SQL_PARSEABLE_DIALECTS:
             expr = by_name.get(dialect)
             if expr:

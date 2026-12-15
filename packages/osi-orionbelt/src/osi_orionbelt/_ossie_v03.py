@@ -17,12 +17,16 @@
 """The Apache Ossie ``0.3.0.dev0`` document shape, at the converter's boundary.
 
 Spec ``0.3.0.dev0`` (apache/ossie#691 and the changes before it) differs from
-``0.2.0.dev0`` in four ways the converter meets:
+``0.2.0.dev0`` in five ways the converter meets:
 
 - an expression may be written as ``expression: {sql: ...}``, the portable
-  ``OSSIE_SQL_2026`` form, authoritative over an ``OSSIE_SQL_2026`` entry in
-  the list of other dialects, which became optional;
+  ``OSSIE_SQL_2026`` form, and the list of other dialects became optional;
 - that list, ``dialects``, was renamed ``nonportable_dialects`` (apache/ossie#817);
+- ``sql`` is the only portable form: an entry of ``nonportable_dialects`` is
+  opaque whatever its dialect, ``OSSIE_SQL_2026`` included (apache/ossie#868).
+  The import keeps such an entry apart from ``sql``. It reads it as SQL only
+  where the expression has no other SQL form, as it reads a ``SNOWFLAKE``
+  entry, and the export writes it back where it was, never as ``sql``;
 - a dataset may declare its own ``metrics``, whose expressions name the
   dataset's fields unqualified (and its source columns as ``source.column``);
 - ``custom_extensions`` (``data`` a JSON string) became ``nonportable_extensions``
@@ -49,6 +53,9 @@ from osi_orionbelt._common import _OSI_DIALECT_TO_SQLGLOT
 from osi_orionbelt._ossie_parse import parse_sql
 
 _OSSIE_SQL = "OSSIE_SQL_2026"
+# Set by the import on an ``OSSIE_SQL_2026`` entry of ``nonportable_dialects``,
+# so the export writes it back there rather than as ``sql``.
+NONPORTABLE_KEY = "_ossie_nonportable"
 # A dataset-scoped metric may read a column of the dataset's source that no
 # field exposes as ``source.<column>``.
 _SOURCE_QUALIFIER = "source"
@@ -125,7 +132,8 @@ def _expression_to_v03(owner: dict[str, Any]) -> None:
     """``expression.dialects`` -> ``sql`` and ``nonportable_dialects``.
 
     The first ``OSSIE_SQL_2026`` entry becomes ``sql``, the portable form; the
-    other entries keep their order under ``nonportable_dialects``.
+    other entries keep their order under ``nonportable_dialects``. An entry the
+    import read from ``nonportable_dialects`` (``NONPORTABLE_KEY``) goes back there.
     """
     expression = owner.get("expression")
     if not isinstance(expression, dict) or "dialects" not in expression:
@@ -137,7 +145,9 @@ def _expression_to_v03(owner: dict[str, Any]) -> None:
     sql = expression.pop("sql", None)
     others: list[Any] = []
     for entry in entries:
-        if (
+        if isinstance(entry, dict) and entry.get(NONPORTABLE_KEY):
+            others.append({k: v for k, v in entry.items() if k != NONPORTABLE_KEY})
+        elif (
             sql is None
             and isinstance(entry, dict)
             and entry.get("dialect") == _OSSIE_SQL
@@ -199,20 +209,26 @@ def _expression_to_internal(owner: dict[str, Any]) -> None:
 
     ``sql`` becomes the ``OSSIE_SQL_2026`` entry, first. A document written
     before apache/ossie#817 still names the list ``dialects``, so both are read.
+    An ``OSSIE_SQL_2026`` entry of ``nonportable_dialects`` is opaque
+    (apache/ossie#868): it is kept after ``sql``, marked with ``NONPORTABLE_KEY``.
     """
     expression = owner.get("expression")
     if not isinstance(expression, dict) or not {"sql", "nonportable_dialects"} & set(expression):
         return
-    dialects = _list(expression.get("dialects")) + _list(
-        expression.pop("nonportable_dialects", None)
-    )
+    dialects = _list(expression.get("dialects"))
+    nonportable = [
+        {**d, NONPORTABLE_KEY: True} if d.get("dialect") == _OSSIE_SQL else d
+        for d in _list(expression.pop("nonportable_dialects", None))
+    ]
     if "sql" in expression:
         sql = expression.pop("sql")
-        # ``sql`` is authoritative over an ``OSSIE_SQL_2026`` entry in the list.
+        # Before apache/ossie#868, ``sql`` was authoritative over an
+        # ``OSSIE_SQL_2026`` entry of the list, which a document of that time
+        # names ``dialects``.
         dialects = [d for d in dialects if d.get("dialect") != _OSSIE_SQL]
         if isinstance(sql, str) and sql:
             dialects.insert(0, {"dialect": _OSSIE_SQL, "expression": sql})
-    expression["dialects"] = dialects
+    expression["dialects"] = dialects + nonportable
 
 
 def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) -> None:
@@ -277,11 +293,14 @@ def _lift_dataset_metrics(model: dict[str, Any], warn: Callable[[str], None]) ->
                     for d in _list(expression.get("dialects"))
                 ]
                 lifted["expression"] = {**expression, "dialects": dialects}
-                targets[(ds_name.lower(), name.lower())] = {
-                    str(d.get("dialect")): str(d.get("expression"))
-                    for d in dialects
-                    if d.get("dialect") in _OSI_DIALECT_TO_SQLGLOT
-                }
+                # The first entry of a dialect wins (``sql`` before an opaque
+                # ``OSSIE_SQL_2026`` entry), and the dialects keep their order:
+                # ``_agg_inlined`` falls back to the first form.
+                forms: dict[str, str] = {}
+                for d in dialects:
+                    if d.get("dialect") in _OSI_DIALECT_TO_SQLGLOT:
+                        forms.setdefault(str(d.get("dialect")), str(d.get("expression")))
+                targets[(ds_name.lower(), name.lower())] = forms
             model_metrics.append(lifted)
     if targets:
         for metric in own:

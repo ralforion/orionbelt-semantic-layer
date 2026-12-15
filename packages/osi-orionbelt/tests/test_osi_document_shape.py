@@ -163,7 +163,7 @@ class TestNestedOnlyDataObject:
     """A ``nestedIn`` object without ``code`` exports its unnest as the source."""
 
     @staticmethod
-    def _sources() -> dict[str, str]:
+    def _sources() -> dict[str, Any]:
         osi = conv.OBMLtoOSI(_NESTED_OBML, "billing").convert()
         return {d["name"]: d["source"] for d in osi["datasets"]}
 
@@ -210,7 +210,10 @@ class TestNestedOnlyDataObject:
         assert self._sources()["Charge Labels"].startswith("SELECT ")
         osi = conv.OBMLtoOSI(obml, "billing").convert()
         labels = next(d for d in osi["datasets"] if d["name"] == "Charge Labels")
-        assert labels["source"] == "WH.PUBLIC.charge_labels"
+        assert labels["source"] == {
+            "kind": "table",
+            "identifier": ["WH", "PUBLIC", "charge_labels"],
+        }
         back = conv.OSItoOBML(osi).convert()
         assert back["dataObjects"]["Charge Labels"]["code"] == "charge_labels"
 

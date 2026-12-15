@@ -313,15 +313,13 @@ class OBMLtoOSI:
         self, do_name: str, do_obj: dict, obml_dimensions: dict
     ) -> tuple[dict, list]:
         """Convert an OBML dataObject to an OSI dataset + relationships."""
-        source = self._source(do_name)
-
         # Use the OBML display name as the OSI dataset name so that
         # relationship references (joinTo) stay consistent in roundtrips
         osi_name = do_name
 
         dataset: dict[str, Any] = {
             "name": osi_name,
-            "source": source,
+            "source": self._dataset_source(do_name, do_obj),
         }
 
         # ── Primary key (v0.2 first-class) ──────────────────────────
@@ -466,6 +464,21 @@ class OBMLtoOSI:
             del dataset["custom_extensions"]
 
         return dataset, relationships
+
+    def _dataset_source(self, do_name: str, do_obj: dict) -> str | dict[str, Any]:
+        """The dataset ``source``: a table source, or the string :meth:`_source` writes.
+
+        A table source (apache/ossie#704) names each part as stored, so a name
+        with a dot in it stays one name, as OBML's ``code`` quotes it. Its parts
+        cannot be empty: an object with a database and no schema keeps the
+        string ``database..code``, which the import reads back as it was.
+        """
+        code = do_obj.get("code", "")
+        database = do_obj.get("database", "")
+        schema = do_obj.get("schema", "")
+        if not code or (database and not schema):
+            return self._source(do_name)
+        return {"kind": "table", "identifier": [p for p in (database, schema, code) if p]}
 
     def _source(self, do_name: str, seen: frozenset[str] = frozenset()) -> str:
         """The dataset ``source``: the data object's table, or a query.

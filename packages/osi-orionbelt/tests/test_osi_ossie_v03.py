@@ -165,6 +165,47 @@ class TestNonportableDialects:
             {"dataObject": "orders", "column": "amount"}
         ]
 
+    def test_an_ossie_entry_alone_is_read_as_sql(self) -> None:
+        # Opaque to Ossie since apache/ossie#868, and read as a SNOWFLAKE entry is.
+        obml, _ = self._revenue(
+            {
+                "nonportable_dialects": [
+                    {"dialect": "OSSIE_SQL_2026", "expression": "SUM(orders.amount)"}
+                ]
+            }
+        )
+        assert obml["measures"]["revenue"]["columns"] == [
+            {"dataObject": "orders", "column": "amount"}
+        ]
+
+    def _round_trip(self, expression: dict[str, Any]) -> dict[str, Any]:
+        obml, _ = self._revenue(copy.deepcopy(expression))
+        assert _unconverted(obml) == ["revenue"]
+        back = conv.OBMLtoOSI(obml).convert()
+        assert conv.validate_osi(back).valid
+        (revenue,) = [m for m in back["metrics"] if m["name"] == "revenue"]
+        return dict(revenue["expression"])
+
+    def test_a_kept_metric_keeps_its_ossie_entry_beside_sql(self) -> None:
+        # The entry was dropped as superseded by ``sql``; it is opaque, not stale.
+        expression = {
+            "sql": "SUM(orders.amount) - orders.amount",
+            "nonportable_dialects": [
+                {"dialect": "OSSIE_SQL_2026", "expression": "SUM(orders.amount) - 1"},
+                {"dialect": "MDX", "expression": "[Measures].[Odd]"},
+            ],
+        }
+        assert self._round_trip(expression) == expression
+
+    def test_a_kept_ossie_entry_is_not_written_back_as_sql(self) -> None:
+        # Written as ``sql`` it would claim a portability its author did not.
+        expression = {
+            "nonportable_dialects": [
+                {"dialect": "OSSIE_SQL_2026", "expression": "SUM(orders.amount) - orders.amount"}
+            ]
+        }
+        assert self._round_trip(expression) == expression
+
     def test_a_kept_metric_is_written_back_in_the_same_shape(self) -> None:
         expression = {
             "sql": "SUM(orders.amount) - orders.amount",
@@ -302,6 +343,52 @@ class TestDatasetScopedMetrics:
             ]
         )
         obml, _ = _convert(doc)
+        formula = obml["metrics"]["revenue_per_customer"]["expression"]
+        assert formula.startswith("{[total_revenue]} /")
+
+    def test_agg_of_a_dataset_metric_reads_its_sql_not_an_ossie_entry(self) -> None:
+        doc = _shop(
+            metrics=[
+                {
+                    "name": "revenue_per_customer",
+                    "expression": {
+                        "sql": "AGG(orders.total_revenue) / COUNT(DISTINCT customers.customer_id)"
+                    },
+                }
+            ]
+        )
+        doc["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"] = [
+            {"dialect": "OSSIE_SQL_2026", "expression": "MAX(amount)"}
+        ]
+        obml, _ = _convert(doc)
+        formula = obml["metrics"]["revenue_per_customer"]["expression"]
+        assert formula.startswith("{[total_revenue]} /")
+
+    def test_agg_in_a_dialect_the_dataset_metric_lacks_reads_its_first_form(self) -> None:
+        # The referencing metric is ANSI_SQL only and the dataset metric has no
+        # ANSI_SQL form: the inlining falls back to its first form, `sql`, the
+        # one its measure was read from, not to a later SNOWFLAKE entry.
+        doc = _shop(
+            metrics=[
+                {
+                    "name": "revenue_per_customer",
+                    "expression": {
+                        "nonportable_dialects": [
+                            {
+                                "dialect": "ANSI_SQL",
+                                "expression": "AGG(orders.total_revenue) "
+                                "/ COUNT(DISTINCT customers.customer_id)",
+                            }
+                        ]
+                    },
+                }
+            ]
+        )
+        doc["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"] = [
+            {"dialect": "SNOWFLAKE", "expression": "MAX(amount)"}
+        ]
+        obml, _ = _convert(doc)
+        assert obml["measures"]["total_revenue"]["aggregation"] == "sum"
         formula = obml["metrics"]["revenue_per_customer"]["expression"]
         assert formula.startswith("{[total_revenue]} /")
 
