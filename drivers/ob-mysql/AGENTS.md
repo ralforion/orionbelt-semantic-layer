@@ -96,7 +96,7 @@ threads fetching 100k rows each took 21 s where one took 0.08 s.
   - It does not report `rowcount` for DML or `lastrowid`.
 - `commit()` and `rollback()` are meaningful — MySQL uses real transactions
 - Default charset is `utf8mb4` for full Unicode support
-- MySQL 8.0+ required (CTE support)
+- MySQL 8.0.17+ required (`CAST(... AS DOUBLE)`, the `utf8mb4_0900_bin` collation)
 - `group_concat_max_len` may need increasing for large LISTAGG results
 
 ---

@@ -769,9 +769,10 @@ Regex syntax is delegated to the target dialect's native regex engine, so the *f
 | BigQuery | `REGEXP_CONTAINS(col, 'pattern')` (RE2) |
 | MySQL | `REGEXP_LIKE(col, 'pattern', 'c')` (ICU; `'c'` matches case, which the column's collation would otherwise decide) |
 | Databricks | `(col RLIKE 'pattern')` (Java regex) |
-| Snowflake, Dremio, Oracle | `REGEXP_LIKE(col, 'pattern')` (POSIX-extended) |
+| Snowflake | `(REGEXP_INSTR(col, 'pattern') > 0)` (POSIX-extended; Snowflake's `REGEXP_LIKE` would match the whole value only) |
+| Dremio, Oracle | `REGEXP_LIKE(col, 'pattern')` (POSIX-extended) |
 
-A regex matches case and accents on every engine: `regex 'SMITH'` does not find `smith`.
+On every engine a regex finds the pattern anywhere in the value, and matches case and accents: `regex 'mith'` finds `Smith`, `regex 'SMITH'` does not find `smith`. To match the whole value, anchor the pattern with `^` and `$`: `regex '^Smith$'`.
 
 Use only the common subset of regex features (anchors, character classes, alternation, basic quantifiers) if a query has to be portable across dialects. Backreferences, lookarounds, and named groups are not portable.
 

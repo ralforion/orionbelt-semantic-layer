@@ -1,6 +1,6 @@
 # ob-mysql
 
-OrionBelt Semantic Layer driver for MySQL 8.0+ (DB-API 2.0)
+OrionBelt Semantic Layer driver for MySQL 8.0.17+ (DB-API 2.0)
 
 Part of the [OrionBelt Semantic Layer](https://github.com/ralforion/orionbelt-semantic-layer) project.
 

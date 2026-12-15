@@ -15,7 +15,7 @@ OrionBelt compiles semantic queries into SQL for nine database dialects. Each di
 | Databricks SQL | `databricks` | Spark SQL semantics with backtick identifiers |
 | Dremio | `dremio` | Data lakehouse with reduced function surface |
 | DuckDB / MotherDuck | `duckdb` | Embedded analytics engine with PostgreSQL-like syntax, QUALIFY, UNION ALL BY NAME |
-| MySQL | `mysql` | MySQL 8.0+ with backtick identifiers, DATE_FORMAT time grains, GROUP_CONCAT |
+| MySQL | `mysql` | MySQL 8.0.17+ with backtick identifiers, DATE_FORMAT time grains, GROUP_CONCAT |
 | Oracle | `oracle` | Oracle Database 23ai and later, with `TRUNC` time grains and `FETCH NEXT` for a limit; the empty string is NULL ([Oracle](#oracle)) |
 | PostgreSQL | `postgres` | Standard PostgreSQL with strict GROUP BY |
 | Snowflake | `snowflake` | Cloud data warehouse with QUALIFY, semi-structured types |

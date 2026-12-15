@@ -74,9 +74,11 @@ class TestRegex:
         sql = _compile(FilterOperator.REGEX, "^[A-Z]+$", dialect="duckdb")
         assert "regexp_matches(" in sql
 
-    def test_snowflake_uses_regexp_like(self) -> None:
+    def test_snowflake_uses_regexp_instr(self) -> None:
+        """Snowflake's REGEXP_LIKE anchors at both ends; REGEXP_INSTR searches."""
         sql = _compile(FilterOperator.REGEX, "^[A-Z]+$", dialect="snowflake")
-        assert "REGEXP_LIKE(" in sql
+        assert "REGEXP_INSTR(" in sql
+        assert "REGEXP_LIKE(" not in sql
 
     def test_dremio_uses_regexp_like(self) -> None:
         sql = _compile(FilterOperator.REGEX, "^[A-Z]+$", dialect="dremio")

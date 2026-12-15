@@ -116,3 +116,14 @@ def test_a_regex_on_mysql_matches_case(model: SemanticModel) -> None:
     assert _where(model, "mysql", "notregex", "^Sm").endswith(
         "(NOT REGEXP_LIKE(`People`.`name`, '^Sm', 'c'))"
     )
+
+
+def test_a_regex_on_snowflake_matches_anywhere(model: SemanticModel) -> None:
+    """Snowflake's REGEXP_LIKE anchors the pattern at both ends; REGEXP_INSTR
+    finds it anywhere in the value, as every other engine's regex does."""
+    assert _where(model, "snowflake", "regex", "mith").endswith(
+        """(REGEXP_INSTR("People"."name", 'mith') > 0)"""
+    )
+    assert _where(model, "snowflake", "notregex", "mith").endswith(
+        """(REGEXP_INSTR("People"."name", 'mith') = 0)"""
+    )

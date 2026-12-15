@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: BUSL-1.1
 
-"""MySQL 8.0+ dialect implementation."""
+"""MySQL 8.0.17+ dialect implementation."""
 
 from __future__ import annotations
 
@@ -114,7 +114,11 @@ _MYSQL_CAST_TARGET_REWRITES: dict[str, str] = {
 
 @DialectRegistry.register
 class MySQLDialect(Dialect):
-    """MySQL 8.0+ dialect — backtick quoting, DATE_FORMAT time grains, GROUP_CONCAT.
+    """MySQL 8.0.17+ dialect — backtick quoting, DATE_FORMAT time grains, GROUP_CONCAT.
+
+    8.0.17 is the floor: ``CAST(... AS DOUBLE)`` and the ``utf8mb4_0900_bin``
+    collation arrive in it. One federation plan needs 8.0.19 (``VALUES ROW``,
+    :meth:`key_map`) and says so where it is documented.
 
     **Dialect deviations from the SQL standard that this class works around.**
     Read this list before changing any compile_* method below.
