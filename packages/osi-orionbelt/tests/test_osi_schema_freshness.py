@@ -115,6 +115,17 @@ class TestVendoredSchemaContract:
         assert "nonportable_dialects" in props
         assert "dialects" not in props
 
+    def test_dataset_source_is_a_string_or_a_table(self) -> None:
+        # The import reads a string and kind ``table`` (apache/ossie#704), and
+        # refuses any other kind: a new one has to be mapped.
+        defs = _defs(_load_schema())
+        assert defs["Dataset"]["properties"]["source"] == {"$ref": "#/$defs/Source"}
+        assert defs["Source"]["type"] == ["string", "object"]
+        assert defs["Source"]["else"]["properties"]["kind"]["enum"] == ["table"]
+        table = defs["TableSource"]
+        assert set(table["properties"]) == {"kind", "identifier"}
+        assert table["properties"]["identifier"]["items"] == {"type": "string", "minLength": 1}
+
     def test_field_and_metric_carry_presentation_metadata(self) -> None:
         # Kept by the import and written back by the export (apache/ossie#287).
         defs = _defs(_load_schema())
@@ -146,8 +157,34 @@ class TestDriftDiff:
         mutated["properties"]["version"]["const"] = "0.2.0"
         lines = mod.diff(base, mutated)
         assert any("version` const changed" in line for line in lines)
+        # Reported once, not again as a change of the document root.
+        assert len(lines) == 1
         # Sanity: without the version change, identical schemas are in sync.
         assert mod.diff(base, base) == []
+
+    def test_a_changed_property_type_is_reported(self) -> None:
+        # Dataset.source became a $ref to Source (apache/ossie#704): same
+        # property names, so the surface alone reported nothing for Dataset.
+        mod = _drift_module()
+        base = _load_schema()
+        mutated = json.loads(json.dumps(base))
+        _defs(mutated)["Dataset"]["properties"]["source"] = {"type": "string"}
+        assert mod.diff(base, mutated) == ["- `Dataset`: **property changed upstream** `source`"]
+
+    def test_a_reworded_definition_is_reported(self) -> None:
+        # apache/ossie#868 changed a rule by rewording descriptions alone.
+        mod = _drift_module()
+        base = _load_schema()
+        mutated = json.loads(json.dumps(base))
+        _defs(mutated)["Dialect"]["description"] = "Reworded."
+        assert mod.diff(base, mutated) == ["- `Dialect`: **changed upstream:** `description`"]
+
+    def test_a_changed_document_root_is_reported(self) -> None:
+        mod = _drift_module()
+        base = _load_schema()
+        mutated = json.loads(json.dumps(base))
+        mutated["required"] = [*mutated.get("required", []), "owner"]
+        assert mod.diff(base, mutated) == ["- **document root changed upstream:** `required`"]
 
 
 class _Response:

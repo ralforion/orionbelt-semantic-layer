@@ -16,10 +16,13 @@
 # under the License.
 """Detect drift between the vendored Ossie core-spec schema and upstream.
 
-Fetches the current Apache Ossie ``core-spec/ossie-schema.json`` and compares its
-structural surface (``$defs`` names, per-def properties + ``required`` + enum
-members) against the copy vendored in this package. Prints a Markdown report and
-exits non-zero when they differ, so a scheduled CI job can open an issue.
+Fetches the current Apache Ossie ``core-spec/ossie-schema.json`` and compares it
+with the copy vendored in this package: first the structural surface (``$defs``
+names, per-def properties + ``required`` + enum members), then everything else,
+so a property whose type changed or a definition whose wording changed is drift
+too. Upstream has changed a rule by rewording a description alone
+(apache/ossie#868). Prints a Markdown report and exits non-zero when they differ,
+so a scheduled CI job can open an issue.
 
 Exit codes:
 
@@ -87,6 +90,26 @@ def _fingerprint(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _changed_keys(old: Any, new: Any, skip: tuple[str, ...] = ()) -> list[str]:
+    """The keys, outside *skip*, whose value differs between two schema objects."""
+    old = old if isinstance(old, dict) else {}
+    new = new if isinstance(new, dict) else {}
+    return sorted(k for k in set(old) | set(new) if k not in skip and old.get(k) != new.get(k))
+
+
+def _root(schema: dict[str, Any]) -> dict[str, Any]:
+    """The schema outside ``$defs``, its version const left out (reported apart)."""
+    root = {k: v for k, v in schema.items() if k not in ("$defs", "definitions")}
+    version = (root.get("properties") or {}).get("version")
+    if isinstance(version, dict) and "const" in version:
+        root["properties"] = {**root["properties"], "version": {**version, "const": None}}
+    return root
+
+
+def _quoted(keys: list[str]) -> str:
+    return ", ".join(f"`{k}`" for k in keys)
+
+
 def diff(vendored: dict[str, Any], upstream: dict[str, Any]) -> list[str]:
     """Return human-readable drift lines; empty list means in sync."""
     lines: list[str] = []
@@ -94,8 +117,12 @@ def diff(vendored: dict[str, Any], upstream: dict[str, Any]) -> list[str]:
     v_ver, u_ver = _version_const(vendored), _version_const(upstream)
     if v_ver != u_ver:
         lines.append(f"- **document `version` const changed** `{v_ver}` -> `{u_ver}`")
+    root_changed = _changed_keys(_root(vendored), _root(upstream))
+    if root_changed:
+        lines.append(f"- **document root changed upstream:** {_quoted(root_changed)}")
 
     v, u = _fingerprint(vendored), _fingerprint(upstream)
+    v_defs, u_defs = _defs(vendored), _defs(upstream)
 
     for name in sorted(set(u) - set(v)):
         lines.append(f"- **def added upstream:** `{name}`")
@@ -114,6 +141,16 @@ def diff(vendored: dict[str, Any], upstream: dict[str, Any]) -> list[str]:
             )
         if v[name]["enum"] != u[name]["enum"]:
             lines.append(f"- `{name}`: **enum changed** {v[name]['enum']} -> {u[name]['enum']}")
+        # Beyond the surface above: a property whose definition changed (its
+        # type, its description) and any other keyword of the definition.
+        v_props = v_defs[name].get("properties") or {}
+        u_props = u_defs[name].get("properties") or {}
+        for p in sorted(vp & up):
+            if v_props[p] != u_props[p]:
+                lines.append(f"- `{name}`: **property changed upstream** `{p}`")
+        other = _changed_keys(v_defs[name], u_defs[name], skip=("properties", "required", "enum"))
+        if other:
+            lines.append(f"- `{name}`: **changed upstream:** {_quoted(other)}")
     return lines
 
 
