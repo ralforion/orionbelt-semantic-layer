@@ -238,7 +238,7 @@ The `timeGrain` is rendered differently per dialect:
 | Oracle | `"column" LIKE '%search%' ESCAPE '\'` | `LOWER("column") LIKE LOWER('%search%') ESCAPE '\'` |
 | MySQL | `` `column` LIKE CONVERT('%search%' USING utf8mb4) COLLATE utf8mb4_bin `` | `` LOWER(`column`) LIKE CONVERT(LOWER('%search%') USING utf8mb4) COLLATE utf8mb4_bin `` |
 
-MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern is converted to `utf8mb4` and takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column and over a `latin1` or `utf8mb3` connection as well. `ilike` lowers both sides and compares them in `utf8mb4_bin`: case folded, accents apart, as every other engine's `ILIKE` does. An equality (`=`, `in`) still follows the column's collation on MySQL.
+MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern is converted to `utf8mb4` and takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column and over a `latin1` or `utf8mb3` connection as well. `ilike` lowers both sides and compares them in `utf8mb4_bin`: case folded, accents apart, as every other engine's `ILIKE` does. A `regex` filter (`REGEXP_LIKE(..., 'c')`) and the `starts_with`, `ends_with` and `position` functions tell case and accents apart on MySQL too. An equality still follows the column's collation on MySQL: a `=` or `in` filter, and `nullif`, so `nullif('smith', 'SMITH')` is NULL there.
 
 ## CAST Handling
 

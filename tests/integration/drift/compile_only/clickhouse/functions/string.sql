@@ -42,9 +42,9 @@ REPLACE('abcab', 'ab', 'X');
 
 -- position(needle, haystack)
 --   position('cd', 'abcd') = 3
-POSITION('cd' IN 'abcd');
+positionUTF8('abcd', 'cd');
 --   position('zz', 'abcd') = 0
-POSITION('zz' IN 'abcd');
+positionUTF8('abcd', 'zz');
 
 -- split_part(x, delim, n)
 --   split_part('a,b,c', ',', 2) = 'b'

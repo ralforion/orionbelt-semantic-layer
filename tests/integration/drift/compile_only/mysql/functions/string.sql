@@ -42,9 +42,9 @@ REPLACE('abcab', 'ab', 'X');
 
 -- position(needle, haystack)
 --   position('cd', 'abcd') = 3
-POSITION('cd' IN 'abcd');
+(CASE WHEN CHAR_LENGTH('cd') = 0 THEN 1 WHEN CHAR_LENGTH(SUBSTRING_INDEX('abcd', 'cd', 1)) = CHAR_LENGTH('abcd') THEN 0 ELSE CHAR_LENGTH(SUBSTRING_INDEX('abcd', 'cd', 1)) + 1 END);
 --   position('zz', 'abcd') = 0
-POSITION('zz' IN 'abcd');
+(CASE WHEN CHAR_LENGTH('zz') = 0 THEN 1 WHEN CHAR_LENGTH(SUBSTRING_INDEX('abcd', 'zz', 1)) = CHAR_LENGTH('abcd') THEN 0 ELSE CHAR_LENGTH(SUBSTRING_INDEX('abcd', 'zz', 1)) + 1 END);
 
 -- split_part(x, delim, n)
 --   split_part('a,b,c', ',', 2) = 'b'
@@ -62,12 +62,12 @@ RPAD('7', 3, '0');
 
 -- starts_with(x, prefix)
 --   starts_with('abcd', 'ab') = True
-(LEFT('abcd', CHAR_LENGTH('ab')) = 'ab');
+(LEFT('abcd', CHAR_LENGTH('ab')) = CONVERT('ab' USING utf8mb4) COLLATE utf8mb4_bin);
 --   starts_with('abcd', 'bc') = False
-(LEFT('abcd', CHAR_LENGTH('bc')) = 'bc');
+(LEFT('abcd', CHAR_LENGTH('bc')) = CONVERT('bc' USING utf8mb4) COLLATE utf8mb4_bin);
 
 -- ends_with(x, suffix)
 --   ends_with('abcd', 'cd') = True
-(RIGHT('abcd', CHAR_LENGTH('cd')) = 'cd');
+(RIGHT('abcd', CHAR_LENGTH('cd')) = CONVERT('cd' USING utf8mb4) COLLATE utf8mb4_bin);
 --   ends_with('abcd', 'bc') = False
-(RIGHT('abcd', CHAR_LENGTH('bc')) = 'bc');
+(RIGHT('abcd', CHAR_LENGTH('bc')) = CONVERT('bc' USING utf8mb4) COLLATE utf8mb4_bin);

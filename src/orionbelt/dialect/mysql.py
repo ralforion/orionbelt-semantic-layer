@@ -572,7 +572,10 @@ class MySQLDialect(Dialect):
     _SCALAR_FUNCTION_NAMES: dict[str, str] = {"length": "CHAR_LENGTH"}
 
     def _render_starts_with(self, args: list[Expr]) -> str:
-        """MySQL has no ``STARTS_WITH``; compare the leading characters.
+        """MySQL has no ``STARTS_WITH``; compare the leading characters, in
+        ``utf8mb4_bin`` (:meth:`_binary`) so the match tells case and accents
+        apart, as every other engine's does. Compared by the text's collation,
+        ``starts_with('smith', 'SM')`` was true here.
 
         NULL propagates through both operands: ``CHAR_LENGTH(NULL)`` is NULL,
         so ``LEFT(x, NULL)`` is NULL and the comparison yields NULL — the same
@@ -580,13 +583,35 @@ class MySQLDialect(Dialect):
         """
         haystack = self.compile_expr(args[0])
         prefix = self.compile_expr(args[1])
-        return f"(LEFT({haystack}, CHAR_LENGTH({prefix})) = {prefix})"
+        return f"(LEFT({haystack}, CHAR_LENGTH({prefix})) = {self._binary(prefix)})"
 
     def _render_ends_with(self, args: list[Expr]) -> str:
-        """MySQL has no ``ENDS_WITH``; compare the trailing characters."""
+        """MySQL has no ``ENDS_WITH``; compare the trailing characters, in
+        ``utf8mb4_bin`` (:meth:`_render_starts_with`)."""
         haystack = self.compile_expr(args[0])
         suffix = self.compile_expr(args[1])
-        return f"(RIGHT({haystack}, CHAR_LENGTH({suffix})) = {suffix})"
+        return f"(RIGHT({haystack}, CHAR_LENGTH({suffix})) = {self._binary(suffix)})"
+
+    def _render_position(self, args: list[Expr]) -> str:
+        """``position(needle, haystack)`` matching case, as every other engine's.
+
+        MySQL's ``POSITION`` (``LOCATE``) ignores case under a case-insensitive
+        collation, the default (``utf8mb4_0900_ai_ci``): ``position('S',
+        'smith')`` was 1 here and 0 elsewhere. A binary collation does not
+        change that, and a binary string counts bytes, not characters. So the
+        position is the length of the haystack before the needle, plus one, from
+        ``SUBSTRING_INDEX``, which matches case and accents under any collation,
+        and 0 where that is the whole haystack. An empty needle is at 1, as
+        ``POSITION`` has it; NULL stays NULL.
+        """
+        needle = self.compile_expr(args[0])
+        haystack = self.compile_expr(args[1])
+        before = f"CHAR_LENGTH(SUBSTRING_INDEX({haystack}, {needle}, 1))"
+        return (
+            f"(CASE WHEN CHAR_LENGTH({needle}) = 0 THEN 1"
+            f" WHEN {before} = CHAR_LENGTH({haystack}) THEN 0"
+            f" ELSE {before} + 1 END)"
+        )
 
     def _render_split_part(self, args: list[Expr]) -> str:
         """MySQL has no ``SPLIT_PART``; ``SUBSTRING_INDEX`` nested twice takes
@@ -1054,11 +1079,14 @@ class MySQLDialect(Dialect):
         return f"{col_sql} {op} {pat_sql}{self._like_escape_sql()}"
 
     def compile_regex_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
-        """MySQL uses ``REGEXP`` / ``NOT REGEXP``."""
+        """``REGEXP_LIKE`` with the ``'c'`` match type: matching case, as every
+        other engine's regex does. Without it MySQL takes the case rule of the
+        text's collation, whose default ignores case, so ``regex 'SMITH'`` found
+        ``smith``; accents it tells apart either way."""
         col_sql = self.compile_expr(column)
         pat_sql = self.compile_expr(Literal.string(pattern))
-        op = "NOT REGEXP" if negated else "REGEXP"
-        return f"({col_sql} {op} {pat_sql})"
+        negation = "NOT " if negated else ""
+        return f"({negation}REGEXP_LIKE({col_sql}, {pat_sql}, 'c'))"
 
     def _render_iso_day_of_week(self, value: Expr) -> str:
         """MySQL's EXTRACT has no day of week; ``WEEKDAY`` is Monday 0."""

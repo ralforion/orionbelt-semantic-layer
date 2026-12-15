@@ -1005,6 +1005,15 @@ class ClickHouseDialect(Dialect):
             f"{to_decimal}(toString({inner_sql}), {scale}))"
         )
 
+    def _render_position(self, args: list[Expr]) -> str:
+        """``positionUTF8(haystack, needle)``: the position in characters, as on
+        every other engine. ``POSITION(needle IN haystack)`` is ClickHouse's
+        ``position``, which counts bytes: ``position('Ä', 'äbcÄ')`` was 5 here
+        and 4 elsewhere. Both match case; an empty needle is at 1."""
+        needle = self.compile_expr(args[0])
+        haystack = self.compile_expr(args[1])
+        return f"positionUTF8({haystack}, {needle})"
+
     def _coerce_text_argument(self, expr: Expr) -> Expr:
         """Read a ``FixedString`` by value rather than by storage.
 

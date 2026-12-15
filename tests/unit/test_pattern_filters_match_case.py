@@ -105,3 +105,14 @@ def test_an_obsql_like_on_mysql_matches_case(model: SemanticModel) -> None:
     query = translate_sql_to_query('SELECT "Name" FROM model WHERE "Name" LIKE \'Sm%\'', model)
     sql = CompilationPipeline().compile(query, model, "mysql").sql
     assert "LIKE CONVERT('Sm%' USING utf8mb4) COLLATE utf8mb4_bin" in sql
+
+
+def test_a_regex_on_mysql_matches_case(model: SemanticModel) -> None:
+    """MySQL's REGEXP takes the collation's case rule; the 'c' match type
+    matches case, as every other engine's regex does."""
+    assert _where(model, "mysql", "regex", "^Sm").endswith(
+        "(REGEXP_LIKE(`People`.`name`, '^Sm', 'c'))"
+    )
+    assert _where(model, "mysql", "notregex", "^Sm").endswith(
+        "(NOT REGEXP_LIKE(`People`.`name`, '^Sm', 'c'))"
+    )

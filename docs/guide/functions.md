@@ -156,7 +156,7 @@ since Dremio is the one dialect that puts them in identifier position.
 | `trim(x)` / `ltrim(x)` / `rtrim(x)` | string | Whitespace only |
 | `length(x)` | int | **Characters, not bytes** |
 | `replace(x, from, to)` | string | All occurrences |
-| `position(needle, haystack)` | int | 1-based, `0` when absent; needle first |
+| `position(needle, haystack)` | int | 1-based, in characters, `0` when absent; needle first; case-sensitive |
 | `split_part(x, delim, n)` | string | 1-based; an `n` past the last field yields `''` (NULL on Oracle, which stores the empty string as NULL) |
 | `lpad(x, len, fill)` / `rpad(x, len, fill)` | string | Longer input is truncated to `len` |
 | `starts_with(x, prefix)` / `ends_with(x, suffix)` | boolean | Case-sensitive |
@@ -616,7 +616,9 @@ says so rather than picking one silently.
 
 Argument order and shape are rewritten wherever an engine needs it —
 `position(needle, haystack)` becomes `POSITION(needle IN haystack)` on most
-dialects and `STRPOS(haystack, needle)` on BigQuery; `log(base, x)` is reversed
+dialects, `STRPOS(haystack, needle)` on BigQuery, `INSTR(haystack, needle)` on
+Oracle, `positionUTF8(haystack, needle)` on ClickHouse (its `POSITION` counts
+bytes) and a `SUBSTRING_INDEX` form on MySQL (its `POSITION` ignores case); `log(base, x)` is reversed
 on BigQuery and changes base through `log10` on ClickHouse, which has no
 two-argument logarithm; `div(a, b)` is a function on three engines, an operator
 on three, and a truncated quotient on Snowflake.
