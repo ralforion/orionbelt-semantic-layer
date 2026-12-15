@@ -723,6 +723,9 @@ OrionBelt supports two operator naming conventions — OBML style and SQL style.
 | `notcontains` | `NOT LIKE '%value%'` | string |
 | `starts_with` | `LIKE 'value%'` | string |
 | `ends_with` | `LIKE '%value'` | string |
+| `icontains` | `ILIKE '%value%'` (dialect-specific) | string |
+| `istarts_with` | `ILIKE 'value%'` (dialect-specific) | string |
+| `iends_with` | `ILIKE '%value'` (dialect-specific) | string |
 | `like` | `LIKE 'pattern'` | string |
 | `notlike` | `NOT LIKE 'pattern'` | string |
 | `ilike` | `ILIKE 'pattern'` (dialect-specific) | string |
@@ -731,18 +734,23 @@ OrionBelt supports two operator naming conventions — OBML style and SQL style.
 `contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` match
 case on every engine: `Name contains 'smith'` does not find `Smith`. MySQL
 compares text by the column's collation, which ignores case by default, so there
-the pattern takes `COLLATE utf8mb4_bin`. Use `ilike` for a match that ignores case.
+the pattern takes `COLLATE utf8mb4_bin`. `icontains`, `istarts_with` and
+`iends_with` are the same matches ignoring case: `Name icontains 'smith'` finds
+`Smith`, `smith` and `SMITH`. They take a plain value, as `contains` does, and
+are written as `ilike` is on each engine.
 
 `ilike` / `notilike` match case-insensitively. Postgres, Snowflake, DuckDB,
 Databricks and ClickHouse use `ILIKE`; Dremio uses its `ILIKE(value, pattern, escape)`
 function; BigQuery and MySQL, which have no `ILIKE`, compare `LOWER` of both
-sides. Non-ASCII letters fold on every engine (`'ÄRGER'` matches `'är%'`).
+sides, MySQL in `utf8mb4_bin` so that accents stay apart (`'%é%'` does not find
+`Cafe`), as on the other engines. Non-ASCII letters fold on every engine (`'ÄRGER'` matches `'är%'`).
 
 In a `like` / `ilike` pattern, a backslash escapes the next `%`, `_` or
 backslash: `a\_b` matches `a_b` but not `axb`. This holds on every engine.
 DuckDB, Dremio and Snowflake get an explicit `ESCAPE '\'`, because they read the
-backslash literally without one. `contains`, `starts_with` and `ends_with` take
-a plain value and escape its wildcards themselves.
+backslash literally without one. `contains`, `starts_with`, `ends_with`,
+`icontains`, `istarts_with` and `iends_with` take a plain value and escape its
+wildcards themselves: `icontains 'a_b'` finds `A_B` but not `axb`.
 
 #### Regex Operators
 

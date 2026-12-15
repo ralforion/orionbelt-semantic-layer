@@ -225,7 +225,7 @@ The `timeGrain` is rendered differently per dialect:
 
 ## Pattern Filters
 
-`contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` are a `LIKE`, and match case on every engine: `Name contains 'smith'` does not find `Smith`. `ilike` and `notilike` ignore case on every engine.
+`contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` are a `LIKE`, and match case on every engine: `Name contains 'smith'` does not find `Smith`. `ilike` and `notilike` ignore case on every engine, and so do `icontains`, `istarts_with` and `iends_with`, which are written as `ilike` is.
 
 | Engine | `contains 'search'` | `ilike '%search%'` |
 |---|---|---|
@@ -236,9 +236,9 @@ The `timeGrain` is rendered differently per dialect:
 | Dremio | `"column" LIKE '%search%' ESCAPE '\'` | `ILIKE("column", '%search%', '\')` |
 | BigQuery | `` `column` LIKE '%search%' `` | `` LOWER(`column`) LIKE LOWER('%search%') `` |
 | Oracle | `"column" LIKE '%search%' ESCAPE '\'` | `LOWER("column") LIKE LOWER('%search%') ESCAPE '\'` |
-| MySQL | `` `column` LIKE '%search%' COLLATE utf8mb4_bin `` | `` LOWER(`column`) LIKE LOWER('%search%') `` |
+| MySQL | `` `column` LIKE '%search%' COLLATE utf8mb4_bin `` | `` LOWER(`column`) LIKE LOWER('%search%') COLLATE utf8mb4_bin `` |
 
-MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column as well. An equality (`=`, `in`) still follows the column's collation on MySQL.
+MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column as well. `ilike` lowers both sides and compares them in `utf8mb4_bin`: case folded, accents apart, as every other engine's `ILIKE` does. An equality (`=`, `in`) still follows the column's collation on MySQL.
 
 ## CAST Handling
 

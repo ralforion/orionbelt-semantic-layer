@@ -54,6 +54,9 @@ _OBML: dict[str, Any] = {
         "Not Void": _measure(filters=[_filter("notcontains", "void")]),
         "Pattern": _measure(filters=[_filter("ilike", "VOID%")]),
         "Escaped": _measure(filters=[_filter("ilike", "VOID\\_%")]),
+        "Caseless": _measure(filters=[_filter("icontains", "50%")]),
+        "Caseless Prefix": _measure(filters=[_filter("istarts_with", "web_")]),
+        "Caseless Suffix": _measure(filters=[_filter("iends_with", "_x")]),
         "Since": _measure(filters=[_filter("gte", "2024-01-01 00:00:00", "timestamp")]),
         "Typical": _measure("mode"),
         "Hashed": {
@@ -88,6 +91,29 @@ class TestBothDialects:
         )
         assert "STARTSWITH(Orders.Status, 'web_')" in d["Prefixed"]["OSSIE_SQL_2026"]
         assert "NOT CONTAINS(Orders.Status, 'void')" in d["Not Void"]["OSSIE_SQL_2026"]
+
+    def test_caseless_substring_filters_lower_both_sides(self) -> None:
+        """``icontains``, ``istarts_with`` and ``iends_with``: in ``ANSI_SQL`` as
+        ``ilike`` is, the value escaped; in ``OSSIE_SQL_2026`` the language's
+        substring functions over ``LOWER``, which need no escaping."""
+        d = _dialects()
+        assert d["Caseless"]["ANSI_SQL"] == (
+            "SUM(CASE WHEN LOWER(Orders.Status) LIKE LOWER('%50\\%%') ESCAPE '\\' "
+            "THEN Orders.Amount END)"
+        )
+        assert d["Caseless"]["OSSIE_SQL_2026"] == (
+            "SUM(CASE WHEN CONTAINS(LOWER(Orders.Status), LOWER('50%')) THEN Orders.Amount END)"
+        )
+        assert "LOWER('web\\_%')" in d["Caseless Prefix"]["ANSI_SQL"]
+        assert (
+            "STARTSWITH(LOWER(Orders.Status), LOWER('web_'))"
+            in (d["Caseless Prefix"]["OSSIE_SQL_2026"])
+        )
+        assert "LOWER('%\\_x')" in d["Caseless Suffix"]["ANSI_SQL"]
+        assert (
+            "ENDSWITH(LOWER(Orders.Status), LOWER('_x'))"
+            in (d["Caseless Suffix"]["OSSIE_SQL_2026"])
+        )
 
     def test_ilike_is_native(self) -> None:
         d = _dialects()["Pattern"]

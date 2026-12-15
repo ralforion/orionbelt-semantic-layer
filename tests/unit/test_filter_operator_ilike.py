@@ -84,8 +84,8 @@ def _compile(op: FilterOperator, value: object, dialect: str = "duckdb") -> str:
         ),
         (
             "mysql",
-            "LOWER(`Customers`.`COUNTRY`) LIKE LOWER('u%')",
-            "LOWER(`Customers`.`COUNTRY`) NOT LIKE LOWER('u%')",
+            "LOWER(`Customers`.`COUNTRY`) LIKE LOWER('u%') COLLATE utf8mb4_bin",
+            "LOWER(`Customers`.`COUNTRY`) NOT LIKE LOWER('u%') COLLATE utf8mb4_bin",
         ),
     ],
 )

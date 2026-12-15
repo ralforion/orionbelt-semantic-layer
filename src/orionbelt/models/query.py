@@ -56,6 +56,11 @@ class FilterOperator(StrEnum):
     IS_NOT_NULL = "is_not_null"
     STARTS_WITH = "starts_with"
     ENDS_WITH = "ends_with"
+    # Case-insensitive contains / starts_with / ends_with: the value is text,
+    # matched literally, as theirs is.
+    ICONTAINS = "icontains"
+    ISTARTS_WITH = "istarts_with"
+    IENDS_WITH = "iends_with"
     RELATIVE = "relative"
     # Regex match (per-dialect implementation; pattern is the value).
     REGEX = "regex"

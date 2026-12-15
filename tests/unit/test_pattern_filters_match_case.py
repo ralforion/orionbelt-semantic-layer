@@ -89,9 +89,11 @@ def test_mysql_negates_the_match(model: SemanticModel) -> None:
 
 @pytest.mark.parametrize("dialect", DIALECTS)
 def test_ilike_ignores_case(model: SemanticModel, dialect: str) -> None:
+    """Accents stay apart, as in every other engine's ILIKE: on MySQL the
+    lowered pattern takes ``utf8mb4_bin``, whose column's default ignores them."""
     where = _where(model, dialect, "ilike", "%smith%")
     assert "ILIKE" in where.upper() or "LOWER" in where.upper(), where
-    assert "utf8mb4_bin" not in where, where
+    assert ("COLLATE utf8mb4_bin" in where) is (dialect == "mysql"), where
 
 
 def test_an_obsql_like_on_mysql_matches_case(model: SemanticModel) -> None:

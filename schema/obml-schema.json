@@ -389,7 +389,10 @@
         "ilike",
         "notilike",
         "starts_with",
-        "ends_with"
+        "ends_with",
+        "icontains",
+        "istarts_with",
+        "iends_with"
       ]
     },
     "staticFilterOperator": {
@@ -415,6 +418,9 @@
         "notilike",
         "starts_with",
         "ends_with",
+        "icontains",
+        "istarts_with",
+        "iends_with",
         "=",
         "!=",
         ">",
@@ -1561,6 +1567,9 @@
             "is_not_null",
             "starts_with",
             "ends_with",
+            "icontains",
+            "istarts_with",
+            "iends_with",
             "relative",
             "regex",
             "notregex",

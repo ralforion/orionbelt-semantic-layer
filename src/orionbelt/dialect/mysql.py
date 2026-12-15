@@ -1035,8 +1035,16 @@ class MySQLDialect(Dialect):
         return f"{col_sql} {op} {pat_sql} COLLATE utf8mb4_bin{self._like_escape_sql()}"
 
     def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
-        """MySQL has no ILIKE: compare ``LOWER`` of both sides."""
-        return self._compile_lower_like(column, pattern, negated=negated)
+        """MySQL has no ILIKE: compare ``LOWER`` of both sides, in ``utf8mb4_bin``.
+
+        ``LOWER`` folds the case. The collation keeps the accents apart, as every
+        other engine's ``ILIKE`` does: under the column's default
+        (``utf8mb4_0900_ai_ci``), ``ilike '%é%'`` also found ``Cafe``.
+        """
+        col_sql = self.compile_expr(FunctionCall(name="LOWER", args=[column]))
+        pat_sql = self.compile_expr(FunctionCall(name="LOWER", args=[Literal.string(pattern)]))
+        op = "NOT LIKE" if negated else "LIKE"
+        return f"{col_sql} {op} {pat_sql} COLLATE utf8mb4_bin{self._like_escape_sql()}"
 
     def compile_regex_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """MySQL uses ``REGEXP`` / ``NOT REGEXP``."""

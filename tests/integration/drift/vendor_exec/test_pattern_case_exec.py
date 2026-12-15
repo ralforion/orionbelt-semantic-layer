@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 
 """``contains``, ``starts_with``, ``ends_with`` and ``like`` match case, and
-``ilike`` ignores it, on every engine.
+``ilike``, ``icontains``, ``istarts_with`` and ``iends_with`` ignore it, on
+every engine, accents kept apart either way.
 
 Each pattern filter is a ``LIKE``. MySQL compares text by the column's
 collation, whose default ignores case and accents, so ``contains 'Smith'``
@@ -68,6 +69,14 @@ CASES: list[tuple[str, str, set[str]]] = [
     ("like", "Caf_", {"Café", "Cafe"}),
     ("contains", "_", {"a_b"}),
     ("ilike", "%smith%", {"Smith", "smith", "SMITH"}),
+    # Case folded, accents kept apart, as by every engine's ILIKE.
+    ("ilike", "%É%", {"Café"}),
+    ("icontains", "SMITH", {"Smith", "smith", "SMITH"}),
+    ("istarts_with", "sM", {"Smith", "smith", "SMITH"}),
+    ("iends_with", "Th", {"Smith", "smith", "SMITH"}),
+    ("icontains", "É", {"Café"}),
+    # The value is plain text: its _ matches itself.
+    ("icontains", "A_B", {"a_b"}),
 ]
 
 
