@@ -365,6 +365,34 @@ class TestLiteralArguments:
                 "split_part({Zip}, '-', -2)",
                 "calls 'split_part' with n -2, which is below 1: fields are numbered from 1",
             ),
+            # The parser removes parentheses and folds a sign, so these are the
+            # same values written another way.
+            (
+                "lpad({Zip}, 8, (''))",
+                "calls 'lpad' with fill (''), which is empty",
+            ),
+            (
+                "split_part({Zip}, '-', (0))",
+                "calls 'split_part' with n (0), which is below 1",
+            ),
+            (
+                "split_part({Zip}, '-', - 2)",
+                "calls 'split_part' with n - 2, which is below 1",
+            ),
+            (
+                "split_part({Zip}, '-', .5)",
+                "calls 'split_part' with n .5, which is below 1",
+            ),
+            (
+                "split_part({Zip}, '-', 1.5)",
+                "calls 'split_part' with n 1.5, which has a decimal point: a field number "
+                "is a whole number",
+            ),
+            # DuckDB refuses a decimal field number even when it is whole.
+            (
+                "split_part({Zip}, '-', 2.0)",
+                "calls 'split_part' with n 2.0, which has a decimal point",
+            ),
         ],
     )
     def test_refused(self, expression: str, message: str) -> None:
@@ -382,9 +410,13 @@ class TestLiteralArguments:
             "split_part({Zip}, ' ', 2)",
             "lpad({Zip}, 8, '0')",
             "rpad({Zip}, 8, ' ')",
-            # Computed from data: not knowable before the query runs.
+            "split_part({Zip}, '-', (3))",
+            # Computed from data, or by a function or an operator: not knowable
+            # before the query runs.
             "split_part({Zip}, {Zip}, length({Zip}))",
             "lpad({Zip}, 8, {Zip})",
+            "lpad({Zip}, 8, concat('', ''))",
+            "split_part({Zip}, '-', 1 - 1)",
         ],
     )
     def test_accepted(self, expression: str) -> None:
