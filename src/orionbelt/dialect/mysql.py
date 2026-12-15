@@ -1022,17 +1022,24 @@ class MySQLDialect(Dialect):
 
         MySQL compares text by the column's collation, and the default
         (``utf8mb4_0900_ai_ci``) ignores case and accents, so ``contains
-        'smith'`` found ``Smith``. The pattern takes ``utf8mb4_bin``, which the
-        comparison then follows: on a ``latin1`` column too, which MySQL
-        converts, where a ``COLLATE`` on the column is refused ('COLLATION
-        utf8mb4_bin is not valid for CHARACTER SET latin1'). ``_`` still
-        matches one character, and a backslash still escapes. ``ilike``
-        ignores case (:meth:`compile_ilike_match`).
+        'smith'`` found ``Smith``. The pattern takes ``utf8mb4_bin``
+        (:meth:`_binary`), which the comparison then follows: on a ``latin1``
+        column too, which MySQL converts, where a ``COLLATE`` on the column is
+        refused ('COLLATION utf8mb4_bin is not valid for CHARACTER SET
+        latin1'). ``_`` still matches one character, and a backslash still
+        escapes. ``ilike`` ignores case (:meth:`compile_ilike_match`).
         """
         col_sql = self.compile_expr(column, _parent_prec=self._PREC_CMP)
-        pat_sql = self.compile_expr(Literal.string(pattern))
+        pat_sql = self._binary(self.compile_expr(Literal.string(pattern)))
         op = "NOT LIKE" if negated else "LIKE"
-        return f"{col_sql} {op} {pat_sql} COLLATE utf8mb4_bin{self._like_escape_sql()}"
+        return f"{col_sql} {op} {pat_sql}{self._like_escape_sql()}"
+
+    @staticmethod
+    def _binary(text_sql: str) -> str:
+        """*text_sql* in ``utf8mb4_bin``, converted to ``utf8mb4`` first: a
+        literal is in the connection's character set, and a ``latin1`` or
+        ``utf8mb3`` one takes no ``utf8mb4`` collation (error 1253)."""
+        return f"CONVERT({text_sql} USING utf8mb4) COLLATE utf8mb4_bin"
 
     def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """MySQL has no ILIKE: compare ``LOWER`` of both sides, in ``utf8mb4_bin``.
@@ -1042,9 +1049,9 @@ class MySQLDialect(Dialect):
         (``utf8mb4_0900_ai_ci``), ``ilike '%é%'`` also found ``Cafe``.
         """
         col_sql = self.compile_expr(FunctionCall(name="LOWER", args=[column]))
-        pat_sql = self.compile_expr(FunctionCall(name="LOWER", args=[Literal.string(pattern)]))
+        pat_sql = self._binary(f"LOWER({self.compile_expr(Literal.string(pattern))})")
         op = "NOT LIKE" if negated else "LIKE"
-        return f"{col_sql} {op} {pat_sql} COLLATE utf8mb4_bin{self._like_escape_sql()}"
+        return f"{col_sql} {op} {pat_sql}{self._like_escape_sql()}"
 
     def compile_regex_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """MySQL uses ``REGEXP`` / ``NOT REGEXP``."""

@@ -266,7 +266,7 @@ If the query filtered with `{ field: "Customer Country", op: "contains", value: 
 === "MySQL"
 
     ```sql
-    `Customers`.`COUNTRY` LIKE '%United%' COLLATE utf8mb4_bin
+    `Customers`.`COUNTRY` LIKE CONVERT('%United%' USING utf8mb4) COLLATE utf8mb4_bin
     ```
 
 === "Oracle"

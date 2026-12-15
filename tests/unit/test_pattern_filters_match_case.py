@@ -76,14 +76,16 @@ def test_a_pattern_matches_case(model: SemanticModel, dialect: str, op: str, pat
     """A plain ``LIKE``: no ``ILIKE`` and no ``LOWER``, and on MySQL a pattern
     in a collation that tells case apart."""
     where = _where(model, dialect, op, "Smith")
-    assert f"LIKE {pattern}" in where, where
+    assert f"LIKE {pattern}" in where or f"LIKE CONVERT({pattern} USING utf8mb4)" in where, where
     assert "ILIKE" not in where.upper() and "LOWER" not in where.upper(), where
     assert ("COLLATE utf8mb4_bin" in where) is (dialect == "mysql"), where
 
 
 def test_mysql_negates_the_match(model: SemanticModel) -> None:
+    """The pattern is converted to utf8mb4 first: a literal is in the connection's
+    character set, and a latin1 or utf8mb3 one takes no utf8mb4 collation."""
     assert _where(model, "mysql", "notcontains", "Smith").endswith(
-        "NOT LIKE '%Smith%' COLLATE utf8mb4_bin"
+        "NOT LIKE CONVERT('%Smith%' USING utf8mb4) COLLATE utf8mb4_bin"
     )
 
 
@@ -102,4 +104,4 @@ def test_an_obsql_like_on_mysql_matches_case(model: SemanticModel) -> None:
 
     query = translate_sql_to_query('SELECT "Name" FROM model WHERE "Name" LIKE \'Sm%\'', model)
     sql = CompilationPipeline().compile(query, model, "mysql").sql
-    assert "LIKE 'Sm%' COLLATE utf8mb4_bin" in sql
+    assert "LIKE CONVERT('Sm%' USING utf8mb4) COLLATE utf8mb4_bin" in sql

@@ -131,6 +131,50 @@ def test_mysql_pattern_case(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 
 
+@pytest.mark.parametrize("charset", ["latin1", "utf8"])
+def test_mysql_pattern_case_on_another_connection_charset(
+    vendor_mysql: VendorTarget, charset: str
+) -> None:
+    """A literal is in the connection's character set, and a ``latin1`` or
+    ``utf8`` (``utf8mb3``) one takes no ``utf8mb4`` collation: ``'x' COLLATE
+    utf8mb4_bin`` failed there (error 1253). The pattern is converted first."""
+    pymysql = pytest.importorskip("pymysql")
+    from orionbelt.compiler.pipeline import CompilationPipeline
+
+    model = _prepare(vendor_mysql)
+    named = {f"p{n}": name for n, name in enumerate(NAMES, start=1)}
+    env = vendor_mysql.connection_env
+    conn = pymysql.connect(
+        host=env["MYSQL_HOST"],
+        port=int(env["MYSQL_PORT"]),
+        user=env["MYSQL_USER"],
+        password=env["MYSQL_PASSWORD"],
+        database=env["MYSQL_DATABASE"],
+        charset=charset,
+    )
+    failures: dict[str, Any] = {}
+    try:
+        for op, value, kept in CASES:
+            query = {
+                "select": {"fields": ["People.Person ID"]},
+                "where": [{"field": "Name", "op": op, "value": value}],
+            }
+            sql = (
+                CompilationPipeline().compile(QueryObject.model_validate(query), model, "mysql").sql
+            )
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(sql)
+                    got: Any = {named[str(row[0]).strip()] for row in cur.fetchall()}
+            except Exception as exc:  # each case's outcome, not just the first
+                got = str(exc).splitlines()[0][:160]
+            if got != kept:
+                failures[f"{op} {value!r}"] = got
+    finally:
+        conn.close()
+    assert not failures, f"mysql over {charset}: {failures}"
+
+
 def test_clickhouse_pattern_case(vendor_clickhouse: VendorTarget) -> None:
     _assert_all(vendor_clickhouse)
 

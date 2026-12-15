@@ -734,7 +734,7 @@ OrionBelt supports two operator naming conventions — OBML style and SQL style.
 `contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` match
 case on every engine: `Name contains 'smith'` does not find `Smith`. MySQL
 compares text by the column's collation, which ignores case by default, so there
-the pattern takes `COLLATE utf8mb4_bin`. `icontains`, `istarts_with` and
+the pattern is converted to `utf8mb4` and takes `COLLATE utf8mb4_bin`. `icontains`, `istarts_with` and
 `iends_with` are the same matches ignoring case: `Name icontains 'smith'` finds
 `Smith`, `smith` and `SMITH`. They take a plain value, as `contains` does, and
 are written as `ilike` is on each engine.
