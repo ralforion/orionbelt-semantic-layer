@@ -60,6 +60,12 @@ measures:
     aggregation: sum
     resultType: float
     total: true
+  Declared Double:
+    columns: [{{dataObject: Sales, column: Amount}}]
+    aggregation: sum
+    dataType: double
+metrics:
+  Declared Bigint: {{expression: '{{[Revenue]}} * 2', dataType: bigint}}
 """
 
 #: (filters, with each value as text, as a number, and the codes kept).
@@ -83,6 +89,16 @@ CASES: dict[str, tuple[dict[str, Any], dict[str, Any], set[str]]] = {
         {"having": [{"field": "Revenue", "op": "between", "value": ["3.5", "7.5"]}]},
         {"having": [{"field": "Revenue", "op": "between", "value": [3.5, 7.5]}]},
         {"a", "b"},
+    ),
+    "having on a measure declaring dataType: double": (
+        {"having": [{"field": "Declared Double", "op": ">", "value": "5"}]},
+        {"having": [{"field": "Declared Double", "op": ">", "value": 5}]},
+        {"a"},
+    ),
+    "having on a metric declaring dataType: bigint": (
+        {"having": [{"field": "Declared Bigint", "op": "<", "value": "0"}]},
+        {"having": [{"field": "Declared Bigint", "op": "<", "value": 0}]},
+        {"c"},
     ),
     "having beside a total": (
         {
@@ -128,7 +144,8 @@ def _prepare(target: VendorTarget) -> SemanticModel:
 
 
 def _codes(target: VendorTarget, model: SemanticModel, filters: dict[str, Any]) -> set[str]:
-    select = {"dimensions": ["Code"], "measures": ["Revenue", "All Sales"]}
+    measures = ["Revenue", "All Sales", "Declared Double", "Declared Bigint"]
+    select = {"dimensions": ["Code"], "measures": measures}
     rows = _run(target, model, QueryObject.model_validate({"select": select, **filters}))
     return {row["code"] for row in rows}
 

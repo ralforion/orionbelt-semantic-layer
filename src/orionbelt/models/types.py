@@ -84,6 +84,16 @@ BUILTIN_DEFAULT = DecimalType(precision=18, scale=2)
 DIVISION_DEFAULT = DecimalType(precision=18, scale=6)
 FLOAT_DEFAULT = SimpleType(name="double")
 
+#: The simple types whose values are numbers; every ``decimal(p, s)`` is one too.
+_NUMBER_NAMES = frozenset({"bigint", "integer", "double"})
+
+
+def names_a_number(data_type: OBMLType) -> bool:
+    """Whether a value of *data_type* is a number: ``bigint``, ``integer``,
+    ``double`` or a ``decimal(p, s)``. A ``dataType`` names these, where an
+    ``abstractType`` or a ``resultType`` names ``int``, ``float`` and ``decimal``."""
+    return isinstance(data_type, DecimalType) or data_type.name in _NUMBER_NAMES
+
 
 def parse_data_type(raw: str) -> OBMLType:
     """Parse a data_type string into a structured OBMLType.

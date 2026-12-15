@@ -111,7 +111,13 @@ from orionbelt.models.suggestions import (
     measure_names,
     suggest_names,
 )
-from orionbelt.models.types import DecimalType, SimpleType, decimal_width, parse_data_type
+from orionbelt.models.types import (
+    DecimalType,
+    SimpleType,
+    decimal_width,
+    names_a_number,
+    parse_data_type,
+)
 from orionbelt.models.warnings import WarningCode, warning
 
 if TYPE_CHECKING:
@@ -770,10 +776,7 @@ def compares_as_number(
     metric = model.metrics.get(name) if measure is None else None
     declared = measure.data_type if measure is not None else metric.data_type if metric else None
     if declared:
-        parsed = parse_data_type(declared)
-        return isinstance(parsed, DecimalType) or (
-            isinstance(parsed, SimpleType) and parsed.name in {kind.value for kind in NUMBER_TYPES}
-        )
+        return names_a_number(parse_data_type(declared))
     if measure is not None:
         return measure.result_type in NUMBER_TYPES and not measure_holds_times(model, measure)
     if metric is None:

@@ -20,6 +20,7 @@ from orionbelt.compiler.filters import _number_of
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel
+from orionbelt.models.types import names_a_number, parse_data_type
 from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
 
@@ -46,9 +47,19 @@ measures:
     resultType: float
     total: true
   Top Code: {columns: [{dataObject: Sales, column: Code}], aggregation: max, resultType: string}
+  As Double: {columns: [{dataObject: Sales, column: Amount}], aggregation: sum, dataType: double}
+  As Bigint: {columns: [{dataObject: Sales, column: Amount}], aggregation: sum, dataType: bigint}
+  As Integer: {columns: [{dataObject: Sales, column: Amount}], aggregation: sum, dataType: integer}
+  As Decimal:
+    columns: [{dataObject: Sales, column: Amount}]
+    aggregation: sum
+    dataType: decimal(18, 2)
+  As Text: {columns: [{dataObject: Sales, column: Amount}], aggregation: max, dataType: string}
 metrics:
   Margin: {expression: '{[Revenue]} / 2'}
   Top Again: {expression: '{[Top Code]}'}
+  Double Metric: {expression: '{[Revenue]} / 2', dataType: double}
+  Bigint Metric: {expression: '{[Revenue]} * 2', dataType: bigint}
 """
 
 
@@ -112,6 +123,36 @@ def test_text_on_a_field_of_numbers_is_the_number(
     assert _condition(model, **body).endswith(condition)
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["As Double", "As Bigint", "As Integer", "As Decimal", "Double Metric", "Bigint Metric"],
+)
+def test_a_declared_data_type_of_numbers_compares_the_number(
+    model: SemanticModel, field: str
+) -> None:
+    """A ``dataType`` names ``double``, ``bigint``, ``integer`` and ``decimal(p,
+    s)``, not the ``float`` and ``int`` of a ``resultType``: a measure or metric
+    declaring one compared ``> '1.5'``, which BigQuery refused."""
+    having = [{"field": field, "op": ">", "value": "1.5"}]
+    assert _condition(model, having=having).endswith("> 1.5")
+
+
+@pytest.mark.parametrize(
+    ("data_type", "number"),
+    [
+        ("double", True),
+        ("bigint", True),
+        ("integer", True),
+        ("decimal(18, 2)", True),
+        ("string", False),
+        ("date", False),
+        ("boolean", False),
+    ],
+)
+def test_the_data_types_of_numbers(data_type: str, number: bool) -> None:
+    assert names_a_number(parse_data_type(data_type)) is number
+
+
 def test_a_total_beside_a_having_compares_the_number(model: SemanticModel) -> None:
     """The filter is moved past the total's window with its value typed."""
     query = QueryObject.model_validate(
@@ -133,6 +174,7 @@ def test_a_total_beside_a_having_compares_the_number(model: SemanticModel) -> No
         ({"where": [{"field": "Code", "op": "=", "value": "5"}]}, "= '5'"),
         ({"having": [{"field": "Top Code", "op": "=", "value": "5"}]}, "= '5'"),
         ({"having": [{"field": "Top Again", "op": "=", "value": "5"}]}, "= '5'"),
+        ({"having": [{"field": "As Text", "op": "=", "value": "5"}]}, "= '5'"),
         # A pattern is a pattern.
         ({"where": [{"field": "Sales.Units", "op": "like", "value": "1%"}]}, "LIKE '1%'"),
     ],
