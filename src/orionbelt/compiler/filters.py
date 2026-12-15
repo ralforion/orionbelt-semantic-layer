@@ -52,6 +52,7 @@ from orionbelt.compiler.period_literals import (
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import FilterOperator, QueryFilter, UsePathName
 from orionbelt.models.semantic import (
+    NUMBER_TYPES,
     DataObject,
     DataType,
     Dimension,
@@ -319,6 +320,7 @@ def build_filter_expr(
     utc: Expr | None = None,
     apart: bool = False,
     temporal: bool = False,
+    numeric: bool = False,
 ) -> Expr | None:
     """Build a filter expression from operator and value.
 
@@ -332,7 +334,9 @@ def build_filter_expr(
     clock time, is of (:class:`~orionbelt.ast.nodes.UtcPeriod`), and *apart*
     says so of a ``where`` filter's period. *temporal* where the field's values
     are dates or times, which a date-bearing field's and a date measure's are
-    anyway: its text values are marked so (:attr:`Literal.temporal`).
+    anyway: its text values are marked so (:attr:`Literal.temporal`). *numeric*
+    where the field's values are numbers: a text value that spells one is that
+    number (:func:`_value`).
 
     A filter on a timestamp column read in the query's zone, or on a period of
     one, compares the column as stored with the moments its values are there
@@ -347,6 +351,7 @@ def build_filter_expr(
         date_bearing=date_bearing,
         fiscal_start=fiscal_start,
         temporal=temporal or date_bearing or dates,
+        numeric=numeric,
     )
     return _values_read(
         predicate,
@@ -406,6 +411,7 @@ def _build_filter_expr(
     date_bearing: bool,
     fiscal_start: int,
     temporal: bool = False,
+    numeric: bool = False,
 ) -> Expr | None:
     op = qf.op
     val = qf.value
@@ -414,29 +420,29 @@ def _build_filter_expr(
 
     match op:
         case FilterOperator.EQUALS | FilterOperator.EQ:
-            return BinaryOp(left=col, op="=", right=_value(val, temporal))
+            return BinaryOp(left=col, op="=", right=_value(val, temporal, numeric))
         case FilterOperator.NOT_EQUALS | FilterOperator.NEQ:
-            return BinaryOp(left=col, op="<>", right=_value(val, temporal))
+            return BinaryOp(left=col, op="<>", right=_value(val, temporal, numeric))
         case FilterOperator.GT | FilterOperator.GREATER:
-            return BinaryOp(left=col, op=">", right=_value(val, temporal))
+            return BinaryOp(left=col, op=">", right=_value(val, temporal, numeric))
         case FilterOperator.GTE | FilterOperator.GREATER_EQ:
-            return BinaryOp(left=col, op=">=", right=_value(val, temporal))
+            return BinaryOp(left=col, op=">=", right=_value(val, temporal, numeric))
         case FilterOperator.LT | FilterOperator.LESS:
-            return BinaryOp(left=col, op="<", right=_value(val, temporal))
+            return BinaryOp(left=col, op="<", right=_value(val, temporal, numeric))
         case FilterOperator.LTE | FilterOperator.LESS_EQ:
-            return BinaryOp(left=col, op="<=", right=_value(val, temporal))
+            return BinaryOp(left=col, op="<=", right=_value(val, temporal, numeric))
         case FilterOperator.IN_LIST | FilterOperator.IN:
             vals: list[Expr] = (
-                [_value(v, temporal) for v in val]
+                [_value(v, temporal, numeric) for v in val]
                 if isinstance(val, list)
-                else [_value(val, temporal)]
+                else [_value(val, temporal, numeric)]
             )
             return InList(expr=col, values=vals)
         case FilterOperator.NOT_IN_LIST | FilterOperator.NOT_IN:
             not_vals: list[Expr] = (
-                [_value(v, temporal) for v in val]
+                [_value(v, temporal, numeric) for v in val]
                 if isinstance(val, list)
-                else [_value(val, temporal)]
+                else [_value(val, temporal, numeric)]
             )
             return InList(expr=col, values=not_vals, negated=True)
         case FilterOperator.SET | FilterOperator.IS_NOT_NULL:
@@ -466,19 +472,19 @@ def _build_filter_expr(
             if isinstance(val, list) and len(val) >= 2:
                 return Between(
                     expr=col,
-                    low=_value(val[0], temporal),
-                    high=_value(val[1], temporal),
+                    low=_value(val[0], temporal, numeric),
+                    high=_value(val[1], temporal, numeric),
                 )
-            return BinaryOp(left=col, op="=", right=_value(val, temporal))
+            return BinaryOp(left=col, op="=", right=_value(val, temporal, numeric))
         case FilterOperator.NOT_BETWEEN:
             if isinstance(val, list) and len(val) >= 2:
                 return Between(
                     expr=col,
-                    low=_value(val[0], temporal),
-                    high=_value(val[1], temporal),
+                    low=_value(val[0], temporal, numeric),
+                    high=_value(val[1], temporal, numeric),
                     negated=True,
                 )
-            return BinaryOp(left=col, op="<>", right=_value(val, temporal))
+            return BinaryOp(left=col, op="<>", right=_value(val, temporal, numeric))
         case FilterOperator.REGEX | FilterOperator.NOT_REGEX:
             if not isinstance(val, str):
                 errors.append(
@@ -702,10 +708,51 @@ def _extract_filter_value(fv: FilterValue) -> str | int | float | Decimal | bool
     return fv.value_string  # fallback
 
 
-def _value(value: str | int | float | Decimal | bool | None, temporal: bool) -> Literal:
+def _value(
+    value: str | int | float | Decimal | bool | None, temporal: bool, numeric: bool = False
+) -> Literal:
     """*value* as a literal, text marked as compared with a date or a time where
-    *temporal* (:attr:`~orionbelt.ast.nodes.Literal.temporal`)."""
+    *temporal* (:attr:`~orionbelt.ast.nodes.Literal.temporal`).
+
+    Where *numeric*, text that spells a number is that number
+    (:func:`_number_of`), as the value written as a number is. BigQuery compares
+    no number with text ('No matching signature for operator < for argument
+    types: FLOAT64, STRING'); every other engine read the text as the number.
+    Other text is left as it is.
+    """
+    if numeric and isinstance(value, str):
+        number = _number_of(value)
+        if number is not None:
+            return Literal(value=number)
     return Literal(value=value, temporal=temporal and isinstance(value, str))
+
+
+#: A number in plain notation, of at most the 1000 digits a dialect writes as a
+#: literal: an integer, or a decimal with a point.
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:\d{1,500}(?:\.\d{0,500})?|\.\d{1,500})")
+
+
+def _number_of(text: str) -> int | Decimal | None:
+    """The number *text* spells in plain notation, ``None`` where it spells none:
+    an integer as one, a decimal exactly (``'0.1'`` is not the double nearest it)."""
+    spelled = text.strip()
+    if _PLAIN_NUMBER.fullmatch(spelled) is None:
+        return None
+    return Decimal(spelled) if "." in spelled else int(spelled)
+
+
+def column_holds_numbers(model: SemanticModel, obj_name: str, col_name: str) -> bool:
+    """Whether the column *obj_name*.*col_name* holds numbers: its
+    ``abstractType`` is ``int``, ``float`` or ``decimal``."""
+    obj = model.data_objects.get(obj_name)
+    column = obj.columns.get(col_name) if obj else None
+    return column is not None and column.abstract_type in NUMBER_TYPES
+
+
+def dimension_holds_numbers(model: SemanticModel, dim: Dimension) -> bool:
+    """Whether a filter on *dim* compares numbers: one without a grain, over a
+    column of numbers. Not its ``resultType``, which defaults to ``string``."""
+    return dim.time_grain is None and column_holds_numbers(model, dim.view, dim.column)
 
 
 def _build_single_measure_filter(
@@ -1533,6 +1580,11 @@ def build_exists_filter_expr(
                 date_bearing=date_bearing,
                 fiscal_start=model.fiscal_start_month,
                 week_start=model.week_start,
+                numeric=(
+                    column_holds_numbers(model, ref_object, ref_column)
+                    if dim is None
+                    else dimension_holds_numbers(model, dim)
+                ),
             )
         if sub_expr is not None:
             where_parts.append(sub_expr)
@@ -1591,6 +1643,7 @@ def static_filter_predicate(
         date_bearing=date_bearing,
         fiscal_start=model.fiscal_start_month,
         week_start=model.week_start,
+        numeric=column_holds_numbers(model, mf.data_object, mf.column),
     )
 
 

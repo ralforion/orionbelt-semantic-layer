@@ -74,6 +74,7 @@ from orionbelt.models.query import (
 from orionbelt.models.semantic import (
     CASTABLE_TEMPORAL_TYPES,
     DATE_BEARING_TYPES,
+    NUMBER_TYPES,
     SUB_DAY_GRAINS,
     AggregationType,
     CumulativeAggType,
@@ -753,6 +754,36 @@ def compares_as_time(model: SemanticModel, name: str, _seen: frozenset[str] = fr
         return measure_holds_times(model, measure)
     base = _base_of(metric) if metric is not None else None
     return base is not None and base not in _seen and compares_as_time(model, base, _seen | {name})
+
+
+def compares_as_number(
+    model: SemanticModel, name: str, _seen: frozenset[str] = frozenset()
+) -> bool:
+    """Whether a filter on a measure or a metric compares a number.
+
+    Its values are numbers where its ``dataType`` says so, where it has one;
+    else a measure's where its type is one and its values are no times. A
+    metric computes a number of its own unless it returns its base's values
+    (:func:`_base_of`), or is only a reference to another measure or metric.
+    """
+    measure = model.effective_measures.get(name)
+    metric = model.metrics.get(name) if measure is None else None
+    declared = measure.data_type if measure is not None else metric.data_type if metric else None
+    if declared:
+        parsed = parse_data_type(declared)
+        return isinstance(parsed, DecimalType) or (
+            isinstance(parsed, SimpleType) and parsed.name in {kind.value for kind in NUMBER_TYPES}
+        )
+    if measure is not None:
+        return measure.result_type in NUMBER_TYPES and not measure_holds_times(model, measure)
+    if metric is None:
+        return False
+    sole = SOLE_REFERENCE.fullmatch(metric.expression or "")
+    derived = metric.type is MetricType.DERIVED and metric.period_over_period is None
+    base = _base_of(metric) or (sole.group(1) if sole and derived else None)
+    if base is None:
+        return True
+    return base not in _seen and compares_as_number(model, base, _seen | {name})
 
 
 def _base_of(metric: Metric) -> str | None:
