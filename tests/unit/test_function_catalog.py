@@ -337,6 +337,60 @@ class TestJsonPaths:
         assert len(non_scalar) >= 2, "object and array paths must both be pinned"
 
 
+class TestLiteralArguments:
+    """An empty delimiter or fill, and a field numbered below 1, written as
+    literals: the engines answer them differently, some with an error, so the
+    model is refused."""
+
+    @pytest.mark.parametrize(
+        ("expression", "message"),
+        [
+            (
+                "split_part({Zip}, '', 1)",
+                "calls 'split_part' with delim '', which is empty",
+            ),
+            (
+                "lpad({Zip}, 8, '')",
+                "calls 'lpad' with fill '', which is empty",
+            ),
+            (
+                "rpad({Zip}, 8, '')",
+                "calls 'rpad' with fill '', which is empty",
+            ),
+            (
+                "split_part({Zip}, '-', 0)",
+                "calls 'split_part' with n 0, which is below 1: fields are numbered from 1",
+            ),
+            (
+                "split_part({Zip}, '-', -2)",
+                "calls 'split_part' with n -2, which is below 1: fields are numbered from 1",
+            ),
+        ],
+    )
+    def test_refused(self, expression: str, message: str) -> None:
+        errors = [e for e in _validate(expression) if e.code == "INVALID_FUNCTION_ARGUMENT"]
+        assert len(errors) == 1
+        assert message in errors[0].message
+
+    def test_both_refusals_in_one_call_are_reported(self) -> None:
+        assert _errors_for("split_part({Zip}, '', 0)").count("INVALID_FUNCTION_ARGUMENT") == 2
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            "split_part({Zip}, '-', 1)",
+            "split_part({Zip}, ' ', 2)",
+            "lpad({Zip}, 8, '0')",
+            "rpad({Zip}, 8, ' ')",
+            # Computed from data: not knowable before the query runs.
+            "split_part({Zip}, {Zip}, length({Zip}))",
+            "lpad({Zip}, 8, {Zip})",
+        ],
+    )
+    def test_accepted(self, expression: str) -> None:
+        assert "INVALID_FUNCTION_ARGUMENT" not in _errors_for(expression)
+
+
 class TestTimeUnits:
     """The date entries take a literal unit, and every dialect switches on it."""
 
@@ -1398,6 +1452,13 @@ class TestArgumentRewrites:
             " ELSE CHAR_LENGTH(SUBSTRING_INDEX('smith', 'S', 1)) + 1 END)"
         )
         assert _render("position('S', 'smith')", "clickhouse") == "positionUTF8('smith', 'S')"
+
+    def test_an_empty_needle_is_at_one_on_dremio(self) -> None:
+        """Dremio's POSITION gives 0 for an empty needle; the others give 1."""
+        assert _render("position('', 'abc')", "dremio") == (
+            "(CASE WHEN 'abc' IS NULL THEN NULL WHEN CHAR_LENGTH('') = 0 THEN 1"
+            " ELSE POSITION('' IN 'abc') END)"
+        )
 
     def test_postgres_has_starts_with_but_not_ends_with(self) -> None:
         assert _render("starts_with('abcd', 'ab')", "postgres") == "STARTS_WITH('abcd', 'ab')"

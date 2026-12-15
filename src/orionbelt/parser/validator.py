@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from collections.abc import Iterator
+from decimal import Decimal
 
 import networkx as nx
 
@@ -268,6 +270,15 @@ def _is_list_valued(expr: object) -> bool:
         if name in _LIST_PASSTHROUGH:
             return any(_is_list_valued(arg) for arg in expr.args)
     return False
+
+
+_PLAIN_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
+
+
+def _number_below_one(argument: str) -> bool:
+    """Whether source argument *argument* is a number written out below 1."""
+    text = argument.strip()
+    return _PLAIN_NUMBER.fullmatch(text) is not None and Decimal(text) < 1
 
 
 class SemanticValidator:
@@ -1869,6 +1880,7 @@ class SemanticValidator:
         errors.extend(self._check_expression_units(model))
         errors.extend(self._check_expression_cast_targets(model))
         errors.extend(self._check_expression_json_paths(model))
+        errors.extend(self._check_expression_literal_arguments(model))
         return errors
 
     @staticmethod
@@ -1957,6 +1969,61 @@ class SemanticValidator:
                         context={"function": spec.name, "path": argument},
                     )
                 )
+        return errors
+
+    @staticmethod
+    def _argument_name(signature: str, index: int) -> str:
+        """The name the catalog signature gives argument *index*: ``delim`` for
+        index 1 of ``split_part(x, delim, n)``."""
+        names = signature[signature.index("(") + 1 : signature.rindex(")")].split(",")
+        return names[index].strip().rstrip("?")
+
+    def _check_expression_literal_arguments(self, model: SemanticModel) -> list[SemanticError]:
+        """Refuse a literal argument the engines answer differently.
+
+        ``split_part`` with an empty delimiter and ``lpad``/``rpad`` with an
+        empty fill each answered four or five ways, some of them errors, and a
+        field numbered below 1 is an error on half the engines and ``''`` on the
+        rest. A literal is refused here, alike on every engine; a value computed
+        from data cannot be checked before the query runs and is left to the
+        engine.
+        """
+        errors: list[SemanticError] = []
+        for path, subject, expression in self._expression_bodies(model):
+            for call in find_function_calls(expression):
+                spec = lookup_function(call.name)
+                if spec is None or not spec.accepts(call.arg_count):
+                    continue
+                refused: list[tuple[int, str]] = [
+                    (index, "is empty")
+                    for index in spec.nonempty_arguments
+                    if call.arguments[index].strip() == "''"
+                ]
+                index = spec.one_based_argument
+                if index is not None and _number_below_one(call.arguments[index]):
+                    refused.append((index, "is below 1: fields are numbered from 1"))
+                for index, reason in refused:
+                    name = self._argument_name(spec.signature, index)
+                    errors.append(
+                        SemanticError(
+                            code="INVALID_FUNCTION_ARGUMENT",
+                            message=(
+                                f"{subject} calls '{call.name}' with {name} "
+                                f"{call.arguments[index].strip()}, which {reason}"
+                            ),
+                            path=path,
+                            hint=(
+                                f"The engines answer this {name} differently, some "
+                                f"with an error, so it is not supported. "
+                                f"Canonical signature: {spec.signature}."
+                            ),
+                            context={
+                                "function": spec.name,
+                                "argument": name,
+                                "value": call.arguments[index].strip(),
+                            },
+                        )
+                    )
         return errors
 
     def _check_expression_units(self, model: SemanticModel) -> list[SemanticError]:
