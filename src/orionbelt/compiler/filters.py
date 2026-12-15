@@ -459,6 +459,18 @@ def _build_filter_expr(
             return LikeMatch(column=col, pattern=f"{_escape_like(str(val))}%")
         case FilterOperator.ENDS_WITH:
             return LikeMatch(column=col, pattern=f"%{_escape_like(str(val))}")
+        case FilterOperator.ICONTAINS:
+            return LikeMatch(
+                column=col, pattern=f"%{_escape_like(str(val))}%", case_insensitive=True
+            )
+        case FilterOperator.ISTARTS_WITH:
+            return LikeMatch(
+                column=col, pattern=f"{_escape_like(str(val))}%", case_insensitive=True
+            )
+        case FilterOperator.IENDS_WITH:
+            return LikeMatch(
+                column=col, pattern=f"%{_escape_like(str(val))}", case_insensitive=True
+            )
         case FilterOperator.LIKE | FilterOperator.NOT_LIKE:
             return LikeMatch(column=col, pattern=str(val), negated=op == FilterOperator.NOT_LIKE)
         case FilterOperator.ILIKE | FilterOperator.NOT_ILIKE:
@@ -876,6 +888,15 @@ def _measure_filter_predicate(
         case "ends_with":
             v = values[0] if values else ""
             return LikeMatch(column=col, pattern=f"%{_escape_like(str(v))}")
+        case "icontains":
+            v = values[0] if values else ""
+            return LikeMatch(column=col, pattern=f"%{_escape_like(str(v))}%", case_insensitive=True)
+        case "istarts_with":
+            v = values[0] if values else ""
+            return LikeMatch(column=col, pattern=f"{_escape_like(str(v))}%", case_insensitive=True)
+        case "iends_with":
+            v = values[0] if values else ""
+            return LikeMatch(column=col, pattern=f"%{_escape_like(str(v))}", case_insensitive=True)
         case "like" | "notlike":
             v = values[0] if values else ""
             return LikeMatch(column=col, pattern=str(v), negated=op_str == "notlike")

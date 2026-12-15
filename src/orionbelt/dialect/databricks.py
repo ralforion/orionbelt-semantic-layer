@@ -145,23 +145,6 @@ class DatabricksDialect(Dialect):
     def render_cast(self, expr: Expr, target_type: str) -> Expr:
         return Cast(expr=expr, type_name=target_type)
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-        from orionbelt.ast.nodes import BinaryOp
-
-        return BinaryOp(
-            left=FunctionCall(name="lower", args=[column]),
-            op="LIKE",
-            right=BinaryOp(
-                left=BinaryOp(
-                    left=Literal.string("%"),
-                    op="||",
-                    right=FunctionCall(name="lower", args=[pattern]),
-                ),
-                op="||",
-                right=Literal.string("%"),
-            ),
-        )
-
     # Databricks spells the prefix/suffix tests without the underscore
     # (``startswith`` / ``endswith``, Databricks Runtime 10.4 LTS and above).
     def _render_json_value(self, args: list[Expr]) -> str:

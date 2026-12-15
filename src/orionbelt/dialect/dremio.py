@@ -452,22 +452,6 @@ class DremioDialect(Dialect):
         holds = BinaryOp(left=Cast(expr=verdict, type_name="INT"), op="=", right=Literal.number(0))
         return self.compile_expr(CaseExpr(when_clauses=[(holds, cast)]))
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-
-        return BinaryOp(
-            left=FunctionCall(name="LOWER", args=[column]),
-            op="LIKE",
-            right=BinaryOp(
-                left=BinaryOp(
-                    left=Literal.string("%"),
-                    op="||",
-                    right=FunctionCall(name="LOWER", args=[pattern]),
-                ),
-                op="||",
-                right=Literal.string("%"),
-            ),
-        )
-
     def compile_ilike_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """Dremio has the ``ILIKE(value, pattern, escape)`` function, not the operator.
 

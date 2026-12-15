@@ -1672,18 +1672,6 @@ class Dialect(ABC):
             Grain of the offset (e.g. ``year`` for YoY).
         """
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-        """Default: column LIKE '%' || pattern || '%'."""
-        return BinaryOp(
-            left=column,
-            op="LIKE",
-            right=BinaryOp(
-                left=BinaryOp(left=Literal.string("%"), op="||", right=pattern),
-                op="||",
-                right=Literal.string("%"),
-            ),
-        )
-
     def _map_function_name(self, name: str) -> str:
         """Map a function name to the dialect-specific equivalent.
 

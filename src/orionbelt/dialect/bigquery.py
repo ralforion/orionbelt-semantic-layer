@@ -311,23 +311,6 @@ class BigQueryDialect(Dialect):
     def render_cast(self, expr: Expr, target_type: str) -> Expr:
         return Cast(expr=expr, type_name=target_type)
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-        from orionbelt.ast.nodes import BinaryOp
-
-        return BinaryOp(
-            left=FunctionCall(name="LOWER", args=[column]),
-            op="LIKE",
-            right=BinaryOp(
-                left=BinaryOp(
-                    left=Literal.string("%"),
-                    op="||",
-                    right=FunctionCall(name="LOWER", args=[pattern]),
-                ),
-                op="||",
-                right=Literal.string("%"),
-            ),
-        )
-
     def _render_position(self, args: list[Expr]) -> str:
         """BigQuery has no ``POSITION`` in either form; ``STRPOS`` is the
         equivalent and takes the haystack first.

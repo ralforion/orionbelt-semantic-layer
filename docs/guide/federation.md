@@ -995,7 +995,7 @@ source, neither computed nor dates, which the leg returns as they are stored,
 and compare a string with strings (`equals`, `gt`, `inlist`, `between`,
 `set`, ...): the leg evaluates them over its groups, one per value its engine
 calls equal, and a pattern (`like`, `contains`, `starts_with`, `ends_with`,
-...) can tell such values apart, `'a'` from `'a '` under
+`icontains`, ...) can tell such values apart, `'a'` from `'a '` under
 `utf8mb4_general_ci`, and so can a comparison with a number, `'1'` from `'１'`
 under `utf8mb4_0900_ai_ci`. Otherwise the measure is refused.
 

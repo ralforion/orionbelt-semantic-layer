@@ -97,6 +97,9 @@ _PATTERN_OPERATORS = {
     "notcontains",
     "starts_with",
     "ends_with",
+    "icontains",
+    "istarts_with",
+    "iends_with",
     "like",
     "notlike",
     "ilike",
@@ -296,12 +299,21 @@ def _escape_clause(pattern: str) -> str:
     return " ESCAPE '\\'" if "\\" in pattern else ""
 
 
-def _like(col: str, pattern_parts: tuple[str, str], value: str, negated: bool) -> str:
-    """``col [NOT] LIKE`` with *value* matched literally between the wildcards."""
+def _like(
+    col: str, pattern_parts: tuple[str, str], value: str, negated: bool, *, lower: bool = False
+) -> str:
+    """``col [NOT] LIKE`` with *value* matched literally between the wildcards;
+    the pattern in ``LOWER`` where *lower*."""
     escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     op = "NOT LIKE" if negated else "LIKE"
     pattern = _string_literal(pattern_parts[0] + escaped + pattern_parts[1])
+    if lower:
+        pattern = f"LOWER({pattern})"
     return f"{col} {op} {pattern}{_escape_clause(escaped)}"
+
+
+#: The case-insensitive substring operators, by the wildcards around their value.
+_CASELESS = {"icontains": ("%", "%"), "istarts_with": ("", "%"), "iends_with": ("%", "")}
 
 
 def synthesized_counts(obml: dict[str, Any]) -> dict[str, str]:
@@ -633,6 +645,9 @@ class PortableRenderer:
             return _like(col, ("", "%"), text, negated=False)
         if op == "ends_with":
             return _like(col, ("%", ""), text, negated=False)
+        if op in _CASELESS:
+            # ILIKE is not ANSI; LOWER of both sides is.
+            return _like(f"LOWER({col})", _CASELESS[op], text, negated=False, lower=True)
         if op in ("like", "notlike"):
             keyword = "NOT LIKE" if op == "notlike" else "LIKE"
             return f"{col} {keyword} {_string_literal(text)}{_escape_clause(text)}"
@@ -663,6 +678,9 @@ class PortableRenderer:
             return f"STARTSWITH({col}, {literal})"
         if op == "ends_with":
             return f"ENDSWITH({col}, {literal})"
+        if op in _CASELESS:
+            function = {"icontains": "CONTAINS", "istarts_with": "STARTSWITH"}.get(op, "ENDSWITH")
+            return f"{function}(LOWER({col}), LOWER({literal}))"
         if "\\" in text:
             raise NotPortableError(
                 f"pattern {literal} needs an ESCAPE clause, which OSSIE_SQL_2026 does not have"

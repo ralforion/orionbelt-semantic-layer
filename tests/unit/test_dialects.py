@@ -226,11 +226,6 @@ class TestSnowflakeDialect:
         assert isinstance(result, FunctionCall)
         assert result.name == "DATE_TRUNC"
 
-    def test_string_contains(self, dialect: SnowflakeDialect) -> None:
-        result = dialect.render_string_contains(col("name"), lit("foo"))
-        assert isinstance(result, FunctionCall)
-        assert result.name == "CONTAINS"
-
 
 class TestClickHouseDialect:
     @pytest.fixture
@@ -880,11 +875,6 @@ class TestDuckDBDialect:
         ref = dialect.format_table_ref("db", "main", "orders")
         assert ref == '"main"."orders"'
 
-    def test_string_contains_ilike(self, dialect: DuckDBDialect) -> None:
-        result = dialect.render_string_contains(col("name"), lit("foo"))
-        sql = dialect.compile_expr(result)
-        assert "ILIKE" in sql
-
 
 class TestMySQLDialect:
     @pytest.fixture
@@ -1101,14 +1091,6 @@ class TestMySQLDialect:
         assert dialect._resolve_type_name("timestamp_tz") == "DATETIME"
         assert dialect._resolve_type_name("int") == "INT"
         assert dialect._resolve_type_name("float") == "DOUBLE"
-
-    def test_string_contains_uses_concat(self, dialect: MySQLDialect) -> None:
-        result = dialect.render_string_contains(col("name"), lit("foo"))
-        sql = dialect.compile_expr(result)
-        assert "LIKE" in sql
-        assert "CONCAT(" in sql
-        # Must NOT use || (logical OR in MySQL)
-        assert "||" not in sql
 
     def test_multi_field_count_uses_concat(self, dialect: MySQLDialect) -> None:
         sql = dialect._compile_multi_field_count(

@@ -224,9 +224,6 @@ class SnowflakeDialect(Dialect):
     def render_cast(self, expr: Expr, target_type: str) -> Expr:
         return Cast(expr=expr, type_name=target_type)
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-        return FunctionCall(name="CONTAINS", args=[column, pattern])
-
     def current_date_sql(self) -> str:
         return "CURRENT_DATE()"
 

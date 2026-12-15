@@ -820,17 +820,6 @@ class ClickHouseDialect(Dialect):
             return FunctionCall(name=func_name, args=[expr])
         return Cast(expr=expr, type_name=target_type)
 
-    def render_string_contains(self, column: Expr, pattern: Expr) -> Expr:
-        return BinaryOp(
-            left=column,
-            op="ILIKE",
-            right=BinaryOp(
-                left=BinaryOp(left=Literal.string("%"), op="||", right=pattern),
-                op="||",
-                right=Literal.string("%"),
-            ),
-        )
-
     _FUNCTION_NAME_MAP: dict[str, str] = {"ANY_VALUE": "any"}
 
     def _map_function_name(self, name: str) -> str:
