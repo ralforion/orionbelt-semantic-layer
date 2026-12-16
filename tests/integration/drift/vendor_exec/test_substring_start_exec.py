@@ -50,6 +50,11 @@ CALLS: list[tuple[str, str | None]] = [
     ("substring('', -2)", ""),
     ("substring('abcdef', -4, length('ab'))", "cd"),
     ("substring('abcdef', -4, nullif(2, 2))", None),
+    # A line break at the end is a character like any other: Oracle's ``$``
+    # matched before it, and ``substring`` dropped it.
+    ("substring('abcd\n', -2)", "d\n"),
+    ("substring('abcd\n', -2, 1)", "d"),
+    ("substring('ab\r\n', -2)", "\r\n"),
     # Characters, not bytes.
     ("substring('café', -1)", "é"),
     ("substring('äbcdé', -2, 1)", "d"),

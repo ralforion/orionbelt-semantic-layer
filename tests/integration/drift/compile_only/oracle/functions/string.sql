@@ -6,13 +6,13 @@ SUBSTR('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
 SUBSTR('abcdef', 2);
 --   substring('abcdef', -2) = 'ef'
-REGEXP_SUBSTR('abcdef', '.{0,2}$', 1, 1, 'n');
+REGEXP_SUBSTR('abcdef', '.{0,2}\z', 1, 1, 'n');
 --   substring('abcdef', -3, 2) = 'de'
-SUBSTR(REGEXP_SUBSTR('abcdef', '.{0,3}$', 1, 1, 'n'), 1, 2);
+SUBSTR(REGEXP_SUBSTR('abcdef', '.{0,3}\z', 1, 1, 'n'), 1, 2);
 --   substring('abcdef', -7, 2) = 'ab'
-SUBSTR(REGEXP_SUBSTR('abcdef', '.{0,7}$', 1, 1, 'n'), 1, 2);
+SUBSTR(REGEXP_SUBSTR('abcdef', '.{0,7}\z', 1, 1, 'n'), 1, 2);
 --   substring('abcdef', -10) = 'abcdef'
-REGEXP_SUBSTR('abcdef', '.{0,10}$', 1, 1, 'n');
+REGEXP_SUBSTR('abcdef', '.{0,10}\z', 1, 1, 'n');
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'

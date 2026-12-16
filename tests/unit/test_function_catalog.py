@@ -1586,8 +1586,8 @@ class TestArgumentRewrites:
             ("clickhouse", "rightUTF8('abcdef', 4)", "leftUTF8(rightUTF8('abcdef', 4), 2)"),
             (
                 "oracle",
-                "REGEXP_SUBSTR('abcdef', '.{0,4}$', 1, 1, 'n')",
-                "SUBSTR(REGEXP_SUBSTR('abcdef', '.{0,4}$', 1, 1, 'n'), 1, 2)",
+                "REGEXP_SUBSTR('abcdef', '.{0,4}\\z', 1, 1, 'n')",
+                "SUBSTR(REGEXP_SUBSTR('abcdef', '.{0,4}\\z', 1, 1, 'n'), 1, 2)",
             ),
         ],
     )

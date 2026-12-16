@@ -348,9 +348,11 @@ class OracleDialect(Dialect):
     def _render_right(self, text_sql: str, count: int) -> str:
         """Oracle has no ``RIGHT``, and ``SUBSTR(x, -k)`` is NULL when *k* is
         longer than the text. Up to *k* characters before the end are the same
-        answer every other engine's ``RIGHT`` gives (measured); ``'n'`` lets
-        ``.`` match a line break too."""
-        return f"REGEXP_SUBSTR({text_sql}, '.{{0,{count}}}$', 1, 1, 'n')"
+        answer every other engine's ``RIGHT`` gives (measured). ``'n'`` lets
+        ``.`` match a line break too, and ``\\z`` is the very end: ``$`` also
+        matches before a final line break, which dropped it from
+        ``substring('abcd' || CHR(10), -2)``."""
+        return f"REGEXP_SUBSTR({text_sql}, '.{{0,{count}}}\\z', 1, 1, 'n')"
 
     def _render_left(self, text_sql: str, count_sql: str) -> str:
         """Oracle has no ``LEFT``: ``SUBSTR`` from the first character."""

@@ -332,7 +332,9 @@ delimiter, fill or count computed from data, or by a function or an operator, is
 not checked, and each engine answers it its own way. That includes a `substring`
 start computed from data: a negative one counts from the end on most engines but
 not on Postgres, and one before the text answers differently. To take the last
-characters, write the count out: `substring(x, -4)`.
+characters, write the count out: `substring(x, -4)`. A length computed from data is
+the engine's as well; after a negative start written out it reaches the engine's
+`LEFT`, which on Postgres reads a negative count as "all but the last".
 
 A path that is not a literal from the accepted subset is rejected with
 `INVALID_JSON_PATH`. Without that check the call would still compile, falling
