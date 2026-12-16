@@ -5,6 +5,14 @@
 SUBSTRING('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
 SUBSTRING('abcdef', 2);
+--   substring('abcdef', -2) = 'ef'
+SUBSTRING('abcdef', -2);
+--   substring('abcdef', -3, 2) = 'de'
+SUBSTRING('abcdef', -3, 2);
+--   substring('abcdef', -7, 2) = 'a'
+SUBSTRING('abcdef', -7, 2);
+--   substring('abcdef', -10) = 'abcdef'
+SUBSTRING('abcdef', -10);
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'

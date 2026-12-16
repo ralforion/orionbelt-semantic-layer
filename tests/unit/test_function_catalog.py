@@ -391,13 +391,62 @@ class TestLiteralArguments:
             ),
             (
                 "split_part({Zip}, '-', 1.5)",
-                "calls 'split_part' with n 1.5, which has a decimal point: a field number "
-                "is a whole number",
+                "calls 'split_part' with n 1.5, which has a decimal point: write it as a "
+                "whole number",
             ),
             # DuckDB refuses a decimal field number even when it is whole.
             (
                 "split_part({Zip}, '-', 2.0)",
                 "calls 'split_part' with n 2.0, which has a decimal point",
+            ),
+            # A start of 0 answered three ways; a negative one counts from the end.
+            (
+                "substring({Zip}, 0, 2)",
+                "calls 'substring' with start 0, which is 0: the first character is 1, "
+                "and -1 is the last",
+            ),
+            (
+                "substring({Zip}, (0))",
+                "calls 'substring' with start (0), which is 0",
+            ),
+            # A negative length answered up to five ways.
+            (
+                "substring({Zip}, 2, -1)",
+                "calls 'substring' with len -1, which is negative: a length is 0 or more",
+            ),
+            (
+                "lpad({Zip}, -1, '*')",
+                "calls 'lpad' with len -1, which is negative",
+            ),
+            (
+                "rpad({Zip}, - 3, '*')",
+                "calls 'rpad' with len - 3, which is negative",
+            ),
+            # A decimal point, on every count: 2.0 is an error on DuckDB,
+            # Postgres and BigQuery, and a fraction rounds or truncates elsewhere.
+            (
+                "substring({Zip}, 2.0, 3)",
+                "calls 'substring' with start 2.0, which has a decimal point",
+            ),
+            (
+                "substring({Zip}, 2, 2.5)",
+                "calls 'substring' with len 2.5, which has a decimal point",
+            ),
+            (
+                "lpad({Zip}, 4.0, '*')",
+                "calls 'lpad' with len 4.0, which has a decimal point",
+            ),
+            (
+                "round({Zip}, 2.0)",
+                "calls 'round' with n 2.0, which has a decimal point",
+            ),
+            (
+                "trunc({Zip}, 2.5)",
+                "calls 'trunc' with n 2.5, which has a decimal point",
+            ),
+            (
+                "date_add('day', 1.5, {Zip})",
+                "calls 'date_add' with n 1.5, which has a decimal point",
             ),
         ],
     )
@@ -417,12 +466,24 @@ class TestLiteralArguments:
             "lpad({Zip}, 8, '0')",
             "rpad({Zip}, 8, ' ')",
             "split_part({Zip}, '-', (3))",
+            "substring({Zip}, 2)",
+            "substring({Zip}, -2)",
+            "substring({Zip}, -7, 2)",
+            "substring({Zip}, 2, 0)",
+            "lpad({Zip}, 0, '*')",
+            "round({Zip}, 2)",
+            "round({Zip}, -1)",
+            "round({Zip})",
+            "trunc({Zip}, -2)",
+            "date_add('day', -1, {Zip})",
             # Computed from data, or by a function or an operator: not knowable
             # before the query runs.
             "split_part({Zip}, {Zip}, length({Zip}))",
             "lpad({Zip}, 8, {Zip})",
             "lpad({Zip}, 8, concat('', ''))",
             "split_part({Zip}, '-', 1 - 1)",
+            "substring({Zip}, length({Zip}) - 10, 2)",
+            "round({Zip}, 4 / 2)",
             # A column named with digits is a reference, not a number.
             "split_part({Zip}, '-', {0})",
             "split_part({Zip}, '-', {2024.01})",
@@ -1502,6 +1563,30 @@ class TestArgumentRewrites:
             "(CASE WHEN 'abc' IS NULL THEN NULL WHEN CHAR_LENGTH('') = 0 THEN 1"
             " ELSE POSITION('' IN 'abc') END)"
         )
+
+    @pytest.mark.parametrize("dialect", ["postgres", "mysql", "oracle", "bigquery", "dremio"])
+    def test_a_positive_start_written_out_stays_native(self, dialect: str) -> None:
+        assert "CASE" not in _render("substring('abcdef', 2, 3)", dialect)
+
+    def test_a_negative_start_counts_from_the_end_on_postgres(self) -> None:
+        """Postgres does not count from the end; the start is rewritten into a
+        positive one, where every engine agrees, and so is the length when
+        positions before the text are dropped from it."""
+        assert _render("substring('abcdef', -2)", "postgres") == (
+            "SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 1 < 1 THEN 1"
+            " ELSE LENGTH('abcdef') - 1 END)"
+        )
+        assert _render("substring('abcdef', -7, 2)", "postgres") == (
+            "SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 6 < 1 THEN 1"
+            " ELSE LENGTH('abcdef') - 6 END,"
+            " CASE WHEN LENGTH('abcdef') - 6 >= 1 THEN 2"
+            " WHEN LENGTH('abcdef') - 6 + 2 - 1 > 0 THEN LENGTH('abcdef') - 6 + 2 - 1"
+            " WHEN LENGTH('abcdef') - 6 + 2 - 1 <= 0 THEN 0 END)"
+        )
+
+    @pytest.mark.parametrize("dialect", ["duckdb", "clickhouse", "databricks"])
+    def test_a_negative_start_stays_native_where_the_engine_agrees(self, dialect: str) -> None:
+        assert "CASE" not in _render("substring('abcdef', -7, 2)", dialect)
 
     def test_postgres_has_starts_with_but_not_ends_with(self) -> None:
         assert _render("starts_with('abcd', 'ab')", "postgres") == "STARTS_WITH('abcd', 'ab')"

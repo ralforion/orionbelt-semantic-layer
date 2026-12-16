@@ -19,7 +19,13 @@ from orionbelt.models.expressions import (
     find_placeholders,
     find_qualified_refs,
 )
-from orionbelt.models.functions import CAST_TARGETS, JSON_PATH_RE, TIME_UNITS, lookup_function
+from orionbelt.models.functions import (
+    CAST_TARGETS,
+    JSON_PATH_RE,
+    TIME_UNITS,
+    NumberRule,
+    lookup_function,
+)
 from orionbelt.models.semantic import (
     CASTABLE_TEMPORAL_TYPES,
     DATE_BEARING_TYPES,
@@ -268,6 +274,25 @@ def _is_list_valued(expr: object) -> bool:
         if name in _LIST_PASSTHROUGH:
             return any(_is_list_valued(arg) for arg in expr.args)
     return False
+
+
+def _number_refusal(value: int | float, rule: NumberRule) -> str | None:
+    """Why a count written out as *value* breaks *rule*, or ``None``.
+
+    The range is told first, so ``.5`` as a field number is "below 1"; any
+    other number with a decimal point is refused for having one: DuckDB,
+    Postgres and BigQuery reject ``2.0`` too, and a fraction was truncated or
+    rounded elsewhere.
+    """
+    if rule is NumberRule.FIELD and value < 1:
+        return "is below 1: fields are numbered from 1"
+    if rule is NumberRule.POSITION and value == 0:
+        return "is 0: the first character is 1, and -1 is the last"
+    if rule is NumberRule.LENGTH and value < 0:
+        return "is negative: a length is 0 or more"
+    if isinstance(value, float):
+        return "has a decimal point: write it as a whole number"
+    return None
 
 
 #: Token kinds an argument may hold and still be a value written out: a
@@ -2004,9 +2029,9 @@ class SemanticValidator:
         """Refuse a literal argument the engines answer differently.
 
         ``split_part`` with an empty delimiter and ``lpad``/``rpad`` with an
-        empty fill each answered four or five ways, some of them errors, and a
-        field numbered below 1 is an error on half the engines and ``''`` on the
-        rest. A value written out is refused here, alike on every engine, read
+        empty fill each answered four or five ways, some of them errors, and so
+        did a count outside its :class:`NumberRule` or written with a decimal
+        point. A value written out is refused here, alike on every engine, read
         as the expression parser reads it (:func:`_written_value`), so
         ``('')`` and ``- 2`` are caught too. A value computed from data cannot
         be checked before the query runs and is left to the engine.
@@ -2022,16 +2047,14 @@ class SemanticValidator:
                     for index in spec.nonempty_arguments
                     if _written_value(call.arguments[index]) == ""
                 ]
-                index = spec.one_based_argument
-                if index is not None:
+                for index, rule in spec.number_arguments:
+                    if index >= call.arg_count:
+                        continue  # an optional count left out
                     value = _written_value(call.arguments[index])
-                    if isinstance(value, int | float) and value < 1:
-                        refused.append((index, "is below 1: fields are numbered from 1"))
-                    elif isinstance(value, float):
-                        # DuckDB refuses a decimal field number, 2.0 as well.
-                        refused.append(
-                            (index, "has a decimal point: a field number is a whole number")
-                        )
+                    if isinstance(value, int | float):
+                        reason = _number_refusal(value, rule)
+                        if reason is not None:
+                            refused.append((index, reason))
                 for index, reason in refused:
                     name = self._argument_name(spec.signature, index)
                     errors.append(

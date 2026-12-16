@@ -5,6 +5,14 @@
 SUBSTRING('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
 SUBSTRING('abcdef', 2);
+--   substring('abcdef', -2) = 'ef'
+SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 1 < 1 THEN 1 ELSE LENGTH('abcdef') - 1 END);
+--   substring('abcdef', -3, 2) = 'de'
+SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 2 < 1 THEN 1 ELSE LENGTH('abcdef') - 2 END, CASE WHEN LENGTH('abcdef') - 2 >= 1 THEN 2 WHEN LENGTH('abcdef') - 2 + 2 - 1 > 0 THEN LENGTH('abcdef') - 2 + 2 - 1 WHEN LENGTH('abcdef') - 2 + 2 - 1 <= 0 THEN 0 END);
+--   substring('abcdef', -7, 2) = 'a'
+SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 6 < 1 THEN 1 ELSE LENGTH('abcdef') - 6 END, CASE WHEN LENGTH('abcdef') - 6 >= 1 THEN 2 WHEN LENGTH('abcdef') - 6 + 2 - 1 > 0 THEN LENGTH('abcdef') - 6 + 2 - 1 WHEN LENGTH('abcdef') - 6 + 2 - 1 <= 0 THEN 0 END);
+--   substring('abcdef', -10) = 'abcdef'
+SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 9 < 1 THEN 1 ELSE LENGTH('abcdef') - 9 END);
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'

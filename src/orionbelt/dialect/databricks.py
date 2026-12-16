@@ -33,6 +33,10 @@ from orionbelt.models.types import DecimalType, OBMLType
 class DatabricksDialect(Dialect):
     """Databricks SQL dialect — Spark SQL semantics, backtick identifiers."""
 
+    #: Its ``SUBSTRING`` counts a negative start from the end, positions
+    #: before the text empty, as the catalog does (measured).
+    _SUBSTRING_COUNTS_FROM_END = True
+
     _OBML_SIMPLE_TYPE_MAP: dict[str, str] = {
         "bigint": "BIGINT",
         "integer": "INT",

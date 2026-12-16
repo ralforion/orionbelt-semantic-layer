@@ -109,7 +109,7 @@ on ClickHouse the text arguments of a string function are read through
 `toString`, which strips the padding, is the identity on a `String`, and carries
 `Nullable` through unchanged. Numeric arguments and literals are left alone.
 
-Five more places where the engines differ on the answer, not the name:
+Six more places where the engines differ on the answer, not the name:
 
 | expression | what engines do | what OBSL returns |
 |---|---|---|
@@ -117,6 +117,7 @@ Five more places where the engines differ on the answer, not the name:
 | `greatest(1, NULL, 3)` | four engines skip the NULL and answer 3 | **NULL**, everywhere |
 | `length('äbcd')` | ClickHouse and MySQL count bytes and answer 5 | **4** — characters |
 | `position('cd', 'abcd')` | ClickHouse takes the haystack first and answers 0 | **3** — needle first |
+| `substring('abcdef', -7, 2)` | Postgres does not count from the end; past the beginning the others answer `'a'`, `'ab'`, `''` or NULL | **`'a'`** — counted from the end, positions before the text empty |
 | `json_value(doc, '$.a')` where `a` is an object | four engines return serialized JSON | **NULL** — the path did not reach a scalar |
 
 Every entry carries examples that are **executed** against live engines and
@@ -150,15 +151,15 @@ since Dremio is the one dialect that puts them in identifier position.
 
 | Signature | Result | Pinned meaning |
 |---|---|---|
-| `substring(x, start, len?)` | string | 1-based; omitting `len` runs to the end |
+| `substring(x, start, len?)` | string | 1-based; omitting `len` runs to the end; **a negative `start` counts from the end** (`-1` is the last character), and positions before the first character are empty: `substring('abcdef', -7, 2)` is `'a'`; `start` written as `0` and `len` written negative are refused |
 | `concat(a, b, ...)` | string | **NULL propagates** — any NULL argument makes the result NULL |
 | `upper(x)` / `lower(x)` | string | Case mapping of non-ASCII follows the engine's collation |
 | `trim(x)` / `ltrim(x)` / `rtrim(x)` | string | Whitespace only |
 | `length(x)` | int | **Characters, not bytes** |
 | `replace(x, from, to)` | string | All occurrences |
 | `position(needle, haystack)` | int | 1-based, in characters, `0` when absent; needle first; case-sensitive; an empty needle is at `1` (NULL on Oracle) |
-| `split_part(x, delim, n)` | string | 1-based; an `n` past the last field yields `''` (NULL on Oracle, which stores the empty string as NULL); `delim` written as `''` and `n` written below 1 or with a decimal point are refused |
-| `lpad(x, len, fill)` / `rpad(x, len, fill)` | string | Longer input is truncated to `len`; `fill` written as `''` is refused |
+| `split_part(x, delim, n)` | string | 1-based; an `n` past the last field yields `''` (NULL on Oracle, which stores the empty string as NULL); `delim` written as `''` and `n` written below 1 are refused |
+| `lpad(x, len, fill)` / `rpad(x, len, fill)` | string | Longer input is truncated to `len`; `fill` written as `''` and `len` written negative are refused |
 | `starts_with(x, prefix)` / `ends_with(x, suffix)` | boolean | Case-sensitive |
 | `abs(x)`, `sign(x)`, `floor(x)`, `ceil(x)`, `sqrt(x)`, `ln(x)`, `exp(x)` | numeric | `sign` is -1, 0 or 1 |
 | `power(base, exponent)` | float | |
@@ -312,7 +313,7 @@ the common case but cannot distinguish an absent path from a genuine
 empty-string value — both are NULL there. On Oracle an empty-string value is
 NULL too, as Oracle stores the empty string as NULL.
 
-Three arguments are refused when they are written out with a value the engines
+Some arguments are refused when they are written out with a value the engines
 answer differently, some of them with an error. The model is rejected with
 `INVALID_FUNCTION_ARGUMENT`:
 
@@ -321,12 +322,16 @@ answer differently, some of them with an error. The model is rejected with
 | `split_part(x, '', 1)`, an empty delimiter | the whole text, its first character, `''`, or NULL | split on a real delimiter, or use `substring` |
 | `lpad(x, 8, '')` or `rpad(x, 8, '')`, an empty fill | the text unchanged, `''`, padded with spaces, or an error | give a fill such as `' '` or `'0'` |
 | `split_part(x, ',', 0)`, a field below 1 | `''` or an error | fields are numbered from 1 |
-| `split_part(x, ',', 2.0)`, a field with a decimal point | an error on DuckDB, the field elsewhere | write it as a whole number: `2` |
+| `substring(x, 0, 2)`, a start of 0 | `'ab'`, `'a'` or `''` | the first character is `1`; `-1` is the last |
+| `substring(x, 2, -1)`, `lpad(x, -1, '*')`, a negative length | `''`, NULL, the start of the text, or an error | a length is 0 or more |
+| a count with a decimal point: `substring(x, 2.0)`, `lpad(x, 4.0, '*')`, `round(x, 2.0)`, `trunc(x, 2.5)`, `date_add('day', 1.5, d)`, `split_part(x, ',', 2.0)` | an error on DuckDB, Postgres or BigQuery; elsewhere the number is truncated or rounded, and `date_add('day', 1.5, d)` was 36 hours later, 1 day or 2 days | write it as a whole number: `2`; for part of a day, add hours |
 
 The check reads the model, so it sees only values written out, also when they are
 written another way: `('')` is `''`, and `- 2` and `(0)` are numbers below 1. A
-delimiter, fill or field number computed from data, or by a function or an
-operator, is not checked, and each engine answers it its own way.
+delimiter, fill or count computed from data, or by a function or an operator, is
+not checked, and each engine answers it its own way. A computed negative start of
+`substring` is the exception: it counts from the end on every engine, as a written
+one does.
 
 A path that is not a literal from the accepted subset is rejected with
 `INVALID_JSON_PATH`. Without that check the call would still compile, falling

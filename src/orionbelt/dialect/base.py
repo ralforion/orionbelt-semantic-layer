@@ -1740,6 +1740,8 @@ class Dialect(ABC):
         match name:
             case "concat":
                 return self._render_concat(args)
+            case "substring":
+                return self._render_substring(args)
             case "length":
                 return self._render_length(args)
             case "position":
@@ -1902,6 +1904,74 @@ class Dialect(ABC):
         sql_name = self._SCALAR_FUNCTION_NAMES.get(name, name.upper())
         rendered = ", ".join(self.compile_expr(a) for a in args)
         return f"{sql_name}({rendered})"
+
+    #: Whether this engine's own ``SUBSTRING`` already gives the catalog's
+    #: answer for a start below 1: a negative start counts from the end, and
+    #: positions before the text are empty. Measured true on DuckDB, ClickHouse
+    #: and Databricks; the rest take :meth:`_render_substring`'s rewrite.
+    _SUBSTRING_COUNTS_FROM_END: bool = False
+
+    def _render_substring(self, args: list[Expr]) -> str:
+        """``substring(x, start, len?)``, a negative *start* counted from the end.
+
+        -1 is the last character, and positions before the first one are
+        empty: ``substring('abcdef', -7, 2)`` is ``'a'``. Measured, a start
+        below 1 answered up to five ways (Postgres does not count from the end
+        at all, BigQuery starts at the first character, MySQL and Dremio give
+        ``''``, Oracle NULL), while a start from 1 and a length from 0 agree
+        everywhere. So, unless the engine already gives the catalog's answer or
+        *start* is a positive number written out, the call is rewritten into
+        that agreed form. With *f* the first position counted from the front
+        (``length(x) + start + 1`` for a negative start), it starts at
+        ``max(f, 1)`` and takes *len* less the positions before the text, never
+        fewer than 0. CASE, not ``GREATEST``, keeps NULL: Postgres's
+        ``GREATEST`` skips it. A computed start of 0 is left as each engine
+        answers it, documented.
+        """
+        start = args[1]
+        written = start.value if isinstance(start, Literal) else None
+        if (
+            self._SUBSTRING_COUNTS_FROM_END
+            or (isinstance(written, int) and not isinstance(written, bool) and written > 0)
+            # NULL written out: the answer is NULL on every engine, and BigQuery
+            # refuses a literal NULL as an operand of the rewrite's < and +.
+            or any(isinstance(arg, Literal) and arg.value is None for arg in args[1:])
+        ):
+            return self._render_named_function("substring", args)
+        text = args[0]
+        length = FunctionCall(name="length", args=[text])
+        one = Literal.number(1)
+        if isinstance(written, int) and not isinstance(written, bool) and written < 0:
+            # Written out: the end is known to be the counting point.
+            first: Expr = BinaryOp(left=length, op="-", right=Literal.number(-written - 1))
+        else:
+            first = CaseExpr(
+                when_clauses=[
+                    (
+                        BinaryOp(left=start, op="<", right=Literal.number(0)),
+                        BinaryOp(
+                            left=BinaryOp(left=length, op="+", right=start), op="+", right=one
+                        ),
+                    )
+                ],
+                else_clause=start,
+            )
+        before_text = BinaryOp(left=first, op="<", right=one)
+        from_ = CaseExpr(when_clauses=[(before_text, one)], else_clause=first)
+        if len(args) == 2:
+            return self._render_named_function("substring", [text, from_])
+        count = args[2]
+        # Positions before the text are dropped from the count: f + len - 1 of
+        # it remain, and never fewer than 0. No ELSE, so NULL stays NULL.
+        remaining = BinaryOp(left=BinaryOp(left=first, op="+", right=count), op="-", right=one)
+        taken = CaseExpr(
+            when_clauses=[
+                (BinaryOp(left=first, op=">=", right=one), count),
+                (BinaryOp(left=remaining, op=">", right=Literal.number(0)), remaining),
+                (BinaryOp(left=remaining, op="<=", right=Literal.number(0)), Literal.number(0)),
+            ],
+        )
+        return self._render_named_function("substring", [text, from_, taken])
 
     def _render_concat(self, args: list[Expr]) -> str:
         """Default: native ``CONCAT``, which propagates NULL on ClickHouse,

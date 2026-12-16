@@ -320,6 +320,10 @@ def _decimal_width(sql_type: str) -> tuple[int, int] | None:
 class ClickHouseDialect(Dialect):
     """ClickHouse dialect — custom date functions, aggregation differences."""
 
+    #: Its ``SUBSTRING`` counts a negative start from the end, positions
+    #: before the text empty, as the catalog does (measured).
+    _SUBSTRING_COUNTS_FROM_END = True
+
     _MAX_DECIMAL_PRECISION: int = 76
 
     _OBML_SIMPLE_TYPE_MAP: dict[str, str] = {
