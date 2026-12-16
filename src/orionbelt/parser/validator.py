@@ -270,6 +270,39 @@ def _is_list_valued(expr: object) -> bool:
     return False
 
 
+#: Token kinds an argument may hold and still be a value written out: a
+#: reference, a function, a keyword or a column name makes it computed.
+_WRITTEN_TOKEN_KINDS = frozenset({"number", "string", "op", "lparen", "rparen"})
+
+
+def _written_value(argument: str) -> str | int | float | None:
+    """The value source argument *argument* writes out, as the expression
+    parser reads it: ``('')`` is ``''`` and ``- 2`` is -2, with parentheses
+    removed and a sign folded in. ``None`` when the argument refers to data,
+    calls a function or is not one value, such as ``1 - 1``: that is computed,
+    and left to the engine.
+
+    A brace marks a reference, so it is decided first: the metric-formula
+    tokenizer drops braces, and ``{0}`` or ``{2024.01}``, columns named so,
+    would read as numbers. A brace inside text (``'{'``) is skipped with them,
+    which costs nothing: such text is neither empty nor a number."""
+    from orionbelt.ast.nodes import Literal
+    from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
+
+    if "{" in argument:
+        return None
+    try:
+        tokens = tokenize_metric_formula(argument)
+        if any(token.kind not in _WRITTEN_TOKEN_KINDS for token in tokens):
+            return None
+        node = parse_expression(tokens)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(node, Literal) or isinstance(node.value, bool):
+        return None
+    return node.value if isinstance(node.value, str | int | float) else None
+
+
 class SemanticValidator:
     """Validates semantic rules from spec §3.8."""
 
@@ -1869,6 +1902,7 @@ class SemanticValidator:
         errors.extend(self._check_expression_units(model))
         errors.extend(self._check_expression_cast_targets(model))
         errors.extend(self._check_expression_json_paths(model))
+        errors.extend(self._check_expression_literal_arguments(model))
         return errors
 
     @staticmethod
@@ -1957,6 +1991,69 @@ class SemanticValidator:
                         context={"function": spec.name, "path": argument},
                     )
                 )
+        return errors
+
+    @staticmethod
+    def _argument_name(signature: str, index: int) -> str:
+        """The name the catalog signature gives argument *index*: ``delim`` for
+        index 1 of ``split_part(x, delim, n)``."""
+        names = signature[signature.index("(") + 1 : signature.rindex(")")].split(",")
+        return names[index].strip().rstrip("?")
+
+    def _check_expression_literal_arguments(self, model: SemanticModel) -> list[SemanticError]:
+        """Refuse a literal argument the engines answer differently.
+
+        ``split_part`` with an empty delimiter and ``lpad``/``rpad`` with an
+        empty fill each answered four or five ways, some of them errors, and a
+        field numbered below 1 is an error on half the engines and ``''`` on the
+        rest. A value written out is refused here, alike on every engine, read
+        as the expression parser reads it (:func:`_written_value`), so
+        ``('')`` and ``- 2`` are caught too. A value computed from data cannot
+        be checked before the query runs and is left to the engine.
+        """
+        errors: list[SemanticError] = []
+        for path, subject, expression in self._expression_bodies(model):
+            for call in find_function_calls(expression):
+                spec = lookup_function(call.name)
+                if spec is None or not spec.accepts(call.arg_count):
+                    continue
+                refused: list[tuple[int, str]] = [
+                    (index, "is empty")
+                    for index in spec.nonempty_arguments
+                    if _written_value(call.arguments[index]) == ""
+                ]
+                index = spec.one_based_argument
+                if index is not None:
+                    value = _written_value(call.arguments[index])
+                    if isinstance(value, int | float) and value < 1:
+                        refused.append((index, "is below 1: fields are numbered from 1"))
+                    elif isinstance(value, float):
+                        # DuckDB refuses a decimal field number, 2.0 as well.
+                        refused.append(
+                            (index, "has a decimal point: a field number is a whole number")
+                        )
+                for index, reason in refused:
+                    name = self._argument_name(spec.signature, index)
+                    errors.append(
+                        SemanticError(
+                            code="INVALID_FUNCTION_ARGUMENT",
+                            message=(
+                                f"{subject} calls '{call.name}' with {name} "
+                                f"{call.arguments[index].strip()}, which {reason}"
+                            ),
+                            path=path,
+                            hint=(
+                                f"The engines answer this {name} differently, some "
+                                f"with an error, so it is not supported. "
+                                f"Canonical signature: {spec.signature}."
+                            ),
+                            context={
+                                "function": spec.name,
+                                "argument": name,
+                                "value": call.arguments[index].strip(),
+                            },
+                        )
+                    )
         return errors
 
     def _check_expression_units(self, model: SemanticModel) -> list[SemanticError]:

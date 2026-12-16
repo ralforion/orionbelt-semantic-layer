@@ -156,9 +156,9 @@ since Dremio is the one dialect that puts them in identifier position.
 | `trim(x)` / `ltrim(x)` / `rtrim(x)` | string | Whitespace only |
 | `length(x)` | int | **Characters, not bytes** |
 | `replace(x, from, to)` | string | All occurrences |
-| `position(needle, haystack)` | int | 1-based, in characters, `0` when absent; needle first; case-sensitive |
-| `split_part(x, delim, n)` | string | 1-based; an `n` past the last field yields `''` (NULL on Oracle, which stores the empty string as NULL) |
-| `lpad(x, len, fill)` / `rpad(x, len, fill)` | string | Longer input is truncated to `len` |
+| `position(needle, haystack)` | int | 1-based, in characters, `0` when absent; needle first; case-sensitive; an empty needle is at `1` (NULL on Oracle) |
+| `split_part(x, delim, n)` | string | 1-based; an `n` past the last field yields `''` (NULL on Oracle, which stores the empty string as NULL); `delim` written as `''` and `n` written below 1 or with a decimal point are refused |
+| `lpad(x, len, fill)` / `rpad(x, len, fill)` | string | Longer input is truncated to `len`; `fill` written as `''` is refused |
 | `starts_with(x, prefix)` / `ends_with(x, suffix)` | boolean | Case-sensitive |
 | `abs(x)`, `sign(x)`, `floor(x)`, `ceil(x)`, `sqrt(x)`, `ln(x)`, `exp(x)` | numeric | `sign` is -1, 0 or 1 |
 | `power(base, exponent)` | float | |
@@ -311,6 +311,22 @@ absent path, so the call is wrapped in `nullIf(..., '')`. That restores NULL for
 the common case but cannot distinguish an absent path from a genuine
 empty-string value — both are NULL there. On Oracle an empty-string value is
 NULL too, as Oracle stores the empty string as NULL.
+
+Three arguments are refused when they are written out with a value the engines
+answer differently, some of them with an error. The model is rejected with
+`INVALID_FUNCTION_ARGUMENT`:
+
+| Written | What the engines did | Instead |
+|---|---|---|
+| `split_part(x, '', 1)`, an empty delimiter | the whole text, its first character, `''`, or NULL | split on a real delimiter, or use `substring` |
+| `lpad(x, 8, '')` or `rpad(x, 8, '')`, an empty fill | the text unchanged, `''`, padded with spaces, or an error | give a fill such as `' '` or `'0'` |
+| `split_part(x, ',', 0)`, a field below 1 | `''` or an error | fields are numbered from 1 |
+| `split_part(x, ',', 2.0)`, a field with a decimal point | an error on DuckDB, the field elsewhere | write it as a whole number: `2` |
+
+The check reads the model, so it sees only values written out, also when they are
+written another way: `('')` is `''`, and `- 2` and `(0)` are numbers below 1. A
+delimiter, fill or field number computed from data, or by a function or an
+operator, is not checked, and each engine answers it its own way.
 
 A path that is not a literal from the accepted subset is rejected with
 `INVALID_JSON_PATH`. Without that check the call would still compile, falling

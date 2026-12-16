@@ -173,6 +173,23 @@ class FunctionSpec:
     None of that is derivable from a runtime value, so the path is pinned to a
     literal and a non-literal falls through to the pass-through path."""
 
+    nonempty_arguments: tuple[int, ...] = ()
+    """Argument positions that may not be the empty text literal ``''``.
+
+    The engines disagree on an empty delimiter or fill, four or five ways, so a
+    literal one is refused at validation time (``INVALID_FUNCTION_ARGUMENT``).
+    A value computed from data cannot be checked there and is left to the
+    engine."""
+
+    one_based_argument: int | None = None
+    """Index of an argument that, written as a number, must be a whole number
+    from 1.
+
+    A field numbered 0 is an error on some engines and ``''`` on others, and
+    DuckDB refuses one written with a decimal point (``2.0`` too), so a literal
+    below 1 or with a decimal point is refused at validation time; a computed
+    one is left to the engine, as for :attr:`nonempty_arguments`."""
+
     def accepts(self, arg_count: int) -> bool:
         """Whether *arg_count* satisfies this entry's arity."""
         if arg_count < self.min_args:
@@ -324,7 +341,8 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
         semantics=(
             "Needle first — the argument order is fixed here rather than following "
             "the ANSI ``POSITION(needle IN haystack)`` form, which several engines "
-            "do not parse."
+            "do not parse. An empty *needle* is at 1, except on Oracle, which has "
+            "no empty string and yields NULL."
         ),
         examples=(
             FunctionExample("position('cd', 'abcd')", 3),
@@ -334,6 +352,8 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
     FunctionSpec(
         name="split_part",
         text_arguments=(0, 1),
+        nonempty_arguments=(1,),
+        one_based_argument=2,
         signature="split_part(x, delim, n)",
         group=GROUP_STRING,
         min_args=3,
@@ -342,8 +362,10 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
         summary="The *n*-th field of *x* split on *delim*.",
         semantics=(
             "1-based; an *n* past the last field yields an empty string, not NULL, "
-            "except on Oracle, which has no empty string and yields NULL. "
-            "Behaviour for *n* < 1 is left to the engine and not part of the catalog."
+            "except on Oracle, which has no empty string and yields NULL. A literal "
+            "*n* below 1 or with a decimal point and an empty literal *delim* are "
+            "refused; computed from data, they are left to the engine and not part "
+            "of the catalog."
         ),
         examples=(
             FunctionExample("split_part('a,b,c', ',', 2)", "b"),
@@ -353,25 +375,33 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
     FunctionSpec(
         name="lpad",
         text_arguments=(0, 2),
+        nonempty_arguments=(2,),
         signature="lpad(x, len, fill)",
         group=GROUP_STRING,
         min_args=3,
         max_args=3,
         result_type="string",
         summary="Pad *x* on the left with *fill* until it is *len* characters long.",
-        semantics="*x* longer than *len* is truncated to *len*.",
+        semantics=(
+            "*x* longer than *len* is truncated to *len*. An empty literal *fill* "
+            "is refused; computed from data, it is left to the engine."
+        ),
         examples=(FunctionExample("lpad('7', 3, '0')", "007"),),
     ),
     FunctionSpec(
         name="rpad",
         text_arguments=(0, 2),
+        nonempty_arguments=(2,),
         signature="rpad(x, len, fill)",
         group=GROUP_STRING,
         min_args=3,
         max_args=3,
         result_type="string",
         summary="Pad *x* on the right with *fill* until it is *len* characters long.",
-        semantics="*x* longer than *len* is truncated to *len*.",
+        semantics=(
+            "*x* longer than *len* is truncated to *len*. An empty literal *fill* "
+            "is refused; computed from data, it is left to the engine."
+        ),
         examples=(FunctionExample("rpad('7', 3, '0')", "700"),),
     ),
     FunctionSpec(

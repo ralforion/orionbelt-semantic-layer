@@ -472,6 +472,21 @@ class DremioDialect(Dialect):
             return self._PREC_NOT
         return super().like_match_precedence(case_insensitive=case_insensitive, negated=negated)
 
+    def _render_position(self, args: list[Expr]) -> str:
+        """``POSITION``, with an empty needle at 1 as on every other engine.
+
+        Dremio's ``POSITION('' IN 'abc')`` is 0 where the others answer 1. NULL
+        stays NULL: a NULL haystack is tested before the empty needle, and a
+        NULL needle reaches ``POSITION``, which gives NULL.
+        """
+        needle = self.compile_expr(args[0])
+        haystack = self.compile_expr(args[1])
+        return (
+            f"(CASE WHEN {haystack} IS NULL THEN NULL"
+            f" WHEN CHAR_LENGTH({needle}) = 0 THEN 1"
+            f" ELSE POSITION({needle} IN {haystack}) END)"
+        )
+
     def _render_concat(self, args: list[Expr]) -> str:
         """Dremio's ``CONCAT`` ignores NULL arguments, where the catalog says
         NULL propagates.
