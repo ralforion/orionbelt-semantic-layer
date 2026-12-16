@@ -2,17 +2,17 @@
 
 -- substring(x, start, len?)
 --   substring('abcdef', 2, 3) = 'bcd'
-SUBSTRING('abcdef', 2, 3);
+substringUTF8('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
-SUBSTRING('abcdef', 2);
+substringUTF8('abcdef', 2);
 --   substring('abcdef', -2) = 'ef'
-SUBSTRING('abcdef', -2);
+substringUTF8('abcdef', -2);
 --   substring('abcdef', -3, 2) = 'de'
-SUBSTRING('abcdef', -3, 2);
+substringUTF8('abcdef', -3, 2);
 --   substring('abcdef', -7, 2) = 'a'
-SUBSTRING('abcdef', -7, 2);
+substringUTF8('abcdef', -7, 2);
 --   substring('abcdef', -10) = 'abcdef'
-SUBSTRING('abcdef', -10);
+substringUTF8('abcdef', -10);
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'
@@ -62,11 +62,11 @@ splitByString(',', 'a,b,c')[9];
 
 -- lpad(x, len, fill)
 --   lpad('7', 3, '0') = '007'
-LPAD('7', 3, '0');
+leftPadUTF8('7', 3, '0');
 
 -- rpad(x, len, fill)
 --   rpad('7', 3, '0') = '700'
-RPAD('7', 3, '0');
+rightPadUTF8('7', 3, '0');
 
 -- starts_with(x, prefix)
 --   starts_with('abcd', 'ab') = True

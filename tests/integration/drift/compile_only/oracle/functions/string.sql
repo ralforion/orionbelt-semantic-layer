@@ -6,13 +6,13 @@ SUBSTR('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
 SUBSTR('abcdef', 2);
 --   substring('abcdef', -2) = 'ef'
-SUBSTR('abcdef', CASE WHEN LENGTH('abcdef') - 1 < 1 THEN 1 ELSE LENGTH('abcdef') - 1 END);
+SUBSTR('abcdef', GREATEST(-2, -LENGTH('abcdef')));
 --   substring('abcdef', -3, 2) = 'de'
-SUBSTR('abcdef', CASE WHEN LENGTH('abcdef') - 2 < 1 THEN 1 ELSE LENGTH('abcdef') - 2 END, CASE WHEN LENGTH('abcdef') - 2 >= 1 THEN 2 WHEN LENGTH('abcdef') - 2 + 2 - 1 > 0 THEN LENGTH('abcdef') - 2 + 2 - 1 WHEN LENGTH('abcdef') - 2 + 2 - 1 <= 0 THEN 0 END);
+SUBSTR('abcdef', GREATEST(-3, -LENGTH('abcdef')), (2) + LEAST((-3) + LENGTH('abcdef'), 0));
 --   substring('abcdef', -7, 2) = 'a'
-SUBSTR('abcdef', CASE WHEN LENGTH('abcdef') - 6 < 1 THEN 1 ELSE LENGTH('abcdef') - 6 END, CASE WHEN LENGTH('abcdef') - 6 >= 1 THEN 2 WHEN LENGTH('abcdef') - 6 + 2 - 1 > 0 THEN LENGTH('abcdef') - 6 + 2 - 1 WHEN LENGTH('abcdef') - 6 + 2 - 1 <= 0 THEN 0 END);
+SUBSTR('abcdef', GREATEST(-7, -LENGTH('abcdef')), (2) + LEAST((-7) + LENGTH('abcdef'), 0));
 --   substring('abcdef', -10) = 'abcdef'
-SUBSTR('abcdef', CASE WHEN LENGTH('abcdef') - 9 < 1 THEN 1 ELSE LENGTH('abcdef') - 9 END);
+SUBSTR('abcdef', GREATEST(-10, -LENGTH('abcdef')));
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'

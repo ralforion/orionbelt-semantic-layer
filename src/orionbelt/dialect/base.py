@@ -1908,70 +1908,71 @@ class Dialect(ABC):
     #: Whether this engine's own ``SUBSTRING`` already gives the catalog's
     #: answer for a start below 1: a negative start counts from the end, and
     #: positions before the text are empty. Measured true on DuckDB, ClickHouse
-    #: and Databricks; the rest take :meth:`_render_substring`'s rewrite.
+    #: (``substringUTF8``) and Databricks; the rest take
+    #: :meth:`_render_substring_from_end`.
     _SUBSTRING_COUNTS_FROM_END: bool = False
+
+    #: Whether this engine's own ``GREATEST`` skips a NULL argument rather than
+    #: answering NULL, as Dremio's does; the start
+    #: :meth:`_render_substring_from_end` computes is then tested for NULL.
+    _GREATEST_SKIPS_NULL: bool = False
+
+    #: Whether this engine refuses a negative ``SUBSTRING`` length (BigQuery
+    #: raises); :meth:`_render_substring_from_end` then keeps it at 0 or more.
+    _SUBSTRING_REFUSES_NEGATIVE_LENGTH: bool = False
 
     def _render_substring(self, args: list[Expr]) -> str:
         """``substring(x, start, len?)``, a negative *start* counted from the end.
 
         -1 is the last character, and positions before the first one are
         empty: ``substring('abcdef', -7, 2)`` is ``'a'``. Measured, a start
-        below 1 answered up to five ways (Postgres does not count from the end
-        at all, BigQuery starts at the first character, MySQL and Dremio give
-        ``''``, Oracle NULL), while a start from 1 and a length from 0 agree
-        everywhere. So, unless the engine already gives the catalog's answer or
-        *start* is a positive number written out, the call is rewritten into
-        that agreed form. With *f* the first position counted from the front
-        (``length(x) + start + 1`` for a negative start), it starts at
-        ``max(f, 1)`` and takes *len* less the positions before the text, never
-        fewer than 0. CASE, not ``GREATEST``, keeps NULL: Postgres's
-        ``GREATEST`` skips it. A computed start of 0 is left as each engine
-        answers it, documented.
+        below 1 answered up to five ways. The engine's own call is kept where it
+        already answers so, where *start* is a positive number written out, and
+        where a NULL is written out (the answer is NULL everywhere, and BigQuery
+        refuses a literal NULL operand); otherwise
+        :meth:`_render_substring_from_end` moves the start.
         """
         start = args[1]
         written = start.value if isinstance(start, Literal) else None
         if (
             self._SUBSTRING_COUNTS_FROM_END
             or (isinstance(written, int) and not isinstance(written, bool) and written > 0)
-            # NULL written out: the answer is NULL on every engine, and BigQuery
-            # refuses a literal NULL as an operand of the rewrite's < and +.
             or any(isinstance(arg, Literal) and arg.value is None for arg in args[1:])
         ):
             return self._render_named_function("substring", args)
-        text = args[0]
-        length = FunctionCall(name="length", args=[text])
-        one = Literal.number(1)
-        if isinstance(written, int) and not isinstance(written, bool) and written < 0:
-            # Written out: the end is known to be the counting point.
-            first: Expr = BinaryOp(left=length, op="-", right=Literal.number(-written - 1))
-        else:
-            first = CaseExpr(
-                when_clauses=[
-                    (
-                        BinaryOp(left=start, op="<", right=Literal.number(0)),
-                        BinaryOp(
-                            left=BinaryOp(left=length, op="+", right=start), op="+", right=one
-                        ),
-                    )
-                ],
-                else_clause=start,
-            )
-        before_text = BinaryOp(left=first, op="<", right=one)
-        from_ = CaseExpr(when_clauses=[(before_text, one)], else_clause=first)
+        return self._render_substring_from_end(args)
+
+    def _render_substring_from_end(self, args: list[Expr]) -> str:
+        """The default, for MySQL, Oracle, BigQuery, Dremio and Snowflake: their
+        own ``SUBSTRING`` counts a negative start from the end already, and only
+        a start before the text answers otherwise (``''``, NULL, or from the
+        first character with the whole length). So only that start is moved,
+        to ``-length(x)``, the first character, and the length is shortened by
+        the positions before it::
+
+            SUBSTRING(x, GREATEST(s, -L), n + LEAST(s + L, 0))
+
+        A start from 0 up, a computed 0 included, reaches the engine unchanged,
+        so it answers as it always has. *x* appears three times (twice without
+        *n*): a scalar expression cannot hold a value to use again, and the
+        start before the text depends on the length of *x*.
+        """
+        text_sql = self.compile_expr(args[0])
+        start_sql = self.compile_expr(args[1])
+        length_sql = self.compile_expr(FunctionCall(name="length", args=[args[0]]))
+        name = self._SCALAR_FUNCTION_NAMES.get("substring", "SUBSTRING")
+        first = f"GREATEST({start_sql}, -{length_sql})"
+        if self._GREATEST_SKIPS_NULL and not isinstance(args[1], Literal):
+            first = f"CASE WHEN ({start_sql}) IS NULL THEN NULL ELSE {first} END"
         if len(args) == 2:
-            return self._render_named_function("substring", [text, from_])
-        count = args[2]
-        # Positions before the text are dropped from the count: f + len - 1 of
-        # it remain, and never fewer than 0. No ELSE, so NULL stays NULL.
-        remaining = BinaryOp(left=BinaryOp(left=first, op="+", right=count), op="-", right=one)
-        taken = CaseExpr(
-            when_clauses=[
-                (BinaryOp(left=first, op=">=", right=one), count),
-                (BinaryOp(left=remaining, op=">", right=Literal.number(0)), remaining),
-                (BinaryOp(left=remaining, op="<=", right=Literal.number(0)), Literal.number(0)),
-            ],
-        )
-        return self._render_named_function("substring", [text, from_, taken])
+            return f"{name}({text_sql}, {first})"
+        count_sql = self.compile_expr(args[2])
+        # NULL in s or L makes the start NULL and so the answer, whatever this
+        # LEAST gives; a NULL n carries through the sum.
+        taken = f"({count_sql}) + LEAST(({start_sql}) + {length_sql}, 0)"
+        if self._SUBSTRING_REFUSES_NEGATIVE_LENGTH:
+            taken = f"GREATEST({taken}, 0)"
+        return f"{name}({text_sql}, {first}, {taken})"
 
     def _render_concat(self, args: list[Expr]) -> str:
         """Default: native ``CONCAT``, which propagates NULL on ClickHouse,

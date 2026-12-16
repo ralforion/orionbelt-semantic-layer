@@ -1569,20 +1569,58 @@ class TestArgumentRewrites:
         assert "CASE" not in _render("substring('abcdef', 2, 3)", dialect)
 
     def test_a_negative_start_counts_from_the_end_on_postgres(self) -> None:
-        """Postgres does not count from the end; the start is rewritten into a
-        positive one, where every engine agrees, and so is the length when
-        positions before the text are dropped from it."""
+        """Postgres does not count from the end, but reads positions before the
+        text as empty: a negative start becomes the position it names from the
+        front, and the rest is its own SUBSTRING."""
         assert _render("substring('abcdef', -2)", "postgres") == (
-            "SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 1 < 1 THEN 1"
-            " ELSE LENGTH('abcdef') - 1 END)"
+            "SUBSTRING('abcdef', LENGTH('abcdef') - 1)"
         )
-        assert _render("substring('abcdef', -7, 2)", "postgres") == (
-            "SUBSTRING('abcdef', CASE WHEN LENGTH('abcdef') - 6 < 1 THEN 1"
-            " ELSE LENGTH('abcdef') - 6 END,"
-            " CASE WHEN LENGTH('abcdef') - 6 >= 1 THEN 2"
-            " WHEN LENGTH('abcdef') - 6 + 2 - 1 > 0 THEN LENGTH('abcdef') - 6 + 2 - 1"
-            " WHEN LENGTH('abcdef') - 6 + 2 - 1 <= 0 THEN 0 END)"
+        assert _render("substring('abcdef', -1, 2)", "postgres") == (
+            "SUBSTRING('abcdef', LENGTH('abcdef'), 2)"
         )
+        assert _render("substring('abcdef', position('@', 'abcdef'))", "postgres") == (
+            "SUBSTRING('abcdef', (POSITION('@' IN 'abcdef')) + CASE WHEN"
+            " (POSITION('@' IN 'abcdef')) < 0 THEN LENGTH('abcdef') + 1 ELSE 0 END)"
+        )
+
+    def test_only_a_start_before_the_text_is_moved_on_mysql(self) -> None:
+        """MySQL counts from the end already; a start before the text goes to
+        the first character, the length shortened by the positions before it,
+        and a start from 0 up reaches SUBSTRING unchanged."""
+        assert _render("substring('abcdef', -7, 2)", "mysql") == (
+            "SUBSTRING('abcdef', GREATEST(-7, -CHAR_LENGTH('abcdef')),"
+            " (2) + LEAST((-7) + CHAR_LENGTH('abcdef'), 0))"
+        )
+
+    def test_a_computed_start_is_tested_for_null_where_greatest_skips_it(self) -> None:
+        sql = _render("substring('abcdef', length('ab') - 9)", "dremio")
+        assert sql.startswith("SUBSTRING('abcdef', CASE WHEN (LENGTH('ab') - 9) IS NULL THEN NULL")
+        assert "IS NULL" not in _render("substring('abcdef', -7)", "dremio")
+
+    @pytest.mark.parametrize(
+        ("dialect", "copies"),
+        [
+            ("postgres", 2),
+            ("mysql", 3),
+            ("oracle", 3),
+            ("bigquery", 3),
+            ("dremio", 3),
+            ("snowflake", 3),
+            ("duckdb", 1),
+            ("clickhouse", 1),
+            ("databricks", 1),
+        ],
+    )
+    def test_nested_calls_repeat_the_text_a_bounded_number_of_times(
+        self, dialect: str, copies: int
+    ) -> None:
+        """Each call holds its text at most three times, so four nested calls
+        with computed starts hold the innermost text copies**4 times; it was
+        seven per call, and four levels ran to a thousand times the SQL."""
+        call = "'innermost'"
+        for _ in range(4):
+            call = f"substring({call}, length('xy') - 5, length('xy') + 1)"
+        assert _render(call, dialect).count("'innermost'") == copies**4
 
     @pytest.mark.parametrize("dialect", ["duckdb", "clickhouse", "databricks"])
     def test_a_negative_start_stays_native_where_the_engine_agrees(self, dialect: str) -> None:

@@ -22,6 +22,26 @@ from orionbelt.models.types import DecimalType, OBMLType
 class PostgresDialect(Dialect):
     """PostgreSQL dialect — strict GROUP BY, date_trunc, ILIKE."""
 
+    def _render_substring_from_end(self, args: list[Expr]) -> str:
+        """Postgres does not count a negative start from the end, but its
+        ``SUBSTRING`` already reads positions before the text as empty:
+        ``SUBSTRING('abcdef', -3, 5)`` is ``'a'``. So a negative start is only
+        turned into the position it names from the front, ``L + s + 1``; a start
+        from 0 up, a computed 0 included, reaches it unchanged. *x* appears twice.
+        """
+        text_sql = self.compile_expr(args[0])
+        length_sql = self.compile_expr(FunctionCall(name="length", args=[args[0]]))
+        start = args[1]
+        if isinstance(start, Literal) and isinstance(start.value, int):
+            # Written out, and negative (positive ones keep the plain call).
+            back = -start.value - 1
+            first = f"{length_sql} - {back}" if back else length_sql
+        else:
+            start_sql = self.compile_expr(start)
+            first = f"({start_sql}) + CASE WHEN ({start_sql}) < 0 THEN {length_sql} + 1 ELSE 0 END"
+        rest = "".join(f", {self.compile_expr(arg)}" for arg in args[2:])
+        return f"SUBSTRING({text_sql}, {first}{rest})"
+
     _MAX_DECIMAL_PRECISION: int = 131072
 
     #: "too many grouping sets present (maximum 4096)"; a ``CUBE`` takes 12

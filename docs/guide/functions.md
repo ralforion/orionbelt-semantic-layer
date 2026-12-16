@@ -115,7 +115,7 @@ Six more places where the engines differ on the answer, not the name:
 |---|---|---|
 | `trunc(-1.9)` | Databricks has no numeric truncation at all | **-1**, everywhere |
 | `greatest(1, NULL, 3)` | four engines skip the NULL and answer 3 | **NULL**, everywhere |
-| `length('äbcd')` | ClickHouse and MySQL count bytes and answer 5 | **4** — characters |
+| `length('äbcd')`, `substring('café', -1)`, `lpad('é', 3, '*')` | ClickHouse (and MySQL for `length`) count bytes: 5, half of the `é`, `'*é'` | **4**, `'é'`, `'**é'` — characters |
 | `position('cd', 'abcd')` | ClickHouse takes the haystack first and answers 0 | **3** — needle first |
 | `substring('abcdef', -7, 2)` | Postgres does not count from the end; past the beginning the others answer `'a'`, `'ab'`, `''` or NULL | **`'a'`** — counted from the end, positions before the text empty |
 | `json_value(doc, '$.a')` where `a` is an object | four engines return serialized JSON | **NULL** — the path did not reach a scalar |

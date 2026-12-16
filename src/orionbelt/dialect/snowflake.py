@@ -36,6 +36,10 @@ from orionbelt.models.types import DecimalType, OBMLType
 class SnowflakeDialect(Dialect):
     """Snowflake dialect — QUALIFY, case-sensitive identifiers, semi-structured types."""
 
+    #: Not measured here: the length a ``substring`` start before the text
+    #: leaves is kept at 0 or more, which is right on every engine.
+    _SUBSTRING_REFUSES_NEGATIVE_LENGTH = True
+
     #: "Number of grouping sets (256) exceeds maximum number of grouping sets
     #: allowed (128)": a cube of 7 dimensions, probed.
     _MAX_GROUPING_SETS = 128

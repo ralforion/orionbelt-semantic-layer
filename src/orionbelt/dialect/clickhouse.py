@@ -320,7 +320,7 @@ def _decimal_width(sql_type: str) -> tuple[int, int] | None:
 class ClickHouseDialect(Dialect):
     """ClickHouse dialect — custom date functions, aggregation differences."""
 
-    #: Its ``SUBSTRING`` counts a negative start from the end, positions
+    #: Its ``substringUTF8`` counts a negative start from the end, positions
     #: before the text empty, as the catalog does (measured).
     _SUBSTRING_COUNTS_FROM_END = True
 
@@ -895,8 +895,14 @@ class ClickHouseDialect(Dialect):
         path = _json_path_of(args[1])
         return f"nullIf(JSON_VALUE({doc}, {self._quote_text(path)}), '')"
 
+    #: The ``UTF8`` forms count characters; the plain ones count bytes, so
+    #: ``substring('café', -1)`` was half of ``é`` and ``lpad('é', 3, '*')`` was
+    #: ``'*é'`` (measured).
     _SCALAR_FUNCTION_NAMES: dict[str, str] = {
         "length": "lengthUTF8",
+        "substring": "substringUTF8",
+        "lpad": "leftPadUTF8",
+        "rpad": "rightPadUTF8",
         "starts_with": "startsWith",
         "ends_with": "endsWith",
     }
