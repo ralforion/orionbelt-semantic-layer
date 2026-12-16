@@ -185,10 +185,6 @@ def _guarded_by_flags(node: Select) -> Select:
 class DremioDialect(Dialect):
     """Dremio dialect — reduced function surface, quoting differences."""
 
-    #: Its ``GREATEST`` skips a NULL argument (measured), so a computed
-    #: ``substring`` start is tested for NULL first.
-    _GREATEST_SKIPS_NULL = True
-
     like_needs_escape_clause = True
 
     #: Measured over 5 million rows: every key in 0.40-0.64 s, 1,000 keys in

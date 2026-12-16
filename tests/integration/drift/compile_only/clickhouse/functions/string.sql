@@ -6,13 +6,13 @@ substringUTF8('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
 substringUTF8('abcdef', 2);
 --   substring('abcdef', -2) = 'ef'
-substringUTF8('abcdef', -2);
+rightUTF8('abcdef', 2);
 --   substring('abcdef', -3, 2) = 'de'
-substringUTF8('abcdef', -3, 2);
---   substring('abcdef', -7, 2) = 'a'
-substringUTF8('abcdef', -7, 2);
+leftUTF8(rightUTF8('abcdef', 3), 2);
+--   substring('abcdef', -7, 2) = 'ab'
+leftUTF8(rightUTF8('abcdef', 7), 2);
 --   substring('abcdef', -10) = 'abcdef'
-substringUTF8('abcdef', -10);
+rightUTF8('abcdef', 10);
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'

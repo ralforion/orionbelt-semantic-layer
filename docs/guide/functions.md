@@ -117,7 +117,7 @@ Six more places where the engines differ on the answer, not the name:
 | `greatest(1, NULL, 3)` | four engines skip the NULL and answer 3 | **NULL**, everywhere |
 | `length('äbcd')`, `substring('café', -1)`, `lpad('é', 3, '*')` | ClickHouse (and MySQL for `length`) count bytes: 5, half of the `é`, `'*é'` | **4**, `'é'`, `'**é'` — characters |
 | `position('cd', 'abcd')` | ClickHouse takes the haystack first and answers 0 | **3** — needle first |
-| `substring('abcdef', -7, 2)` | Postgres does not count from the end; past the beginning the others answer `'a'`, `'ab'`, `''` or NULL | **`'a'`** — counted from the end, positions before the text empty |
+| `substring('abcdef', -7, 2)` | Postgres does not count from the end; past the beginning the others answer `'a'`, `'ab'`, `''` or NULL | **`'ab'`** — the first 2 of the last 7 characters, which are the whole text |
 | `json_value(doc, '$.a')` where `a` is an object | four engines return serialized JSON | **NULL** — the path did not reach a scalar |
 
 Every entry carries examples that are **executed** against live engines and
@@ -151,7 +151,7 @@ since Dremio is the one dialect that puts them in identifier position.
 
 | Signature | Result | Pinned meaning |
 |---|---|---|
-| `substring(x, start, len?)` | string | 1-based; omitting `len` runs to the end; **a negative `start` counts from the end** (`-1` is the last character), and positions before the first character are empty: `substring('abcdef', -7, 2)` is `'a'`; `start` written as `0` and `len` written negative are refused |
+| `substring(x, start, len?)` | string | 1-based; omitting `len` runs to the end; **a negative `start` written out counts from the end**: `substring(x, -4)` is the last 4 characters (all of them when the text is shorter), `substring(x, -4, 2)` the first 2 of those; a `start` computed from data is passed to the engine as it is; `start` written as `0` and `len` written negative are refused |
 | `concat(a, b, ...)` | string | **NULL propagates** — any NULL argument makes the result NULL |
 | `upper(x)` / `lower(x)` | string | Case mapping of non-ASCII follows the engine's collation |
 | `trim(x)` / `ltrim(x)` / `rtrim(x)` | string | Whitespace only |
@@ -329,9 +329,10 @@ answer differently, some of them with an error. The model is rejected with
 The check reads the model, so it sees only values written out, also when they are
 written another way: `('')` is `''`, and `- 2` and `(0)` are numbers below 1. A
 delimiter, fill or count computed from data, or by a function or an operator, is
-not checked, and each engine answers it its own way. A computed negative start of
-`substring` is the exception: it counts from the end on every engine, as a written
-one does.
+not checked, and each engine answers it its own way. That includes a `substring`
+start computed from data: a negative one counts from the end on most engines but
+not on Postgres, and one before the text answers differently. To take the last
+characters, write the count out: `substring(x, -4)`.
 
 A path that is not a literal from the accepted subset is rejected with
 `INVALID_JSON_PATH`. Without that check the call would still compile, falling

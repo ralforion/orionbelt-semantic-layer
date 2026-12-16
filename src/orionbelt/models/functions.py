@@ -245,17 +245,19 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
         summary="Substring of *x* starting at *start*, at most *len* characters.",
         semantics=(
             "1-based; omitting *len* runs to the end of the string. A negative "
-            "*start* counts from the end, -1 being the last character, and "
-            "positions before the first character are empty. A literal *start* of "
-            "0, a literal negative *len* and a number with a decimal point are "
-            "refused; computed from data, they are left to the engine."
+            "*start* written out counts from the end: ``substring(x, -k)`` is the "
+            "last *k* characters, all of them when *k* is longer than the text, and "
+            "``substring(x, -k, n)`` the first *n* of those. A *start* computed "
+            "from data is passed to the engine as it is, and the engines differ on "
+            "one below 1. A literal *start* of 0, a literal negative *len* and a "
+            "number with a decimal point are refused."
         ),
         examples=(
             FunctionExample("substring('abcdef', 2, 3)", "bcd"),
             FunctionExample("substring('abcdef', 2)", "bcdef"),
             FunctionExample("substring('abcdef', -2)", "ef"),
             FunctionExample("substring('abcdef', -3, 2)", "de"),
-            FunctionExample("substring('abcdef', -7, 2)", "a"),
+            FunctionExample("substring('abcdef', -7, 2)", "ab"),
             FunctionExample("substring('abcdef', -10)", "abcdef"),
         ),
     ),

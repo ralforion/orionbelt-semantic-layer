@@ -31,10 +31,6 @@ from orionbelt.models.types import DecimalType, OBMLType
 class DuckDBDialect(Dialect):
     """DuckDB dialect — PostgreSQL-like syntax, ILIKE, UNION ALL BY NAME."""
 
-    #: Its ``SUBSTRING`` counts a negative start from the end, positions
-    #: before the text empty, as the catalog does (measured).
-    _SUBSTRING_COUNTS_FROM_END = True
-
     like_needs_escape_clause = True
     key_injection_max_keys = 1_000
     #: 5 million groups by key in 0.05 s, joining a map in 0.13 s: the leg

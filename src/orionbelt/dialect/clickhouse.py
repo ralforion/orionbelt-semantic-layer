@@ -320,10 +320,6 @@ def _decimal_width(sql_type: str) -> tuple[int, int] | None:
 class ClickHouseDialect(Dialect):
     """ClickHouse dialect — custom date functions, aggregation differences."""
 
-    #: Its ``substringUTF8`` counts a negative start from the end, positions
-    #: before the text empty, as the catalog does (measured).
-    _SUBSTRING_COUNTS_FROM_END = True
-
     _MAX_DECIMAL_PRECISION: int = 76
 
     _OBML_SIMPLE_TYPE_MAP: dict[str, str] = {
@@ -1014,6 +1010,14 @@ class ClickHouseDialect(Dialect):
             f"ifNull(CAST({rounded} AS Nullable(Decimal256({scale}))), "
             f"{to_decimal}(toString({inner_sql}), {scale}))"
         )
+
+    def _render_right(self, text_sql: str, count: int) -> str:
+        """``rightUTF8``: ``right`` counts bytes."""
+        return f"rightUTF8({text_sql}, {count})"
+
+    def _render_left(self, text_sql: str, count_sql: str) -> str:
+        """``leftUTF8``: ``left`` counts bytes."""
+        return f"leftUTF8({text_sql}, {count_sql})"
 
     def _render_position(self, args: list[Expr]) -> str:
         """``positionUTF8(haystack, needle)``: the position in characters, as on

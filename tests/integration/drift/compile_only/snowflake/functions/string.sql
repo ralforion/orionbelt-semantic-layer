@@ -6,13 +6,13 @@ SUBSTRING('abcdef', 2, 3);
 --   substring('abcdef', 2) = 'bcdef'
 SUBSTRING('abcdef', 2);
 --   substring('abcdef', -2) = 'ef'
-SUBSTRING('abcdef', GREATEST(-2, -LENGTH('abcdef')));
+RIGHT('abcdef', 2);
 --   substring('abcdef', -3, 2) = 'de'
-SUBSTRING('abcdef', GREATEST(-3, -LENGTH('abcdef')), GREATEST((2) + LEAST((-3) + LENGTH('abcdef'), 0), 0));
---   substring('abcdef', -7, 2) = 'a'
-SUBSTRING('abcdef', GREATEST(-7, -LENGTH('abcdef')), GREATEST((2) + LEAST((-7) + LENGTH('abcdef'), 0), 0));
+LEFT(RIGHT('abcdef', 3), 2);
+--   substring('abcdef', -7, 2) = 'ab'
+LEFT(RIGHT('abcdef', 7), 2);
 --   substring('abcdef', -10) = 'abcdef'
-SUBSTRING('abcdef', GREATEST(-10, -LENGTH('abcdef')));
+RIGHT('abcdef', 10);
 
 -- concat(a, b, ...)
 --   concat('a', 'b', 'c') = 'abc'

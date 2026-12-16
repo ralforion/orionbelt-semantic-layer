@@ -345,6 +345,17 @@ class OracleDialect(Dialect):
 
     _SCALAR_FUNCTION_NAMES: dict[str, str] = {"substring": "SUBSTR"}
 
+    def _render_right(self, text_sql: str, count: int) -> str:
+        """Oracle has no ``RIGHT``, and ``SUBSTR(x, -k)`` is NULL when *k* is
+        longer than the text. Up to *k* characters before the end are the same
+        answer every other engine's ``RIGHT`` gives (measured); ``'n'`` lets
+        ``.`` match a line break too."""
+        return f"REGEXP_SUBSTR({text_sql}, '.{{0,{count}}}$', 1, 1, 'n')"
+
+    def _render_left(self, text_sql: str, count_sql: str) -> str:
+        """Oracle has no ``LEFT``: ``SUBSTR`` from the first character."""
+        return f"SUBSTR({text_sql}, 1, {count_sql})"
+
     @property
     def name(self) -> str:
         return "oracle"

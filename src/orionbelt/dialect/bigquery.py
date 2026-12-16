@@ -41,10 +41,6 @@ _NUMERIC_MAX_INTEGER_DIGITS = 29
 class BigQueryDialect(Dialect):
     """BigQuery dialect — backtick identifiers, STRUCT/ARRAY support, SAFE functions."""
 
-    #: Its ``SUBSTRING`` raises on a negative length (measured), so the length
-    #: a ``substring`` start before the text leaves is kept at 0 or more.
-    _SUBSTRING_REFUSES_NEGATIVE_LENGTH = True
-
     #: BigQuery spells the safe cast ``SAFE_CAST``; the behaviour is TRY_CAST's,
     #: measured on the same cases.
     _TRY_CAST_FN = "SAFE_CAST"
