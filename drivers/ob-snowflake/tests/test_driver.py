@@ -10,6 +10,7 @@ OBML tests additionally mock the REST API call to ``/v1/query/sql``.
 
 from __future__ import annotations
 
+import os
 from collections import namedtuple
 from unittest.mock import MagicMock, patch
 
@@ -95,6 +96,23 @@ def test_connect_with_an_oauth_token() -> None:
         kwargs = mock_connect.call_args.kwargs
         assert (kwargs["authenticator"], kwargs["token"]) == ("oauth", "the-token")
         assert "user" not in kwargs
+        assert "password" not in kwargs
+
+
+def test_connect_with_a_key_pair() -> None:
+    """A service user signs in with a key pair, having no password; ``~`` is expanded."""
+    with patch("snowflake.connector.connect") as mock_connect:
+        mock_connect.return_value = _make_mock_native()
+        ob_snowflake.connect(
+            account="xy12345",
+            user="svc",
+            private_key_file="~/keys/svc.p8",
+            private_key_file_pwd="phrase",
+        )
+        kwargs = mock_connect.call_args.kwargs
+        assert kwargs["private_key_file"] == os.path.expanduser("~/keys/svc.p8")
+        assert not kwargs["private_key_file"].startswith("~")
+        assert kwargs["private_key_file_pwd"] == "phrase"
         assert "password" not in kwargs
 
 

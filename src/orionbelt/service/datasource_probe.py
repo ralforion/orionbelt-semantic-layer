@@ -641,6 +641,19 @@ class _Prober:
 
         return execute_sql(sql, dialect=self.dialect_name, source=self.source)
 
+    def _require_connection(self) -> None:
+        """Raise ``ExecutionUnavailableError`` when even a statement reading no
+        table fails: then the connection or the sign-in is at fault, not the
+        table, and every data object would be reported missing for it, as a
+        Snowflake password left unset was. Run only once a table could not be
+        read, so a model that matches still costs one round trip."""
+        from orionbelt.service.db_executor import ExecutionError, ExecutionUnavailableError
+
+        try:
+            self._execute("SELECT 1")
+        except ExecutionError as exc:
+            raise ExecutionUnavailableError(str(exc)) from exc
+
     def _select(self, selected: list[_Selected], chain: list[str] | None = None) -> Any:
         """Select *selected* over *chain*, by default this object's. Raises on failure."""
         chain = self.chain if chain is None else chain
@@ -794,6 +807,7 @@ class _Prober:
         try:
             star = self._execute(_select_star(self.dialect, self.obj))
         except ExecutionError as exc:
+            self._require_connection()
             return [_table_missing(self.obj_name, self.obj, str(exc))], False
         if physical_error is None:
             return [], True

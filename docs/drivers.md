@@ -358,7 +358,7 @@ POSTGRES_PASSWORD=secret
 | ------------ | ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `duckdb`     | ob-duckdb     | `DUCKDB_DATABASE` (a file, `:memory:`, or `md:<db>` for MotherDuck), `MOTHERDUCK_ACCESS_TOKEN` (required for `md:`), `DUCKDB_INIT_SQL`, `DUCKDB_CONNECTION_SQL`, `DUCKDB_ALLOWED_PATHS`; `DUCKDB_MEMORY_LIMIT`, `DUCKDB_THREADS`, `DUCKDB_SPILL_DIR`, `DUCKDB_SPILL_MAX_MB` ([Files and Lakehouse Tables](guide/files-and-lakehouse.md)); `DUCKDB_BACKEND=hardcharger` and `HARDCHARGER_*` to run a named source's queries on Hardcharger workers ([DuckDB Workers](guide/duckdb-workers.md)) |
 | `postgres`   | ob-postgres   | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DBNAME`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SCHEMA`                 |
-| `snowflake`  | ob-snowflake  | `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD`, `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_ROLE` |
+| `snowflake`  | ob-snowflake  | `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD` or `SNOWFLAKE_PRIVATE_KEY_FILE` (key pair; `SNOWFLAKE_PRIVATE_KEY_FILE_PWD` for an encrypted key), `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_ROLE` |
 | `clickhouse` | ob-clickhouse | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USERNAME`, `CLICKHOUSE_PASSWORD`, `CLICKHOUSE_DATABASE`                    |
 | `dremio`     | ob-dremio     | `DREMIO_HOST`, `DREMIO_PORT`, `DREMIO_USERNAME`, `DREMIO_PASSWORD`                                                           |
 | `databricks` | ob-databricks | `DATABRICKS_SERVER_HOSTNAME`, `DATABRICKS_HTTP_PATH`, `DATABRICKS_ACCESS_TOKEN` (or `DATABRICKS_TOKEN`), `DATABRICKS_CATALOG`, `DATABRICKS_SCHEMA` |
@@ -413,13 +413,30 @@ docker run -p 8080:8080 -p 8815:8815 \
   -e DB_VENDOR=snowflake \
   -e SNOWFLAKE_ACCOUNT=xy12345 \
   -e SNOWFLAKE_USER=svc_orionbelt \
-  -e SNOWFLAKE_PASSWORD=secret \
+  -e SNOWFLAKE_PRIVATE_KEY_FILE=/secrets/svc_orionbelt.p8 \
   -e SNOWFLAKE_DATABASE=ANALYTICS \
   -e SNOWFLAKE_SCHEMA=PUBLIC \
   -e SNOWFLAKE_WAREHOUSE=COMPUTE_WH \
   -v ./models:/models:ro \
+  -v ./secrets:/secrets:ro \
   orionbelt-semantic-layer-flight
 ```
+
+Snowflake signs a service user in with a key pair rather than a password: a user
+created with `TYPE = SERVICE` has no password at all. Generate the pair, give
+Snowflake the public key, and point `SNOWFLAKE_PRIVATE_KEY_FILE` at the private one:
+
+```bash
+openssl genrsa 2048 | openssl pkcs8 -topk8 -nocrypt -out svc_orionbelt.p8
+openssl rsa -in svc_orionbelt.p8 -pubout   # the public key: copy it without the BEGIN and END lines
+```
+
+```sql
+CREATE USER svc_orionbelt TYPE = SERVICE RSA_PUBLIC_KEY = 'MIIBIjANBgkq...';
+```
+
+The image runs as a non-root user, so the key file it mounts must be readable by
+that user. `SNOWFLAKE_PASSWORD` still works where Snowflake allows it.
 
 The container makes **outbound** connections to the database — no extra port mapping needed for that. Works with cloud databases (Snowflake, Databricks, etc.) out of the box.
 

@@ -68,15 +68,26 @@ def statements(vendor: str) -> Iterator[tuple[str, str]]:
 def _snowflake() -> tuple[Callable[[str], None], Callable[[str], list[tuple]], Callable[[], None]]:
     import snowflake.connector
 
-    required = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD", "SNOWFLAKE_DATABASE")
-    if missing := [n for n in required if not os.environ.get(n)]:
+    required = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_DATABASE")
+    missing = [n for n in required if not os.environ.get(n)]
+    key_file = os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE")
+    if not (key_file or os.environ.get("SNOWFLAKE_PASSWORD")):
+        missing.append("SNOWFLAKE_PRIVATE_KEY_FILE or SNOWFLAKE_PASSWORD")
+    if missing:
         raise SystemExit(f"Missing environment: {', '.join(missing)}")
+    # A key pair first: Snowflake is retiring password-only sign-in, and a
+    # service user (TYPE = SERVICE) has no password at all.
+    sign_in: dict[str, str] = {"password": os.environ.get("SNOWFLAKE_PASSWORD", "")}
+    if key_file:
+        sign_in = {"private_key_file": os.path.expanduser(key_file)}
+        if passphrase := os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE_PWD"):
+            sign_in["private_key_file_pwd"] = passphrase
     conn = snowflake.connector.connect(
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USER"],
-        password=os.environ["SNOWFLAKE_PASSWORD"],
         warehouse=os.environ.get("SNOWFLAKE_WAREHOUSE"),
         database=os.environ["SNOWFLAKE_DATABASE"],
+        **sign_in,
     )
     cur = conn.cursor()
     return (lambda sql: cur.execute(sql), lambda sql: cur.execute(sql).fetchall(), conn.close)

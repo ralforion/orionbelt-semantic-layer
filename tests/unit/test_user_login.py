@@ -597,6 +597,7 @@ SNOWFLAKE_ENV = {
     # A service login configured too: it must not go along with the user's token.
     "DB_LAKE_SNOWFLAKE_USER": "svc_obsl",
     "DB_LAKE_SNOWFLAKE_PASSWORD": "the-service-password",
+    "DB_LAKE_SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/svc_obsl.p8",
 }
 CLIENT_SECRET = "the-obsl-client-secret"
 TOKEN_ENDPOINT = "https://login.example.test/tenant-id/oauth2/v2.0/token"
@@ -744,6 +745,7 @@ class TestSnowflake:
         assert (kwargs["authenticator"], kwargs["token"]) == ("oauth", "dbx:idp-token-of-alice")
         assert kwargs["user"] is None
         assert kwargs["password"] is None
+        assert kwargs["private_key_file"] is None
         assert (kwargs["account"], kwargs["warehouse"], kwargs["role"]) == (
             "xy12345",
             "BI_WH",

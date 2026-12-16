@@ -31,6 +31,8 @@ queries, compiles them to snowflake SQL via the OrionBelt CompilationPipeline
 | account | str | Snowflake account identifier (e.g. xy12345.eu-west-1) |
 | user | str | Snowflake username |
 | password | str | Snowflake password |
+| private_key_file | str | PKCS#8 private key of a key pair, in place of a password (a `TYPE = SERVICE` user has none); `~` expanded |
+| private_key_file_pwd | str | Passphrase of an encrypted key file |
 | database | str | Default database |
 | schema | str | Default schema |
 | warehouse | str | Virtual warehouse |

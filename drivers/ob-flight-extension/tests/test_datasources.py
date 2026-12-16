@@ -282,6 +282,18 @@ class TestSpellings:
     ) -> None:
         assert implicit_datasource(dialect, {variable: "x"}).credentials()[kwarg] == "x"
 
+    def test_a_snowflake_key_pair_is_passed_on(self) -> None:
+        """A service user (``TYPE = SERVICE``) signs in with a key pair, not a password."""
+        env = {
+            "SNOWFLAKE_ACCOUNT": "xy12345",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/svc.p8",
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "phrase",
+        }
+        credentials = implicit_datasource("snowflake", env).credentials()
+        assert credentials["private_key_file"] == "/secrets/svc.p8"
+        assert credentials["private_key_file_pwd"] == "phrase"
+        assert "password" not in credentials
+
     def test_the_canonical_spelling_wins(self) -> None:
         env = {"POSTGRES_DBNAME": "canonical", "POSTGRES_DATABASE": "alias"}
 
