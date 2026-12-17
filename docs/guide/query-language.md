@@ -345,6 +345,13 @@ The query decides the route by what it names, in its selected fields and its fil
 
 The order of the filters plays no part, nor do the names of the data objects: the same filters in another order join the same way and return the same rows. A field reaches its data object the same way whether it is selected or filtered.
 
+A query joins each data object once, so it reads it in one role:
+
+| The filters | Result |
+|---|---|
+| Two roles of one object, such as `Fact Date` (`via: Fact`) and `C Date` (`via: C`) | Refused with `AMBIGUOUS_JOIN_PATH`. Filter one role per query, or declare each role with `via` and `pathName` so each joins its own copy (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)) |
+| A dimension whose `via` the query cannot reach | Refused with `UNREACHABLE_FILTER_OBJECT`, as selecting it is refused with `UNREACHABLE_REQUIRED_OBJECT` |
+
 ## Dimension Exclusion (Anti-Join)
 
 The `dimensionsExclude` flag inverts a dimension-only query to return value combinations that do **not** exist in the data. This is useful for finding missing relationships — for example, directors and producers who have never collaborated on a movie.

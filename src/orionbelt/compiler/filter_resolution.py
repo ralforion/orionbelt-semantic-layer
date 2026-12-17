@@ -294,10 +294,10 @@ def resolve_filter_object(
         ctx.joined_objects, {obj_name}, prefer_from=ctx.result.base_object
     )
     for step in new_steps:
-        if step.to_object not in ctx.joined_objects:
+        if step.reached not in ctx.joined_objects:
             ctx.result.join_steps.append(step)
-            ctx.joined_objects.add(step.to_object)
-            ctx.result.required_objects.add(step.to_object)
+            ctx.joined_objects.add(step.reached)
+            ctx.result.required_objects.add(step.reached)
     return True
 
 
@@ -431,6 +431,11 @@ def resolve_filter(
     dim = ctx.model.dimensions.get(qf.field)
     if dim:
         obj_name = dim.view
+        # Its waypoint first: one the query cannot reach refuses the filter,
+        # as it refuses the dimension selected, rather than reading the
+        # object by another route.
+        if dim.via and not resolver._resolve_filter_object(ctx, dim.via, filter_path, qf.field):
+            return None
         if not resolver._resolve_filter_object(ctx, obj_name, filter_path, qf.field):
             return None
         col_name = dim.column

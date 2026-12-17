@@ -41,6 +41,12 @@ class JoinStep:
     an edge of that walk however it is rendered.
     """
 
+    @property
+    def reached(self) -> str:
+        """The object this step arrives at: ``to_object``, or for a step walked
+        against its declared direction, ``from_object``."""
+        return self.from_object if self.reversed else self.to_object
+
 
 def _join_type_for(edge_data: dict[str, object]) -> ASTJoinType:
     """LEFT unless the join declares the match mandatory.
@@ -558,10 +564,11 @@ class JoinGraph:
         )
         targets = sorted(t for t in all_targets | via_waypoints if t in reached)
         named = set(from_objects) | set(targets)
+        pinned = {t for t in via_targets if via[t] in named}
         routes: dict[str, list[str]] = {}
         for target in targets:
             sources = named - {target}
-            if target in via_targets and via[target] in named:
+            if target in pinned:
                 sources = {via[target]}
             candidates = self.role_candidates(sources, target, prefer_from=anchor)
             if len(candidates) > 1 and ambiguous is not None:
@@ -576,13 +583,9 @@ class JoinGraph:
         while routes:
             ready = sorted(t for t, path in routes.items() if path[0] in joined)
             if not ready:
-                first = min(routes)
-                fallback = self.role_candidates(joined, first, prefer_from=anchor)
-                if not fallback:
-                    del routes[first]
-                    continue
-                routes[first] = fallback[0]
-                ready = [first]
+                ready = self._break_cycle(routes, joined, pinned, anchor)
+                if not ready:
+                    break
             for target in ready:
                 best_path = routes.pop(target)
                 joined.add(target)
@@ -625,6 +628,47 @@ class JoinGraph:
                     steps.append(step)
 
         return steps
+
+    def _break_cycle(
+        self,
+        routes: dict[str, list[str]],
+        joined: set[str],
+        pinned: set[str],
+        anchor: str | None,
+    ) -> list[str]:
+        """Re-route the members of a cycle of *routes* that are best reached
+        from *joined*, and return them.
+
+        A member is a target whose route starts at another member. A target
+        whose route a waypoint fixes (*pinned*) keeps it. Of the others, the
+        ones whose route from *joined* ranks best, as :meth:`role_candidates`
+        ranks (shortest, then the source nearest *anchor*), are re-routed: all
+        of them on a tie, so the object names never decide. Nothing to re-route
+        returns an empty list.
+        """
+        members: set[str] = set()
+        for start in routes:
+            chain: list[str] = []
+            node = start
+            while node in routes and node not in chain:
+                chain.append(node)
+                node = routes[node][0]
+            if node in chain:
+                members.update(chain[chain.index(node) :])
+        ranked: list[tuple[tuple[int, int], str, list[str]]] = []
+        for member in members - pinned:
+            fallback = self.role_candidates(joined, member, prefer_from=anchor)
+            if fallback:
+                path = fallback[0]
+                ranked.append(((len(path), self._hops_from(anchor, path[0])), member, path))
+        if not ranked:
+            return []
+        best = min(rank for rank, _, _ in ranked)
+        rerouted = sorted(member for rank, member, _ in ranked if rank == best)
+        for rank, member, path in ranked:
+            if rank == best:
+                routes[member] = path
+        return rerouted
 
     def find_join_path_undirected(
         self,
