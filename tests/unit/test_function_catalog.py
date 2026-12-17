@@ -92,6 +92,10 @@ def _is_atomic(sql: str) -> bool:
     return False
 
 
+#: Every registered dialect, for the checks that hold on all of them.
+ALL_DIALECTS = sorted(DialectRegistry.available())
+
+
 def _render(call: str, dialect: str) -> str:
     """Compile a canonical catalog call to *dialect* SQL."""
     ast = parse_expression(tokenize_metric_formula(call))
@@ -391,13 +395,62 @@ class TestLiteralArguments:
             ),
             (
                 "split_part({Zip}, '-', 1.5)",
-                "calls 'split_part' with n 1.5, which has a decimal point: a field number "
-                "is a whole number",
+                "calls 'split_part' with n 1.5, which has a decimal point: write it as a "
+                "whole number",
             ),
             # DuckDB refuses a decimal field number even when it is whole.
             (
                 "split_part({Zip}, '-', 2.0)",
                 "calls 'split_part' with n 2.0, which has a decimal point",
+            ),
+            # A start of 0 answered three ways; a negative one counts from the end.
+            (
+                "substring({Zip}, 0, 2)",
+                "calls 'substring' with start 0, which is 0: the first character is 1, "
+                "and -1 is the last",
+            ),
+            (
+                "substring({Zip}, (0))",
+                "calls 'substring' with start (0), which is 0",
+            ),
+            # A negative length answered up to five ways.
+            (
+                "substring({Zip}, 2, -1)",
+                "calls 'substring' with len -1, which is negative: a length is 0 or more",
+            ),
+            (
+                "lpad({Zip}, -1, '*')",
+                "calls 'lpad' with len -1, which is negative",
+            ),
+            (
+                "rpad({Zip}, - 3, '*')",
+                "calls 'rpad' with len - 3, which is negative",
+            ),
+            # A decimal point, on every count: 2.0 is an error on DuckDB,
+            # Postgres and BigQuery, and a fraction rounds or truncates elsewhere.
+            (
+                "substring({Zip}, 2.0, 3)",
+                "calls 'substring' with start 2.0, which has a decimal point",
+            ),
+            (
+                "substring({Zip}, 2, 2.5)",
+                "calls 'substring' with len 2.5, which has a decimal point",
+            ),
+            (
+                "lpad({Zip}, 4.0, '*')",
+                "calls 'lpad' with len 4.0, which has a decimal point",
+            ),
+            (
+                "round({Zip}, 2.0)",
+                "calls 'round' with n 2.0, which has a decimal point",
+            ),
+            (
+                "trunc({Zip}, 2.5)",
+                "calls 'trunc' with n 2.5, which has a decimal point",
+            ),
+            (
+                "date_add('day', 1.5, {Zip})",
+                "calls 'date_add' with n 1.5, which has a decimal point",
             ),
         ],
     )
@@ -417,12 +470,24 @@ class TestLiteralArguments:
             "lpad({Zip}, 8, '0')",
             "rpad({Zip}, 8, ' ')",
             "split_part({Zip}, '-', (3))",
+            "substring({Zip}, 2)",
+            "substring({Zip}, -2)",
+            "substring({Zip}, -7, 2)",
+            "substring({Zip}, 2, 0)",
+            "lpad({Zip}, 0, '*')",
+            "round({Zip}, 2)",
+            "round({Zip}, -1)",
+            "round({Zip})",
+            "trunc({Zip}, -2)",
+            "date_add('day', -1, {Zip})",
             # Computed from data, or by a function or an operator: not knowable
             # before the query runs.
             "split_part({Zip}, {Zip}, length({Zip}))",
             "lpad({Zip}, 8, {Zip})",
             "lpad({Zip}, 8, concat('', ''))",
             "split_part({Zip}, '-', 1 - 1)",
+            "substring({Zip}, length({Zip}) - 10, 2)",
+            "round({Zip}, 4 / 2)",
             # A column named with digits is a reference, not a number.
             "split_part({Zip}, '-', {0})",
             "split_part({Zip}, '-', {2024.01})",
@@ -1502,6 +1567,46 @@ class TestArgumentRewrites:
             "(CASE WHEN 'abc' IS NULL THEN NULL WHEN CHAR_LENGTH('') = 0 THEN 1"
             " ELSE POSITION('' IN 'abc') END)"
         )
+
+    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
+    def test_a_start_from_1_or_computed_keeps_the_engines_substring(self, dialect: str) -> None:
+        """Only a negative start written out is rewritten: a computed one is
+        passed on, so whether it is negative is the engine's business."""
+        for call in ("substring('abcdef', 2, 3)", "substring('abcdef', length('ab') - 9, 2)"):
+            sql = _render(call, dialect)
+            assert "RIGHT" not in sql.upper() and "REGEXP" not in sql, (dialect, sql)
+
+    @pytest.mark.parametrize(
+        ("dialect", "last", "first_of_last"),
+        [
+            ("postgres", "RIGHT('abcdef', 4)", "LEFT(RIGHT('abcdef', 4), 2)"),
+            ("mysql", "RIGHT('abcdef', 4)", "LEFT(RIGHT('abcdef', 4), 2)"),
+            ("duckdb", "RIGHT('abcdef', 4)", "LEFT(RIGHT('abcdef', 4), 2)"),
+            ("bigquery", "RIGHT('abcdef', 4)", "LEFT(RIGHT('abcdef', 4), 2)"),
+            ("clickhouse", "rightUTF8('abcdef', 4)", "leftUTF8(rightUTF8('abcdef', 4), 2)"),
+            (
+                "oracle",
+                "REGEXP_SUBSTR('abcdef', '.{0,4}\\z', 1, 1, 'n')",
+                "SUBSTR(REGEXP_SUBSTR('abcdef', '.{0,4}\\z', 1, 1, 'n'), 1, 2)",
+            ),
+        ],
+    )
+    def test_a_negative_start_written_out_is_the_first_of_the_last(
+        self, dialect: str, last: str, first_of_last: str
+    ) -> None:
+        """substring(x, -k) is RIGHT(x, k); with a length n, the first n of them."""
+        assert _render("substring('abcdef', -4)", dialect) == last
+        assert _render("substring('abcdef', -4, 2)", dialect) == first_of_last
+
+    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
+    def test_nested_calls_hold_the_text_once(self, dialect: str) -> None:
+        """No rewrite repeats the text, so nesting does not grow the SQL: the
+        innermost text appears once at any depth, a start computed or written."""
+        for start in ("length('xy') - 5", "-3"):
+            call = "'innermost'"
+            for _ in range(7):
+                call = f"substring({call}, {start}, 2)"
+            assert _render(call, dialect).count("'innermost'") == 1, (dialect, start)
 
     def test_postgres_has_starts_with_but_not_ends_with(self) -> None:
         assert _render("starts_with('abcd', 'ab')", "postgres") == "STARTS_WITH('abcd', 'ab')"

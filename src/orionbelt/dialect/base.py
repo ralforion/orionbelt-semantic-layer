@@ -1740,6 +1740,8 @@ class Dialect(ABC):
         match name:
             case "concat":
                 return self._render_concat(args)
+            case "substring":
+                return self._render_substring(args)
             case "length":
                 return self._render_length(args)
             case "position":
@@ -1902,6 +1904,40 @@ class Dialect(ABC):
         sql_name = self._SCALAR_FUNCTION_NAMES.get(name, name.upper())
         rendered = ", ".join(self.compile_expr(a) for a in args)
         return f"{sql_name}({rendered})"
+
+    def _render_substring(self, args: list[Expr]) -> str:
+        """``substring(x, start, len?)``; a negative *start* written out counts
+        from the end.
+
+        ``substring(x, -k)`` is the last *k* characters, ``RIGHT(x, k)``, and
+        ``substring(x, -k, n)`` the first *n* of them, ``LEFT(RIGHT(x, k), n)``.
+        Measured, every engine's ``RIGHT`` gives the whole text when *k* is
+        longer than it, so ``substring('abcdef', -7, 2)`` is ``'ab'`` on all
+        nine, where a negative start passed to ``SUBSTRING`` answered up to five
+        ways (Postgres does not count from the end at all). The text appears
+        once. A start computed from data reaches the engine's own ``SUBSTRING``
+        unchanged, as does a NULL written out: whether it is negative is not
+        known before the query runs.
+        """
+        start = args[1]
+        written = start.value if isinstance(start, Literal) else None
+        if not isinstance(written, int) or isinstance(written, bool) or written >= 0:
+            return self._render_named_function("substring", args)
+        if any(isinstance(arg, Literal) and arg.value is None for arg in args[2:]):
+            return self._render_named_function("substring", args)
+        last = self._render_right(self.compile_expr(args[0]), -written)
+        if len(args) == 2:
+            return last
+        return self._render_left(last, self.compile_expr(args[2]))
+
+    def _render_right(self, text_sql: str, count: int) -> str:
+        """The last *count* characters of *text_sql*, all of it when shorter:
+        ``RIGHT``, which every engine but Oracle has."""
+        return f"RIGHT({text_sql}, {count})"
+
+    def _render_left(self, text_sql: str, count_sql: str) -> str:
+        """The first *count_sql* characters of *text_sql*: ``LEFT``."""
+        return f"LEFT({text_sql}, {count_sql})"
 
     def _render_concat(self, args: list[Expr]) -> str:
         """Default: native ``CONCAT``, which propagates NULL on ClickHouse,

@@ -891,8 +891,14 @@ class ClickHouseDialect(Dialect):
         path = _json_path_of(args[1])
         return f"nullIf(JSON_VALUE({doc}, {self._quote_text(path)}), '')"
 
+    #: The ``UTF8`` forms count characters; the plain ones count bytes, so
+    #: ``substring('café', -1)`` was half of ``é`` and ``lpad('é', 3, '*')`` was
+    #: ``'*é'`` (measured).
     _SCALAR_FUNCTION_NAMES: dict[str, str] = {
         "length": "lengthUTF8",
+        "substring": "substringUTF8",
+        "lpad": "leftPadUTF8",
+        "rpad": "rightPadUTF8",
         "starts_with": "startsWith",
         "ends_with": "endsWith",
     }
@@ -1004,6 +1010,14 @@ class ClickHouseDialect(Dialect):
             f"ifNull(CAST({rounded} AS Nullable(Decimal256({scale}))), "
             f"{to_decimal}(toString({inner_sql}), {scale}))"
         )
+
+    def _render_right(self, text_sql: str, count: int) -> str:
+        """``rightUTF8``: ``right`` counts bytes."""
+        return f"rightUTF8({text_sql}, {count})"
+
+    def _render_left(self, text_sql: str, count_sql: str) -> str:
+        """``leftUTF8``: ``left`` counts bytes."""
+        return f"leftUTF8({text_sql}, {count_sql})"
 
     def _render_position(self, args: list[Expr]) -> str:
         """``positionUTF8(haystack, needle)``: the position in characters, as on
