@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 import orionbelt.dialect  # noqa: F401  -- triggers dialect registrations
-from orionbelt.ast.nodes import BinaryOp, CaseExpr, Literal, RawSQL
+from orionbelt.ast.nodes import BinaryOp, CaseExpr, ColumnRef, FunctionCall, Literal, RawSQL
 from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 from orionbelt.dialect.registry import DialectRegistry
 
@@ -60,6 +60,8 @@ CASES: list[tuple[str, Any]] = [
     ("CASE WHEN (1 + NULL) IS NULL THEN 1 ELSE 0 END", 1),
     ("CASE WHEN (NULL < 1) IS NULL THEN 1 ELSE 0 END", 1),
     ("CASE WHEN (2 / NULL) IS NULL THEN 1 ELSE 0 END", 1),
+    ("CASE WHEN ('abc' LIKE NULL) IS NULL THEN 1 ELSE 0 END", 1),
+    ("CASE WHEN (NULL NOT LIKE 'a%') IS NULL THEN 1 ELSE 0 END", 1),
 ]
 
 
@@ -78,6 +80,46 @@ def _assert_operators(vendor: VendorTarget) -> None:
         if not _matches(expected, values[index])
     ]
     assert not mismatches, f"{vendor.name}:\n  " + "\n  ".join(mismatches) + f"\nSQL: {sql}"
+
+
+def _assert_null_comparison_keeps_the_aggregate(vendor: VendorTarget) -> None:
+    """``CASE WHEN SUM(v) = NULL THEN 1 ELSE 0 END`` is one row, 0, over
+    three rows and over none: the comparison is NULL, but the aggregate stays.
+    BigQuery types the NULL operand, and folding the comparison whole had
+    dropped the query's only aggregate (three rows, and none for no rows)."""
+    engine = DialectRegistry.get(vendor.dialect)
+    q = engine.quote_identifier
+    total = FunctionCall(name="SUM", args=[ColumnRef(name="v", table="t")])
+    metric = CaseExpr(
+        when_clauses=[(BinaryOp(left=total, op="=", right=Literal(value=None)), Literal.number(1))],
+        else_clause=Literal.number(0),
+    )
+    dual = " FROM DUAL" if vendor.dialect == "oracle" else ""
+    rows = " UNION ALL ".join(f"SELECT {n} AS {q('v')}{dual}" for n in (1, 2, 3))
+    for where in ("", f" WHERE {q('t')}.{q('v')} > 9"):
+        sql = f"SELECT {engine.compile_expr(metric)} AS r FROM ({rows}) {q('t')}{where}"
+        answers = [list(row.values())[0] for row in vendor.execute(sql)]
+        assert [int(a) for a in answers] == [0], f"{vendor.name}: {answers}\nSQL: {sql}"
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "vendor_duckdb",
+        "vendor_postgres",
+        "vendor_oracle",
+        "vendor_mysql",
+        "vendor_clickhouse",
+        "vendor_snowflake",
+        "vendor_bigquery",
+        "vendor_databricks",
+        "vendor_dremio",
+    ],
+)
+def test_a_null_comparison_keeps_the_aggregate(
+    fixture: str, request: pytest.FixtureRequest
+) -> None:
+    _assert_null_comparison_keeps_the_aggregate(request.getfixturevalue(fixture))
 
 
 def test_duckdb_operators(vendor_duckdb: VendorTarget) -> None:
