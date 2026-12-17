@@ -416,6 +416,15 @@ class TestIdentity:
 
         assert source.fingerprint() != before
 
+    def test_a_port_that_is_not_a_number_is_left_to_connect(self) -> None:
+        """The fingerprint hashes it as written, so a cache key can still be
+        built; connecting reports it, as a structured execution error."""
+        source = implicit_datasource("postgres", {"POSTGRES_HOST": "db", "POSTGRES_PORT": "x"})
+
+        assert len(source.fingerprint()) == 16
+        with pytest.raises(ValueError, match="invalid literal"):
+            source.credentials()
+
     def test_a_snowflake_keys_content_counts(self, tmp_path: Any) -> None:
         """A key replaced in place is another login: pooled connections and
         cached rows of the old one are not handed to it."""

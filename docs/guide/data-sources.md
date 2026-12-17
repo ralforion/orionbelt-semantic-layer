@@ -236,7 +236,11 @@ connection settings, secrets included, so:
 
 The fingerprint is a hash and shows nothing of what went into it. For a key file,
 BigQuery's credentials or Snowflake's private key, the file's content counts, not
-only its path: a key replaced in place is a new login. For DuckDB the
+only its path: a key replaced in place is a new login. A query already running
+when the file is replaced may still sign in with the new key, and its result is
+then cached under the old one. That result is right all the same: the key signs
+in the same user, who sees the same rows; the next query uses the new key's
+scope. For DuckDB the
 [setup and connection statements, memory, thread, spill and path settings](files-and-lakehouse.md)
 count too: a pool hands out connections opened with one set of them, and the
 paths a source may read decide what its queries can return.

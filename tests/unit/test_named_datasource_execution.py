@@ -34,6 +34,7 @@ from orionbelt.cache import (  # noqa: E402
 )
 from orionbelt.service import db_executor  # noqa: E402
 from orionbelt.service.db_executor import (  # noqa: E402
+    ExecutionError,
     ExecutionUnavailableError,
     execute_sql,
     explain_sql,
@@ -356,6 +357,44 @@ class TestCacheRace:
         assert result.exec_result.rows == [["one"]]
         assert stored["datasource"] == key_of_one
         assert key_of_one != implicit_datasource_key("duckdb")
+
+    async def test_a_misconfigured_default_connection_is_an_execution_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keying the default connection reads its settings first: a port that
+        is not a number must still end in the structured execution error it
+        did, not an uncaught ValueError (an HTTP 500)."""
+        from orionbelt.api import query_cache
+
+        monkeypatch.setenv("POSTGRES_HOST", "db.internal")
+        monkeypatch.setenv("POSTGRES_PORT", "invalid")
+
+        def plan(**kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(
+                datasource=kwargs["datasource"],
+                cache_key="k",
+                ttl_outcome=SimpleNamespace(ttl=SimpleNamespace(seconds=60)),
+            )
+
+        async def miss(_cache: Any, _key: str) -> None:
+            return None
+
+        with (
+            patch.object(query_cache, "resolve_cache_plan", side_effect=plan),
+            patch.object(query_cache, "try_cache_get", side_effect=miss),
+            pytest.raises(ExecutionError),
+        ):
+            await query_cache.execute_query_with_cache(
+                store=None,
+                model=None,
+                compile_result=SimpleNamespace(
+                    sql="SELECT 1", key_sql="SELECT 1", physical_tables=["t"]
+                ),
+                model_id="m",
+                dialect="postgres",
+                cache=MagicMock(),
+                cache_config=MagicMock(),
+            )
 
 
 class TestCacheScope:

@@ -520,17 +520,30 @@ class DataSource:
         spellings = (variable, *_ENV_ALIASES.get(variable, ()))
         return any(self.environ.get(f"{scope}{spelling}") is not None for spelling in spellings)
 
-    def _raw_credentials(self) -> dict[str, Any]:
-        """The ``connect()`` kwargs the environment sets, before any override."""
+    def _raw_credentials(self, *, strict: bool = True) -> dict[str, Any]:
+        """The ``connect()`` kwargs the environment sets, before any override.
+
+        A port is a number. Not *strict*, one that is not stays as written:
+        the fingerprint hashes it so, and ``connect()`` reports it, where an
+        error is a structured one, rather than the cache key failing first.
+        """
         creds: dict[str, Any] = {}
         unused, _ = self.unused_settings()
         for variable in _CREDENTIAL_KEYS.get(self.dialect, []):
             if variable in unused:
                 continue
             raw = self.getenv(variable)
-            if raw is not None:
-                kwarg_name = _ENV_TO_KWARG.get(variable, variable.lower())
-                creds[kwarg_name] = int(raw) if variable.endswith("_PORT") else raw
+            if raw is None:
+                continue
+            kwarg_name = _ENV_TO_KWARG.get(variable, variable.lower())
+            value: Any = raw
+            if variable.endswith("_PORT"):
+                try:
+                    value = int(raw)
+                except ValueError:
+                    if strict:
+                        raise
+            creds[kwarg_name] = value
         return creds
 
     def credentials(self, **overrides: Any) -> dict[str, Any]:
@@ -601,7 +614,7 @@ class DataSource:
         not connect too: without it, it was the identity of a source set up
         the one way alone, and shared that source's pool and cached rows.
         """
-        material: dict[str, Any] = dict(self._raw_credentials())
+        material: dict[str, Any] = dict(self._raw_credentials(strict=False))
         unused, conflict = self.unused_settings()
         if conflict is not None:
             for variable in sorted(unused):
