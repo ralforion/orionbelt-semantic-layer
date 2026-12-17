@@ -56,6 +56,10 @@ CASES: list[tuple[str, Any]] = [
     # Spelled out, the comparison is NULL where one side alone is, and so is NOT of it.
     ("CASE WHEN NOT (1 = NULL OR (1 IS NULL AND NULL IS NULL)) THEN 1 ELSE 0 END", 0),
     ("CASE WHEN (1 = NULL OR (1 IS NULL AND NULL IS NULL)) IS NULL THEN 1 ELSE 0 END", 1),
+    # A literal NULL operand: BigQuery refuses one outright, so it is typed there.
+    ("CASE WHEN (1 + NULL) IS NULL THEN 1 ELSE 0 END", 1),
+    ("CASE WHEN (NULL < 1) IS NULL THEN 1 ELSE 0 END", 1),
+    ("CASE WHEN (2 / NULL) IS NULL THEN 1 ELSE 0 END", 1),
 ]
 
 
