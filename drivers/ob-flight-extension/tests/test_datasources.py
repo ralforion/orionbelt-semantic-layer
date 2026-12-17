@@ -147,6 +147,74 @@ class TestTheRegistry:
             configured_datasources(env)
 
 
+class TestSnowflakeSignIn:
+    """Snowflake signs in with a key pair or a password; a source's own
+    variables decide which, as they decide an endpoint."""
+
+    SHARED_KEY = {
+        "OBSL_DATABASES": "sales",
+        "DB_SALES_TYPE": "snowflake",
+        "DB_SALES_SNOWFLAKE_ACCOUNT": "xy12345",
+        "DB_SALES_SNOWFLAKE_USER": "svc_sales",
+    }
+
+    def test_a_shared_key_never_replaces_a_sources_own_password(self) -> None:
+        """The connector takes a key over a password, so the shared key had
+        been how a source with its own password signed in."""
+        env = {
+            **self.SHARED_KEY,
+            "DB_SALES_SNOWFLAKE_PASSWORD": "sales-pw",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/shared.p8",
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "shared-phrase",
+        }
+        (source,) = configured_datasources(env)
+
+        credentials = source.credentials()
+        assert credentials["password"] == "sales-pw"
+        assert "private_key_file" not in credentials
+        assert "private_key_file_pwd" not in credentials
+
+    def test_a_sources_own_key_replaces_a_shared_password(self) -> None:
+        env = {
+            **self.SHARED_KEY,
+            "DB_SALES_SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/sales.p8",
+            "SNOWFLAKE_PASSWORD": "shared-pw",
+        }
+        (source,) = configured_datasources(env)
+
+        credentials = source.credentials()
+        assert credentials["private_key_file"] == "/secrets/sales.p8"
+        assert "password" not in credentials
+
+    def test_a_shared_passphrase_goes_with_a_sources_own_key(self) -> None:
+        """Within the form chosen, an unset variable falls back as ever."""
+        env = {
+            **self.SHARED_KEY,
+            "DB_SALES_SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/sales.p8",
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "shared-phrase",
+        }
+        (source,) = configured_datasources(env)
+
+        assert source.credentials()["private_key_file_pwd"] == "shared-phrase"
+
+    @pytest.mark.parametrize(
+        ("env", "named"),
+        [
+            (
+                {"SNOWFLAKE_PRIVATE_KEY_FILE": "/k.p8", "SNOWFLAKE_PASSWORD": "pw"},
+                "SNOWFLAKE_PRIVATE_KEY_FILE and SNOWFLAKE_PASSWORD",
+            ),
+        ],
+    )
+    def test_both_where_the_choice_is_made_are_refused(
+        self, env: dict[str, str], named: str
+    ) -> None:
+        source = implicit_datasource("snowflake", {"SNOWFLAKE_ACCOUNT": "xy12345", **env})
+
+        with pytest.raises(DataSourceConfigError, match=f"{named}, which each say how it signs in"):
+            source.credentials()
+
+
 class TestOracleEndpoint:
     """ORACLE_DSN says where the database is in place of host, port and
     service name; a source's own variables decide which way it is said."""
@@ -345,6 +413,18 @@ class TestIdentity:
         source = implicit_datasource("bigquery", {"BIGQUERY_CREDENTIALS_FILE": str(key)})
         before = source.fingerprint()
         key.write_text('{"client_email": "b@x"}')
+
+        assert source.fingerprint() != before
+
+    def test_a_snowflake_keys_content_counts(self, tmp_path: Any) -> None:
+        """A key replaced in place is another login: pooled connections and
+        cached rows of the old one are not handed to it."""
+        key = tmp_path / "svc.p8"
+        key.write_text("first key")
+        env = {"SNOWFLAKE_ACCOUNT": "xy12345", "SNOWFLAKE_PRIVATE_KEY_FILE": str(key)}
+        source = implicit_datasource("snowflake", env)
+        before = source.fingerprint()
+        key.write_text("rotated key")
 
         assert source.fingerprint() != before
 

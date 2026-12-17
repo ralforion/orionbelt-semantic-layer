@@ -401,11 +401,20 @@ def run_mysql() -> Iterator[Callable[[str], object]]:
 def run_snowflake() -> Iterator[Callable[[str], object]]:
     import snowflake.connector
 
-    _require_env("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD")
+    _require_env("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER")
+    # A key pair first, as the vendor fixture signs in; else the password.
+    key_file = os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE")
+    if key_file:
+        sign_in = {"private_key_file": os.path.expanduser(key_file)}
+        if passphrase := os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE_PWD"):
+            sign_in["private_key_file_pwd"] = passphrase
+    else:
+        _require_env("SNOWFLAKE_PASSWORD")
+        sign_in = {"password": os.environ["SNOWFLAKE_PASSWORD"]}
     con = snowflake.connector.connect(
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USER"],
-        password=os.environ["SNOWFLAKE_PASSWORD"],
+        **sign_in,
         warehouse=os.environ.get("SNOWFLAKE_WAREHOUSE"),
         database=os.environ.get("SNOWFLAKE_DATABASE"),
         schema=os.environ.get("SNOWFLAKE_SCHEMA"),

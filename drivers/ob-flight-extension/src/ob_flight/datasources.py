@@ -160,6 +160,26 @@ _ENDPOINT_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
     "oracle": (("ORACLE_DSN",), ("ORACLE_HOST", "ORACLE_PORT", "ORACLE_SERVICE_NAME")),
 }
 
+#: The ways a dialect's variables can say how it signs in, when it has more
+#: than one: chosen as an endpoint is (:meth:`DataSource.sign_in`), so a named
+#: source's own password is never replaced by a shared key file, nor its own
+#: key file by a shared password.
+_SIGN_IN_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "snowflake": (
+        ("SNOWFLAKE_PRIVATE_KEY_FILE", "SNOWFLAKE_PRIVATE_KEY_FILE_PWD"),
+        ("SNOWFLAKE_PASSWORD",),
+    ),
+}
+
+#: ``connect()`` arguments naming a key file whose content, not only its path,
+#: is part of a source's identity (:meth:`DataSource.fingerprint`): a key
+#: replaced in place is another login. The material name is kept as it was
+#: for BigQuery, so its fingerprints, and the cache keys built on them, stay.
+_KEY_FILE_KWARGS: dict[str, str] = {
+    "credentials_file": "credentials_file_sha256",
+    "private_key_file": "private_key_file_sha256",
+}
+
 # Alternate spellings accepted for a credential env var, tried in order when
 # the canonical name is unset.
 #
@@ -447,7 +467,32 @@ class DataSource:
         :meth:`credentials` refuses to connect with. Until then the first form
         is taken, so a fingerprint is still the same for the same settings.
         """
-        forms = _ENDPOINT_FORMS.get(self.dialect)
+        return self._chosen_form(_ENDPOINT_FORMS.get(self.dialect), "where its database is")
+
+    def sign_in(self) -> tuple[frozenset[str], str | None]:
+        """The sign-in variables this source leaves unused, and a conflict, if any.
+
+        Chosen as :meth:`endpoint` chooses: Snowflake signs in with a key pair
+        or a password (:data:`_SIGN_IN_FORMS`), and the one set where the
+        source's settings are most specific is used, so a shared
+        ``SNOWFLAKE_PRIVATE_KEY_FILE`` never replaces a named source's own
+        ``DB_<NAME>_SNOWFLAKE_PASSWORD``. Both set at that level are a conflict.
+        """
+        return self._chosen_form(_SIGN_IN_FORMS.get(self.dialect), "how it signs in")
+
+    def unused_settings(self) -> tuple[frozenset[str], str | None]:
+        """:meth:`endpoint` and :meth:`sign_in` together: every variable this
+        source leaves unused, and the first conflict, if any."""
+        endpoint_unused, endpoint_conflict = self.endpoint()
+        sign_in_unused, sign_in_conflict = self.sign_in()
+        return endpoint_unused | sign_in_unused, endpoint_conflict or sign_in_conflict
+
+    def _chosen_form(
+        self, forms: tuple[tuple[str, ...], ...] | None, says: str
+    ) -> tuple[frozenset[str], str | None]:
+        """Which of *forms* this source uses, by the most specific scope that
+        sets any: the variables of the others, unused, and a conflict when
+        that scope sets two."""
         if not forms:
             return frozenset(), None
         for scope in (self.prefix, "") if self.prefix else ("",):
@@ -465,8 +510,8 @@ class DataSource:
             settings = _listed([f"{scope}{v}" for _, names in given for v in names])
             ways = " or ".join(_listed(list(form)) for form in forms)
             return unused, (
-                f"Data source '{self.name}' sets {settings}, which each say where its "
-                f"database is. Use either {ways}."
+                f"Data source '{self.name}' sets {settings}, which each say {says}. "
+                f"Use either {ways}."
             )
         return frozenset(), None
 
@@ -478,7 +523,7 @@ class DataSource:
     def _raw_credentials(self) -> dict[str, Any]:
         """The ``connect()`` kwargs the environment sets, before any override."""
         creds: dict[str, Any] = {}
-        unused, _ = self.endpoint()
+        unused, _ = self.unused_settings()
         for variable in _CREDENTIAL_KEYS.get(self.dialect, []):
             if variable in unused:
                 continue
@@ -502,10 +547,10 @@ class DataSource:
         Only variables that are set are included.
 
         Raises:
-            DataSourceConfigError: The source says where its database is in
-                two ways (:meth:`endpoint`).
+            DataSourceConfigError: The source says where its database is, or
+                how it signs in, in two ways (:meth:`unused_settings`).
         """
-        _, conflict = self.endpoint()
+        _, conflict = self.unused_settings()
         if conflict is not None:
             raise DataSourceConfigError(conflict)
         creds = self._raw_credentials()
@@ -547,16 +592,17 @@ class DataSource:
         (:data:`_FINGERPRINT_SETTINGS`) count too: a pool hands out
         connections opened with one set of them. Two names
         for the same target with the same credentials share it, and with it
-        a pool: the rows they return are the same. For a BigQuery key file
-        the file's content counts, not only its path. The hash shows nothing
-        of what went into it.
+        a pool: the rows they return are the same. For a key file (BigQuery's
+        credentials, Snowflake's private key) the file's content counts, not
+        only its path, so a key replaced in place is another identity. The
+        hash shows nothing of what went into it.
 
         A source set up two ways (:meth:`endpoint`) counts the way it would
         not connect too: without it, it was the identity of a source set up
         the one way alone, and shared that source's pool and cached rows.
         """
         material: dict[str, Any] = dict(self._raw_credentials())
-        unused, conflict = self.endpoint()
+        unused, conflict = self.unused_settings()
         if conflict is not None:
             for variable in sorted(unused):
                 value = self.getenv(variable)
@@ -586,11 +632,13 @@ class DataSource:
             value = self.getenv(variable)
             if value is not None:
                 material[variable] = value
-        key_file = material.get("credentials_file")
-        if isinstance(key_file, str):
+        for kwarg, digest in _KEY_FILE_KWARGS.items():
+            key_file = material.get(kwarg)
+            if not isinstance(key_file, str):
+                continue
             try:
-                with open(key_file, "rb") as fh:
-                    material["credentials_file_sha256"] = hashlib.sha256(fh.read()).hexdigest()
+                with open(os.path.expanduser(key_file), "rb") as fh:
+                    material[digest] = hashlib.sha256(fh.read()).hexdigest()
             except OSError:
                 pass  # connect() reports the missing file; the path alone is the identity
         payload = json.dumps([self.dialect, sorted(material.items())], default=str)
