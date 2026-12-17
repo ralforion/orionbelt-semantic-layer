@@ -843,6 +843,9 @@ def build_cache_meta(
         "dialect": dialect,
         "sql": compiled_sql,
         "source": source,
+        # What the key was built from: a result is not stored if the source
+        # no longer has it (:func:`cache_put_table`).
+        "fingerprint": source.fingerprint() if source is not None else None,
     }
 
 
@@ -1316,6 +1319,12 @@ def cache_put_table(server: OBFlightServer, table: pa.Table, cache_meta: dict[st
     from orionbelt.cache import query_hash as _query_hash
     from orionbelt.cache.result_codec import encode_table
 
+    source = cache_meta.get("source")
+    if source is not None and source.fingerprint() != cache_meta.get("fingerprint"):
+        # A key file replaced while it ran signed it in as another account
+        # (a BigQuery credentials file names its own): its rows are not the key's.
+        logger.info("Flight result not cached: the source's key changed while it ran")
+        return
     try:
         payload = encode_table(table)
     except Exception:

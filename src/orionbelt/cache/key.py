@@ -111,6 +111,25 @@ def implicit_source(dialect: str) -> Any | None:
     return implicit_datasource(dialect).snapshot()
 
 
+def keyed_identity(source: Any) -> str | None:
+    """The fingerprint a cache key for *source* is built from, kept so the
+    result can be checked against it before it is stored
+    (:func:`identity_held`). ``None`` without a source."""
+    return source.fingerprint() if source is not None else None
+
+
+def identity_held(source: Any, keyed: str | None) -> bool:
+    """Whether *source* still has the fingerprint its cache key was built from.
+
+    A key file is read when the query connects, after the key was built. One
+    replaced in between may have signed the query in as another account (a
+    BigQuery credentials file names its own service account, with its own
+    grants), whose rows must not be stored under the first account's scope:
+    the result is returned, and not cached. True without a source.
+    """
+    return source is None or source.fingerprint() == keyed
+
+
 def implicit_datasource_key(dialect: str) -> str:
     """The cache scope of *dialect*'s own connection: :func:`datasource_key_for`
     its :func:`implicit_source`, else the bare dialect without ob_flight. For a

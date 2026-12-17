@@ -61,8 +61,10 @@ from orionbelt.cache import (
     build_datasource_key,
     compute_effective_ttl,
     datasource_key_for,
+    identity_held,
     implicit_source,
     is_nondeterministic_sql,
+    keyed_identity,
 )
 from orionbelt.cache.protocol import Cache
 from orionbelt.cache.ttl import NoCacheReason, TtlResult
@@ -354,6 +356,7 @@ async def _run_query(
         datasource = (
             datasource_key_for(source) if source is not None else build_datasource_key(dialect)
         )
+        keyed = keyed_identity(source)
 
         # Freshness-driven cache lookup. Cacheable here is always True
         # because oneshot batch produces canonical JSON only — but non-
@@ -516,7 +519,9 @@ async def _run_query(
         ttl_seconds: int | None = None
         ttl_source: str | None = None
         ttl_limiting_table: str | None = None
-        if ttl_outcome.ttl is not None and cache_key is not None:
+        # Not cached when a key file replaced while it ran signed it in as
+        # another account: its rows are not the key's.
+        if ttl_outcome.ttl is not None and cache_key is not None and identity_held(source, keyed):
             # cache_key is only None on the non-det bypass, which also sets
             # ttl=None — so this branch is the strictly-cacheable case.
             ttl_seconds = ttl_outcome.ttl.seconds

@@ -35,7 +35,13 @@ from orionbelt.api.schemas import (
     ExplainJoinResponse,
     ExplainPlanResponse,
 )
-from orionbelt.cache import build_datasource_key, datasource_key_for, implicit_source
+from orionbelt.cache import (
+    build_datasource_key,
+    datasource_key_for,
+    identity_held,
+    implicit_source,
+    keyed_identity,
+)
 from orionbelt.cache.protocol import Cache
 from orionbelt.cache.result_codec import decode_data, encode_data, encode_table
 from orionbelt.cache.ttl import TtlResult
@@ -495,6 +501,7 @@ async def execute_query_with_cache(
     ds = datasource or (
         datasource_key_for(source) if source is not None else build_datasource_key(dialect)
     )
+    keyed = keyed_identity(source)
     caps = [max_ttl, max_cache_ttl(source) if source is not None else None]
     max_ttl = min((cap for cap in caps if cap is not None), default=None)
     cache_key: str | None = None
@@ -609,6 +616,9 @@ async def execute_query_with_cache(
         and ttl_outcome is not None
         and ttl_outcome.ttl is not None
         and (cache_if is None or cache_if())
+        # Not when a key file replaced while it ran signed it in as another
+        # account: its rows are not the key's.
+        and identity_held(source, keyed)
     ):
         await try_cache_set(
             cache=cache,
@@ -729,6 +739,7 @@ async def execute_federated_with_cache(
         datasource_key_for(source) if source is not None else build_datasource_key(leg.dialect)
         for leg, source in zip(plan.legs, sources, strict=True)
     ]
+    leg_identities = [keyed_identity(source) for source in sources]
     # The combined rows are as much each signed-in user's as their legs' are,
     # so they are cached no longer than the strictest of those sources allows.
     leg_caps = [max_cache_ttl(source) for source in sources if source is not None]
@@ -879,6 +890,12 @@ async def execute_federated_with_cache(
         run=run_legs,
         expires_by=lambda: min(leg_expiries, default=None),
         max_ttl=max_ttl,
+        # The combined rows are stored under every leg's key: not when any leg
+        # ran as another account than its key names.
+        cache_if=lambda: all(
+            identity_held(source, keyed)
+            for source, keyed in zip(sources, leg_identities, strict=True)
+        ),
     )
 
 

@@ -358,6 +358,63 @@ class TestCacheRace:
         assert stored["datasource"] == key_of_one
         assert key_of_one != implicit_datasource_key("duckdb")
 
+    @pytest.mark.parametrize("replaced", [False, True])
+    async def test_a_result_is_stored_only_while_its_key_holds(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, replaced: bool
+    ) -> None:
+        """A BigQuery credentials file names its own service account. One
+        replaced while the query ran may have signed it in as another account,
+        with other grants: its rows are returned, and not stored under the
+        first account's key."""
+        from orionbelt.api import query_cache
+
+        key = tmp_path / "sa.json"
+        key.write_text('{"client_email": "a@x"}')
+        monkeypatch.setenv("BIGQUERY_PROJECT", "p")
+        monkeypatch.setenv("BIGQUERY_CREDENTIALS_FILE", str(key))
+
+        async def run() -> Any:
+            if replaced:
+                key.write_text('{"client_email": "b@x"}')
+            return execute_sql("SELECT 1 AS x", dialect="duckdb")
+
+        def plan(**kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(
+                datasource=kwargs["datasource"],
+                cache_key="k",
+                ttl_outcome=SimpleNamespace(ttl=SimpleNamespace(seconds=60)),
+            )
+
+        async def miss(_cache: Any, _key: str) -> None:
+            return None
+
+        stored: list[str] = []
+
+        async def store(**kwargs: Any) -> None:
+            stored.append(kwargs["key"])
+
+        with (
+            patch.object(query_cache, "resolve_cache_plan", side_effect=plan),
+            patch.object(query_cache, "try_cache_get", side_effect=miss),
+            patch.object(query_cache, "try_cache_set", side_effect=store),
+            patch.object(query_cache, "build_result_columns", return_value=[]),
+        ):
+            result = await query_cache.execute_query_with_cache(
+                store=None,
+                model=None,
+                compile_result=SimpleNamespace(
+                    sql="SELECT 1", key_sql="SELECT 1", physical_tables=["t"]
+                ),
+                model_id="m",
+                dialect="bigquery",
+                cache=MagicMock(),
+                cache_config=MagicMock(),
+                run=run,
+            )
+
+        assert result.exec_result.rows == [[1]]
+        assert stored == ([] if replaced else ["k"])
+
     async def test_a_misconfigured_default_connection_is_an_execution_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
