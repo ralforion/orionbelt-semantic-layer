@@ -2808,6 +2808,12 @@ class Dialect(ABC):
             left_sql = self.promote_dividend(left_sql)
         return f"{left_sql} {op} {right_sql}"
 
+    def _compile_unary_op(self, op: str, operand: Expr, self_prec: int) -> str:
+        """Render a prefix operator (``NOT``, ``-``) *without* an outer wrap,
+        its operand at *self_prec*. Dialects override where an operand needs
+        another spelling (BigQuery refuses a literal NULL one)."""
+        return f"{op} {self.compile_expr(operand, _parent_prec=self_prec)}"
+
     def promote_dividend(self, dividend_sql: str) -> str:
         """Promote a rendered dividend so that ``/`` divides integers exactly.
 
@@ -3373,7 +3379,7 @@ class Dialect(ABC):
                 return self._wrap_if_lower(sql, self_prec, _parent_prec)
             case UnaryOp(op=op, operand=operand):
                 self_prec = self._PREC_NOT if op.upper() == "NOT" else self._PREC_UNARY
-                sql = f"{op} {self.compile_expr(operand, _parent_prec=self_prec)}"
+                sql = self._compile_unary_op(op, operand, self_prec)
                 return self._wrap_if_lower(sql, self_prec, _parent_prec)
             case IsNull(expr=inner, negated=False):
                 # The operand one level tighter, as a comparison's are: SQL
