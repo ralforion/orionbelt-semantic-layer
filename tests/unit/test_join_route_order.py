@@ -431,7 +431,9 @@ def test_a_measure_reached_backwards_through_a_one_to_one_is_not_repeated() -> N
 
 def test_a_union_leg_joins_what_a_one_to_one_reached_backwards_brings_in() -> None:
     """The leg joined ``to_object`` of every step, the one it came from on a
-    step walked backwards, and named a table it never joined."""
+    step walked backwards, and named a table it never joined. Each leg also
+    reaches what a one-to-one joined backwards reaches, as a plan with one
+    fact does."""
     objects = {**PROFILE_OBJECTS, "Returns": (["Refund"], [("Profile", "many-to-one")])}
     model = _model(objects, PROFILE_DIMENSIONS, {"Refunds": ("Returns", "Refund")})
     setup = """
@@ -449,9 +451,9 @@ def test_a_union_leg_joins_what_a_one_to_one_reached_backwards_brings_in() -> No
         dimensions=["Profile Name", "Record Name"],
         measures=["Revenue", "Refunds"],
     )
-    assert ("p", "r", 100, None) in rows
-    assert ("q", "s", 200, None) in rows
-    assert sum(r[3] or 0 for r in rows) == 10
+    # The Returns leg reaches Record through Profile too, one-to-one: the
+    # refund lands on the same row as the revenue, not in a padded NULL row.
+    assert rows == [("p", "r", 100, 10), ("q", "s", 200, None)]
 
 
 def test_a_role_filter_leaves_a_leg_that_cannot_reach_its_waypoint() -> None:
@@ -920,3 +922,219 @@ def test_a_cycle_falls_back_on_the_named_path_too() -> None:
     # Through C: fact 1 is on d2 (Feb), fact 2 on d1 (Jan).
     assert by_month == [("Feb", 100), ("Jan", 200)]
     assert sorted((r[0], r[-1]) for r in with_label) == by_month
+
+
+# --- Review round 5.
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_a_single_child_or_group_keeps_its_childs_roles(raw: bool) -> None:
+    """An OR of one AND group renders as that group: the Sales leg applies
+    the sale filter and skips the role one, as it does without the OR."""
+    inner = {
+        "logic": "and",
+        "filters": [_is("Purchase Channel", "Web"), _is("Sales.Sale Id", "s1")],
+    }
+    rows, warnings = _cfl_rows([{"logic": "or", "filters": [inner]}], raw=raw)
+    assert rows == ([(10.0, None), (None, 3.0)] if raw else [(10.0, 3.0)])
+    assert "FILTER_NOT_APPLIED" in warnings
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_path_names_to_one_object_are_refused_in_either_order(reverse: bool) -> None:
+    model = _model(
+        {
+            "Fact": (
+                ["Amount"],
+                [("Dates", "many-to-one"), ("A", "many-to-one"), ("C", "many-to-one")],
+            ),
+            "A": ([], [("Dates", "many-to-one", "a_dates")]),
+            "C": ([], [("Dates", "many-to-one", "c_dates")]),
+            "Dates": (["Name"], []),
+        },
+        {"Date Name": _dim("Dates", "Name")},
+    )
+    paths = [
+        {"source": "A", "target": "Dates", "pathName": "a_dates"},
+        {"source": "C", "target": "Dates", "pathName": "c_dates"},
+    ]
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": ["Date Name"], "measures": ["Revenue"]},
+            "usePathNames": paths[::-1] if reverse else paths,
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    (error,) = [e for e in raised.value.errors if e.code == "AMBIGUOUS_JOIN_PATH"]
+    assert error.path == "usePathNames"
+
+
+# Fact and Returns both join Profile; Record joins Profile one-to-one.
+RECORD_OBJECTS: dict[str, tuple[list[str], list[Join]]] = {
+    "Fact": (["Amount"], [("Profile", "many-to-one")]),
+    "Returns": (["Refund"], [("Profile", "many-to-one")]),
+    "Profile": ([], []),
+    "Record": (["Name"], [("Profile", "one-to-one")]),
+}
+RECORD_SETUP = """
+CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+CREATE TABLE record AS SELECT * FROM (VALUES (11, 1, 'r'), (12, 2, 's')) t(id, profile_id, name);
+CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 100), (2, 2, 200)) t(id, profile_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 10), (2, 2, 20)) t(id, profile_id, refund);
+"""
+
+
+def test_a_union_leg_applies_a_filter_a_one_to_one_reached_backwards_reaches() -> None:
+    """Each fact reaches Record through Profile, one-to-one: Revenue and
+    Refunds of record 'r', together as apart, not every row unfiltered."""
+    model = _model(
+        RECORD_OBJECTS, {"Record Name": _dim("Record", "Name")}, {"Refunds": ("Returns", "Refund")}
+    )
+    where = [_is("Record Name", "r")]
+    assert _rows(model, RECORD_SETUP, where=where) == [(100,)]
+    assert _rows(model, RECORD_SETUP, where=where, measures=["Refunds"]) == [(10,)]
+    assert _rows(model, RECORD_SETUP, where=where, measures=["Revenue", "Refunds"]) == [(100, 10)]
+    query = QueryObject.model_validate(
+        {"select": {"fields": ["Fact.Amount", "Returns.Refund"]}, "where": where}
+    )
+    con = duckdb.connect()
+    con.execute(RECORD_SETUP)
+    sql = CompilationPipeline().compile(query, model, "duckdb").sql
+    assert sorted(con.execute(sql).fetchall(), key=str) == [(100, None), (None, 10)]
+
+
+def test_a_tie_in_a_union_leg_is_refused_as_in_a_plan_with_one_fact() -> None:
+    """Purchases reaches Dates through C1 and through C2, equally near: Spend
+    by date is refused alone, and still refused beside Revenue, whose fact
+    (with the most joins) is the base and reaches Dates directly: only the
+    Purchases leg meets the tie."""
+    model = _model(
+        {
+            "Fact": (
+                ["Amount"],
+                [("Dates", "many-to-one"), ("X1", "many-to-one"), ("X2", "many-to-one")],
+            ),
+            "X1": ([], []),
+            "X2": ([], []),
+            "Purchases": (["Cost"], [("B1", "many-to-one"), ("B2", "many-to-one")]),
+            "B1": ([], []),
+            "B2": ([], []),
+            "C1": (["Flag"], [("B1", "one-to-one"), ("Dates", "many-to-one")]),
+            "C2": (["Flag"], [("B2", "one-to-one"), ("Dates", "many-to-one")]),
+            "Dates": (["Name"], []),
+        },
+        {
+            "C1 Flag": _dim("C1", "Flag"),
+            "C2 Flag": _dim("C2", "Flag"),
+            "Date Name": _dim("Dates", "Name"),
+        },
+        {"Spend": ("Purchases", "Cost")},
+    )
+    for measures in (["Spend"], ["Revenue", "Spend"]):
+        query = QueryObject.model_validate(
+            {
+                "select": {
+                    "dimensions": ["C1 Flag", "C2 Flag", "Date Name"],
+                    "measures": measures,
+                }
+            }
+        )
+        with pytest.raises(ResolutionError) as raised:
+            CompilationPipeline().compile(query, model, "duckdb")
+        assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+@pytest.mark.parametrize("b", ["A", "Z"])
+def test_every_candidate_of_a_tie_is_checked_for_a_named_path(b: str) -> None:
+    """Months is two joins from the base through Dates and through B (Months
+    joins B one-to-one): a tie. The route through Dates passes the date path
+    the query names, so Dates joins the plan and Months is read through it,
+    whatever B is called."""
+    model = _model(
+        {
+            "Fact": (
+                ["Amount"],
+                [("Dates", "many-to-one"), ("C", "many-to-one"), (b, "many-to-one")],
+            ),
+            "C": ([], [("Dates", "many-to-one", "c_dates")]),
+            "Dates": (["Name"], [("Months", "many-to-one")]),
+            "Months": (["Name"], [(b, "one-to-one")]),
+            b: ([], []),
+        },
+        {"Month": _dim("Months", "Name")},
+    )
+    setup = f"""
+    CREATE TABLE {b.lower()} AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE months AS SELECT * FROM (VALUES (1, 'Jan', 1), (2, 'Feb', 2))
+      t(id, name, {b.lower()}_id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 1, 'd1'), (2, 2, 'd2')) t(id, months_id, name);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 2, 2, 2, 200))
+      t(id, dates_id, c_id, {b.lower()}_id, amount);
+    """
+    path = [{"source": "C", "target": "Dates", "pathName": "c_dates"}]
+    # Through C: fact 1 is on d2 (Feb), fact 2 on d1 (Jan). Through B or the
+    # direct date it would be the other way round.
+    assert _rows(model, setup, dimensions=["Month"], paths=path) == [("Feb", 100), ("Jan", 200)]
+
+
+def test_a_skipped_role_filter_joins_nothing() -> None:
+    """Sales joins Channels with ``required: true`` (an inner join). The
+    Sales leg skips the Purchase Channel filter, so it must not join Channels
+    for it and drop the sale without a channel: Revenue 70, not 30."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_cfl_via_dimension import MODEL_YAML
+
+    required = MODEL_YAML.replace(
+        "        joinTo: Channels\n        columnsFrom: [Sale Channel Id]",
+        "        joinTo: Channels\n        required: true\n        columnsFrom: [Sale Channel Id]",
+    )
+    assert required != MODEL_YAML
+    raw, source_map = TrackedLoader().load_string(required)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    query = QueryObject.model_validate(
+        {"select": {"measures": ["Revenue", "Spend"]}, "where": [_is("Purchase Channel", "Web")]}
+    )
+    compiled = CompilationPipeline().compile(query, model, "duckdb")
+    con = duckdb.connect()
+    con.execute(CFL_VIA_SETUP + "INSERT INTO sales VALUES ('s3', NULL, 40.0);")
+    assert con.execute(compiled.sql).fetchall() == [(70.0, 3.0)]
+    assert "FILTER_NOT_APPLIED" in {w.code for w in compiled.warnings}
+
+
+def test_a_leg_reaching_a_role_through_a_one_to_one_keeps_its_facts_rows() -> None:
+    """Purchases joins Sales and Returns one-to-one. Each leg reads the
+    purchase channel through it, led by its own fact: a sale and a return
+    without a purchase stay, in the NULL channel, and the totals add up."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_composability import COMMON_ROOT_VIA_YAML
+
+    raw, source_map = TrackedLoader().load_string(
+        COMMON_ROOT_VIA_YAML.replace("    schema: main\n", "")
+    )
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    query = QueryObject.model_validate(
+        {"select": {"dimensions": ["Purchase Channel"], "measures": ["Revenue", "Refunds"]}}
+    )
+    compiled = CompilationPipeline().compile(query, model, "duckdb")
+    con = duckdb.connect()
+    con.execute(
+        """
+        CREATE TABLE channels AS SELECT * FROM (VALUES ('c1', 'Web'), ('c2', 'Shop')) t(id, name);
+        CREATE TABLE sales AS SELECT * FROM
+          (VALUES ('s1', 'c2', 10.0), ('s2', 'c2', 20.0), ('s3', 'c1', 40.0))
+          t(id, channel_id, amount);
+        CREATE TABLE returns AS SELECT * FROM (VALUES ('r1', 'c2', 1.0), ('r2', 'c1', 2.0))
+          t(id, channel_id, refund);
+        CREATE TABLE purchases AS SELECT * FROM
+          (VALUES ('p1', 'c1', 's1', 'r1'), ('p2', 'c2', 's2', NULL))
+          t(id, channel_id, sale_id, return_id);
+        """
+    )
+    rows = sorted(con.execute(compiled.sql).fetchall(), key=str)
+    assert rows == [("Shop", 20.0, None), ("Web", 10.0, 1.0), (None, 40.0, 2.0)]

@@ -4583,8 +4583,30 @@ class QueryResolver:
         another object that also joins it. A dimension's own ``via`` is the
         more specific statement and is kept.
         """
+        sources: dict[str, set[str]] = {}
         for entry in query.use_path_names:
-            ctx.result.via_constraints.setdefault(entry.target, entry.source)
+            sources.setdefault(entry.target, set()).add(entry.source)
+        for target, named in sorted(sources.items()):
+            if len(named) > 1:
+                # Which of them reaches it is not the compiler's call, and the
+                # first one listed is no answer either.
+                ctx.errors.append(
+                    SemanticError(
+                        code="AMBIGUOUS_JOIN_PATH",
+                        message=(
+                            f"usePathNames names a path to '{target}' from "
+                            f"{' and '.join(repr(s) for s in sorted(named))}. The query "
+                            f"joins '{target}' once, so it reaches it one way only."
+                        ),
+                        path="usePathNames",
+                        hint=(
+                            "Name one path to each data object, or declare each role "
+                            "as a dimension with 'via' and 'pathName'."
+                        ),
+                    )
+                )
+                continue
+            ctx.result.via_constraints.setdefault(target, next(iter(named)))
 
     @staticmethod
     def _filter_objects_to_plan(ctx: _ResolutionContext, filter_objects: set[str]) -> set[str]:

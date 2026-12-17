@@ -35,6 +35,8 @@ from orionbelt.compiler.anchored import (
 from orionbelt.compiler.expr_rewrite import inline_measure_aliases
 from orionbelt.compiler.fanout import FanoutError
 from orionbelt.compiler.filter_resolution import (
+    ambiguous_leg_route,
+    leg_filter_tables,
     report_unapplied_query_filter,
     report_unapplied_static_filter,
 )
@@ -293,7 +295,7 @@ class CFLPlanner:
                     continue
                 leg_object = owner.get(measure.name)
                 reachable: set[str] = (
-                    graph.descendants_without_unnest(leg_object) | {leg_object}
+                    graph.reachable_without_unnest(leg_object) | {leg_object}
                     if leg_object is not None
                     else set()
                 )
@@ -346,7 +348,7 @@ class CFLPlanner:
         roots = set(measures_by_object) or {resolved.base_object}
         graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
         reachable = {
-            name for root in roots for name in (graph.descendants_without_unnest(root) | {root})
+            name for root in roots for name in (graph.reachable_without_unnest(root) | {root})
         }
         root = sorted(roots)[0]
         unreachable = sorted(
@@ -415,6 +417,12 @@ class CFLPlanner:
                 for name, via in sorted(unrouted.items())
             ]
         )
+
+    def _collect_leg_condition_tables(self, condition: Expr, tables: set[str]) -> None:
+        """The tables one filter condition reads in a leg, a correlated EXISTS
+        body's included."""
+        self._collect_table_refs(condition, tables)
+        cfl_projection.collect_correlated_tables(condition, tables)
 
     @staticmethod
     def _skip_static_filter_outside_leg(
@@ -697,7 +705,7 @@ class CFLPlanner:
             # Deliberately not ``descendants``: a leg is a star built out of
             # tables and cannot carry an unnest, so a nested object and anything
             # behind one are out of its reach however ordinary their own joins.
-            reachable = graph.descendants_without_unnest(obj_name) | {obj_name}
+            reachable = graph.reachable_without_unnest(obj_name) | {obj_name}
 
             # Collect table references from this leg's own-measure
             # expressions. A measure like ``Electronics Sales`` is
@@ -737,9 +745,9 @@ class CFLPlanner:
                 | filter_objects
                 | measure_expr_objects
             )
-            wide_lead = graph.find_common_root(wanted)
+            wide_lead = graph.find_common_root(wanted, by_joins=True)
             wide_reach = (
-                graph.descendants_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
+                graph.reachable_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
             )
             # A leg kept for an anchor runs on that anchor's rows and is never
             # widened: what it cannot reach from there (a filter on a fact one
@@ -870,17 +878,28 @@ class CFLPlanner:
                 if obj in reachable
             )
             leg_required.add(obj_name)
-            # Only filter objects this leg can actually reach. A nested one it
-            # never can - the leg has no unnest to reach it with. The
-            # applicability check below then skips a static filter on such an
-            # object and refuses a query filter, instead of
-            # ``build_join_condition`` raising on a step with no columns.
-            leg_required.update(filter_objects & reachable)
+            # Only the tables of filter conditions this leg applies: a nested one
+            # it never can - the leg has no unnest to reach it with - and one
+            # whose tables or role it cannot reach is skipped below, so it must
+            # join nothing (a ``required`` join would drop the leg's rows).
+            leg_required.update(
+                leg_filter_tables(
+                    (wf for wf, _ in leg_filters), reachable, self._collect_leg_condition_tables
+                )
+            )
             # Include objects referenced by measure expressions, but only
             # those reachable from this leg's fact — cross-fact filter
             # tables would otherwise pull unrelated facts into the leg.
             leg_required.update(measure_expr_objects & reachable)
-            lead = graph.find_common_root(leg_required)
+            # The fact leads its leg wherever its joins reach everything the leg
+            # reads: an object it joins one-to-one reaches as much, and leading
+            # from that one would drop the fact's rows without a partner.
+            # Otherwise the leg starts from an object that reaches the fact.
+            lead = (
+                obj_name
+                if leg_required <= graph.reachable_without_unnest(obj_name) | {obj_name}
+                else graph.find_common_root(leg_required, by_joins=True)
+            )
             lead_obj = model.data_objects.get(lead)
 
             # FROM: the lead (LCA) table
@@ -902,11 +921,20 @@ class CFLPlanner:
             join_targets = leg_required - {lead}
             steps: list[JoinStep] = []
             if join_targets:
+                ties: dict[str, list[list[str]]] = {}
                 steps = graph.find_join_path(
                     {lead},
                     leg_required,
                     via_constraints=resolved.via_constraints or None,
+                    ambiguous=ties,
                 )
+                if ties:
+                    raise ResolutionError(
+                        [
+                            ambiguous_leg_route(name, routes, lead)
+                            for name, routes in sorted(ties.items())
+                        ]
+                    )
                 # Dedupe by alias so a dim reachable through multiple
                 # paths within one leg emits only one JOIN — postgres
                 # rejects "table specified more than once" when two

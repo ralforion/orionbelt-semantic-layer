@@ -13,6 +13,7 @@ unchanged. Pure code movement — no behaviour change.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import (
@@ -251,9 +252,7 @@ def resolve_filter_object(
             | {f.object_name for f in ctx.result.fields}
         )
         reaching = sorted(
-            root
-            for root in roots
-            if obj_name in ctx.graph.descendants_without_unnest(root) | {root}
+            root for root in roots if obj_name in ctx.graph.reachable_without_unnest(root) | {root}
         )
         if ctx.result.requires_cfl and reaching:
             # The legs on these roots join the object to filter, so it and the
@@ -325,6 +324,47 @@ def ambiguous_filter_object(
     )
 
 
+def ambiguous_leg_route(object_name: str, routes: list[list[str]], leg: str) -> SemanticError:
+    """``AMBIGUOUS_JOIN_PATH`` for *object_name*, reached equally well by each
+    of *routes* in the union leg rooted at *leg*: refused there as in a plan
+    with one fact, rather than taking whichever route sorted first."""
+    listed = ", ".join(f"via '{path[-2]}'" for path in routes)
+    return SemanticError(
+        code="AMBIGUOUS_JOIN_PATH",
+        message=(
+            f"'{object_name}' is reached equally well by more than one route ({listed}) "
+            f"in the part of the query rooted at '{leg}'. Those are different roles of "
+            f"the same data object and they select different rows."
+        ),
+        path="select",
+        hint=(
+            "Say which one is meant: declare a data object per role over the same "
+            "table, give the dimension a 'via:' waypoint, or name the path with "
+            "'usePathNames'."
+        ),
+    )
+
+
+def leg_filter_tables(
+    filters: Iterable[ResolvedFilter],
+    reachable: set[str],
+    collect: Callable[[Expr, set[str]], None],
+) -> set[str]:
+    """The tables of the filter conditions a union leg reaching *reachable*
+    applies: each condition's tables and roles, where all are reached.
+
+    A condition the leg skips joins nothing: its tables in the leg would read
+    nothing, and a ``required`` join to one would drop rows its measures count.
+    """
+    tables: set[str] = set()
+    for wf in filters:
+        for condition, needed in wf.conditions():
+            collect(condition, needed)
+            if needed <= reachable:
+                tables |= needed
+    return tables
+
+
 def _aligned_roles(resolved: ResolvedFilter) -> tuple[frozenset[str], ...]:
     """*resolved*'s roles, one entry per condition, empty ones included."""
     if resolved.conjunct_roles:
@@ -380,9 +420,11 @@ def resolve_filter_group(
     if group.negated:
         combined = UnaryOp(op="NOT", operand=combined)
 
-    # An AND group's conditions are its children's, in order; an OR or a
-    # negated group is one condition, testing every role its children do.
-    if op == "AND" and not group.negated:
+    # An AND group's conditions are its children's, in order, and so are a
+    # group of one child's, whatever its logic: it renders as that child. An
+    # OR of several or a negated group is one condition, testing every role
+    # its children do.
+    if (op == "AND" or len(child_exprs) == 1) and not group.negated:
         roles = tuple(role for aligned in child_roles for role in aligned)
     else:
         roles = (frozenset().union(*(role for aligned in child_roles for role in aligned)),)

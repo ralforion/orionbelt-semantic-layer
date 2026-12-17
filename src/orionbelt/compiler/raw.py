@@ -32,6 +32,8 @@ from orionbelt.ast.nodes import (
 )
 from orionbelt.compiler.expr_rewrite import collect_referenced_tables
 from orionbelt.compiler.filter_resolution import (
+    ambiguous_leg_route,
+    leg_filter_tables,
     report_unapplied_query_filter,
     report_unapplied_static_filter,
 )
@@ -175,22 +177,18 @@ class RawPlanner:
         field_objects = {f.object_name for f in resolved.fields}
         leg_roots = self._identify_leg_roots(field_objects, graph)
 
-        # Filter-referenced objects: each leg must include them so WHERE
-        # predicates compile. Use the same collector as aggregate CFL.
-        filter_objects: set[str] = set()
-        for wf in resolved.where_filters:
-            self._collect_table_refs(wf.expression, filter_objects)
-            # A filtered role is read through its waypoint, joined where reached.
-            filter_objects |= wf.waypoints
-
         union_legs: list[Select] = []
         leg_infos: list[CflLegInfo] = []
 
         for root in sorted(leg_roots):
-            reachable = graph.descendants_without_unnest(root) | {root}
+            reachable = graph.reachable_without_unnest(root) | {root}
             leg_required = {f.object_name for f in resolved.fields if f.object_name in reachable}
             leg_required.add(root)
-            leg_required.update(filter_objects & reachable)
+            # The tables of the filter conditions this leg applies only: one it
+            # skips joins nothing, or a ``required`` join would drop its rows.
+            leg_required.update(
+                leg_filter_tables(resolved.where_filters, reachable, self._collect_table_refs)
+            )
 
             leg = self._build_cfl_leg(
                 root,
@@ -350,9 +348,17 @@ class RawPlanner:
         # by a filter but not by any projected field).
         leg_objects: set[str] = {root} | {o for o in leg_required if o in model.data_objects}
         if len(leg_required) > 1:
+            ties: dict[str, list[list[str]]] = {}
             steps = graph.find_join_path(
-                {root}, leg_required, via_constraints=resolved.via_constraints or None
+                {root},
+                leg_required,
+                via_constraints=resolved.via_constraints or None,
+                ambiguous=ties,
             )
+            if ties:
+                raise ResolutionError(
+                    [ambiguous_leg_route(name, paths, root) for name, paths in sorted(ties.items())]
+                )
             for step in steps:
                 target = model.data_objects.get(step.reached)
                 if target is None:

@@ -311,6 +311,9 @@ class JoinGraph:
         and so is anything reachable only *through* one - a dimension a nested
         fact joins onward to is behind an unnest however ordinary its own join
         is, and routing a leg through it produced a join with no columns.
+
+        Along declared join directions, which is what roots and facts are
+        ordered by; :meth:`reachable_without_unnest` walks joins as a leg can.
         """
         if node not in self._directed:
             return set()
@@ -327,7 +330,38 @@ class JoinGraph:
                 frontier.append(successor)
         return reached
 
-    def find_common_root(self, required_objects: set[str]) -> str:
+    def reachable_without_unnest(self, node: str) -> set[str]:
+        """Reachable from *node* by joins, without crossing a containment edge.
+
+        What a plan that can only emit **joins** can reach. A CFL leg is one:
+        it builds a single-fact star out of tables, and an unnest is not a table
+        it can put in a FROM clause. So a nested object is out of reach there,
+        and so is anything reachable only *through* one - a dimension a nested
+        fact joins onward to is behind an unnest however ordinary its own join
+        is, and routing a leg through it produced a join with no columns.
+
+        Joins are walked as :meth:`find_join_path` walks them: a many-to-one
+        forward only, a one-to-one or many-to-many either way. Following the
+        declared direction alone, a leg missed what a one-to-one joined
+        backwards reaches, and skipped a filter on it that a plan with one
+        fact applies.
+        """
+        if node not in self._traversable:
+            return set()
+        reached: set[str] = set()
+        frontier = [node]
+        while frontier:
+            current = frontier.pop()
+            for successor in self._traversable.successors(current):
+                if successor in reached or successor == node:
+                    continue
+                if self._graph.edges[current, successor].get("nested"):
+                    continue
+                reached.add(successor)
+                frontier.append(successor)
+        return reached
+
+    def find_common_root(self, required_objects: set[str], *, by_joins: bool = False) -> str:
         """Find the common root for a set of required objects.
 
         The join graph is a DAG (joins define direction: source → joinTo).
@@ -339,6 +373,12 @@ class JoinGraph:
         the common root is ``sales`` (it can reach both).  With required
         ``{customer, item, returns}``, the common root is ``returns`` (the
         only node that can reach all three).
+
+        *by_joins* reaches as a union leg's joins do
+        (:meth:`reachable_without_unnest`): a one-to-one either way, so a leg
+        reading what one joined backwards reaches is still led by its fact. A
+        many-to-one is never walked backwards, so a fact is still no one's
+        descendant.
         """
         required = required_objects & set(self._directed.nodes)
         if len(required) <= 1:
@@ -347,7 +387,11 @@ class JoinGraph:
         # Find all nodes that can reach ALL required nodes via directed paths
         candidates: list[tuple[str, int]] = []
         for node in self._directed.nodes:
-            reachable = nx.descendants(self._directed, node) | {node}
+            reachable = (
+                self.reachable_without_unnest(node)
+                if by_joins
+                else nx.descendants(self._directed, node)
+            ) | {node}
             if required <= reachable:
                 candidates.append((node, len(reachable)))
 
@@ -589,9 +633,12 @@ class JoinGraph:
             # start there. Grouping by a month read through a named date path
             # reads the same date whether or not the date is selected. A route
             # a cycle falls back on counts too.
+            # Every candidate of a tie too: which of them came first follows
+            # the object names.
+            candidates_seen = [*order, *(path for tied in ties.values() for path in tied)]
             passed = {
                 node
-                for path in order
+                for path in candidates_seen
                 for node in path[1:-1]
                 if node in via and node not in named and node in reached
             }
