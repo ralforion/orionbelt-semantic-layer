@@ -288,24 +288,7 @@ def resolve_filter_object(
         ctx.joined_objects, obj_name, prefer_from=ctx.result.base_object
     )
     if len(roles) > 1:
-        routes = ", ".join(f"via '{path[-2]}'" for path in roles)
-        ctx.errors.append(
-            SemanticError(
-                code="AMBIGUOUS_JOIN_PATH",
-                message=(
-                    f"Filter field '{_field_label}' is on '{obj_name}', which this "
-                    f"query reaches equally well by more than one route ({routes}). "
-                    f"Those are different roles of the same data object and they "
-                    f"select different rows."
-                ),
-                path=filter_path,
-                hint=(
-                    "Say which one is meant: declare a data object per role over "
-                    "the same table and filter on that, or give the dimension a "
-                    "'via:' waypoint naming the object the join must traverse."
-                ),
-            )
-        )
+        ctx.errors.append(ambiguous_filter_object([_field_label], obj_name, roles, filter_path))
         return False
     new_steps = ctx.graph.find_join_path(
         ctx.joined_objects, {obj_name}, prefer_from=ctx.result.base_object
@@ -316,6 +299,30 @@ def resolve_filter_object(
             ctx.joined_objects.add(step.to_object)
             ctx.result.required_objects.add(step.to_object)
     return True
+
+
+def ambiguous_filter_object(
+    fields: list[str], obj_name: str, roles: list[list[str]], filter_path: str = "where"
+) -> SemanticError:
+    """``AMBIGUOUS_JOIN_PATH`` for filter *fields* on *obj_name*, reached
+    equally well by each of *roles*."""
+    named = ", ".join(f"'{field}'" for field in fields)
+    routes = ", ".join(f"via '{path[-2]}'" for path in roles)
+    return SemanticError(
+        code="AMBIGUOUS_JOIN_PATH",
+        message=(
+            f"Filter field {named} is on '{obj_name}', which this "
+            f"query reaches equally well by more than one route ({routes}). "
+            f"Those are different roles of the same data object and they "
+            f"select different rows."
+        ),
+        path=filter_path,
+        hint=(
+            "Say which one is meant: declare a data object per role over "
+            "the same table and filter on that, or give the dimension a "
+            "'via:' waypoint naming the object the join must traverse."
+        ),
+    )
 
 
 def resolve_filter_item(

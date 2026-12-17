@@ -519,9 +519,12 @@ class JoinGraph:
     ) -> list[JoinStep]:
         """Find a minimal join path connecting all required data objects.
 
-        Uses shortest path for each target object from the set of source
-        objects, ranked by :meth:`role_candidates` so the choice among several
-        reachable roles is deterministic rather than set-order dependent.
+        Each target is reached from the nearest of the objects this call names
+        (*from_objects* and the other targets), ranked by
+        :meth:`role_candidates`: the shortest route, then the source closest
+        to the base. So the route to an object never depends on the order the
+        targets come in, or on their names: a filter naming ``C`` and one
+        naming ``Dates`` reach ``Dates`` the same way whichever comes first.
 
         *via_constraints* maps ``target → via``: for constrained targets, only
         the ``via`` object is used as the source so the path is forced through it.
@@ -537,72 +540,89 @@ class JoinGraph:
         visited_edges: set[tuple[str, str]] = set()
         via = via_constraints or {}
 
-        # Process via waypoints first so they are in source_list when their
-        # constrained targets are processed.
+        # Via waypoints are targets too: their constrained targets are reached
+        # from them.
         all_targets = to_objects - from_objects
         via_targets = {t for t in all_targets if t in via}
-        non_via_targets = all_targets - via_targets
         via_waypoints = {via[t] for t in via_targets} - from_objects - via_targets
-        ordered_targets = sorted(via_waypoints) + sorted(non_via_targets) + sorted(via_targets)
 
-        source_list = list(from_objects)
         # A single starting object *is* the anchor — that is how the planner
         # calls this, from the query's base. Without it the tie-break falls
         # back to the source name, which is deterministic but arbitrary: it
         # bound a date filter to whichever fact sorted first.
         anchor = prefer_from or (next(iter(from_objects)) if len(from_objects) == 1 else None)
 
-        for target in ordered_targets:
-            sources = [via[target]] if target in via and via[target] in source_list else source_list
-            candidates = self.role_candidates(set(sources), target, prefer_from=anchor)
+        # A target nothing given reaches is left out, as is a route from it.
+        reached = set(from_objects).union(
+            *(nx.descendants(self._traversable, o) for o in from_objects if o in self._traversable)
+        )
+        targets = sorted(t for t in all_targets | via_waypoints if t in reached)
+        named = set(from_objects) | set(targets)
+        routes: dict[str, list[str]] = {}
+        for target in targets:
+            sources = named - {target}
+            if target in via_targets and via[target] in named:
+                sources = {via[target]}
+            candidates = self.role_candidates(sources, target, prefer_from=anchor)
             if len(candidates) > 1 and ambiguous is not None:
                 ambiguous[target] = candidates
-            best_path = candidates[0] if candidates else None
+            if candidates:
+                routes[target] = candidates[0]
 
-            if best_path is None:
-                continue
-
-            for i in range(len(best_path) - 1):
-                edge = (best_path[i], best_path[i + 1])
-                rev_edge = (best_path[i + 1], best_path[i])
-                if edge in visited_edges or rev_edge in visited_edges:
+        # Join each target once the object its route starts from is joined.
+        # Only joins walkable both ways can make two targets each other's
+        # nearest; such a cycle is broken from what is already joined.
+        joined = set(from_objects)
+        while routes:
+            ready = sorted(t for t, path in routes.items() if path[0] in joined)
+            if not ready:
+                first = min(routes)
+                fallback = self.role_candidates(joined, first, prefer_from=anchor)
+                if not fallback:
+                    del routes[first]
                     continue
-                visited_edges.add(edge)
+                routes[first] = fallback[0]
+                ready = [first]
+            for target in ready:
+                best_path = routes.pop(target)
+                joined.add(target)
+                for i in range(len(best_path) - 1):
+                    edge = (best_path[i], best_path[i + 1])
+                    rev_edge = (best_path[i + 1], best_path[i])
+                    if edge in visited_edges or rev_edge in visited_edges:
+                        continue
+                    visited_edges.add(edge)
 
-                edge_data = self._graph.edges[edge]
-                source_object = edge_data.get("source_object", edge[0])
+                    edge_data = self._graph.edges[edge]
+                    source_object = edge_data.get("source_object", edge[0])
 
-                if source_object == edge[0]:
-                    step = JoinStep(
-                        from_object=edge[0],
-                        to_object=edge[1],
-                        from_columns=edge_data["columns_from"],
-                        to_columns=edge_data["columns_to"],
-                        join_type=_join_type_for(edge_data),
-                        cardinality=edge_data["cardinality"],
-                        nested=bool(edge_data.get("nested")),
-                    )
-                else:
-                    # Path traverses the edge against its declared direction.
-                    # ``JoinStep`` keeps from/to in *declared* order — ``edge[1]``
-                    # is the object that declares the join, so it keeps
-                    # ``columns_from`` — and records the real traversal
-                    # direction in ``reversed``.
-                    step = JoinStep(
-                        from_object=edge[1],
-                        to_object=edge[0],
-                        from_columns=edge_data["columns_from"],
-                        to_columns=edge_data["columns_to"],
-                        join_type=_join_type_for(edge_data),
-                        cardinality=edge_data["cardinality"],
-                        reversed=True,
-                        nested=bool(edge_data.get("nested")),
-                    )
-                steps.append(step)
-
-            # Add target to sources for subsequent lookups
-            if target not in source_list:
-                source_list.append(target)
+                    if source_object == edge[0]:
+                        step = JoinStep(
+                            from_object=edge[0],
+                            to_object=edge[1],
+                            from_columns=edge_data["columns_from"],
+                            to_columns=edge_data["columns_to"],
+                            join_type=_join_type_for(edge_data),
+                            cardinality=edge_data["cardinality"],
+                            nested=bool(edge_data.get("nested")),
+                        )
+                    else:
+                        # Path traverses the edge against its declared direction.
+                        # ``JoinStep`` keeps from/to in *declared* order — ``edge[1]``
+                        # is the object that declares the join, so it keeps
+                        # ``columns_from`` — and records the real traversal
+                        # direction in ``reversed``.
+                        step = JoinStep(
+                            from_object=edge[1],
+                            to_object=edge[0],
+                            from_columns=edge_data["columns_from"],
+                            to_columns=edge_data["columns_to"],
+                            join_type=_join_type_for(edge_data),
+                            cardinality=edge_data["cardinality"],
+                            reversed=True,
+                            nested=bool(edge_data.get("nested")),
+                        )
+                    steps.append(step)
 
         return steps
 

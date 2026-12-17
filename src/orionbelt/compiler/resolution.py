@@ -2271,7 +2271,15 @@ class QueryResolver:
         # WHERE filters are resolved much later, so the objects they reference
         # are collected up front — the base has to be able to reach them, or
         # the filter is silently dropped as unreachable further down.
-        where_filter_objects = self._collect_where_filter_objects(query, model)
+        filter_waypoints: dict[str, str] = {}
+        where_filter_fields = self._collect_where_filter_objects(query, model, filter_waypoints)
+        where_filter_objects = set(where_filter_fields)
+        # A filtered dimension's ``via`` routes its object as a selected one's
+        # does; a selected dimension's, set first, is kept. Then the paths the
+        # query names.
+        for target, via in filter_waypoints.items():
+            ctx.result.via_constraints.setdefault(target, via)
+        self._use_path_names_as_waypoints(ctx, query)
         ctx.result.base_object = self._select_base_object(ctx, where_filter_objects)
         if ctx.result.base_object:
             ctx.result.required_objects.add(ctx.result.base_object)
@@ -2406,21 +2414,39 @@ class QueryResolver:
         # 4. Validate usePathNames before building join graph
         self._validate_use_path_names(ctx, query.use_path_names)
 
-        # 5. Resolve join paths
+        # 5. Resolve join paths: one plan for every object the query names,
+        # selected or filtered. Each is reached from the nearest of them
+        # (``JoinGraph.find_join_path``), so the same filters in another order
+        # join the same way and return the same rows.
         ctx.graph = JoinGraph.of(model, use_path_names=query.use_path_names or None)
-        if ctx.result.base_object and len(ctx.result.required_objects) > 1:
+        filtered = self._filter_objects_to_plan(ctx, where_filter_objects)
+        planned = ctx.result.required_objects | filtered
+        if ctx.result.base_object and len(planned) > 1:
             ambiguous: dict[str, list[list[str]]] = {}
             ctx.result.join_steps = ctx.graph.find_join_path(
                 {ctx.result.base_object},
-                ctx.result.required_objects,
+                planned,
                 via_constraints=ctx.result.via_constraints or None,
                 ambiguous=ambiguous,
             )
+            # What a filter joins is read, as a selected field's object is.
+            ctx.result.required_objects |= filtered & {
+                step.to_object for step in ctx.result.join_steps
+            }
             # A dimension the query reaches by two equally close routes is two
             # different roles of one data object, and they select different
             # rows. Refused rather than picked — the same stance the filter
             # path takes, since a projected dimension is no more guessable.
             for object_name, routes in sorted(ambiguous.items()):
+                if object_name in filtered and not any(
+                    dim.object_name == object_name for dim in ctx.result.dimensions
+                ):
+                    ctx.errors.append(
+                        filter_resolution.ambiguous_filter_object(
+                            where_filter_fields[object_name], object_name, routes
+                        )
+                    )
+                    continue
                 names = (
                     ", ".join(
                         f"'{dim.name}'"
@@ -3845,8 +3871,16 @@ class QueryResolver:
     # -- base object selection -----------------------------------------------
 
     @staticmethod
-    def _collect_where_filter_objects(query: QueryObject, model: SemanticModel) -> set[str]:
-        """Data objects the query's WHERE clause references.
+    def _collect_where_filter_objects(
+        query: QueryObject,
+        model: SemanticModel,
+        waypoints: dict[str, str] | None = None,
+    ) -> dict[str, list[str]]:
+        """Data objects the query's WHERE clause references, each with the
+        fields that name it, in the order written.
+
+        A filtered dimension with a ``via`` names its waypoint too, and the
+        waypoint is recorded in *waypoints* (object → via), first one kept.
 
         Walks ``query.where`` recursively; each ``field`` is either a dimension
         name or a qualified ``DataObject.Column``. Measure names are skipped —
@@ -3861,7 +3895,14 @@ class QueryResolver:
         reads as well — the predicate is only as reachable as the columns it
         compares.
         """
-        found: set[str] = set()
+        found: dict[str, list[str]] = {}
+
+        def add(objects: set[str] | list[str], field: str) -> None:
+            for name in objects:
+                fields = found.setdefault(name, [])
+                if field not in fields:
+                    fields.append(field)
+
         measure_names = model.effective_measures
 
         def visit(item: QueryFilterItem) -> None:
@@ -3875,15 +3916,19 @@ class QueryResolver:
             dimension = model.dimensions.get(field)
             if dimension is not None:
                 if dimension.view:
-                    found.add(dimension.view)
-                    found.update(model.column_reference_objects(dimension.view, dimension.column))
+                    add([dimension.view], field)
+                    add(model.column_reference_objects(dimension.view, dimension.column), field)
+                    if dimension.via:
+                        add([dimension.via], field)
+                        if waypoints is not None:
+                            waypoints.setdefault(dimension.view, dimension.via)
                 return
             if "." in field:
                 object_name, _, column_name = field.partition(".")
                 object_name, column_name = object_name.strip(), column_name.strip()
                 if object_name in model.data_objects:
-                    found.add(object_name)
-                    found.update(model.column_reference_objects(object_name, column_name))
+                    add([object_name], field)
+                    add(model.column_reference_objects(object_name, column_name), field)
 
         for entry in query.where:
             visit(entry)
@@ -4468,6 +4513,31 @@ class QueryResolver:
         return ""
 
     # -- usePathNames validation ---------------------------------------------
+
+    @staticmethod
+    def _use_path_names_as_waypoints(ctx: _ResolutionContext, query: QueryObject) -> None:
+        """Each ``usePathNames`` entry routes its target through its source.
+
+        Naming the path from ``C`` to ``Dates`` says how this query reaches
+        ``Dates``: through ``C``, as a ``via:`` waypoint would, and not through
+        another object that also joins it. A dimension's own ``via`` is the
+        more specific statement and is kept.
+        """
+        for entry in query.use_path_names:
+            ctx.result.via_constraints.setdefault(entry.target, entry.source)
+
+    @staticmethod
+    def _filter_objects_to_plan(ctx: _ResolutionContext, filter_objects: set[str]) -> set[str]:
+        """The WHERE objects joined in the query's one join plan.
+
+        Not one an anchored measure reaches by conforming: its filter is
+        applied inside that fact's subquery
+        (``_push_filters_into_conformed_facts``), not on a join from the base.
+        """
+        conformed = {
+            obj for facts in ctx.conformed_reach.values() for objs in facts.values() for obj in objs
+        }
+        return filter_objects - conformed
 
     def _validate_use_path_names(
         self, ctx: _ResolutionContext, use_path_names: list[UsePathName]

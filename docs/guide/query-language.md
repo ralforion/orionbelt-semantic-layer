@@ -288,6 +288,8 @@ usePathNames:
 
 Each entry specifies a `(source, target, pathName)` triple. The `pathName` must match a secondary join defined in the model. When active, the secondary join replaces the primary join for that pair.
 
+The entry also says how the query reaches the target: through the source, as a `via` on a dimension does. If another object the query joins also reaches `Airports`, the airport is still read through `Flights`.
+
 ### In Python
 
 ```python
@@ -321,6 +323,27 @@ query = QueryObject(
 If a `usePathNames` entry references a non-existent data object or pathName, the query will return a resolution error.
 
 `usePathNames` applies to the whole query, so it selects one join per pair: a query cannot ask for the departure and the arrival airport at the same time this way. For that, declare role dimensions in the model with `via` and `pathName` (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)). Each role joins its own aliased copy of the table and ignores `usePathNames`.
+
+## When a Data Object Can Be Reached Two Ways
+
+A model can reach one data object by more than one route. In this model, `Dates` is reached through `A` and through `B` and `C`:
+
+```
+Fact → A → Dates
+Fact → B → C → Dates
+```
+
+The query decides the route by what it names, in its selected fields and its filters alike:
+
+| The query | `Dates` is reached |
+|---|---|
+| Selects or filters a dimension with `via: C`, or has a `usePathNames` entry with `source: C, target: Dates` | Through `C` |
+| Names a field of `C`, and none of `A` | Through `C`, the nearest object the query names |
+| Names fields of both `A` and `C` | Through `A`: both are one join from `Dates`, and `A` is nearer the base `Fact` |
+| Names neither | Through `A`, the shortest route from the base |
+| Two routes as near, from objects as near the base | Refused with `AMBIGUOUS_JOIN_PATH`. Add a `via` to the dimension, or a `usePathNames` entry |
+
+The order of the filters plays no part, nor do the names of the data objects: the same filters in another order join the same way and return the same rows. A field reaches its data object the same way whether it is selected or filtered.
 
 ## Dimension Exclusion (Anti-Join)
 

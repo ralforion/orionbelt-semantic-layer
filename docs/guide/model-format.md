@@ -668,7 +668,7 @@ When multiple fact tables join to the same dimension table, use `via` to scope a
 
 ```yaml
 dimensions:
-  # Without via: the compiler picks the shortest path (may be ambiguous)
+  # Without via: reached from the nearest object the query names; a tie is refused
   EmployeeName:
     dataObject: Employees
     column: employeename
@@ -692,6 +692,8 @@ dimensions:
 The `via` data object must be reachable from the query's base object, and the dimension's `dataObject` must be reachable from `via` in the directed join graph. The compiler validates this at model load time.
 
 The `via` object can be any ancestor on the path — it doesn't have to be the immediate parent. For example, `via: Sales` on a dimension targeting `Regions` would force the path `Sales → Clients → Countries → Regions`.
+
+A filter on a dimension with `via` takes the same route as selecting it. Without `via`, the route follows what the query names; see [When a Data Object Can Be Reached Two Ways](query-language.md#when-a-data-object-can-be-reached-two-ways).
 
 The validator will emit `MISSING_VIA` warnings when a dimension's target is reachable from multiple fact tables without `via` set.
 
