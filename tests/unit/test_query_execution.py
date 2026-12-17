@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from orionbelt.cache.key import build_cache_key, build_datasource_key
+from orionbelt.cache.key import build_cache_key, implicit_datasource_key
 from orionbelt.cache.ttl import NoCacheReason
 from orionbelt.service.query_execution import resolve_cache_plan
 
@@ -64,19 +64,22 @@ class TestCrossSurfaceKey:
         Both must land on the identical key for one compiled query."""
         sql = "SELECT a FROM t GROUP BY a"
         # REST / pgwire style: datasource resolved by the caller.
-        rest = _plan(sql=sql, datasource=build_datasource_key("postgres"))
+        rest = _plan(sql=sql, datasource=implicit_datasource_key("postgres"))
         # Flight style: datasource omitted, defaulted inside the plan.
         flight = _plan(sql=sql)
         assert rest.cache_key == flight.cache_key
         # ... and both equal the canonical key.
         assert rest.cache_key == build_cache_key(
-            datasource="postgres", model_id="m", dialect="postgres", sql=sql
+            datasource=implicit_datasource_key("postgres"),
+            model_id="m",
+            dialect="postgres",
+            sql=sql,
         )
         assert rest.cacheable and flight.cacheable
 
     def test_datasource_echoed_back(self) -> None:
         plan = _plan()
-        assert plan.datasource == build_datasource_key("postgres")
+        assert plan.datasource == implicit_datasource_key("postgres")
 
     def test_different_dialect_different_key(self) -> None:
         pg = _plan(dialect="postgres")

@@ -228,12 +228,15 @@ connection settings, secrets included, so:
 
 - two names for the same database with the same credentials share a pool and
   cache entries, since they return the same rows;
-- the same database reached with another password is another pool and another
-  cache scope;
-- a dialect configured without a name keeps the cache keys it always had.
+- the same database reached with another user, password or key is another pool
+  and another cache scope;
+- a dialect configured without a name is scoped the same way, by its own
+  settings. Its results cached before this rule were stored under the dialect
+  alone, so they are read again once from the database after an upgrade.
 
-The fingerprint is a hash and shows nothing of what went into it. For BigQuery
-the content of the key file counts, not only its path. For DuckDB the
+The fingerprint is a hash and shows nothing of what went into it. For a key file,
+BigQuery's credentials or Snowflake's private key, the file's content counts, not
+only its path: a key replaced in place is a new login. For DuckDB the
 [setup and connection statements, memory, thread, spill and path settings](files-and-lakehouse.md)
 count too: a pool hands out connections opened with one set of them, and the
 paths a source may read decide what its queries can return.

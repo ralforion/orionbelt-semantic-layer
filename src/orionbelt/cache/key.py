@@ -76,11 +76,14 @@ def build_datasource_key(dialect: str, principal: str | None = None) -> str:
 def datasource_key_for(source: Any) -> str:
     """The cache scope of an ``ob_flight.datasources.DataSource``.
 
-    An implicit source (a dialect configured without a name) keeps the bare
-    dialect, so the keys written before named sources still match. A named
-    source adds its fingerprint: two names for one target with the same
-    credentials share entries, and a source with other credentials never
-    reads them. Typed ``Any`` because ob_flight is an optional extra.
+    The dialect and the source's fingerprint, who connects to what: two names
+    for one target with the same credentials share entries, and a source with
+    other credentials never reads them. An implicit source (a dialect
+    configured without a name) is scoped so too, since #969: before, it kept
+    the bare dialect, and another user, password or key on the default
+    connection read the cached results of the one before. Its entries written
+    before that are missed once. Typed ``Any`` because ob_flight is an
+    optional extra.
 
     A source that logs in as the caller adds the caller (a hash, never the raw
     subject): the warehouse applies each user's grants and row-level
@@ -89,10 +92,21 @@ def datasource_key_for(source: Any) -> str:
     """
     from orionbelt.service.user_login import caller_scope, logs_in_as_user
 
-    key = build_datasource_key(source.dialect, source.fingerprint() if source.named else None)
+    key = build_datasource_key(source.dialect, source.fingerprint())
     if logs_in_as_user(source):
         key = f"{key}{USER_SEP}{caller_scope()}"
     return key
+
+
+def implicit_datasource_key(dialect: str) -> str:
+    """The cache scope of *dialect*'s own connection, its implicit source:
+    :func:`datasource_key_for` it, read from the environment now. The bare
+    dialect only where ob_flight, which opens that connection, is absent."""
+    try:
+        from ob_flight.datasources import implicit_datasource
+    except ImportError:
+        return build_datasource_key(dialect)
+    return datasource_key_for(implicit_datasource(dialect))
 
 
 _WHITESPACE_RE = re.compile(r"\s+")

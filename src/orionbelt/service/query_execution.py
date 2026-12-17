@@ -29,8 +29,8 @@ from typing import Any
 
 from orionbelt.cache import (
     build_cache_key,
-    build_datasource_key,
     compute_effective_ttl,
+    implicit_datasource_key,
     is_nondeterministic_sql,
 )
 from orionbelt.cache.protocol import Cache
@@ -123,7 +123,7 @@ def resolve_cache_plan(
     resolving to the same data source, model, dialect and compiled SQL shares
     entries.
     """
-    ds = datasource or build_datasource_key(dialect)
+    ds = datasource or implicit_datasource_key(dialect)
 
     nondet, name = is_nondeterministic_sql(sql)
     if nondet:

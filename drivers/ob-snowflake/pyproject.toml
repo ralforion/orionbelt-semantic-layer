@@ -14,7 +14,7 @@ keywords = ["snowflake", "semantic-layer", "obml", "db-api", "orionbelt"]
 requires-python = ">=3.12"
 dependencies = [
     "ob-driver-core>=3.0.0",
-    "snowflake-connector-python>=3.6.0",
+    "snowflake-connector-python>=3.8.1",
     # ``fetch_arrow_table`` builds its schema from the cursor description, so
     # Arrow is a runtime dependency of this driver and not only of the
     # connector's optional Arrow path - see ``ob_snowflake.arrow_types``.

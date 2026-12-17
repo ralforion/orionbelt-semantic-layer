@@ -2,7 +2,7 @@
 
 ## Purpose
 
-PEP 249 DB-API 2.0 driver wrapping `snowflake-connector-python = ">=3.6.0"` that intercepts OBML YAML
+PEP 249 DB-API 2.0 driver wrapping `snowflake-connector-python = ">=3.8.1"` that intercepts OBML YAML
 queries, compiles them to snowflake SQL via the OrionBelt CompilationPipeline
 (direct import) or OB REST API (standalone), and executes them natively.
 
@@ -97,7 +97,7 @@ Session 4: SQLAlchemy dialect (ob+snowflake:// URL scheme)
 
 ```toml
 [project.dependencies]
-snowflake-connector-python = ">=3.6.0"
+snowflake-connector-python = ">=3.8.1"
 pyyaml = ">=6.0"
 
 [project.optional-dependencies]

@@ -2591,7 +2591,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
     { name = "respx", marker = "extra == 'dev'", specifier = ">=0.21" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
-    { name = "snowflake-connector-python", specifier = ">=3.6.0" },
+    { name = "snowflake-connector-python", specifier = ">=3.8.1" },
     { name = "sqlalchemy", marker = "extra == 'sqlalchemy'", specifier = ">=2.0" },
 ]
 provides-extras = ["sqlalchemy", "dev"]

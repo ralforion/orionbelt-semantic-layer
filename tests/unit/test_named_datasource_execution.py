@@ -27,7 +27,11 @@ from ob_flight.datasources import (  # noqa: E402
     implicit_datasource,
 )
 
-from orionbelt.cache import build_datasource_key, datasource_key_for  # noqa: E402
+from orionbelt.cache import (  # noqa: E402
+    build_datasource_key,
+    datasource_key_for,
+    implicit_datasource_key,
+)
 from orionbelt.service import db_executor  # noqa: E402
 from orionbelt.service.db_executor import (  # noqa: E402
     ExecutionUnavailableError,
@@ -300,10 +304,31 @@ class TestCacheRace:
 
 
 class TestCacheScope:
-    def test_an_implicit_source_keeps_the_existing_key(self) -> None:
-        source = implicit_datasource("postgres", {"POSTGRES_HOST": "db"})
+    def test_an_implicit_source_is_scoped_by_who_connects(self) -> None:
+        """As a named source is: another user, password or key on the default
+        connection never reads the cached results of the one before."""
+        source = implicit_datasource("postgres", {"POSTGRES_HOST": "db", "POSTGRES_USER": "a"})
+        other = implicit_datasource("postgres", {"POSTGRES_HOST": "db", "POSTGRES_USER": "b"})
 
-        assert datasource_key_for(source) == build_datasource_key("postgres") == "postgres"
+        assert datasource_key_for(source) == build_datasource_key("postgres", source.fingerprint())
+        assert datasource_key_for(source) != datasource_key_for(other)
+
+    def test_a_rotated_key_on_the_default_connection_is_another_scope(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        """A query on the dialect's own connection has no source object: its
+        scope is read from the environment, so a key replaced in place does not
+        serve the results cached under the key before."""
+        key = tmp_path / "svc.p8"
+        key.write_text("first key")
+        monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "xy12345")
+        monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_FILE", str(key))
+        monkeypatch.delenv("SNOWFLAKE_PASSWORD", raising=False)
+        before = implicit_datasource_key("snowflake")
+        key.write_text("rotated key")
+
+        assert implicit_datasource_key("snowflake") != before
+        assert before.startswith("snowflake")
 
     def test_named_sources_of_one_dialect_get_their_own_scope(
         self, shops: list[DataSource]

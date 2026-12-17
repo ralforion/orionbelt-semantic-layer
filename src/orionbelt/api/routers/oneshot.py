@@ -58,9 +58,9 @@ from orionbelt.api.services.query_compilation import federation_response
 from orionbelt.api.warnings_adapter import semantic_error_to_detail, semantic_error_to_warning
 from orionbelt.cache import (
     build_cache_key,
-    build_datasource_key,
     compute_effective_ttl,
     datasource_key_for,
+    implicit_datasource_key,
     is_nondeterministic_sql,
 )
 from orionbelt.cache.protocol import Cache
@@ -351,7 +351,7 @@ async def _run_query(
             # One set of settings for the cache key and the query.
             source = source.snapshot()
         datasource = (
-            datasource_key_for(source) if source is not None else build_datasource_key(dialect)
+            datasource_key_for(source) if source is not None else implicit_datasource_key(dialect)
         )
 
         # Freshness-driven cache lookup. Cacheable here is always True

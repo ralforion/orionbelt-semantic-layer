@@ -25,6 +25,7 @@ from orionbelt.cache.key import (
     build_cache_key,
     build_datasource_key,
     datasource_key_for,
+    implicit_datasource_key,
     query_hash,
 )
 from orionbelt.cache.noop import NoopCache
@@ -47,6 +48,7 @@ __all__ = [
     "build_cache_key",
     "build_datasource_key",
     "datasource_key_for",
+    "implicit_datasource_key",
     "compute_effective_ttl",
     "is_nondeterministic_sql",
     "query_hash",
