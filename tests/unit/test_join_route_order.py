@@ -742,3 +742,181 @@ def test_two_chained_path_names_route_a_month_alone_as_with_its_date() -> None:
     # Through C: fact 1 is on d2 (calendar Feb), fact 2 on d1 (calendar Jan).
     assert by_month == [("Feb", 100), ("Jan", 200)]
     assert sorted((r[0], r[-1]) for r in by_month_and_date) == by_month
+
+
+# --- Review round 4.
+
+
+def _cfl_rows(where: list[Any], *, raw: bool = False) -> tuple[list[Any], set[str]]:
+    select: dict[str, Any] = (
+        {"fields": ["Sales.Amount", "Purchases.Cost"]}
+        if raw
+        else {"measures": ["Revenue", "Spend"]}
+    )
+    query = QueryObject.model_validate({"select": select, "where": where})
+    compiled = CompilationPipeline().compile(query, _cfl_via_model(), "duckdb")
+    con = duckdb.connect()
+    con.execute(CFL_VIA_SETUP)
+    rows = sorted(con.execute(compiled.sql).fetchall(), key=str)
+    return rows, {w.code for w in compiled.warnings}
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_one_predicate_in_two_roles_keeps_each_role(grouped: bool, raw: bool) -> None:
+    """``Channel = Web`` and ``Purchase Channel = Web`` render the same SQL:
+    the Sales leg applies the first and skips the second."""
+    filters = [_is("Channel", "Web"), _is("Purchase Channel", "Web")]
+    where = [{"logic": "and", "filters": filters}] if grouped else filters
+    rows, warnings = _cfl_rows(where, raw=raw)
+    assert rows == ([(10.0, None), (None, 3.0)] if raw else [(10.0, 3.0)])
+    assert "FILTER_NOT_APPLIED" in warnings
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_a_role_filter_of_two_conditions_keeps_its_role_in_both(raw: bool) -> None:
+    """``notblank`` is a NULL test and a blank test: the Sales leg skips both."""
+    rows, warnings = _cfl_rows([{"field": "Purchase Channel", "op": "notblank"}], raw=raw)
+    if raw:
+        assert rows == [(10.0, None), (20.0, None), (None, 3.0), (None, 5.0), (None, 7.0)]
+    else:
+        assert rows == [(30.0, 15.0)]
+    assert "FILTER_NOT_APPLIED" in warnings
+
+
+POP_MODEL = """
+version: 1.0
+dataObjects:
+  Customers:
+    code: customers
+    columns:
+      Customer ID: {code: id, abstractType: int, primaryKey: true}
+      Credit: {code: credit, abstractType: float}
+  Accounts:
+    code: accounts
+    columns:
+      Account ID: {code: id, abstractType: int, primaryKey: true}
+      Account Customer ID: {code: customer_id, abstractType: int}
+    joins:
+      - joinType: many-to-one
+        joinTo: Customers
+        columnsFrom: [Account Customer ID]
+        columnsTo: [Customer ID]
+        secondary: true
+        pathName: account_customer
+  Orders:
+    code: orders
+    columns:
+      Order ID: {code: id, abstractType: int, primaryKey: true}
+      Order Customer ID: {code: customer_id, abstractType: int}
+      Order Account ID: {code: account_id, abstractType: int}
+      Order Date: {code: order_date, abstractType: date}
+      Note: {code: note, abstractType: string}
+      Amount: {code: amount, abstractType: float}
+    joins:
+      - joinType: many-to-one
+        joinTo: Customers
+        columnsFrom: [Order Customer ID]
+        columnsTo: [Customer ID]
+      - joinType: many-to-one
+        joinTo: Accounts
+        columnsFrom: [Order Account ID]
+        columnsTo: [Account ID]
+dimensions:
+  Order Month: {dataObject: Orders, column: Order Date, resultType: date, timeGrain: month}
+measures:
+  Revenue:
+    columns: [{dataObject: Orders, column: Amount}]
+    aggregation: sum
+    resultType: float
+  Total Credit:
+    columns: [{dataObject: Customers, column: Credit}]
+    aggregation: sum
+    resultType: float
+metrics:
+  Prior Revenue:
+    type: period_over_period
+    expression: '{[Revenue]}'
+    periodOverPeriod:
+      timeDimension: Order Month
+      grain: month
+      offset: -1
+      offsetGrain: month
+      comparison: previousValue
+"""
+
+
+def test_a_period_over_period_query_counts_the_same_parents_without_children() -> None:
+    """The order reaches customer 2 through its account, the path the query
+    names; customers 1 and 3 (credit 10 + 40) have no order by that route.
+    Adding a prior-period metric must not count them by the direct join
+    instead (customers 2 and 3, 60)."""
+    raw, source_map = TrackedLoader().load_string(POP_MODEL)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1, 10.0), (2, 20.0), (3, 40.0))
+      t(id, credit);
+    CREATE TABLE accounts AS SELECT * FROM (VALUES (7, 2)) t(id, customer_id);
+    CREATE TABLE orders AS SELECT * FROM
+      (VALUES (1, 1, 7, DATE '2026-01-05', CAST(NULL AS VARCHAR), 100.0))
+      t(id, customer_id, account_id, order_date, note, amount);
+    """
+
+    def credit_rows(measures: list[str]) -> list[Any]:
+        query = QueryObject.model_validate(
+            {
+                "select": {"dimensions": ["Order Month"], "measures": measures},
+                "where": [{"field": "Orders.Note", "op": "notset"}],
+                "usePathNames": [
+                    {"source": "Accounts", "target": "Customers", "pathName": "account_customer"}
+                ],
+            }
+        )
+        sql = CompilationPipeline().compile(query, model, "duckdb").sql
+        con = duckdb.connect()
+        con.execute(setup)
+        cursor = con.execute(sql)
+        names = [d[0] for d in cursor.description]
+        rows = [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+        return sorted(((str(r["Order Month"])[:7], r["Total Credit"]) for r in rows), key=str)
+
+    plain = credit_rows(["Revenue", "Total Credit"])
+    assert plain == [("2026-01", 20.0), ("None", 50.0)]
+    assert credit_rows(["Revenue", "Total Credit", "Prior Revenue"]) == plain
+
+
+def test_a_cycle_falls_back_on_the_named_path_too() -> None:
+    """Months and its Label join one-to-one, so each is the other's nearest:
+    the cycle is broken from the base, and that route to Months passes Dates,
+    which the query reaches through C. Month alone and Month with Label read
+    the same dates."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("Dates", "many-to-one"), ("C", "many-to-one")]),
+            "C": ([], [("Dates", "many-to-one", "c_dates")]),
+            "Dates": (["Name"], [("Months", "many-to-one")]),
+            "Months": (["Name"], []),
+            "Label": (["Name"], [("Months", "one-to-one")]),
+        },
+        {
+            "Month": _dim("Months", "Name"),
+            "Month Label": _dim("Label", "Name"),
+        },
+    )
+    setup = """
+    CREATE TABLE months AS SELECT * FROM (VALUES (1, 'Jan'), (2, 'Feb')) t(id, name);
+    CREATE TABLE label AS SELECT * FROM (VALUES (21, 1, 'January'), (22, 2, 'February'))
+      t(id, months_id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 1, 'd1'), (2, 2, 'd2')) t(id, months_id, name);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 2, 200))
+      t(id, dates_id, c_id, amount);
+    """
+    path = [{"source": "C", "target": "Dates", "pathName": "c_dates"}]
+    by_month = _rows(model, setup, dimensions=["Month"], paths=path)
+    with_label = _rows(model, setup, dimensions=["Month", "Month Label"], paths=path)
+    # Through C: fact 1 is on d2 (Feb), fact 2 on d1 (Jan).
+    assert by_month == [("Feb", 100), ("Jan", 200)]
+    assert sorted((r[0], r[-1]) for r in with_label) == by_month

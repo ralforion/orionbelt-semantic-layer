@@ -32,7 +32,6 @@ from orionbelt.ast.nodes import (
 )
 from orionbelt.compiler.expr_rewrite import collect_referenced_tables
 from orionbelt.compiler.filter_resolution import (
-    conjuncts,
     report_unapplied_query_filter,
     report_unapplied_static_filter,
 )
@@ -378,10 +377,9 @@ class RawPlanner:
         # refused.
         for wf in resolved.where_filters:
             missing: set[str] = set()
-            for condition in conjuncts(wf.expression):
-                # The roles it tests too: a leg without the waypoint reads the
-                # table in another role.
-                ref_objects = wf.waypoints_of(condition)
+            # The roles a condition tests too: a leg without the waypoint reads
+            # the table in another role.
+            for condition, ref_objects in wf.conditions():
                 self._collect_table_refs(condition, ref_objects)
                 if ref_objects <= leg_objects:
                     builder.where(condition)

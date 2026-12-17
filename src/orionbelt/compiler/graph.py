@@ -582,14 +582,16 @@ class JoinGraph:
                     ties[target] = candidates
                 if candidates:
                     routes[target] = candidates[0]
+            order = self._join_order(routes, set(from_objects), pinned, anchor, ties)
             # A route passing through an object whose way in is fixed (a
             # ``usePathNames`` target the query does not name itself) enters it
             # by that way too: the object joins the plan, and routes beyond it
             # start there. Grouping by a month read through a named date path
-            # reads the same date whether or not the date is selected.
+            # reads the same date whether or not the date is selected. A route
+            # a cycle falls back on counts too.
             passed = {
                 node
-                for path in routes.values()
+                for path in order
                 for node in path[1:-1]
                 if node in via and node not in named and node in reached
             }
@@ -599,58 +601,74 @@ class JoinGraph:
         if ambiguous is not None:
             ambiguous.update(ties)
 
-        # Join each target once the object its route starts from is joined.
-        # Only joins walkable both ways can make two targets each other's
-        # nearest; such a cycle is broken from what is already joined.
-        joined = set(from_objects)
-        while routes:
-            ready = sorted(t for t, path in routes.items() if path[0] in joined)
+        for best_path in order:
+            for i in range(len(best_path) - 1):
+                edge = (best_path[i], best_path[i + 1])
+                rev_edge = (best_path[i + 1], best_path[i])
+                if edge in visited_edges or rev_edge in visited_edges:
+                    continue
+                visited_edges.add(edge)
+
+                edge_data = self._graph.edges[edge]
+                source_object = edge_data.get("source_object", edge[0])
+
+                if source_object == edge[0]:
+                    step = JoinStep(
+                        from_object=edge[0],
+                        to_object=edge[1],
+                        from_columns=edge_data["columns_from"],
+                        to_columns=edge_data["columns_to"],
+                        join_type=_join_type_for(edge_data),
+                        cardinality=edge_data["cardinality"],
+                        nested=bool(edge_data.get("nested")),
+                    )
+                else:
+                    # Path traverses the edge against its declared direction.
+                    # ``JoinStep`` keeps from/to in *declared* order — ``edge[1]``
+                    # is the object that declares the join, so it keeps
+                    # ``columns_from`` — and records the real traversal
+                    # direction in ``reversed``.
+                    step = JoinStep(
+                        from_object=edge[1],
+                        to_object=edge[0],
+                        from_columns=edge_data["columns_from"],
+                        to_columns=edge_data["columns_to"],
+                        join_type=_join_type_for(edge_data),
+                        cardinality=edge_data["cardinality"],
+                        reversed=True,
+                        nested=bool(edge_data.get("nested")),
+                    )
+                steps.append(step)
+
+        return steps
+
+    def _join_order(
+        self,
+        routes: dict[str, list[str]],
+        joined: set[str],
+        pinned: set[str],
+        anchor: str | None,
+        ties: dict[str, list[list[str]]],
+    ) -> list[list[str]]:
+        """*routes* in the order they can be joined: each once the object it
+        starts from is joined.
+
+        Only joins walkable both ways can make two targets each other's
+        nearest; such a cycle is broken from what is already joined
+        (:meth:`_break_cycle`), and a tie found there is added to *ties*.
+        """
+        pending = dict(routes)
+        order: list[list[str]] = []
+        while pending:
+            ready = sorted(t for t, path in pending.items() if path[0] in joined)
             if not ready:
-                ready = self._break_cycle(routes, joined, pinned, anchor, ambiguous)
+                ready = self._break_cycle(pending, joined, pinned, anchor, ties)
                 if not ready:
                     break
             for target in ready:
-                best_path = routes.pop(target)
+                order.append(pending.pop(target))
                 joined.add(target)
-                for i in range(len(best_path) - 1):
-                    edge = (best_path[i], best_path[i + 1])
-                    rev_edge = (best_path[i + 1], best_path[i])
-                    if edge in visited_edges or rev_edge in visited_edges:
-                        continue
-                    visited_edges.add(edge)
-
-                    edge_data = self._graph.edges[edge]
-                    source_object = edge_data.get("source_object", edge[0])
-
-                    if source_object == edge[0]:
-                        step = JoinStep(
-                            from_object=edge[0],
-                            to_object=edge[1],
-                            from_columns=edge_data["columns_from"],
-                            to_columns=edge_data["columns_to"],
-                            join_type=_join_type_for(edge_data),
-                            cardinality=edge_data["cardinality"],
-                            nested=bool(edge_data.get("nested")),
-                        )
-                    else:
-                        # Path traverses the edge against its declared direction.
-                        # ``JoinStep`` keeps from/to in *declared* order — ``edge[1]``
-                        # is the object that declares the join, so it keeps
-                        # ``columns_from`` — and records the real traversal
-                        # direction in ``reversed``.
-                        step = JoinStep(
-                            from_object=edge[1],
-                            to_object=edge[0],
-                            from_columns=edge_data["columns_from"],
-                            to_columns=edge_data["columns_to"],
-                            join_type=_join_type_for(edge_data),
-                            cardinality=edge_data["cardinality"],
-                            reversed=True,
-                            nested=bool(edge_data.get("nested")),
-                        )
-                    steps.append(step)
-
-        return steps
+        return order
 
     def _break_cycle(
         self,
@@ -658,7 +676,7 @@ class JoinGraph:
         joined: set[str],
         pinned: set[str],
         anchor: str | None,
-        ambiguous: dict[str, list[list[str]]] | None,
+        ties: dict[str, list[list[str]]],
     ) -> list[str]:
         """Re-route the members of a cycle of *routes* that are best reached
         from *joined*, and return them.
@@ -668,7 +686,7 @@ class JoinGraph:
         ones whose route from *joined* ranks best, as :meth:`role_candidates`
         ranks (shortest, then the source nearest *anchor*), are re-routed: all
         of them on a tie, so the object names never decide. A member whose
-        route from *joined* ties between roles is recorded in *ambiguous*, as a
+        route from *joined* ties between roles is recorded in *ties*, as a
         target that ties is. Nothing to re-route returns an empty list.
         """
         members: set[str] = set()
@@ -693,8 +711,8 @@ class JoinGraph:
         for rank, member, fallback in ranked:
             if rank == best:
                 routes[member] = fallback[0]
-                if len(fallback) > 1 and ambiguous is not None:
-                    ambiguous[member] = fallback
+                if len(fallback) > 1:
+                    ties[member] = fallback
         return rerouted
 
     def find_join_path_undirected(

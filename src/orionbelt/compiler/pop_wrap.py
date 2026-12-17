@@ -53,7 +53,7 @@ from orionbelt.compiler import condition_order
 from orionbelt.compiler.expr_rewrite import collect_column_refs, map_column_refs
 from orionbelt.compiler.filters import build_exists_filter_expr
 from orionbelt.compiler.grain_dedup import GrainDedupUnsupportedError, dedup_identity
-from orionbelt.compiler.graph import JoinStep, joined_beneath
+from orionbelt.compiler.graph import JoinStep, joined_beneath, query_route
 from orionbelt.compiler.having_hoist import windowed_aliases
 from orionbelt.compiler.metric_expansion import expand_metric_expression
 from orionbelt.compiler.outer_order_by import outer_order_by
@@ -1016,6 +1016,9 @@ def _childless_branch_sql(
         qualify_table,
         errors,
         use_path_names=resolved.use_path_names or None,
+        # The parents without a child the query's joins would reach, as the
+        # deduplicating plan counts them (``grain_dedup``).
+        route=query_route(resolved.join_steps, leg.parent, leg.child),
     )
     if no_child is None:
         raise ResolutionError(errors)

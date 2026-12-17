@@ -1772,33 +1772,33 @@ class ResolvedFilter:
     #: The anchored measures that read this filter inside a conformed fact's
     #: subquery (``conformed_filters``) rather than in the leg's WHERE.
     conformed_for: frozenset[str] = frozenset()
-    #: Each tested dimension with a ``via``, as ``(its condition, the via)``:
-    #: the condition reads its table in that role, so only a union leg
-    #: reaching the waypoint can apply it (:meth:`waypoints_of`).
-    roles: tuple[tuple[Expr, str], ...] = ()
+    #: The ``via`` waypoints of the roles each condition tests, one entry per
+    #: condition of :func:`~orionbelt.compiler.filter_resolution.conjuncts`,
+    #: in that order; empty when the filter tests no role. Recorded as the
+    #: filter is built, not found later by comparing expressions: ``Channel``
+    #: and ``Purchase Channel`` render the same predicate, and a ``notblank``
+    #: is two conditions.
+    conjunct_roles: tuple[frozenset[str], ...] = ()
 
     @property
     def waypoints(self) -> set[str]:
         """Every ``via`` this filter's conditions read their tables through."""
-        return {via for _, via in self.roles}
+        return set().union(*self.conjunct_roles)
 
-    def waypoints_of(self, condition: Expr) -> set[str]:
-        """The ``via``s of the roles *condition*, one conjunct of the filter,
-        tests: in an AND group each condition has its own, so a leg applies
-        the ones it can reach."""
-        from orionbelt.compiler.expr_rewrite import map_nodes
+    def conditions(self) -> list[tuple[Expr, set[str]]]:
+        """Each condition the filter ANDs, with the ``via``s of the roles it
+        tests: a union leg applies the conditions whose tables and waypoints
+        it reaches."""
+        from orionbelt.compiler.filter_resolution import conjuncts
 
-        found: set[str] = set()
-        for tested, via in self.roles:
-
-            def mark(node: Expr, tested: Expr = tested, via: str = via) -> Expr | None:
-                if node == tested:
-                    found.add(via)
-                    return node
-                return None
-
-            map_nodes(condition, mark)
-        return found
+        parts = conjuncts(self.expression)
+        if len(self.conjunct_roles) == len(parts):
+            return [
+                (part, set(roles)) for part, roles in zip(parts, self.conjunct_roles, strict=True)
+            ]
+        # No role, or an expression rewritten since: every condition keeps
+        # every role, so none is applied where its role is not reached.
+        return [(part, self.waypoints) for part in parts]
 
 
 @dataclass(frozen=True)

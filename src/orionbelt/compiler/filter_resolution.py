@@ -325,6 +325,13 @@ def ambiguous_filter_object(
     )
 
 
+def _aligned_roles(resolved: ResolvedFilter) -> tuple[frozenset[str], ...]:
+    """*resolved*'s roles, one entry per condition, empty ones included."""
+    if resolved.conjunct_roles:
+        return resolved.conjunct_roles
+    return (frozenset(),) * len(conjuncts(resolved.expression))
+
+
 def resolve_filter_item(
     resolver: QueryResolver,
     ctx: _ResolutionContext,
@@ -351,14 +358,14 @@ def resolve_filter_group(
     child_exprs: list[Expr] = []
     all_fields: set[str] = set()
     subjects: set[tuple[str, str] | None] = set()
-    roles: list[tuple[Expr, str]] = []
+    child_roles: list[tuple[frozenset[str], ...]] = []
     for child in group.filters:
         resolved = resolver._resolve_filter_item(ctx, child, is_having=is_having)
         if resolved:
             child_exprs.append(resolved.expression)
             all_fields.update(resolved.referenced_fields)
             subjects.add(resolved.subject)
-            roles.extend(resolved.roles)
+            child_roles.append(_aligned_roles(resolved))
 
     if not child_exprs:
         return None
@@ -373,6 +380,12 @@ def resolve_filter_group(
     if group.negated:
         combined = UnaryOp(op="NOT", operand=combined)
 
+    # An AND group's conditions are its children's, in order; an OR or a
+    # negated group is one condition, testing every role its children do.
+    if op == "AND" and not group.negated:
+        roles = tuple(role for aligned in child_roles for role in aligned)
+    else:
+        roles = (frozenset().union(*(role for aligned in child_roles for role in aligned)),)
     # A group over one column tests that column, whatever its logic: a date
     # range written as a group is as much a time filter as two leaf filters.
     # A group mixing columns has no single subject.
@@ -381,7 +394,7 @@ def resolve_filter_group(
         is_aggregate=is_having,
         referenced_fields=frozenset(all_fields),
         subject=next(iter(subjects)) if len(subjects) == 1 else None,
-        roles=tuple(roles),
+        conjunct_roles=roles if any(roles) else (),
     )
 
 
@@ -579,7 +592,11 @@ def resolve_filter(
             if is_row_filter and subject_object is not None
             else None
         ),
-        roles=((filter_expr, dim.via),) if dim and dim.via else (),
+        # Every condition the predicate renders to (a ``notblank`` is two)
+        # tests the role.
+        conjunct_roles=(
+            (frozenset({dim.via}),) * len(conjuncts(filter_expr)) if dim and dim.via else ()
+        ),
     )
 
 
