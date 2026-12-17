@@ -195,9 +195,11 @@ def replicated_objects(resolved: ResolvedQuery) -> set[str]:
     on the one side repeats per matching base row. Replication is inherited —
     anything joined beyond an already-replicated object is replicated too.
 
-    Reversed steps are skipped: those are the classic fanout that
-    :func:`~orionbelt.compiler.fanout.detect_fanout` already rejects, and
-    claiming them here would report one problem twice.
+    A reversed step multiplies nothing here: a many-to-one walked backwards is
+    the classic fanout that :func:`~orionbelt.compiler.fanout.detect_fanout`
+    already rejects, and claiming it here would report one problem twice. A
+    one-to-one walked backwards keeps the row count, so it passes replication
+    on: the object it reaches repeats as the one it was reached from does.
 
     An **unnest** replicates the other way round. Its child is the many side —
     each element appears exactly once — and it is the *parent* whose row repeats
@@ -211,6 +213,8 @@ def replicated_objects(resolved: ResolvedQuery) -> set[str]:
         if step.nested:
             continue
         if step.reversed:
+            if step.to_object in replicated:
+                replicated.add(step.reached)
             continue
         multiplies = step.cardinality in (Cardinality.MANY_TO_ONE, Cardinality.MANY_TO_MANY)
         if multiplies or step.from_object in replicated:
@@ -1598,18 +1602,18 @@ def _rows_without_children(
         for step in graph.find_join_path(
             {leg.parent}, targets | joined, via_constraints=resolved.via_constraints or None
         ):
-            target = model.data_objects.get(step.to_object)
-            if target is None or step.to_object in joined:
+            target = model.data_objects.get(step.reached)
+            if target is None or step.reached in joined:
                 continue
             joins.append(
                 Join(
                     join_type=step.join_type,
                     source=childless.qualify_table(target),
-                    alias=step.to_object,
+                    alias=step.reached,
                     on=graph.build_join_condition(step),
                 )
             )
-            joined.add(step.to_object)
+            joined.add(step.reached)
 
     parent = model.data_objects[leg.parent]
     return Select(

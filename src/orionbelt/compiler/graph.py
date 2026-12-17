@@ -546,12 +546,6 @@ class JoinGraph:
         visited_edges: set[tuple[str, str]] = set()
         via = via_constraints or {}
 
-        # Via waypoints are targets too: their constrained targets are reached
-        # from them.
-        all_targets = to_objects - from_objects
-        via_targets = {t for t in all_targets if t in via}
-        via_waypoints = {via[t] for t in via_targets} - from_objects - via_targets
-
         # A single starting object *is* the anchor — that is how the planner
         # calls this, from the query's base. Without it the tie-break falls
         # back to the source name, which is deterministic but arbitrary: it
@@ -562,19 +556,43 @@ class JoinGraph:
         reached = set(from_objects).union(
             *(nx.descendants(self._traversable, o) for o in from_objects if o in self._traversable)
         )
-        targets = sorted(t for t in all_targets | via_waypoints if t in reached)
-        named = set(from_objects) | set(targets)
-        pinned = {t for t in via_targets if via[t] in named}
-        routes: dict[str, list[str]] = {}
-        for target in targets:
-            sources = named - {target}
-            if target in pinned:
-                sources = {via[target]}
-            candidates = self.role_candidates(sources, target, prefer_from=anchor)
-            if len(candidates) > 1 and ambiguous is not None:
-                ambiguous[target] = candidates
-            if candidates:
-                routes[target] = candidates[0]
+        wanted = set(to_objects)
+        while True:
+            # Via waypoints are targets too: their constrained targets are
+            # reached from them.
+            all_targets = wanted - from_objects
+            via_targets = {t for t in all_targets if t in via}
+            via_waypoints = {via[t] for t in via_targets} - from_objects - via_targets
+            targets = sorted(t for t in all_targets | via_waypoints if t in reached)
+            named = set(from_objects) | set(targets)
+            pinned = {t for t in via_targets if via[t] in named}
+            routes: dict[str, list[str]] = {}
+            ties: dict[str, list[list[str]]] = {}
+            for target in targets:
+                sources = named - {target}
+                if target in pinned:
+                    sources = {via[target]}
+                candidates = self.role_candidates(sources, target, prefer_from=anchor)
+                if len(candidates) > 1:
+                    ties[target] = candidates
+                if candidates:
+                    routes[target] = candidates[0]
+            # A route passing through an object whose way in is fixed (a
+            # ``usePathNames`` target the query does not name itself) enters it
+            # by that way too: the object joins the plan, and routes beyond it
+            # start there. Grouping by a month read through a named date path
+            # reads the same date whether or not the date is selected.
+            passed = {
+                node
+                for path in routes.values()
+                for node in path[1:-1]
+                if node in via and node not in named and node in reached
+            }
+            if not passed:
+                break
+            wanted |= passed
+        if ambiguous is not None:
+            ambiguous.update(ties)
 
         # Join each target once the object its route starts from is joined.
         # Only joins walkable both ways can make two targets each other's
@@ -583,7 +601,7 @@ class JoinGraph:
         while routes:
             ready = sorted(t for t, path in routes.items() if path[0] in joined)
             if not ready:
-                ready = self._break_cycle(routes, joined, pinned, anchor)
+                ready = self._break_cycle(routes, joined, pinned, anchor, ambiguous)
                 if not ready:
                     break
             for target in ready:
@@ -635,6 +653,7 @@ class JoinGraph:
         joined: set[str],
         pinned: set[str],
         anchor: str | None,
+        ambiguous: dict[str, list[list[str]]] | None,
     ) -> list[str]:
         """Re-route the members of a cycle of *routes* that are best reached
         from *joined*, and return them.
@@ -643,8 +662,9 @@ class JoinGraph:
         whose route a waypoint fixes (*pinned*) keeps it. Of the others, the
         ones whose route from *joined* ranks best, as :meth:`role_candidates`
         ranks (shortest, then the source nearest *anchor*), are re-routed: all
-        of them on a tie, so the object names never decide. Nothing to re-route
-        returns an empty list.
+        of them on a tie, so the object names never decide. A member whose
+        route from *joined* ties between roles is recorded in *ambiguous*, as a
+        target that ties is. Nothing to re-route returns an empty list.
         """
         members: set[str] = set()
         for start in routes:
@@ -655,19 +675,21 @@ class JoinGraph:
                 node = routes[node][0]
             if node in chain:
                 members.update(chain[chain.index(node) :])
-        ranked: list[tuple[tuple[int, int], str, list[str]]] = []
+        ranked: list[tuple[tuple[int, int], str, list[list[str]]]] = []
         for member in members - pinned:
             fallback = self.role_candidates(joined, member, prefer_from=anchor)
             if fallback:
                 path = fallback[0]
-                ranked.append(((len(path), self._hops_from(anchor, path[0])), member, path))
+                ranked.append(((len(path), self._hops_from(anchor, path[0])), member, fallback))
         if not ranked:
             return []
         best = min(rank for rank, _, _ in ranked)
         rerouted = sorted(member for rank, member, _ in ranked if rank == best)
-        for rank, member, path in ranked:
+        for rank, member, fallback in ranked:
             if rank == best:
-                routes[member] = path
+                routes[member] = fallback[0]
+                if len(fallback) > 1 and ambiguous is not None:
+                    ambiguous[member] = fallback
         return rerouted
 
     def find_join_path_undirected(

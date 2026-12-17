@@ -346,7 +346,7 @@ class RawPlanner:
         if len(leg_required) > 1:
             steps = graph.find_join_path({root}, leg_required)
             for step in steps:
-                target = model.data_objects.get(step.to_object)
+                target = model.data_objects.get(step.reached)
                 if target is None:
                     continue
                 on_expr = graph.build_join_condition(step)
@@ -354,7 +354,7 @@ class RawPlanner:
                     table=qualify(target),
                     on=on_expr,
                     join_type=step.join_type,
-                    alias=step.to_object,
+                    alias=step.reached,
                 )
                 leg_objects.add(step.from_object)
                 leg_objects.add(step.to_object)

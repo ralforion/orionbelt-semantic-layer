@@ -659,6 +659,10 @@ class CFLPlanner:
             # cannot see: the body is a Select, not an expression. Each leg
             # emits that body in its own WHERE, so each leg has to join it.
             cfl_projection.collect_correlated_tables(wf.expression, reads)
+            # A role (``via``) is read only where its waypoint is: a leg that
+            # cannot reach Purchases does not apply a Purchase Channel filter to
+            # its own channel, and one that can joins Purchases for it.
+            reads |= wf.waypoints
             filter_reads.append((wf, reads))
 
         # Build one SELECT per fact object group.
@@ -910,18 +914,18 @@ class CFLPlanner:
                 # role-played dims resolve to the same target object.
                 joined_aliases: set[str] = {lead}
                 for step in steps:
-                    if step.to_object in joined_aliases:
+                    if step.reached in joined_aliases:
                         continue
-                    target_object = model.data_objects.get(step.to_object)
+                    target_object = model.data_objects.get(step.reached)
                     if target_object:
                         on_expr = graph.build_join_condition(step)
                         leg_builder.join(
                             table=qualify(target_object),
                             on=on_expr,
                             join_type=step.join_type,
-                            alias=step.to_object,
+                            alias=step.reached,
                         )
-                        joined_aliases.add(step.to_object)
+                        joined_aliases.add(step.reached)
 
             # The leg reads its lead and every table on its joins, a bridge on
             # the way included, and the result cache is invalidated by them.
@@ -975,7 +979,9 @@ class CFLPlanner:
             for wf, _reads in leg_filters:
                 missing: set[str] = set()
                 for condition in conjuncts(wf.expression):
-                    condition_objects: set[str] = set()
+                    # The filter's roles too: a leg without the waypoint reads
+                    # the table in another role.
+                    condition_objects: set[str] = set(wf.waypoints)
                     self._collect_table_refs(condition, condition_objects)
                     cfl_projection.collect_correlated_tables(condition, condition_objects)
                     if condition_objects <= leg_objects:

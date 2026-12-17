@@ -1772,6 +1772,10 @@ class ResolvedFilter:
     #: The anchored measures that read this filter inside a conformed fact's
     #: subquery (``conformed_filters``) rather than in the leg's WHERE.
     conformed_for: frozenset[str] = frozenset()
+    #: The ``via`` waypoints of the dimensions it tests: the predicate reads
+    #: its table in that role, so only a union leg reaching the waypoint can
+    #: apply it (``cfl.CFLPlanner``).
+    waypoints: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -4091,7 +4095,7 @@ class QueryResolver:
         parents = sorted(
             {parent for name in names if (parent := self._parent_of(ctx, name, reached))} | required
         )
-        joined = {base} | {step.to_object for step in ctx.result.join_steps}
+        joined = {base} | {step.reached for step in ctx.result.join_steps}
         legs: list[ChildlessLeg] = []
         for parent in parents:
             needed = sorted(name for name, owner in admitting.items() if owner == parent)

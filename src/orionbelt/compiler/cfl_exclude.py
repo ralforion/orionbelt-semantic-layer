@@ -270,18 +270,18 @@ def build_group_distinct_select(
         )
         joined_aliases: set[str] = {root}
         for step in steps:
-            if step.to_object in joined_aliases:
+            if step.reached in joined_aliases:
                 continue
-            target_obj = model.data_objects.get(step.to_object)
+            target_obj = model.data_objects.get(step.reached)
             if target_obj:
                 on_expr = graph.build_join_condition(step)
                 builder.join(
                     table=qualify(target_obj),
                     on=on_expr,
                     join_type=step.join_type,
-                    alias=step.to_object,
+                    alias=step.reached,
                 )
-                joined_aliases.add(step.to_object)
+                joined_aliases.add(step.reached)
 
     return builder.build()
 

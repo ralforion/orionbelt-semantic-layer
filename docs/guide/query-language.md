@@ -288,7 +288,7 @@ usePathNames:
 
 Each entry specifies a `(source, target, pathName)` triple. The `pathName` must match a secondary join defined in the model. When active, the secondary join replaces the primary join for that pair.
 
-The entry also says how the query reaches the target: through the source, as a `via` on a dimension does. If another object the query joins also reaches `Airports`, the airport is still read through `Flights`.
+The entry also says how the query reaches the target: through the source, as a `via` on a dimension does. If another object the query joins also reaches `Airports`, the airport is still read through `Flights`. This holds when the query only passes through the target: grouping by an airport's country reads the country of the arrival airport, as grouping by the airport and its country does.
 
 ### In Python
 
@@ -351,6 +351,7 @@ A query joins each data object once, so it reads it in one role:
 |---|---|
 | Two roles of one object, such as `Fact Date` (`via: Fact`) and `C Date` (`via: C`) | Refused with `AMBIGUOUS_JOIN_PATH`. Filter one role per query, or declare each role with `via` and `pathName` so each joins its own copy (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)) |
 | A dimension whose `via` the query cannot reach | Refused with `UNREACHABLE_FILTER_OBJECT`, as selecting it is refused with `UNREACHABLE_REQUIRED_OBJECT` |
+| In a query over several facts, a dimension whose `via` only some facts reach | Applied to those facts' measures. The others are computed without it, and the query says so with `FILTER_NOT_APPLIED` |
 
 ## Dimension Exclusion (Anti-Join)
 

@@ -902,11 +902,11 @@ def _source_tree_sql(
 
     joined = {root}
     for step in resolved.join_steps:
-        to_obj = model.data_objects.get(step.to_object)
-        if to_obj is None or step.to_object in joined:
+        to_obj = model.data_objects.get(step.reached)
+        if to_obj is None or step.reached in joined:
             continue
         clauses.append(_join_clause(step, to_obj, model, dialect, qualify_table))
-        joined.add(step.to_object)
+        joined.add(step.reached)
 
     # In the order the result-cache key puts them (``compiler/condition_order``):
     # the key cannot reorder conditions written as text, so filters given in
@@ -942,7 +942,7 @@ def _conjunction(conditions: Iterable[str]) -> str:
 
 def _join_clause(
     step: JoinStep,
-    to_obj: DataObject,
+    reached: DataObject,
     model: SemanticModel,
     dialect: Dialect,
     qualify_table: Callable[[DataObject], str],
@@ -957,7 +957,10 @@ def _join_clause(
             f"{from_alias}.{dialect.quote_identifier(fc_code)}"
             f" = {to_alias}.{dialect.quote_identifier(tc_code)}"
         )
-    joined = dialect.alias_relation(qualify_table(to_obj), to_alias)
+    # The table the step brings in: ``to_object``, or ``from_object`` for a
+    # step walked against its declared direction. The ON keeps the declared
+    # columns either way.
+    joined = dialect.alias_relation(qualify_table(reached), dialect.quote_identifier(step.reached))
     return f"  LEFT JOIN {joined} ON {' AND '.join(on_parts)}"
 
 
@@ -985,14 +988,15 @@ def _childless_branch_sql(
     clauses = [f"  FROM {parent}"]
     joined = {leg.parent}
     for step in resolved.join_steps:
-        to_obj = model.data_objects.get(step.to_object)
-        if to_obj is None or step.to_object in joined or step.from_object not in beneath:
+        origin = step.to_object if step.reversed else step.from_object
+        to_obj = model.data_objects.get(step.reached)
+        if to_obj is None or step.reached in joined or origin not in beneath:
             continue
-        if step.to_object in beneath:
+        if step.reached in beneath:
             clauses.append(_join_clause(step, to_obj, model, dialect, qualify_table))
-            joined.add(step.to_object)
+            joined.add(step.reached)
     root = resolved.base_object or next(iter(resolved.required_objects), "")
-    for name in [root, *(step.to_object for step in resolved.join_steps)]:
+    for name in [root, *(step.reached for step in resolved.join_steps)]:
         obj = model.data_objects.get(name)
         if obj is None or name in joined:
             continue

@@ -43,12 +43,14 @@ Join = tuple[str, str] | tuple[str, str, str]
 def _model(
     objects: dict[str, tuple[list[str], list[Join]]],
     dimensions: dict[str, dict[str, Any]],
+    measures: dict[str, tuple[str, str]] | None = None,
 ) -> SemanticModel:
     """A model of *objects* (name → its columns, its joins), validated.
 
-    Each object has an integer key ``ID``; a join to ``T`` is many-to-one on
-    ``TID`` unless it names its cardinality, and a third element makes it a
-    secondary join of that ``pathName``. Columns are integers, ``Name`` text.
+    Each object has an integer key ``ID``; a join to ``T`` is on ``TID``, of
+    the cardinality given, and a third element makes it a secondary join of
+    that ``pathName``. Columns are integers, ``Name`` text. ``Revenue`` sums
+    ``Fact.Amount``; *measures* adds sums of other ``(object, column)``s.
     """
     raw_objects: dict[str, Any] = {}
     for name, (columns, joins) in objects.items():
@@ -74,11 +76,12 @@ def _model(
         "dataObjects": raw_objects,
         "dimensions": dimensions,
         "measures": {
-            "Revenue": {
-                "columns": [{"dataObject": "Fact", "column": "Amount"}],
+            name: {
+                "columns": [{"dataObject": obj, "column": column}],
                 "aggregation": "sum",
                 "resultType": "int",
             }
+            for name, (obj, column) in {"Revenue": ("Fact", "Amount"), **(measures or {})}.items()
         },
     }
     model, result = ReferenceResolver().resolve(raw)
@@ -105,9 +108,10 @@ def _rows(
     where: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     dimensions: list[str] | None = None,
     paths: list[dict[str, str]] | None = None,
+    measures: list[str] | None = None,
 ) -> list[tuple[Any, ...]]:
     query: dict[str, Any] = {
-        "select": {"measures": ["Revenue"], "dimensions": dimensions or []},
+        "select": {"measures": measures or ["Revenue"], "dimensions": dimensions or []},
         "where": list(where),
     }
     if paths:
@@ -369,3 +373,143 @@ def test_a_filtered_waypoint_the_query_cannot_reach_is_refused() -> None:
     assert SemanticValidator().validate(model) == []
     errors = _refused(model, [_is("Purchase Channel", "web")])
     assert "UNREACHABLE_FILTER_OBJECT" in {e.code for e in errors}
+
+
+# --- Review round 2.
+
+
+@pytest.mark.parametrize("a", ["A", "Z"])
+def test_a_cycle_whose_way_in_ties_is_refused_whatever_the_names(a: str) -> None:
+    """A and S join each other one-to-one, and A is reached from the base
+    through B1 or through B2, equally near: which one is not the compiler's
+    call, under either name."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("B1", "many-to-one"), ("B2", "many-to-one")]),
+            "B1": ([], []),
+            "B2": ([], []),
+            a: (["Flag"], [("B1", "one-to-one"), ("B2", "one-to-one"), ("S", "one-to-one")]),
+            "S": (["Flag"], []),
+        },
+        {"A Flag": _dim(a, "Flag"), "S Flag": _dim("S", "Flag")},
+    )
+    query = QueryObject.model_validate(
+        {"select": {"dimensions": ["A Flag", "S Flag"], "measures": ["Revenue"]}}
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+# Fact -> X -> Record and Fact -> Profile, Record -> Profile one-to-one: naming
+# Profile reaches Record through it, against the join's declared direction.
+PROFILE_OBJECTS: dict[str, tuple[list[str], list[Join]]] = {
+    "Fact": (["Amount"], [("X", "many-to-one"), ("Profile", "many-to-one")]),
+    "X": ([], [("Record", "many-to-one")]),
+    "Record": (["Credits", "Name"], [("Profile", "one-to-one")]),
+    "Profile": (["Name"], []),
+}
+PROFILE_DIMENSIONS = {
+    "Profile Name": _dim("Profile", "Name"),
+    "Record Name": _dim("Record", "Name"),
+}
+
+
+def test_a_measure_reached_backwards_through_a_one_to_one_is_not_repeated() -> None:
+    """Two sales of one record holding 7 credits: 7, not 14."""
+    model = _model(PROFILE_OBJECTS, PROFILE_DIMENSIONS, {"Credits": ("Record", "Credits")})
+    setup = """
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1, 'p')) t(id, name);
+    CREATE TABLE record AS SELECT * FROM (VALUES (9, 1, 7, 'r')) t(id, profile_id, credits, name);
+    CREATE TABLE x AS SELECT * FROM (VALUES (3, 9)) t(id, record_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 3, 1, 100), (2, 3, 1, 200))
+      t(id, x_id, profile_id, amount);
+    """
+    rows = _rows(model, setup, dimensions=["Profile Name"], measures=["Revenue", "Credits"])
+    assert rows == [("p", 300, 7)]
+
+
+def test_a_union_leg_joins_what_a_one_to_one_reached_backwards_brings_in() -> None:
+    """The leg joined ``to_object`` of every step, the one it came from on a
+    step walked backwards, and named a table it never joined."""
+    objects = {**PROFILE_OBJECTS, "Returns": (["Refund"], [("Profile", "many-to-one")])}
+    model = _model(objects, PROFILE_DIMENSIONS, {"Refunds": ("Returns", "Refund")})
+    setup = """
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1, 'p'), (2, 'q')) t(id, name);
+    CREATE TABLE record AS SELECT * FROM (VALUES (9, 1, 7, 'r'), (8, 2, 0, 's'))
+      t(id, profile_id, credits, name);
+    CREATE TABLE x AS SELECT * FROM (VALUES (3, 9), (4, 8)) t(id, record_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 3, 1, 100), (2, 4, 2, 200))
+      t(id, x_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 10)) t(id, profile_id, refund);
+    """
+    rows = _rows(
+        model,
+        setup,
+        dimensions=["Profile Name", "Record Name"],
+        measures=["Revenue", "Refunds"],
+    )
+    assert ("p", "r", 100, None) in rows
+    assert ("q", "s", 200, None) in rows
+    assert sum(r[3] or 0 for r in rows) == 10
+
+
+def test_a_role_filter_leaves_a_leg_that_cannot_reach_its_waypoint() -> None:
+    """``Purchase Channel`` is the channel read through Purchases: the Sales
+    leg cannot read it, so Revenue is computed without it and the query says
+    so, rather than filtering sales by their own channel."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_cfl_via_dimension import MODEL_YAML
+
+    raw, source_map = TrackedLoader().load_string(MODEL_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": ["Revenue", "Spend"]},
+            "where": [_is("Purchase Channel", "Web")],
+        }
+    )
+    compiled = CompilationPipeline().compile(query, model, "duckdb")
+    con = duckdb.connect()
+    con.execute(
+        """
+        CREATE TABLE channels AS SELECT * FROM (VALUES ('c1', 'Web'), ('c2', 'Shop')) t(id, name);
+        CREATE TABLE sales AS SELECT * FROM (VALUES ('s1', 'c1', 10.0), ('s2', 'c2', 20.0))
+          t(id, channel_id, amount);
+        CREATE TABLE purchases AS SELECT * FROM
+          (VALUES ('p1', 'c1', 's1', 3.0), ('p2', 'c2', 's2', 5.0), ('p3', 'c2', 's2', 7.0))
+          t(id, channel_id, sale_id, cost);
+        """
+    )
+    assert con.execute(compiled.sql).fetchall() == [(30.0, 3.0)]
+    assert [w.code for w in compiled.warnings] == ["FILTER_NOT_APPLIED"]
+
+
+def test_an_object_reached_through_a_named_path_is_read_the_same_selected_or_not() -> None:
+    """Fact joins Dates directly (the order date) and through X on the named
+    path x_dates; Months hangs off Dates. Grouping by Month alone passes
+    through Dates, which the query reaches by the path it names: adding Date
+    to the grouping must not swap January's revenue with February's."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("Dates", "many-to-one"), ("X", "many-to-one")]),
+            "X": ([], [("Dates", "many-to-one", "x_dates")]),
+            "Dates": (["Name"], [("Months", "many-to-one")]),
+            "Months": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name"), "Month": _dim("Months", "Name")},
+    )
+    setup = """
+    CREATE TABLE months AS SELECT * FROM (VALUES (1, 'Jan'), (2, 'Feb')) t(id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 1, 'd1'), (2, 2, 'd2')) t(id, months_id, name);
+    CREATE TABLE x AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 2, 200))
+      t(id, dates_id, x_id, amount);
+    """
+    path = [{"source": "X", "target": "Dates", "pathName": "x_dates"}]
+    by_month = _rows(model, setup, dimensions=["Month"], paths=path)
+    by_month_and_date = _rows(model, setup, dimensions=["Month", "Date"], paths=path)
+    assert by_month == [("Feb", 100), ("Jan", 200)]
+    assert sorted((r[0], r[-1]) for r in by_month_and_date) == by_month
