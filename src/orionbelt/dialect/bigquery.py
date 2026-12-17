@@ -10,11 +10,13 @@ from collections.abc import Sequence
 from decimal import Decimal
 
 from orionbelt.ast.nodes import (
+    CaseExpr,
     Cast,
     ColumnRef,
     Except,
     Expr,
     FunctionCall,
+    IsNull,
     Literal,
     Moment,
     OrderByItem,
@@ -37,9 +39,58 @@ _NUMERIC_MAX_SCALE = 9
 _NUMERIC_MAX_INTEGER_DIGITS = 29
 
 
+#: Operators whose answer is NULL when either operand is: ``x = NULL`` is
+#: NULL for every ``x``, so it is written as a NULL of the operator's type.
+_COMPARISONS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">=", "LIKE", "NOT LIKE"})
+#: Arithmetic keeps its other operand's type, so its NULL operand is typed
+#: rather than folded: ``INT64`` coerces up to every numeric type.
+_ARITHMETIC = frozenset({"+", "-", "*", "/"})
+
+
+def _is_null(expr: Expr) -> bool:
+    return isinstance(expr, Literal) and expr.value is None
+
+
+#: A NULL with a type, which BigQuery takes where it refuses a bare one.
+_NULL_BOOL = Cast(expr=Literal(value=None), type_name="boolean")
+_NULL_INT = Cast(expr=Literal(value=None), type_name="int")
+
+
 @DialectRegistry.register
 class BigQueryDialect(Dialect):
     """BigQuery dialect — backtick identifiers, STRUCT/ARRAY support, SAFE functions."""
+
+    def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
+        """BigQuery refuses a literal NULL operand of an operator: ``1 = NULL``
+        is an error ("Operands of = cannot be literal NULL"), where every other
+        engine answers NULL. A comparison (``LIKE`` included) with one is NULL
+        whatever the other side, so it is written as that NULL, typed, and
+        reading the other side; arithmetic types its NULL operand and keeps the
+        other's type. A typed NULL is accepted anywhere
+        a value is. (``||`` and ``%`` are ``CONCAT`` and ``MOD`` here,
+        functions, which take a literal NULL.)"""
+        if not (_is_null(left) or _is_null(right)):
+            return super()._compile_binary_op(left, op, right)
+        symbol = op.strip().upper()
+        if symbol in _COMPARISONS:
+            other = right if _is_null(left) else left
+            if _is_null(other):
+                return self.compile_expr(_NULL_BOOL)
+            # NULL whatever the other side, which is kept all the same: it may
+            # hold the query's only aggregate, and without it a metric such as
+            # CASE WHEN SUM(x) = NULL ... stopped aggregating.
+            return self.compile_expr(CaseExpr(when_clauses=[(IsNull(expr=other), _NULL_BOOL)]))
+        if symbol in _ARITHMETIC:
+            return super()._compile_binary_op(
+                _NULL_INT if _is_null(left) else left, op, _NULL_INT if _is_null(right) else right
+            )
+        return super()._compile_binary_op(left, op, right)
+
+    def _compile_unary_op(self, op: str, operand: Expr, self_prec: int) -> str:
+        """``NOT NULL`` and ``-NULL`` are refused too, and are NULL: typed."""
+        if _is_null(operand):
+            return self.compile_expr(_NULL_BOOL if op.strip().upper() == "NOT" else _NULL_INT)
+        return super()._compile_unary_op(op, operand, self_prec)
 
     #: BigQuery spells the safe cast ``SAFE_CAST``; the behaviour is TRY_CAST's,
     #: measured on the same cases.
