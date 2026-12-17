@@ -302,6 +302,61 @@ class TestCacheRace:
         assert result.exec_result.rows == [["one"]]
         assert stored["datasource"] == datasource_key_for(b)
 
+    async def test_the_default_connection_keys_and_runs_on_one_snapshot(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A query on the dialect's own connection has no source object: it is
+        given its implicit source's snapshot, keyed and run on it, so a
+        DUCKDB_DATABASE changed while the lookup awaits neither runs it on the
+        new file nor stores that file's rows under the old one's key."""
+        from orionbelt.api import query_cache
+
+        for name in ("one", "two"):
+            con = duckdb.connect(str(tmp_path / f"{name}.duckdb"))
+            con.execute(f"CREATE TABLE shop AS SELECT '{name}' AS region")
+            con.close()
+        monkeypatch.setenv("DUCKDB_DATABASE", str(tmp_path / "one.duckdb"))
+        key_of_one = implicit_datasource_key("duckdb")
+
+        async def lookup_while_it_moves(_cache: Any, _key: str) -> None:
+            monkeypatch.setenv("DUCKDB_DATABASE", str(tmp_path / "two.duckdb"))
+
+        def plan(**kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(
+                datasource=kwargs["datasource"],
+                cache_key="k",
+                ttl_outcome=SimpleNamespace(ttl=SimpleNamespace(seconds=60)),
+            )
+
+        stored: dict[str, Any] = {}
+
+        async def store(**kwargs: Any) -> None:
+            stored.update(kwargs)
+
+        with (
+            patch.object(query_cache, "resolve_cache_plan", side_effect=plan),
+            patch.object(query_cache, "try_cache_get", side_effect=lookup_while_it_moves),
+            patch.object(query_cache, "try_cache_set", side_effect=store),
+            patch.object(query_cache, "build_result_columns", return_value=[]),
+        ):
+            result = await query_cache.execute_query_with_cache(
+                store=None,
+                model=None,
+                compile_result=SimpleNamespace(
+                    sql="SELECT region FROM shop",
+                    key_sql="SELECT region FROM shop",
+                    physical_tables=["shop"],
+                ),
+                model_id="m",
+                dialect="duckdb",
+                cache=MagicMock(),
+                cache_config=MagicMock(),
+            )
+
+        assert result.exec_result.rows == [["one"]]
+        assert stored["datasource"] == key_of_one
+        assert key_of_one != implicit_datasource_key("duckdb")
+
 
 class TestCacheScope:
     def test_an_implicit_source_is_scoped_by_who_connects(self) -> None:

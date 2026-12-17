@@ -12,6 +12,7 @@ functions take the ``OBFlightServer`` instance as their first argument
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 import re
@@ -460,7 +461,7 @@ def prepare_sql(
     source = meta.get("source")
     meta["query"] = {
         "model": getattr(model, "_ob_model_id", None),
-        "data_source": getattr(source, "name", None),
+        "data_source": getattr(source, "name", None) if getattr(source, "named", False) else None,
     }
     return final, dialect, model, schema, mode, meta
 
@@ -804,6 +805,14 @@ def build_cache_meta(
     from orionbelt.service.query_execution import resolve_cache_plan
     from orionbelt.service.user_login import max_cache_ttl
 
+    if source is None:
+        # The dialect's own connection, snapshotted as a named source is, so
+        # the key and the run read one set of settings. Not in an orionbelt
+        # older than implicit_source, which keys it by the dialect alone.
+        with contextlib.suppress(ImportError):
+            from orionbelt.cache import implicit_source
+
+            source = implicit_source(dialect)
     datasource: str | None = None
     if source is not None:
         # Imported only with a source: an orionbelt older than named sources

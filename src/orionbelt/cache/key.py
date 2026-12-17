@@ -98,15 +98,25 @@ def datasource_key_for(source: Any) -> str:
     return key
 
 
-def implicit_datasource_key(dialect: str) -> str:
-    """The cache scope of *dialect*'s own connection, its implicit source:
-    :func:`datasource_key_for` it, read from the environment now. The bare
-    dialect only where ob_flight, which opens that connection, is absent."""
+def implicit_source(dialect: str) -> Any | None:
+    """A snapshot of *dialect*'s own connection, its implicit source: what a
+    query on it is both keyed and run with, so the environment changing while
+    the cache lookup awaits cannot store one database's rows under another's
+    key, as it is for a named source. ``None`` where ob_flight, which opens
+    that connection, is absent."""
     try:
         from ob_flight.datasources import implicit_datasource
     except ImportError:
-        return build_datasource_key(dialect)
-    return datasource_key_for(implicit_datasource(dialect))
+        return None
+    return implicit_datasource(dialect).snapshot()
+
+
+def implicit_datasource_key(dialect: str) -> str:
+    """The cache scope of *dialect*'s own connection: :func:`datasource_key_for`
+    its :func:`implicit_source`, else the bare dialect without ob_flight. For a
+    query that is not run here; one that is takes the snapshot itself."""
+    source = implicit_source(dialect)
+    return datasource_key_for(source) if source is not None else build_datasource_key(dialect)
 
 
 _WHITESPACE_RE = re.compile(r"\s+")

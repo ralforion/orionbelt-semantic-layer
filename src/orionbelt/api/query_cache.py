@@ -35,7 +35,7 @@ from orionbelt.api.schemas import (
     ExplainJoinResponse,
     ExplainPlanResponse,
 )
-from orionbelt.cache import datasource_key_for, implicit_datasource_key
+from orionbelt.cache import build_datasource_key, datasource_key_for, implicit_source
 from orionbelt.cache.protocol import Cache
 from orionbelt.cache.result_codec import decode_data, encode_data, encode_table
 from orionbelt.cache.ttl import TtlResult
@@ -488,12 +488,12 @@ async def execute_query_with_cache(
     A hit labels its timestamps without a zone as the run would have
     (:func:`hit_timezone`); one ``run`` computes, with ``tz``.
     """
-    if source is not None:
-        # One set of settings for the key and the query: the source's
-        # environment may change while the cache lookup awaits.
-        source = source.snapshot()
+    # One set of settings for the key and the query: the source's environment
+    # may change while the cache lookup awaits. A query on the dialect's own
+    # connection is given its implicit source's.
+    source = source.snapshot() if source is not None else implicit_source(dialect)
     ds = datasource or (
-        datasource_key_for(source) if source is not None else implicit_datasource_key(dialect)
+        datasource_key_for(source) if source is not None else build_datasource_key(dialect)
     )
     caps = [max_ttl, max_cache_ttl(source) if source is not None else None]
     max_ttl = min((cap for cap in caps if cap is not None), default=None)
@@ -722,10 +722,11 @@ async def execute_federated_with_cache(
             source = resolve_named_source(leg.data_source, leg.dialect, model)
         except ExecutionUnavailableError as exc:
             raise ExecutionUnavailableError(f"{federation.leg_label(leg)}: {exc}") from exc
-        # One set of settings for the key and the legs that run under it.
-        sources.append(source.snapshot() if source is not None else None)
+        # One set of settings for the key and the legs that run under it, an
+        # implicit source's too.
+        sources.append(source.snapshot() if source is not None else implicit_source(leg.dialect))
     leg_keys = [
-        datasource_key_for(source) if source is not None else implicit_datasource_key(leg.dialect)
+        datasource_key_for(source) if source is not None else build_datasource_key(leg.dialect)
         for leg, source in zip(plan.legs, sources, strict=True)
     ]
     # The combined rows are as much each signed-in user's as their legs' are,
