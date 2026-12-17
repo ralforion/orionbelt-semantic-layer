@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -18,6 +18,11 @@ from orionbelt.ast.nodes import JoinType as ASTJoinType
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import UsePathName
 from orionbelt.models.semantic import Cardinality, DataObject, SemanticModel
+
+#: How a target is entered: through one object, or, where a query names paths
+#: to it from several, through whichever of them a plan reaches
+#: (:meth:`JoinGraph.find_join_path`).
+Waypoint = str | frozenset[str]
 
 
 @dataclass
@@ -311,9 +316,6 @@ class JoinGraph:
         and so is anything reachable only *through* one - a dimension a nested
         fact joins onward to is behind an unnest however ordinary its own join
         is, and routing a leg through it produced a join with no columns.
-
-        Along declared join directions, which is what roots and facts are
-        ordered by; :meth:`reachable_without_unnest` walks joins as a leg can.
         """
         if node not in self._directed:
             return set()
@@ -330,38 +332,7 @@ class JoinGraph:
                 frontier.append(successor)
         return reached
 
-    def reachable_without_unnest(self, node: str) -> set[str]:
-        """Reachable from *node* by joins, without crossing a containment edge.
-
-        What a plan that can only emit **joins** can reach. A CFL leg is one:
-        it builds a single-fact star out of tables, and an unnest is not a table
-        it can put in a FROM clause. So a nested object is out of reach there,
-        and so is anything reachable only *through* one - a dimension a nested
-        fact joins onward to is behind an unnest however ordinary its own join
-        is, and routing a leg through it produced a join with no columns.
-
-        Joins are walked as :meth:`find_join_path` walks them: a many-to-one
-        forward only, a one-to-one or many-to-many either way. Following the
-        declared direction alone, a leg missed what a one-to-one joined
-        backwards reaches, and skipped a filter on it that a plan with one
-        fact applies.
-        """
-        if node not in self._traversable:
-            return set()
-        reached: set[str] = set()
-        frontier = [node]
-        while frontier:
-            current = frontier.pop()
-            for successor in self._traversable.successors(current):
-                if successor in reached or successor == node:
-                    continue
-                if self._graph.edges[current, successor].get("nested"):
-                    continue
-                reached.add(successor)
-                frontier.append(successor)
-        return reached
-
-    def find_common_root(self, required_objects: set[str], *, by_joins: bool = False) -> str:
+    def find_common_root(self, required_objects: set[str]) -> str:
         """Find the common root for a set of required objects.
 
         The join graph is a DAG (joins define direction: source → joinTo).
@@ -373,12 +344,6 @@ class JoinGraph:
         the common root is ``sales`` (it can reach both).  With required
         ``{customer, item, returns}``, the common root is ``returns`` (the
         only node that can reach all three).
-
-        *by_joins* reaches as a union leg's joins do
-        (:meth:`reachable_without_unnest`): a one-to-one either way, so a leg
-        reading what one joined backwards reaches is still led by its fact. A
-        many-to-one is never walked backwards, so a fact is still no one's
-        descendant.
         """
         required = required_objects & set(self._directed.nodes)
         if len(required) <= 1:
@@ -387,11 +352,7 @@ class JoinGraph:
         # Find all nodes that can reach ALL required nodes via directed paths
         candidates: list[tuple[str, int]] = []
         for node in self._directed.nodes:
-            reachable = (
-                self.reachable_without_unnest(node)
-                if by_joins
-                else nx.descendants(self._directed, node)
-            ) | {node}
+            reachable = nx.descendants(self._directed, node) | {node}
             if required <= reachable:
                 candidates.append((node, len(reachable)))
 
@@ -563,7 +524,7 @@ class JoinGraph:
         self,
         from_objects: set[str],
         to_objects: set[str],
-        via_constraints: dict[str, str] | None = None,
+        via_constraints: Mapping[str, Waypoint] | None = None,
         prefer_from: str | None = None,
         ambiguous: dict[str, list[list[str]]] | None = None,
     ) -> list[JoinStep]:
@@ -578,6 +539,9 @@ class JoinGraph:
 
         *via_constraints* maps ``target → via``: for constrained targets, only
         the ``via`` object is used as the source so the path is forced through it.
+        A set of objects (paths named to the target from several) is decided
+        here, per plan: the one this plan reaches, and two it reaches are a tie,
+        recorded in *ambiguous* like any other.
         *prefer_from* is the query's base object, which breaks ties in favour of
         the role it reaches directly.
 
@@ -588,7 +552,6 @@ class JoinGraph:
         """
         steps: list[JoinStep] = []
         visited_edges: set[tuple[str, str]] = set()
-        via = via_constraints or {}
 
         # A single starting object *is* the anchor — that is how the planner
         # calls this, from the query's base. Without it the tie-break falls
@@ -600,6 +563,17 @@ class JoinGraph:
         reached = set(from_objects).union(
             *(nx.descendants(self._traversable, o) for o in from_objects if o in self._traversable)
         )
+        via: dict[str, str] = {}
+        undecided: dict[str, list[str]] = {}
+        for target, given in (via_constraints or {}).items():
+            if isinstance(given, str):
+                via[target] = given
+                continue
+            usable = sorted(source for source in given if source in reached)
+            if len(usable) == 1:
+                via[target] = usable[0]
+            elif usable:
+                undecided[target] = usable
         wanted = set(to_objects)
         while True:
             # Via waypoints are targets too: their constrained targets are
@@ -640,13 +614,17 @@ class JoinGraph:
                 node
                 for path in candidates_seen
                 for node in path[1:-1]
-                if node in via and node not in named and node in reached
+                if (node in via or node in undecided) and node not in named and node in reached
             }
             if not passed:
                 break
             wanted |= passed
         if ambiguous is not None:
             ambiguous.update(ties)
+            # A target named from several objects this plan reaches.
+            for target, usable in undecided.items():
+                if target in named:
+                    ambiguous[target] = [[source, target] for source in usable]
 
         for best_path in order:
             for i in range(len(best_path) - 1):

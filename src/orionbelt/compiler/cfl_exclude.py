@@ -11,7 +11,7 @@ planner keeps thin delegators so the public surface is unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.builder import QueryBuilder
@@ -28,7 +28,7 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler import cfl_projection
 from orionbelt.compiler.filter_resolution import conjuncts
 from orionbelt.compiler.filters import static_filter_unreachable_error
-from orionbelt.compiler.graph import JoinGraph
+from orionbelt.compiler.graph import JoinGraph, Waypoint
 from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedDimension,
@@ -201,7 +201,7 @@ def build_group_distinct_select(
     model: SemanticModel,
     graph: JoinGraph,
     qualify: Callable[[DataObject], str],
-    via_constraints: dict[str, str] | None = None,
+    via_constraints: Mapping[str, Waypoint] | None = None,
     dialect: Dialect | None = None,
     enforced: Sequence[ResolvedFilter] = (),
 ) -> Select:

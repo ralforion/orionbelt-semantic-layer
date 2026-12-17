@@ -181,7 +181,7 @@ class RawPlanner:
         leg_infos: list[CflLegInfo] = []
 
         for root in sorted(leg_roots):
-            reachable = graph.reachable_without_unnest(root) | {root}
+            reachable = graph.descendants_without_unnest(root) | {root}
             leg_required = {f.object_name for f in resolved.fields if f.object_name in reachable}
             leg_required.add(root)
             # The tables of the filter conditions this leg applies only: one it
@@ -372,6 +372,9 @@ class RawPlanner:
                 )
                 leg_objects.add(step.from_object)
                 leg_objects.add(step.to_object)
+        # The leg reads its root and every table on its joins, a bridge on the
+        # way included, and the result cache is invalidated by them.
+        resolved.subquery_objects.update(leg_objects)
 
         # WHERE — apply filters whose referenced objects are in this leg.
         # Filters that touch objects unreachable from this leg are skipped

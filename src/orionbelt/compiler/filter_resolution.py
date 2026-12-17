@@ -252,7 +252,9 @@ def resolve_filter_object(
             | {f.object_name for f in ctx.result.fields}
         )
         reaching = sorted(
-            root for root in roots if obj_name in ctx.graph.reachable_without_unnest(root) | {root}
+            root
+            for root in roots
+            if obj_name in ctx.graph.descendants_without_unnest(root) | {root}
         )
         if ctx.result.requires_cfl and reaching:
             # The legs on these roots join the object to filter, so it and the

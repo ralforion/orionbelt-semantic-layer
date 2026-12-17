@@ -82,7 +82,7 @@ def group_dimensions_into_legs(
             continue
         # A leg joins; it does not unnest. A dimension behind a containment
         # edge is out of its reach however ordinary its own join is.
-        reachable_dims = dim_objects & (graph.reachable_without_unnest(obj_name) | {obj_name})
+        reachable_dims = dim_objects & (graph.descendants_without_unnest(obj_name) | {obj_name})
         if reachable_dims:
             fact_candidates.append((obj_name, reachable_dims))
 
@@ -893,7 +893,7 @@ def _dimension_carrying_leg(
     root = graph.find_common_root(sources | dim_objects) if dim_objects else None
     if not root:
         return None
-    reachable = graph.reachable_without_unnest(root) | {root}
+    reachable = graph.descendants_without_unnest(root) | {root}
     return root if dim_objects & reachable else None
 
 

@@ -46,7 +46,13 @@ from orionbelt.compiler.filters import (
     collect_measure_filter_objects,
     static_filter_unreachable_error,
 )
-from orionbelt.compiler.graph import JoinGraph, JoinStep, joined_beneath, path_overrides
+from orionbelt.compiler.graph import (
+    JoinGraph,
+    JoinStep,
+    Waypoint,
+    joined_beneath,
+    path_overrides,
+)
 from orionbelt.compiler.null_rejection import can_hold_without
 from orionbelt.compiler.type_resolver import (
     SOLE_REFERENCE,
@@ -1844,7 +1850,7 @@ class ResolvedQuery:
     measure_source_objects: set[str] = field(default_factory=set)
     metric_components: dict[str, ResolvedMeasure] = field(default_factory=dict)
     use_path_names: list[UsePathName] = field(default_factory=list)
-    via_constraints: dict[str, str] = field(default_factory=dict)
+    via_constraints: dict[str, Waypoint] = field(default_factory=dict)
     dimensions_exclude: bool = False
     allow_fan_out: bool = False
     """The query said its joins' row duplication is understood and intended.
@@ -2461,6 +2467,26 @@ class QueryResolver:
             # rows. Refused rather than picked — the same stance the filter
             # path takes, since a projected dimension is no more guessable.
             for object_name, routes in sorted(ambiguous.items()):
+                way = ctx.result.via_constraints.get(object_name)
+                if isinstance(way, frozenset):
+                    # Paths named to it from several objects the query reaches.
+                    ctx.errors.append(
+                        SemanticError(
+                            code="AMBIGUOUS_JOIN_PATH",
+                            message=(
+                                f"usePathNames names a path to '{object_name}' from "
+                                f"{' and '.join(repr(s) for s in sorted(way))}, and this "
+                                f"query reaches more than one of them. It joins "
+                                f"'{object_name}' once, so it reaches it one way only."
+                            ),
+                            path="usePathNames",
+                            hint=(
+                                "Name one path to each data object the query reaches, or "
+                                "declare each role as a dimension with 'via' and 'pathName'."
+                            ),
+                        )
+                    )
+                    continue
                 if object_name in filtered and not any(
                     dim.object_name == object_name for dim in ctx.result.dimensions
                 ):
@@ -4551,7 +4577,8 @@ class QueryResolver:
         are refused instead, as two equally near routes are.
         """
         for obj_name, vias in waypoints.items():
-            selected = ctx.result.via_constraints.get(obj_name)
+            way = ctx.result.via_constraints.get(obj_name)
+            selected = way if isinstance(way, str) else None
             if len(vias) == 1 and selected in (None, *vias):
                 ctx.result.via_constraints[obj_name] = next(iter(vias))
                 continue
@@ -4582,31 +4609,19 @@ class QueryResolver:
         ``Dates``: through ``C``, as a ``via:`` waypoint would, and not through
         another object that also joins it. A dimension's own ``via`` is the
         more specific statement and is kept.
+
+        Paths named to one target from several objects (each fact its own
+        shipping date) are kept as a set: each plan, the base's or a union
+        leg's, takes the one it reaches, and one reaching two is refused
+        (``JoinGraph.find_join_path``). Picking the first listed made the
+        answer follow the order of the entries.
         """
         sources: dict[str, set[str]] = {}
         for entry in query.use_path_names:
             sources.setdefault(entry.target, set()).add(entry.source)
         for target, named in sorted(sources.items()):
-            if len(named) > 1:
-                # Which of them reaches it is not the compiler's call, and the
-                # first one listed is no answer either.
-                ctx.errors.append(
-                    SemanticError(
-                        code="AMBIGUOUS_JOIN_PATH",
-                        message=(
-                            f"usePathNames names a path to '{target}' from "
-                            f"{' and '.join(repr(s) for s in sorted(named))}. The query "
-                            f"joins '{target}' once, so it reaches it one way only."
-                        ),
-                        path="usePathNames",
-                        hint=(
-                            "Name one path to each data object, or declare each role "
-                            "as a dimension with 'via' and 'pathName'."
-                        ),
-                    )
-                )
-                continue
-            ctx.result.via_constraints.setdefault(target, next(iter(named)))
+            way: Waypoint = next(iter(named)) if len(named) == 1 else frozenset(named)
+            ctx.result.via_constraints.setdefault(target, way)
 
     @staticmethod
     def _filter_objects_to_plan(ctx: _ResolutionContext, filter_objects: set[str]) -> set[str]:
@@ -4624,7 +4639,32 @@ class QueryResolver:
     def _validate_use_path_names(
         self, ctx: _ResolutionContext, use_path_names: list[UsePathName]
     ) -> None:
-        """Validate usePathNames references."""
+        """Validate usePathNames references.
+
+        Two path names for one ``(source, target)`` pair are refused: the
+        query joins that pair once, and the order of the entries decided
+        which one it was.
+        """
+        named: dict[tuple[str, str], set[str]] = {}
+        for upn in use_path_names:
+            named.setdefault((upn.source, upn.target), set()).add(upn.path_name)
+        for (source, target), paths in sorted(named.items()):
+            if len(paths) > 1:
+                ctx.errors.append(
+                    SemanticError(
+                        code="AMBIGUOUS_JOIN_PATH",
+                        message=(
+                            f"usePathNames names {' and '.join(repr(p) for p in sorted(paths))} "
+                            f"for the join from '{source}' to '{target}'. The query joins "
+                            f"them once, so it uses one path only."
+                        ),
+                        path="usePathNames",
+                        hint=(
+                            "Name one path per pair, or declare each role as a dimension "
+                            "with 'via' and 'pathName'."
+                        ),
+                    )
+                )
         for upn in use_path_names:
             if upn.source not in ctx.model.data_objects:
                 ctx.errors.append(

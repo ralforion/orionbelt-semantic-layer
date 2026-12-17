@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 from orionbelt.ast.builder import QueryBuilder
@@ -42,7 +42,7 @@ from orionbelt.compiler.filter_resolution import (
 )
 from orionbelt.compiler.filters import static_filter_unreachable_error
 from orionbelt.compiler.grain_dedup import dedup_identity, detect_dedup_measures
-from orionbelt.compiler.graph import JoinGraph, JoinStep
+from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint
 from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedDimension,
@@ -295,7 +295,7 @@ class CFLPlanner:
                     continue
                 leg_object = owner.get(measure.name)
                 reachable: set[str] = (
-                    graph.reachable_without_unnest(leg_object) | {leg_object}
+                    graph.descendants_without_unnest(leg_object) | {leg_object}
                     if leg_object is not None
                     else set()
                 )
@@ -348,7 +348,7 @@ class CFLPlanner:
         roots = set(measures_by_object) or {resolved.base_object}
         graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
         reachable = {
-            name for root in roots for name in (graph.reachable_without_unnest(root) | {root})
+            name for root in roots for name in (graph.descendants_without_unnest(root) | {root})
         }
         root = sorted(roots)[0]
         unreachable = sorted(
@@ -705,7 +705,7 @@ class CFLPlanner:
             # Deliberately not ``descendants``: a leg is a star built out of
             # tables and cannot carry an unnest, so a nested object and anything
             # behind one are out of its reach however ordinary their own joins.
-            reachable = graph.reachable_without_unnest(obj_name) | {obj_name}
+            reachable = graph.descendants_without_unnest(obj_name) | {obj_name}
 
             # Collect table references from this leg's own-measure
             # expressions. A measure like ``Electronics Sales`` is
@@ -745,9 +745,9 @@ class CFLPlanner:
                 | filter_objects
                 | measure_expr_objects
             )
-            wide_lead = graph.find_common_root(wanted, by_joins=True)
+            wide_lead = graph.find_common_root(wanted)
             wide_reach = (
-                graph.reachable_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
+                graph.descendants_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
             )
             # A leg kept for an anchor runs on that anchor's rows and is never
             # widened: what it cannot reach from there (a filter on a fact one
@@ -864,16 +864,20 @@ class CFLPlanner:
             # objects, measure's source object, filter-referenced objects,
             # and any objects referenced by this leg's measure expressions.
             # Only include dimensions reachable from this leg's fact object.
-            leg_required = {
-                dim.object_name for dim in resolved.dimensions if dim.object_name in reachable
-            }
+            # A role whose ``via`` the leg cannot reach is padded above, so it
+            # joins nothing: a ``required`` join to its table would drop rows.
+            leg_dims = [
+                dim
+                for dim in resolved.dimensions
+                if dim.object_name in reachable and (dim.via is None or dim.via in reachable)
+            ]
+            leg_required = {dim.object_name for dim in leg_dims}
             # A computed dimension inlines its expression, and the objects it
             # reads have to be joined too, or the leg names an alias its FROM
             # chain never binds.
             leg_required.update(
                 obj
-                for dim in resolved.dimensions
-                if dim.object_name in reachable
+                for dim in leg_dims
                 for obj in model.column_reference_objects(dim.object_name, dim.column_name)
                 if obj in reachable
             )
@@ -891,15 +895,7 @@ class CFLPlanner:
             # those reachable from this leg's fact — cross-fact filter
             # tables would otherwise pull unrelated facts into the leg.
             leg_required.update(measure_expr_objects & reachable)
-            # The fact leads its leg wherever its joins reach everything the leg
-            # reads: an object it joins one-to-one reaches as much, and leading
-            # from that one would drop the fact's rows without a partner.
-            # Otherwise the leg starts from an object that reaches the fact.
-            lead = (
-                obj_name
-                if leg_required <= graph.reachable_without_unnest(obj_name) | {obj_name}
-                else graph.find_common_root(leg_required, by_joins=True)
-            )
+            lead = graph.find_common_root(leg_required)
             lead_obj = model.data_objects.get(lead)
 
             # FROM: the lead (LCA) table
@@ -1422,7 +1418,7 @@ class CFLPlanner:
         model: SemanticModel,
         graph: JoinGraph,
         qualify: Callable[[DataObject], str],
-        via_constraints: dict[str, str] | None = None,
+        via_constraints: Mapping[str, Waypoint] | None = None,
         dialect: Dialect | None = None,
         enforced: Sequence[ResolvedFilter] = (),
     ) -> Select:

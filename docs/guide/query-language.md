@@ -320,7 +320,7 @@ query = QueryObject(
 }
 ```
 
-If a `usePathNames` entry references a non-existent data object or pathName, the query will return a resolution error. Two entries naming a path to the same data object from different objects are refused with `AMBIGUOUS_JOIN_PATH`: the query joins that object once, so it reaches it one way only, and the order of the entries is no answer.
+If a `usePathNames` entry references a non-existent data object or pathName, the query will return a resolution error. Entries naming paths to the same data object from different objects are kept apart: in a query over several facts, each fact takes the one it reaches (each its own shipping date). A query, or one fact's part of it, that reaches more than one of them is refused with `AMBIGUOUS_JOIN_PATH`: it joins that object once, so it reaches it one way only, and the order of the entries is no answer. Two path names for the same join are refused too.
 
 `usePathNames` applies to the whole query, so it selects one join per pair: a query cannot ask for the departure and the arrival airport at the same time this way. For that, declare role dimensions in the model with `via` and `pathName` (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)). Each role joins its own aliased copy of the table and ignores `usePathNames`.
 
@@ -351,7 +351,9 @@ A query joins each data object once, so it reads it in one role:
 |---|---|
 | Two roles of one object, such as `Fact Date` (`via: Fact`) and `C Date` (`via: C`) | Refused with `AMBIGUOUS_JOIN_PATH`. Filter one role per query, or declare each role with `via` and `pathName` so each joins its own copy (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)) |
 | A dimension whose `via` the query cannot reach | Refused with `UNREACHABLE_FILTER_OBJECT`, as selecting it is refused with `UNREACHABLE_REQUIRED_OBJECT` |
-| In a query over several facts, or a listing of their rows, a dimension whose `via` only some facts reach | Applied to those facts' measures or rows. The others are computed without it, and the query says so with `FILTER_NOT_APPLIED`; for them it joins nothing, so a `required` join does not drop their rows. In an AND group, each condition is applied where it can be |
+| In a query over several facts, or a listing of their rows, a dimension whose `via` only some facts reach | Applied to those facts' measures or rows. The others are computed without it, and the query says so with `FILTER_NOT_APPLIED`; for them it joins nothing, so a `required` join does not drop their rows. Selected, it is left empty for them, again without a join. In an AND group, each condition is applied where it can be |
+
+Known limit: in a query over several facts, or a listing of their rows, each fact's part follows joins in their declared direction. A filter on an object that only a one-to-one join walked backwards reaches is not applied to that fact's part, and the query says so with `FILTER_NOT_APPLIED`. A query on one fact applies it.
 
 ## Dimension Exclusion (Anti-Join)
 
