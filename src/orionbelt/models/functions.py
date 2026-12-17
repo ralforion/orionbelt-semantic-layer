@@ -50,10 +50,36 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 # Function groups, in the order they are presented to readers.
 #: Sentinel for ``text_arguments``: every argument of a variadic is text.
 TEXT_ALL = -1
+
+
+class NumberRule(StrEnum):
+    """What a number argument may be when it is written out in a model.
+
+    Every rule refuses a decimal point: written so (``2.0`` too) the argument
+    is an error on DuckDB, Postgres and BigQuery, and a fraction is truncated,
+    rounded or refused depending on the engine. The rest is what each kind of
+    count needs, where the engines answered a value outside it differently.
+    """
+
+    WHOLE = "whole"
+    """Any whole number: ``round``'s places, ``date_add``'s amount."""
+
+    FIELD = "field"
+    """A whole number from 1: a field 0 was ``''`` on four engines and an
+    error on four."""
+
+    POSITION = "position"
+    """A whole number but 0: -1 is the last character, and a start of 0
+    answered three ways."""
+
+    LENGTH = "length"
+    """A whole number from 0: a negative length answered up to five ways."""
+
 
 GROUP_STRING = "string"
 GROUP_NUMERIC = "numeric"
@@ -181,14 +207,13 @@ class FunctionSpec:
     A value computed from data cannot be checked there and is left to the
     engine."""
 
-    one_based_argument: int | None = None
-    """Index of an argument that, written as a number, must be a whole number
-    from 1.
+    number_arguments: tuple[tuple[int, NumberRule], ...] = ()
+    """Argument positions holding a count, each with the :class:`NumberRule`
+    a number written out there must keep.
 
-    A field numbered 0 is an error on some engines and ``''`` on others, and
-    DuckDB refuses one written with a decimal point (``2.0`` too), so a literal
-    below 1 or with a decimal point is refused at validation time; a computed
-    one is left to the engine, as for :attr:`nonempty_arguments`."""
+    One outside its rule is refused at validation time
+    (``INVALID_FUNCTION_ARGUMENT``); a value computed from data is left to the
+    engine, as for :attr:`nonempty_arguments`."""
 
     def accepts(self, arg_count: int) -> bool:
         """Whether *arg_count* satisfies this entry's arity."""
@@ -211,16 +236,29 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
     FunctionSpec(
         name="substring",
         text_arguments=(0,),
+        number_arguments=((1, NumberRule.POSITION), (2, NumberRule.LENGTH)),
         signature="substring(x, start, len?)",
         group=GROUP_STRING,
         min_args=2,
         max_args=3,
         result_type="string",
         summary="Substring of *x* starting at *start*, at most *len* characters.",
-        semantics="1-based; omitting *len* runs to the end of the string.",
+        semantics=(
+            "1-based; omitting *len* runs to the end of the string. A negative "
+            "*start* written out counts from the end: ``substring(x, -k)`` is the "
+            "last *k* characters, all of them when *k* is longer than the text, and "
+            "``substring(x, -k, n)`` the first *n* of those. A *start* computed "
+            "from data is passed to the engine as it is, and the engines differ on "
+            "one below 1. A literal *start* of 0, a literal negative *len* and a "
+            "number with a decimal point are refused."
+        ),
         examples=(
             FunctionExample("substring('abcdef', 2, 3)", "bcd"),
             FunctionExample("substring('abcdef', 2)", "bcdef"),
+            FunctionExample("substring('abcdef', -2)", "ef"),
+            FunctionExample("substring('abcdef', -3, 2)", "de"),
+            FunctionExample("substring('abcdef', -7, 2)", "ab"),
+            FunctionExample("substring('abcdef', -10)", "abcdef"),
         ),
     ),
     FunctionSpec(
@@ -353,7 +391,7 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
         name="split_part",
         text_arguments=(0, 1),
         nonempty_arguments=(1,),
-        one_based_argument=2,
+        number_arguments=((2, NumberRule.FIELD),),
         signature="split_part(x, delim, n)",
         group=GROUP_STRING,
         min_args=3,
@@ -376,6 +414,7 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
         name="lpad",
         text_arguments=(0, 2),
         nonempty_arguments=(2,),
+        number_arguments=((1, NumberRule.LENGTH),),
         signature="lpad(x, len, fill)",
         group=GROUP_STRING,
         min_args=3,
@@ -392,6 +431,7 @@ _STRING_FUNCTIONS: tuple[FunctionSpec, ...] = (
         name="rpad",
         text_arguments=(0, 2),
         nonempty_arguments=(2,),
+        number_arguments=((1, NumberRule.LENGTH),),
         signature="rpad(x, len, fill)",
         group=GROUP_STRING,
         min_args=3,
@@ -627,6 +667,7 @@ _NUMERIC_FUNCTIONS: tuple[FunctionSpec, ...] = (
     FunctionSpec(
         name="round",
         signature="round(x, n?)",
+        number_arguments=((1, NumberRule.WHOLE),),
         group=GROUP_NUMERIC,
         min_args=1,
         max_args=2,
@@ -672,6 +713,7 @@ _NUMERIC_FUNCTIONS: tuple[FunctionSpec, ...] = (
     FunctionSpec(
         name="trunc",
         signature="trunc(x, n?)",
+        number_arguments=((1, NumberRule.WHOLE),),
         group=GROUP_NUMERIC,
         min_args=1,
         max_args=2,
@@ -858,6 +900,7 @@ _DATETIME_FUNCTIONS: tuple[FunctionSpec, ...] = (
     FunctionSpec(
         name="date_add",
         signature="date_add(unit, n, x)",
+        number_arguments=((1, NumberRule.WHOLE),),
         group=GROUP_DATETIME,
         min_args=3,
         max_args=3,
