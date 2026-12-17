@@ -522,8 +522,15 @@ class DataSource:
         source's settings are most specific is used, so a shared
         ``SNOWFLAKE_PRIVATE_KEY_FILE`` never replaces a named source's own
         ``DB_<NAME>_SNOWFLAKE_PASSWORD``. Both set at that level are a conflict.
+
+        A source that logs in as the user uses none of them: the user's token
+        says who connects (``user_login`` drops the service's sign-in), so
+        none is a conflict either.
         """
-        return self._chosen_form(_SIGN_IN_FORMS.get(self.dialect), "how it signs in")
+        forms = _SIGN_IN_FORMS.get(self.dialect)
+        if forms and self.login == USER_LOGIN:
+            return frozenset(v for form in forms for v in form), None
+        return self._chosen_form(forms, "how it signs in")
 
     def unused_settings(self) -> tuple[frozenset[str], str | None]:
         """:meth:`endpoint` and :meth:`sign_in` together: every variable this

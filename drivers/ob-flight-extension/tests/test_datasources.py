@@ -158,6 +158,29 @@ class TestSnowflakeSignIn:
         "DB_SALES_SNOWFLAKE_USER": "svc_sales",
     }
 
+    def test_a_source_signing_in_as_the_user_is_not_refused_for_the_services(
+        self,
+    ) -> None:
+        """The user's token says who connects, so a shared key file and
+        password, which would conflict for a service sign-in, are both unused."""
+        env = {
+            "OBSL_DATABASES": "sso",
+            "DB_SSO_TYPE": "snowflake",
+            "DB_SSO_AUTH": "user",
+            "DB_SSO_OAUTH_EXCHANGE": "token_exchange",
+            "DB_SSO_OAUTH_SCOPE": "session:role-any",
+            "SNOWFLAKE_ACCOUNT": "xy12345",
+            "SNOWFLAKE_PASSWORD": "svc-pw",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/svc.p8",
+        }
+        (source,) = configured_datasources(env)
+
+        unused, conflict = source.sign_in()
+        assert conflict is None
+        assert {"SNOWFLAKE_PASSWORD", "SNOWFLAKE_PRIVATE_KEY_FILE"} <= unused
+        credentials = source.credentials()
+        assert not {"password", "private_key_file", "private_key_file_pwd"} & credentials.keys()
+
     def test_a_shared_key_never_replaces_a_sources_own_password(self) -> None:
         """The connector takes a key over a password, so the shared key had
         been how a source with its own password signed in."""

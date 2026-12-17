@@ -393,19 +393,23 @@ def vendor_oracle() -> VendorTarget:
 
 
 def snowflake_sign_in() -> dict[str, str]:
-    """How the Snowflake test user signs in: a key pair when
-    ``SNOWFLAKE_PRIVATE_KEY_FILE`` names one, else ``SNOWFLAKE_PASSWORD``.
+    """How the Snowflake test user signs in, chosen as OBSL chooses: a key
+    pair (``SNOWFLAKE_PRIVATE_KEY_FILE``, and ``SNOWFLAKE_PRIVATE_KEY_FILE_PWD``
+    for an encrypted key) or ``SNOWFLAKE_PASSWORD``.
 
-    Snowflake is retiring password-only sign-in, and a service user
-    (``TYPE = SERVICE``) has no password at all, so the key pair comes first.
-    ``SNOWFLAKE_PRIVATE_KEY_FILE_PWD`` opens an encrypted key.
+    Both set are refused here as OBSL refuses them, with its message, rather
+    than this fixture connecting and every test through OBSL failing.
     """
-    key_file = os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE")
-    if not key_file:
-        return {"password": os.environ["SNOWFLAKE_PASSWORD"]}
-    sign_in = {"private_key_file": os.path.expanduser(key_file)}
-    if passphrase := os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE_PWD"):
-        sign_in["private_key_file_pwd"] = passphrase
+    from ob_flight.db_router import get_credentials
+
+    credentials = get_credentials("snowflake")
+    sign_in = {
+        name: credentials[name]
+        for name in ("password", "private_key_file_pwd")
+        if credentials.get(name)
+    }
+    if credentials.get("private_key_file"):
+        sign_in["private_key_file"] = os.path.expanduser(credentials["private_key_file"])
     return sign_in
 
 

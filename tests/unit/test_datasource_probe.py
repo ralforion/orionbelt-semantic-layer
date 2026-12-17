@@ -205,6 +205,28 @@ class TestMissingTable:
         assert "Password is empty" in finding.message
         assert executor.pings == 1
 
+    def test_the_source_is_asked_once_for_all_its_missing_tables(self, stub: Any) -> None:
+        """A wrong schema leaves every table unread: one ``SELECT 1`` says the
+        source answers, not one per table."""
+        from orionbelt.parser.loader import TrackedLoader
+
+        two_tables = MODEL_YAML.replace(
+            "\ndimensions:",
+            '  Customers:\n    code: customers\n    database: ""\n    schema: main\n'
+            "    columns:\n      Customer ID:\n        code: customer_id\n"
+            "        abstractType: string\n\ndimensions:",
+        )
+        raw, source_map = TrackedLoader().load_string(two_tables)
+        resolved, result = ReferenceResolver().resolve(raw, source_map)
+        assert result.valid, result.errors
+        missing = ExecutionError("Table 'orders' does not exist")
+        executor = stub(missing, missing, missing, missing)
+
+        findings = probe_datasource(resolved, dialect="duckdb")
+
+        assert [f.code for f in findings] == ["DATASOURCE_TABLE_MISSING"] * 2
+        assert executor.pings == 1
+
     def test_a_matching_model_never_asks(self, model: Any, stub: Any) -> None:
         """The check runs only once a table could not be read."""
         executor = stub(_matching_schema())

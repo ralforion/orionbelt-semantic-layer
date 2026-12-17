@@ -400,17 +400,25 @@ def run_mysql() -> Iterator[Callable[[str], object]]:
 
 def run_snowflake() -> Iterator[Callable[[str], object]]:
     import snowflake.connector
+    from ob_flight.datasources import DataSourceConfigError
+    from ob_flight.db_router import get_credentials
 
     _require_env("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER")
-    # A key pair first, as the vendor fixture signs in; else the password.
-    key_file = os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE")
-    if key_file:
-        sign_in = {"private_key_file": os.path.expanduser(key_file)}
-        if passphrase := os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE_PWD"):
-            sign_in["private_key_file_pwd"] = passphrase
-    else:
+    if not os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE"):
         _require_env("SNOWFLAKE_PASSWORD")
-        sign_in = {"password": os.environ["SNOWFLAKE_PASSWORD"]}
+    # The key pair or the password, chosen as OBSL chooses: both set are
+    # refused, with OBSL's message, as OBSL refuses them.
+    try:
+        credentials = get_credentials("snowflake")
+    except DataSourceConfigError as exc:
+        raise SystemExit(str(exc)) from None
+    sign_in = {
+        name: credentials[name]
+        for name in ("password", "private_key_file_pwd")
+        if credentials.get(name)
+    }
+    if credentials.get("private_key_file"):
+        sign_in["private_key_file"] = os.path.expanduser(credentials["private_key_file"])
     con = snowflake.connector.connect(
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USER"],

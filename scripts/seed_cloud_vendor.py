@@ -65,6 +65,26 @@ def statements(vendor: str) -> Iterator[tuple[str, str]]:
                 yield name, body
 
 
+def _snowflake_sign_in() -> dict[str, str]:
+    """The key pair or the password, chosen as OBSL chooses: both set are
+    refused, with OBSL's message, as OBSL refuses them."""
+    from ob_flight.datasources import DataSourceConfigError
+    from ob_flight.db_router import get_credentials
+
+    try:
+        credentials = get_credentials("snowflake")
+    except DataSourceConfigError as exc:
+        raise SystemExit(str(exc)) from None
+    sign_in = {
+        name: credentials[name]
+        for name in ("password", "private_key_file_pwd")
+        if credentials.get(name)
+    }
+    if credentials.get("private_key_file"):
+        sign_in["private_key_file"] = os.path.expanduser(credentials["private_key_file"])
+    return sign_in
+
+
 def _snowflake() -> tuple[Callable[[str], None], Callable[[str], list[tuple]], Callable[[], None]]:
     import snowflake.connector
 
@@ -75,19 +95,12 @@ def _snowflake() -> tuple[Callable[[str], None], Callable[[str], list[tuple]], C
         missing.append("SNOWFLAKE_PRIVATE_KEY_FILE or SNOWFLAKE_PASSWORD")
     if missing:
         raise SystemExit(f"Missing environment: {', '.join(missing)}")
-    # A key pair first: Snowflake is retiring password-only sign-in, and a
-    # service user (TYPE = SERVICE) has no password at all.
-    sign_in: dict[str, str] = {"password": os.environ.get("SNOWFLAKE_PASSWORD", "")}
-    if key_file:
-        sign_in = {"private_key_file": os.path.expanduser(key_file)}
-        if passphrase := os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE_PWD"):
-            sign_in["private_key_file_pwd"] = passphrase
     conn = snowflake.connector.connect(
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USER"],
         warehouse=os.environ.get("SNOWFLAKE_WAREHOUSE"),
         database=os.environ["SNOWFLAKE_DATABASE"],
-        **sign_in,
+        **_snowflake_sign_in(),
     )
     cur = conn.cursor()
     return (lambda sql: cur.execute(sql), lambda sql: cur.execute(sql).fetchall(), conn.close)
