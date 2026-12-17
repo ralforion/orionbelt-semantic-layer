@@ -33,7 +33,7 @@ from orionbelt.compiler.anchored import (
     plan_conformed_facts,
 )
 from orionbelt.compiler.expr_rewrite import inline_measure_aliases
-from orionbelt.compiler.fanout import FanoutError
+from orionbelt.compiler.fanout import FanoutError, detect_fanout
 from orionbelt.compiler.filter_resolution import (
     ambiguous_leg_route,
     leg_filter_tables,
@@ -963,6 +963,10 @@ class CFLPlanner:
             # aggregate rather than aggregating them, so the leg flags the
             # first row of each object row per group instead, below.
             leg_view = replace(resolved, join_steps=steps, base_object=lead, measures=measures)
+            # A join that multiplies the leg's fact (a named path through a
+            # many-to-many bridge) is refused here as in a plan with one fact,
+            # rather than summing every fact row once per bridge row.
+            detect_fanout(leg_view, model)
             found = detect_dedup_measures(leg_view, model)
             for name, object_name in {**found.measures, **found.components}.items():
                 leg_dedup[name] = (object_name, len(union_legs), leg_view)

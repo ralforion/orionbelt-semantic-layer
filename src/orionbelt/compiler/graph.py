@@ -10,6 +10,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from itertools import islice
 
 import networkx as nx
 
@@ -607,13 +608,15 @@ class JoinGraph:
             # start there. Grouping by a month read through a named date path
             # reads the same date whether or not the date is selected. A route
             # a cycle falls back on counts too.
-            # Every candidate of a tie too: which of them came first follows
-            # the object names.
+            # Every candidate of a tie too, and every shortest way into the
+            # same final join: which of them came first follows the object
+            # names, and a role is one final join however it was reached.
             candidates_seen = [*order, *(path for tied in ties.values() for path in tied)]
             passed = {
                 node
                 for path in candidates_seen
-                for node in path[1:-1]
+                for way in self._same_role_routes(path)
+                for node in way[1:-1]
                 if (node in via or node in undecided) and node not in named and node in reached
             }
             if not passed:
@@ -666,6 +669,15 @@ class JoinGraph:
                 steps.append(step)
 
         return steps
+
+    def _same_role_routes(self, path: list[str]) -> list[list[str]]:
+        """The shortest routes from *path*'s start to its end that enter the
+        end by the same final join: *path* is one of them, the one
+        ``networkx`` happened to return."""
+        if len(path) < 3:
+            return [path]
+        routes = nx.all_shortest_paths(self._traversable, path[0], path[-1])
+        return [route for route in islice(routes, 64) if route[-2] == path[-2]] or [path]
 
     def _join_order(
         self,

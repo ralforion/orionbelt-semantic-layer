@@ -349,7 +349,7 @@ A query joins each data object once, so it reads it in one role:
 
 | The filters | Result |
 |---|---|
-| Two roles of one object, such as `Fact Date` (`via: Fact`) and `C Date` (`via: C`) | Refused with `AMBIGUOUS_JOIN_PATH`. Filter one role per query, or declare each role with `via` and `pathName` so each joins its own copy (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)) |
+| Two roles of one object, such as `Fact Date` (`via: Fact`) and `C Date` (`via: C`), filtered or selected | Refused with `AMBIGUOUS_JOIN_PATH`, whichever comes first. In a query over several facts, each fact's part shows the role it reaches and leaves the other empty. Filter one role per query, or declare each role with `via` and `pathName` so each joins its own copy (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)) |
 | A dimension whose `via` the query cannot reach | Refused with `UNREACHABLE_FILTER_OBJECT`, as selecting it is refused with `UNREACHABLE_REQUIRED_OBJECT` |
 | In a query over several facts, or a listing of their rows, a dimension whose `via` only some facts reach | Applied to those facts' measures or rows. The others are computed without it, and the query says so with `FILTER_NOT_APPLIED`; for them it joins nothing, so a `required` join does not drop their rows. Selected, it is left empty for them, again without a join. In an AND group, each condition is applied where it can be |
 

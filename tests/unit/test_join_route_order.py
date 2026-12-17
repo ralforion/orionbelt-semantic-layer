@@ -29,6 +29,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from orionbelt.compiler.fanout import FanoutError
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.compiler.resolution import ResolutionError
 from orionbelt.models.query import QueryObject
@@ -1286,3 +1287,124 @@ def test_a_role_a_leg_pads_joins_nothing() -> None:
     rows = con.execute(CompilationPipeline().compile(query, model, "duckdb").sql).fetchall()
     assert sum(r[1] or 0 for r in rows) == 70.0
     assert sum(r[2] or 0 for r in rows) == 15.0
+
+
+# --- Review round 7.
+
+
+def _bridged_model() -> SemanticModel:
+    """Fact joins Dates directly, and a Bridge many-to-many whose named path
+    bridged reaches Dates too; Purchases joins Dates."""
+    return _model(
+        {
+            "Fact": (["Amount"], [("Dates", "many-to-one"), ("Bridge", "many-to-many")]),
+            "Bridge": ([], [("Dates", "many-to-one", "bridged")]),
+            "Purchases": (["Cost"], [("Dates", "many-to-one")]),
+            "Dates": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name")},
+        {"Spend": ("Purchases", "Cost")},
+    )
+
+
+@pytest.mark.parametrize("measures", [["Revenue"], ["Revenue", "Spend"]])
+def test_a_named_path_through_a_bridge_is_refused_beside_another_fact_too(
+    measures: list[str],
+) -> None:
+    """A Date filter read through the bridge's path repeats each sale once
+    per bridge row, and nothing grouped tells the copies apart: refused
+    alone, and refused beside Spend rather than summing Revenue twice (600
+    for 300). Grouped by Date the bridge is a junction, and allowed."""
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": measures},
+            "where": [_is("Date", "d1")],
+            "usePathNames": [{"source": "Bridge", "target": "Dates", "pathName": "bridged"}],
+        }
+    )
+    with pytest.raises(FanoutError):
+        CompilationPipeline().compile(query, _bridged_model(), "duckdb")
+
+
+@pytest.mark.parametrize("exclude", [False, True])
+def test_competing_path_names_are_refused_with_dimensions_exclude_too(exclude: bool) -> None:
+    """Paths named to Dates from A and from C, both reached: refused for a
+    dimension query, with dimensionsExclude as without."""
+    model = _model(
+        {
+            "Fact": (
+                ["Amount"],
+                [
+                    ("Dates", "many-to-one"),
+                    ("A", "many-to-one"),
+                    ("C", "many-to-one"),
+                    ("Store", "many-to-one"),
+                ],
+            ),
+            "A": ([], [("Dates", "many-to-one", "a_dates")]),
+            "C": ([], [("Dates", "many-to-one", "c_dates")]),
+            "Dates": (["Name"], []),
+            "Store": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name"), "Store": _dim("Store", "Name")},
+    )
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Date", "Store"]},
+        "usePathNames": [
+            {"source": "A", "target": "Dates", "pathName": "a_dates"},
+            {"source": "C", "target": "Dates", "pathName": "c_dates"},
+        ],
+    }
+    if exclude:
+        query["dimensionsExclude"] = True
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
+    assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+def test_a_named_path_on_any_route_into_the_same_join_is_found() -> None:
+    """Months is reached through Dates, and Dates through A or through P, two
+    joins from the base either way. Only P's way in is the named path fp:
+    networkx returned the route through A, so P went unseen, and grouping by
+    Month alone read the dates A reaches while Month with Date read P's."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("A", "many-to-one"), ("P", "many-to-one", "fp")]),
+            "A": ([], [("Dates", "many-to-one")]),
+            "P": ([], [("Dates", "many-to-one")]),
+            "Dates": (["Name"], [("Months", "many-to-one")]),
+            "Months": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name"), "Month": _dim("Months", "Name")},
+    )
+    setup = """
+    CREATE TABLE months AS SELECT * FROM (VALUES (1, 'Jan'), (2, 'Feb')) t(id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 1, 'd1'), (2, 2, 'd2')) t(id, months_id, name);
+    CREATE TABLE a AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE p AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 2, 200))
+      t(id, a_id, p_id, amount);
+    """
+    path = [{"source": "Fact", "target": "P", "pathName": "fp"}]
+    # Through P: fact 1 is on d2 (Feb), fact 2 on d1 (Jan).
+    by_month = _rows(model, setup, dimensions=["Month"], paths=path)
+    assert by_month == [("Feb", 100), ("Jan", 200)]
+    with_date = _rows(model, setup, dimensions=["Month", "Date"], paths=path)
+    assert sorted((r[0], r[-1]) for r in with_date) == by_month
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_selected_roles_of_one_object_are_refused_in_either_order(
+    role_model: SemanticModel, reverse: bool
+) -> None:
+    """Fact Date and C Date read one Dates in two roles: the query joins it
+    once, so it is refused, whichever is selected first and with a C Date
+    filter as without (one order showed C's date in both columns)."""
+    dimensions = ["Fact Date", "C Date"][::-1] if reverse else ["Fact Date", "C Date"]
+    for where in ([], [_is("C Date", "x")]):
+        query = QueryObject.model_validate(
+            {"select": {"dimensions": dimensions, "measures": ["Revenue"]}, "where": where}
+        )
+        with pytest.raises(ResolutionError) as raised:
+            CompilationPipeline().compile(query, role_model, "duckdb")
+        assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}

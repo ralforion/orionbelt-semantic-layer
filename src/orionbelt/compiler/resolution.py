@@ -2174,6 +2174,10 @@ class _ResolutionContext:
     #: Per anchored measure, :func:`conformed_reach`: the objects a filter may
     #: read to be applied inside that measure's conformed subqueries.
     conformed_reach: dict[str, dict[str, set[str]]] = field(default_factory=dict)
+    #: Per data object, the ``via`` of each selected role on it and the
+    #: dimensions selecting it: two are two roles of one object, which a plan
+    #: with one fact cannot read at once (``_refuse_selected_roles``).
+    selected_roles: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
 def _resolve_effective_grain(
@@ -2442,6 +2446,8 @@ class QueryResolver:
 
         # 4. Validate usePathNames before building join graph
         self._validate_use_path_names(ctx, query.use_path_names)
+
+        self._refuse_selected_roles(ctx)
 
         # 5. Resolve join paths: one plan for every object the query names,
         # selected or filtered. Each is reached from the nearest of them
@@ -2720,6 +2726,8 @@ class QueryResolver:
             resolved_dim.via = dim_def.via
             ctx.result.required_objects.add(dim_def.via)
             ctx.result.via_constraints[resolved_dim.object_name] = dim_def.via
+            roles = ctx.selected_roles.setdefault(resolved_dim.object_name, {})
+            roles.setdefault(dim_def.via, []).append(dim_ref.name)
         if coalesce_alias is not None:
             resolved_dim.coalesce_alias = coalesce_alias
         else:
@@ -4577,13 +4585,15 @@ class QueryResolver:
         are refused instead, as two equally near routes are.
         """
         for obj_name, vias in waypoints.items():
-            way = ctx.result.via_constraints.get(obj_name)
-            selected = way if isinstance(way, str) else None
-            if len(vias) == 1 and selected in (None, *vias):
-                ctx.result.via_constraints[obj_name] = next(iter(vias))
+            # Every role selected on it, not the last one: which came last is
+            # the order of the selection, not an answer.
+            selected = set(ctx.selected_roles.get(obj_name, {}))
+            if len(vias) == 1 and (not selected or set(vias) <= selected):
+                if not selected:
+                    ctx.result.via_constraints[obj_name] = next(iter(vias))
                 continue
             fields = [field for named in vias.values() for field in named]
-            roles = sorted({*vias, *([selected] if selected else [])})
+            roles = sorted({*vias, *selected})
             ctx.errors.append(
                 SemanticError(
                     code="AMBIGUOUS_JOIN_PATH",
@@ -4597,6 +4607,38 @@ class QueryResolver:
                     hint=(
                         "Filter one role per query, or declare each role with 'via' "
                         "and 'pathName' so each joins its own copy of the table."
+                    ),
+                )
+            )
+
+    @staticmethod
+    def _refuse_selected_roles(ctx: _ResolutionContext) -> None:
+        """Refuse two selected roles of one object in a plan with one fact.
+
+        ``Fact Date`` (via ``Fact``) and ``C Date`` (via ``C``) on one
+        ``Dates``: the plan joins ``Dates`` once, so both columns showed the
+        role whose dimension was selected last. A query over several facts
+        keeps them: each fact's leg projects the role it reaches and pads the
+        other. Declared with ``pathName``, each role is its own object.
+        """
+        if ctx.result.requires_cfl:
+            return
+        for obj_name, roles in sorted(ctx.selected_roles.items()):
+            if len(roles) < 2:
+                continue
+            names = ", ".join(repr(name) for named in roles.values() for name in named)
+            ctx.errors.append(
+                SemanticError(
+                    code="AMBIGUOUS_JOIN_PATH",
+                    message=(
+                        f"{names} read '{obj_name}' through "
+                        f"{' and '.join(repr(via) for via in sorted(roles))}. The query "
+                        f"joins '{obj_name}' once, so it reads it in one role only."
+                    ),
+                    path="select.dimensions",
+                    hint=(
+                        "Select one role per query, or declare each role with 'via' and "
+                        "'pathName' so each joins its own copy of the table."
                     ),
                 )
             )
