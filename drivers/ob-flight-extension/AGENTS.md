@@ -330,13 +330,13 @@ pyarrow = ">=16.0"
 pyyaml = ">=6.0"
 
 [project.optional-dependencies]
-snowflake = ["snowflake-connector-python>=3.0"]
+snowflake = ["snowflake-connector-python>=3.8.1"]
 postgres  = ["adbc-driver-postgresql>=1.0"]
 clickhouse = ["clickhouse-connect>=0.7"]
 dremio    = ["pyarrow>=16.0"]   # Dremio uses Arrow Flight natively
 databricks = ["databricks-sql-connector>=3.0"]
 all = [
-    "snowflake-connector-python>=3.0",
+    "snowflake-connector-python>=3.8.1",
     "adbc-driver-postgresql>=1.0",
     "clickhouse-connect>=0.7",
     "databricks-sql-connector>=3.0",

@@ -640,7 +640,10 @@ class TestSessionModelFlow:
     ) -> None:
         from orionbelt.service.db_executor import ExecutionError
 
-        def missing(*args: object, **kwargs: object) -> object:
+        def missing(sql: str, *args: object, **kwargs: object) -> object:
+            # The database answers; only the table is not there.
+            if sql == "SELECT 1":
+                return None
             raise ExecutionError("relation does not exist")
 
         monkeypatch.setattr("orionbelt.service.db_executor.execute_sql", missing)

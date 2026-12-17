@@ -19,6 +19,7 @@ Usage::
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from google.api_core.client_info import ClientInfo
@@ -49,6 +50,7 @@ def connect(
     project: str | None = None,
     credentials: Any = None,
     credentials_file: str | None = None,
+    credentials_json: bytes | str | None = None,
     access_token: str | None = None,
     location: str | None = None,
     client_name: str | None = None,
@@ -67,6 +69,9 @@ def connect(
     credentials_file : str, optional
         Path to a service account JSON key file. Alternative to setting
         ``GOOGLE_APPLICATION_CREDENTIALS`` env var.
+    credentials_json : bytes or str, optional
+        The content of a ``credentials_file``, in its place: for a caller
+        that read the file once and signs in with what it read.
     access_token : str, optional
         A Google access token to call BigQuery with, such as one Google's
         security token service issued for a federated user. It is not
@@ -85,6 +90,14 @@ def connect(
         from google.oauth2.credentials import Credentials as TokenCredentials
 
         credentials = TokenCredentials(token=access_token)  # type: ignore[no-untyped-call]
+    if credentials_file is not None and credentials_json is not None:
+        raise ValueError("Give credentials_file or credentials_json, not both")
+    if credentials_json is not None and credentials is None:
+        from google.oauth2 import service_account
+
+        credentials = service_account.Credentials.from_service_account_info(  # type: ignore[no-untyped-call]
+            json.loads(credentials_json)
+        )
     if credentials_file is not None and credentials is None:
         from google.oauth2 import service_account
 

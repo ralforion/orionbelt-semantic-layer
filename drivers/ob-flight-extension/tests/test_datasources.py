@@ -147,6 +147,97 @@ class TestTheRegistry:
             configured_datasources(env)
 
 
+class TestSnowflakeSignIn:
+    """Snowflake signs in with a key pair or a password; a source's own
+    variables decide which, as they decide an endpoint."""
+
+    SHARED_KEY = {
+        "OBSL_DATABASES": "sales",
+        "DB_SALES_TYPE": "snowflake",
+        "DB_SALES_SNOWFLAKE_ACCOUNT": "xy12345",
+        "DB_SALES_SNOWFLAKE_USER": "svc_sales",
+    }
+
+    def test_a_source_signing_in_as_the_user_is_not_refused_for_the_services(
+        self,
+    ) -> None:
+        """The user's token says who connects, so a shared key file and
+        password, which would conflict for a service sign-in, are both unused."""
+        env = {
+            "OBSL_DATABASES": "sso",
+            "DB_SSO_TYPE": "snowflake",
+            "DB_SSO_AUTH": "user",
+            "DB_SSO_OAUTH_EXCHANGE": "token_exchange",
+            "DB_SSO_OAUTH_SCOPE": "session:role-any",
+            "SNOWFLAKE_ACCOUNT": "xy12345",
+            "SNOWFLAKE_PASSWORD": "svc-pw",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/svc.p8",
+        }
+        (source,) = configured_datasources(env)
+
+        unused, conflict = source.sign_in()
+        assert conflict is None
+        assert {"SNOWFLAKE_PASSWORD", "SNOWFLAKE_PRIVATE_KEY_FILE"} <= unused
+        credentials = source.credentials()
+        assert not {"password", "private_key_file", "private_key_file_pwd"} & credentials.keys()
+
+    def test_a_shared_key_never_replaces_a_sources_own_password(self) -> None:
+        """The connector takes a key over a password, so the shared key had
+        been how a source with its own password signed in."""
+        env = {
+            **self.SHARED_KEY,
+            "DB_SALES_SNOWFLAKE_PASSWORD": "sales-pw",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/shared.p8",
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "shared-phrase",
+        }
+        (source,) = configured_datasources(env)
+
+        credentials = source.credentials()
+        assert credentials["password"] == "sales-pw"
+        assert "private_key_file" not in credentials
+        assert "private_key_file_pwd" not in credentials
+
+    def test_a_sources_own_key_replaces_a_shared_password(self) -> None:
+        env = {
+            **self.SHARED_KEY,
+            "DB_SALES_SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/sales.p8",
+            "SNOWFLAKE_PASSWORD": "shared-pw",
+        }
+        (source,) = configured_datasources(env)
+
+        credentials = source.credentials()
+        assert credentials["private_key_file"] == "/secrets/sales.p8"
+        assert "password" not in credentials
+
+    def test_a_shared_passphrase_goes_with_a_sources_own_key(self) -> None:
+        """Within the form chosen, an unset variable falls back as ever."""
+        env = {
+            **self.SHARED_KEY,
+            "DB_SALES_SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/sales.p8",
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "shared-phrase",
+        }
+        (source,) = configured_datasources(env)
+
+        assert source.credentials()["private_key_file_pwd"] == "shared-phrase"
+
+    @pytest.mark.parametrize(
+        ("env", "named"),
+        [
+            (
+                {"SNOWFLAKE_PRIVATE_KEY_FILE": "/k.p8", "SNOWFLAKE_PASSWORD": "pw"},
+                "SNOWFLAKE_PRIVATE_KEY_FILE and SNOWFLAKE_PASSWORD",
+            ),
+        ],
+    )
+    def test_both_where_the_choice_is_made_are_refused(
+        self, env: dict[str, str], named: str
+    ) -> None:
+        source = implicit_datasource("snowflake", {"SNOWFLAKE_ACCOUNT": "xy12345", **env})
+
+        with pytest.raises(DataSourceConfigError, match=f"{named}, which each say how it signs in"):
+            source.credentials()
+
+
 class TestOracleEndpoint:
     """ORACLE_DSN says where the database is in place of host, port and
     service name; a source's own variables decide which way it is said."""
@@ -282,6 +373,18 @@ class TestSpellings:
     ) -> None:
         assert implicit_datasource(dialect, {variable: "x"}).credentials()[kwarg] == "x"
 
+    def test_a_snowflake_key_pair_is_passed_on(self) -> None:
+        """A service user (``TYPE = SERVICE``) signs in with a key pair, not a password."""
+        env = {
+            "SNOWFLAKE_ACCOUNT": "xy12345",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/svc.p8",
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "phrase",
+        }
+        credentials = implicit_datasource("snowflake", env).credentials()
+        assert credentials["private_key_file"] == "/secrets/svc.p8"
+        assert credentials["private_key_file_pwd"] == "phrase"
+        assert "password" not in credentials
+
     def test_the_canonical_spelling_wins(self) -> None:
         env = {"POSTGRES_DBNAME": "canonical", "POSTGRES_DATABASE": "alias"}
 
@@ -336,6 +439,27 @@ class TestIdentity:
 
         assert source.fingerprint() != before
 
+    def test_a_port_that_is_not_a_number_is_left_to_connect(self) -> None:
+        """The fingerprint hashes it as written, so a cache key can still be
+        built; connecting reports it, as a structured execution error."""
+        source = implicit_datasource("postgres", {"POSTGRES_HOST": "db", "POSTGRES_PORT": "x"})
+
+        assert len(source.fingerprint()) == 16
+        with pytest.raises(ValueError, match="invalid literal"):
+            source.credentials()
+
+    def test_a_snowflake_keys_content_counts(self, tmp_path: Any) -> None:
+        """A key replaced in place is another login: pooled connections and
+        cached rows of the old one are not handed to it."""
+        key = tmp_path / "svc.p8"
+        key.write_text("first key")
+        env = {"SNOWFLAKE_ACCOUNT": "xy12345", "SNOWFLAKE_PRIVATE_KEY_FILE": str(key)}
+        source = implicit_datasource("snowflake", env)
+        before = source.fingerprint()
+        key.write_text("rotated key")
+
+        assert source.fingerprint() != before
+
     def test_the_fingerprint_shows_no_secret(self) -> None:
         source = implicit_datasource("postgres", {"POSTGRES_PASSWORD": "s3cret-pw"})
 
@@ -349,6 +473,87 @@ class TestIdentity:
         assert configured_datasources(env)[0].pool_size() == 20
         assert implicit_datasource("mysql", {"DB_POOL_SIZE": "3"}).pool_size() == 3
         assert implicit_datasource("mysql", {}).pool_size() == 5
+
+
+class TestPinnedKeyFiles:
+    """A snapshot reads its key files once: its fingerprint hashes that
+    content, and its connection signs in with it. A key file replaced while
+    a query runs, with another account's key (and back), changes neither."""
+
+    A = b'{"client_email": "a@x"}'
+    B = b'{"client_email": "b@x"}'
+
+    @staticmethod
+    def _bigquery(key: Any) -> DataSource:
+        return implicit_datasource(
+            "bigquery", {"BIGQUERY_PROJECT": "p", "BIGQUERY_CREDENTIALS_FILE": str(key)}
+        )
+
+    def test_a_snapshot_signs_in_with_the_key_it_hashed(self, tmp_path: Any) -> None:
+        key = tmp_path / "sa.json"
+        key.write_bytes(self.A)
+        live = self._bigquery(key)
+        pinned = live.snapshot()
+        keyed = pinned.fingerprint()
+        # The same identity as before snapshots pinned: no cache key changes.
+        assert keyed == live.fingerprint()
+
+        key.write_bytes(self.B)
+
+        assert pinned.fingerprint() == keyed
+        assert live.fingerprint() != keyed
+        creds = pinned.credentials()
+        assert creds["credentials_json"] == self.A
+        assert "credentials_file" not in creds
+        assert live.credentials()["credentials_file"] == str(key)
+
+    def test_a_snapshots_snapshot_keeps_what_it_read(self, tmp_path: Any) -> None:
+        key = tmp_path / "sa.json"
+        key.write_bytes(self.A)
+        pinned = self._bigquery(key).snapshot()
+        key.write_bytes(self.B)
+
+        assert pinned.snapshot() is pinned
+
+    def test_a_snowflake_key_is_handed_over_with_its_passphrase(self, tmp_path: Any) -> None:
+        key = tmp_path / "svc.p8"
+        key.write_bytes(b"PEM A")
+        env = {
+            "SNOWFLAKE_ACCOUNT": "xy12345",
+            "SNOWFLAKE_USER": "svc",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": str(key),
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "phrase",
+        }
+        pinned = implicit_datasource("snowflake", env).snapshot()
+        key.write_bytes(b"PEM B")
+
+        creds = pinned.credentials()
+        assert creds["private_key_pem"] == b"PEM A"
+        assert creds["private_key_file_pwd"] == "phrase"
+        assert "private_key_file" not in creds
+
+    def test_an_overridden_key_file_hands_over_no_content(self, tmp_path: Any) -> None:
+        """Signing in as the caller drops the service's key (``user_login``):
+        its content is not handed over in its place."""
+        key = tmp_path / "svc.p8"
+        key.write_bytes(b"PEM A")
+        env = {"SNOWFLAKE_ACCOUNT": "xy12345", "SNOWFLAKE_PRIVATE_KEY_FILE": str(key)}
+        pinned = implicit_datasource("snowflake", env).snapshot()
+
+        creds = pinned.credentials(private_key_file=None, private_key_file_pwd=None)
+        assert creds["private_key_file"] is None
+        assert "private_key_pem" not in creds
+
+    def test_a_key_file_it_could_not_read_is_not_read_later(self, tmp_path: Any) -> None:
+        """By then it may hold another account's key."""
+        key = tmp_path / "sa.json"
+        pinned = self._bigquery(key).snapshot()
+        keyed = pinned.fingerprint()
+        key.write_bytes(self.B)
+
+        assert pinned.fingerprint() == keyed
+        with pytest.raises(DataSourceConfigError, match="could not be read"):
+            pinned.credentials()
 
 
 @pytest.fixture
@@ -383,6 +588,23 @@ class TestPools:
 
         hosts = [c.kwargs["host"] for c in module.connect.call_args_list]
         assert hosts == ["eu.shop.internal", "us.shop.internal"]
+
+    def test_a_pool_connects_with_the_key_its_query_was_keyed_by(
+        self, tmp_path: Any, fresh_pools: None
+    ) -> None:
+        key = tmp_path / "sa.json"
+        key.write_bytes(b'{"client_email": "a@x"}')
+        env = {"BIGQUERY_PROJECT": "p", "BIGQUERY_CREDENTIALS_FILE": str(key)}
+        pinned = implicit_datasource("bigquery", env).snapshot()
+        key.write_bytes(b'{"client_email": "b@x"}')
+        module = MagicMock()
+        with (
+            patch("importlib.import_module", return_value=module),
+            db_router.get_connection(pinned),
+        ):
+            pass
+
+        assert module.connect.call_args.kwargs["credentials_json"] == b'{"client_email": "a@x"}'
 
     def test_one_target_under_two_names_reuses_the_connection(self, fresh_pools: None) -> None:
         env = {"OBSL_DATABASES": "a,b", "DB_A_TYPE": "mysql", "DB_B_TYPE": "mysql"}

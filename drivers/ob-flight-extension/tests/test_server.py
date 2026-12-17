@@ -932,7 +932,7 @@ class TestFlightBuildCacheMeta:
     def test_key_matches_rest_derivation(self, mock_session_manager):
         """The Flight-derived key equals the canonical key REST/pgwire build
         for the same compiled query — the cross-surface sharing guarantee."""
-        from orionbelt.cache.key import build_cache_key, build_datasource_key
+        from orionbelt.cache.key import build_cache_key, implicit_datasource_key
 
         server = self._server_with_cache(mock_session_manager)
         sql = "SELECT a FROM t GROUP BY a"
@@ -941,12 +941,12 @@ class TestFlightBuildCacheMeta:
         )
         assert meta is not None
         assert meta["key"] == build_cache_key(
-            datasource=build_datasource_key("postgres"),
+            datasource=implicit_datasource_key("postgres"),
             model_id="test-model",
             dialect="postgres",
             sql=sql,
         )
-        assert meta["datasource"] == "postgres"
+        assert meta["datasource"] == implicit_datasource_key("postgres")
         assert meta["dialect"] == "postgres"
         assert meta["model_id"] == "test-model"
         # Empty physical_tables -> all-static -> capped at max TTL.
@@ -956,7 +956,7 @@ class TestFlightBuildCacheMeta:
         """With ``key_sql`` (the AND-ed conditions in a fixed order) the key is
         REST's for that SQL, so filters given in another order share an entry
         across surfaces; ``sql``, what runs, stays the compiled SQL."""
-        from orionbelt.cache.key import build_cache_key, build_datasource_key
+        from orionbelt.cache.key import build_cache_key, implicit_datasource_key
 
         server = self._server_with_cache(mock_session_manager)
         compiled = "SELECT a FROM t WHERE b = 2 AND a = 1 GROUP BY a"
@@ -970,7 +970,7 @@ class TestFlightBuildCacheMeta:
         )
         assert meta is not None
         assert meta["key"] == build_cache_key(
-            datasource=build_datasource_key("postgres"),
+            datasource=implicit_datasource_key("postgres"),
             model_id="test-model",
             dialect="postgres",
             sql=key_sql,

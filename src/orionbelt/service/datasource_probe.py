@@ -615,6 +615,14 @@ def _column_findings(
     return findings + _type_findings(dialect, obj_name, surviving, surviving_kinds)
 
 
+@dataclass
+class _Reachability:
+    """Whether a data source answered ``SELECT 1``: checked for the first
+    table that could not be read, and not again for every other."""
+
+    confirmed: bool = False
+
+
 class _Prober:
     """The probes of one data object, run on its data source."""
 
@@ -626,6 +634,7 @@ class _Prober:
         obj_name: str,
         source: DataSource | None,
         sample: Sample | None = None,
+        reachability: _Reachability | None = None,
     ) -> None:
         self.dialect = dialect
         self.dialect_name = dialect_name
@@ -634,12 +643,30 @@ class _Prober:
         self.obj = model.data_objects[obj_name]
         self.source = source
         self.sample = sample
+        self.reachability = reachability or _Reachability()
         self.chain = _from_chain(dialect, model, obj_name)
 
     def _execute(self, sql: str) -> Any:
         from orionbelt.service.db_executor import execute_sql
 
         return execute_sql(sql, dialect=self.dialect_name, source=self.source)
+
+    def _require_connection(self) -> None:
+        """Raise ``ExecutionUnavailableError`` when even a statement reading no
+        table fails: then the connection or the sign-in is at fault, not the
+        table, and every data object would be reported missing for it, as a
+        Snowflake password left unset was. Run only once a table could not be
+        read, so a model that matches still costs one round trip, and once per
+        source: a wrong schema leaves every table unread."""
+        from orionbelt.service.db_executor import ExecutionError, ExecutionUnavailableError
+
+        if self.reachability.confirmed:
+            return
+        try:
+            self._execute("SELECT 1")
+        except ExecutionError as exc:
+            raise ExecutionUnavailableError(str(exc)) from exc
+        self.reachability.confirmed = True
 
     def _select(self, selected: list[_Selected], chain: list[str] | None = None) -> Any:
         """Select *selected* over *chain*, by default this object's. Raises on failure."""
@@ -794,6 +821,7 @@ class _Prober:
         try:
             star = self._execute(_select_star(self.dialect, self.obj))
         except ExecutionError as exc:
+            self._require_connection()
             return [_table_missing(self.obj_name, self.obj, str(exc))], False
         if physical_error is None:
             return [], True
@@ -1121,9 +1149,11 @@ def _probe_objects(
     from orionbelt.service.db_executor import ExecutionUnavailableError
 
     findings: list[SemanticError] = []
+    reachability = _Reachability()
     for obj_name in objects:
         try:
-            findings.extend(_Prober(impl, dialect, model, obj_name, source, sample).probe())
+            prober = _Prober(impl, dialect, model, obj_name, source, sample, reachability)
+            findings.extend(prober.probe())
         except ExecutionUnavailableError as exc:
             # No connection, no driver, or no credentials. Every remaining
             # object would fail the same way, so stop rather than repeat it

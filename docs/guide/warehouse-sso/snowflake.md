@@ -221,8 +221,8 @@ issuer's discovery document names. For the token exchange its client
 authenticates with HTTP Basic, with the id and secret form-encoded as RFC 6749
 requires; Entra's on-behalf-of flow sends the secret in the request.
 
-A `SNOWFLAKE_USER` or `SNOWFLAKE_PASSWORD` set for the source is not sent: the
-token says who connects.
+A `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD` or `SNOWFLAKE_PRIVATE_KEY_FILE` set for
+the source is not sent: the token says who connects.
 
 ## 5. Check it
 

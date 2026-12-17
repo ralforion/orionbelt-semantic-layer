@@ -25,6 +25,7 @@ Usage::
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import snowflake.connector
@@ -49,6 +50,22 @@ threadsafety = 1  # threads may share the module but not connections
 paramstyle = "pyformat"  # snowflake-connector-python uses %(name)s and %s
 
 
+def _der_private_key(pem: bytes, passphrase: str | None) -> bytes:
+    """A PEM private key, decrypted with *passphrase*, as the unencrypted
+    PKCS#8 DER the connector signs in with: what it makes of a
+    ``private_key_file`` itself."""
+    from cryptography.hazmat.primitives import serialization
+
+    key = serialization.load_pem_private_key(
+        pem, password=passphrase.encode() if passphrase is not None else None
+    )
+    return key.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+
 def connect(
     account: str,
     *,
@@ -60,6 +77,9 @@ def connect(
     role: str | None = None,
     authenticator: str | None = None,
     token: str | None = None,
+    private_key_file: str | None = None,
+    private_key_file_pwd: str | None = None,
+    private_key_pem: bytes | None = None,
     autocommit: bool | None = None,
     # OrionBelt parameters
     ob_api_url: str = "http://localhost:8000",
@@ -90,6 +110,15 @@ def connect(
         OAuth access token, with ``authenticator="oauth"`` (External OAuth:
         a token the identity provider issued for Snowflake). The token says
         who connects, so ``user`` and ``password`` may be left out.
+    private_key_file : str, optional
+        Path to the PKCS#8 private key of a key pair, in place of
+        ``password``: how a service user (``TYPE = SERVICE``) signs in, as it
+        has no password. ``~`` is expanded.
+    private_key_file_pwd : str, optional
+        Passphrase of an encrypted ``private_key_file`` or ``private_key_pem``.
+    private_key_pem : bytes, optional
+        The content of a ``private_key_file`` (PEM), in its place: for a
+        caller that read the file once and signs in with what it read.
     autocommit : bool, optional
         Set the session's ``AUTOCOMMIT``. Left out, the session keeps the
         account's or user's setting, which is on unless someone turned it off.
@@ -115,6 +144,14 @@ def connect(
         connect_kwargs["authenticator"] = authenticator
     if token is not None:
         connect_kwargs["token"] = token
+    if private_key_file is not None and private_key_pem is not None:
+        raise ValueError("Give private_key_file or private_key_pem, not both")
+    if private_key_pem is not None:
+        connect_kwargs["private_key"] = _der_private_key(private_key_pem, private_key_file_pwd)
+    elif private_key_file is not None:
+        connect_kwargs["private_key_file"] = os.path.expanduser(private_key_file)
+        if private_key_file_pwd is not None:
+            connect_kwargs["private_key_file_pwd"] = private_key_file_pwd
 
     # Without this, the connector converts every NUMBER with a scale to a
     # float on the Arrow path: ``CAST(2.55 AS NUMBER(18, 2))`` comes back as

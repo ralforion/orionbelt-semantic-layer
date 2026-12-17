@@ -750,6 +750,23 @@ class TestSnowflake:
             "ANALYST",
         )
 
+    def test_a_service_key_pair_does_not_go_along(
+        self, tokens: TokenService, snowflake: FakeDriver
+    ) -> None:
+        """A service user signing in with a key pair, configured beside the
+        user login, is dropped as its password would be."""
+        env = {k: v for k, v in SNOWFLAKE_ENV.items() if k != "DB_LAKE_SNOWFLAKE_PASSWORD"} | {
+            "DB_LAKE_SNOWFLAKE_PRIVATE_KEY_FILE": "/secrets/svc_obsl.p8",
+            "DB_LAKE_SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "phrase",
+        }
+        (source,) = configured_datasources(env)
+        with entra(), signed_in("alice"):
+            assert execute_sql("SELECT region", dialect="snowflake", source=source).rows
+        (kwargs,) = snowflake.connections
+        assert kwargs["token"] == "dbx:idp-token-of-alice"
+        assert kwargs["private_key_file"] is None
+        assert kwargs["private_key_file_pwd"] is None
+
     def test_no_secret_reaches_a_log_line_or_a_message(
         self, lake: DataSource, tokens: TokenService, caplog: pytest.LogCaptureFixture
     ) -> None:

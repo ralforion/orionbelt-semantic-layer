@@ -38,6 +38,7 @@ compilation to `ob-driver-core`; it does not use a direct in-process
 | `project` | str | GCP project ID; defaults to ADC project |
 | `credentials` | object | Explicit Google auth credentials object |
 | `credentials_file` | str | Path to service account JSON key file |
+| `credentials_json` | bytes or str | The content of a `credentials_file`, in its place: OBSL reads the key once per query and signs in with that content |
 | `location` | str | Default dataset location, e.g. `US` or `EU` |
 
 ### OrionBelt parameters
@@ -52,7 +53,7 @@ compilation to `ob-driver-core`; it does not use a direct in-process
 ## Vendor-Specific Notes
 
 - BigQuery auth uses Application Default Credentials unless `credentials` or
-  `credentials_file` is provided.
+  `credentials_file` (or its content, `credentials_json`) is provided.
 - `paramstyle` is `pyformat`; named parameters are converted to
   `ScalarQueryParameter` values in `cursor.py`.
 - `commit()` and `rollback()` are no-ops because BigQuery jobs auto-commit and

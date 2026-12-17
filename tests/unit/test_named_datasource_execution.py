@@ -27,9 +27,14 @@ from ob_flight.datasources import (  # noqa: E402
     implicit_datasource,
 )
 
-from orionbelt.cache import build_datasource_key, datasource_key_for  # noqa: E402
+from orionbelt.cache import (  # noqa: E402
+    build_datasource_key,
+    datasource_key_for,
+    implicit_datasource_key,
+)
 from orionbelt.service import db_executor  # noqa: E402
 from orionbelt.service.db_executor import (  # noqa: E402
+    ExecutionError,
     ExecutionUnavailableError,
     execute_sql,
     explain_sql,
@@ -298,12 +303,188 @@ class TestCacheRace:
         assert result.exec_result.rows == [["one"]]
         assert stored["datasource"] == datasource_key_for(b)
 
+    async def test_the_default_connection_keys_and_runs_on_one_snapshot(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A query on the dialect's own connection has no source object: it is
+        given its implicit source's snapshot, keyed and run on it, so a
+        DUCKDB_DATABASE changed while the lookup awaits neither runs it on the
+        new file nor stores that file's rows under the old one's key."""
+        from orionbelt.api import query_cache
+
+        for name in ("one", "two"):
+            con = duckdb.connect(str(tmp_path / f"{name}.duckdb"))
+            con.execute(f"CREATE TABLE shop AS SELECT '{name}' AS region")
+            con.close()
+        monkeypatch.setenv("DUCKDB_DATABASE", str(tmp_path / "one.duckdb"))
+        key_of_one = implicit_datasource_key("duckdb")
+
+        async def lookup_while_it_moves(_cache: Any, _key: str) -> None:
+            monkeypatch.setenv("DUCKDB_DATABASE", str(tmp_path / "two.duckdb"))
+
+        def plan(**kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(
+                datasource=kwargs["datasource"],
+                cache_key="k",
+                ttl_outcome=SimpleNamespace(ttl=SimpleNamespace(seconds=60)),
+            )
+
+        stored: dict[str, Any] = {}
+
+        async def store(**kwargs: Any) -> None:
+            stored.update(kwargs)
+
+        with (
+            patch.object(query_cache, "resolve_cache_plan", side_effect=plan),
+            patch.object(query_cache, "try_cache_get", side_effect=lookup_while_it_moves),
+            patch.object(query_cache, "try_cache_set", side_effect=store),
+            patch.object(query_cache, "build_result_columns", return_value=[]),
+        ):
+            result = await query_cache.execute_query_with_cache(
+                store=None,
+                model=None,
+                compile_result=SimpleNamespace(
+                    sql="SELECT region FROM shop",
+                    key_sql="SELECT region FROM shop",
+                    physical_tables=["shop"],
+                ),
+                model_id="m",
+                dialect="duckdb",
+                cache=MagicMock(),
+                cache_config=MagicMock(),
+            )
+
+        assert result.exec_result.rows == [["one"]]
+        assert stored["datasource"] == key_of_one
+        assert key_of_one != implicit_datasource_key("duckdb")
+
+    async def test_the_key_and_the_connection_read_one_key_file(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A BigQuery credentials file names its own service account. One
+        replaced while the cache lookup awaits must not sign the query in as
+        the other account, whose rows would be stored under the first one's
+        key: the key and the connection use the content read once."""
+        from orionbelt.api import query_cache
+
+        key = tmp_path / "sa.json"
+        key.write_bytes(b'{"client_email": "a@x"}')
+        monkeypatch.setenv("BIGQUERY_PROJECT", "p")
+        monkeypatch.setenv("BIGQUERY_CREDENTIALS_FILE", str(key))
+        keyed: list[str] = []
+
+        def plan(**kwargs: Any) -> SimpleNamespace:
+            keyed.append(kwargs["datasource"])
+            return SimpleNamespace(
+                datasource=kwargs["datasource"],
+                cache_key="k",
+                ttl_outcome=SimpleNamespace(ttl=SimpleNamespace(seconds=60)),
+            )
+
+        async def miss(_cache: Any, _key: str) -> None:
+            key.write_bytes(b'{"client_email": "b@x"}')  # another account's
+
+        stored: list[str] = []
+
+        async def store(**kwargs: Any) -> None:
+            stored.append(kwargs["key"])
+
+        connected: list[DataSource] = []
+        result = execute_sql("SELECT 1 AS x", dialect="duckdb")
+
+        def run(sql: str, *, source: DataSource, **kwargs: Any) -> Any:
+            connected.append(source)
+            return result
+
+        with (
+            patch.object(query_cache, "resolve_cache_plan", side_effect=plan),
+            patch.object(query_cache, "try_cache_get", side_effect=miss),
+            patch.object(query_cache, "try_cache_set", side_effect=store),
+            patch.object(query_cache, "build_result_columns", return_value=[]),
+            patch.object(query_cache, "execute_sql", side_effect=run),
+        ):
+            await query_cache.execute_query_with_cache(
+                store=None,
+                model=None,
+                compile_result=SimpleNamespace(
+                    sql="SELECT 1", key_sql="SELECT 1", physical_tables=["t"]
+                ),
+                model_id="m",
+                dialect="bigquery",
+                cache=MagicMock(),
+                cache_config=MagicMock(),
+            )
+
+        (source,) = connected
+        assert source.credentials()["credentials_json"] == b'{"client_email": "a@x"}'
+        assert keyed == [datasource_key_for(source)]
+        assert stored == ["k"]
+
+    async def test_a_misconfigured_default_connection_is_an_execution_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keying the default connection reads its settings first: a port that
+        is not a number must still end in the structured execution error it
+        did, not an uncaught ValueError (an HTTP 500)."""
+        from orionbelt.api import query_cache
+
+        monkeypatch.setenv("POSTGRES_HOST", "db.internal")
+        monkeypatch.setenv("POSTGRES_PORT", "invalid")
+
+        def plan(**kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(
+                datasource=kwargs["datasource"],
+                cache_key="k",
+                ttl_outcome=SimpleNamespace(ttl=SimpleNamespace(seconds=60)),
+            )
+
+        async def miss(_cache: Any, _key: str) -> None:
+            return None
+
+        with (
+            patch.object(query_cache, "resolve_cache_plan", side_effect=plan),
+            patch.object(query_cache, "try_cache_get", side_effect=miss),
+            pytest.raises(ExecutionError),
+        ):
+            await query_cache.execute_query_with_cache(
+                store=None,
+                model=None,
+                compile_result=SimpleNamespace(
+                    sql="SELECT 1", key_sql="SELECT 1", physical_tables=["t"]
+                ),
+                model_id="m",
+                dialect="postgres",
+                cache=MagicMock(),
+                cache_config=MagicMock(),
+            )
+
 
 class TestCacheScope:
-    def test_an_implicit_source_keeps_the_existing_key(self) -> None:
-        source = implicit_datasource("postgres", {"POSTGRES_HOST": "db"})
+    def test_an_implicit_source_is_scoped_by_who_connects(self) -> None:
+        """As a named source is: another user, password or key on the default
+        connection never reads the cached results of the one before."""
+        source = implicit_datasource("postgres", {"POSTGRES_HOST": "db", "POSTGRES_USER": "a"})
+        other = implicit_datasource("postgres", {"POSTGRES_HOST": "db", "POSTGRES_USER": "b"})
 
-        assert datasource_key_for(source) == build_datasource_key("postgres") == "postgres"
+        assert datasource_key_for(source) == build_datasource_key("postgres", source.fingerprint())
+        assert datasource_key_for(source) != datasource_key_for(other)
+
+    def test_a_rotated_key_on_the_default_connection_is_another_scope(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        """A query on the dialect's own connection has no source object: its
+        scope is read from the environment, so a key replaced in place does not
+        serve the results cached under the key before."""
+        key = tmp_path / "svc.p8"
+        key.write_text("first key")
+        monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "xy12345")
+        monkeypatch.setenv("SNOWFLAKE_PRIVATE_KEY_FILE", str(key))
+        monkeypatch.delenv("SNOWFLAKE_PASSWORD", raising=False)
+        before = implicit_datasource_key("snowflake")
+        key.write_text("rotated key")
+
+        assert implicit_datasource_key("snowflake") != before
+        assert before.startswith("snowflake")
 
     def test_named_sources_of_one_dialect_get_their_own_scope(
         self, shops: list[DataSource]

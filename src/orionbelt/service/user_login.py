@@ -356,9 +356,16 @@ def _login_overrides(source: Any, token: str) -> dict[str, Any]:
             overrides["credentials_file"] = None
         return overrides
     if source.dialect == "snowflake":
-        # The token says who connects; a service user or password configured
-        # for the source does not go along.
-        return {"authenticator": "oauth", "token": token, "user": None, "password": None}
+        # The token says who connects; a service user, password or key pair
+        # configured for the source does not go along.
+        return {
+            "authenticator": "oauth",
+            "token": token,
+            "user": None,
+            "password": None,
+            "private_key_file": None,
+            "private_key_file_pwd": None,
+        }
     raise SignInRefusedError(  # configured_datasources refuses this; defence in depth
         f"Data source '{source.name}' ({source.dialect}) cannot log in as the user."
     )

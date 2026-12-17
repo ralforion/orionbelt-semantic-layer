@@ -2,7 +2,7 @@
 
 ## Purpose
 
-PEP 249 DB-API 2.0 driver wrapping `snowflake-connector-python = ">=3.0"` that intercepts OBML YAML
+PEP 249 DB-API 2.0 driver wrapping `snowflake-connector-python = ">=3.8.1"` that intercepts OBML YAML
 queries, compiles them to snowflake SQL via the OrionBelt CompilationPipeline
 (direct import) or OB REST API (standalone), and executes them natively.
 
@@ -31,6 +31,9 @@ queries, compiles them to snowflake SQL via the OrionBelt CompilationPipeline
 | account | str | Snowflake account identifier (e.g. xy12345.eu-west-1) |
 | user | str | Snowflake username |
 | password | str | Snowflake password |
+| private_key_file | str | PKCS#8 private key of a key pair, in place of a password (a `TYPE = SERVICE` user has none); `~` expanded |
+| private_key_file_pwd | str | Passphrase of an encrypted key file, or of `private_key_pem` |
+| private_key_pem | bytes | The content of a `private_key_file`, in its place: OBSL reads the key once per query and signs in with that content |
 | database | str | Default database |
 | schema | str | Default schema |
 | warehouse | str | Virtual warehouse |
@@ -95,7 +98,7 @@ Session 4: SQLAlchemy dialect (ob+snowflake:// URL scheme)
 
 ```toml
 [project.dependencies]
-snowflake-connector-python = ">=3.0"
+snowflake-connector-python = ">=3.8.1"
 pyyaml = ">=6.0"
 
 [project.optional-dependencies]

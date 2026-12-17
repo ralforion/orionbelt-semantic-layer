@@ -392,6 +392,27 @@ def vendor_oracle() -> VendorTarget:
 # ---------------------------------------------------------------------------
 
 
+def snowflake_sign_in() -> dict[str, str]:
+    """How the Snowflake test user signs in, chosen as OBSL chooses: a key
+    pair (``SNOWFLAKE_PRIVATE_KEY_FILE``, and ``SNOWFLAKE_PRIVATE_KEY_FILE_PWD``
+    for an encrypted key) or ``SNOWFLAKE_PASSWORD``.
+
+    Both set are refused here as OBSL refuses them, with its message, rather
+    than this fixture connecting and every test through OBSL failing.
+    """
+    from ob_flight.db_router import get_credentials
+
+    credentials = get_credentials("snowflake")
+    sign_in = {
+        name: credentials[name]
+        for name in ("password", "private_key_file_pwd")
+        if credentials.get(name)
+    }
+    if credentials.get("private_key_file"):
+        sign_in["private_key_file"] = os.path.expanduser(credentials["private_key_file"])
+    return sign_in
+
+
 @pytest.fixture(scope="session")
 def vendor_snowflake() -> VendorTarget:
     """Live Snowflake, seeded out of band from ``seed_sql/snowflake/``.
@@ -403,7 +424,8 @@ def vendor_snowflake() -> VendorTarget:
     than creating it, so a stale or missing seed fails loudly here instead of
     surfacing as a row-count mismatch in every test.
 
-    Skipped unless ``SNOWFLAKE_ACCOUNT`` and friends are set.
+    Skipped unless ``SNOWFLAKE_ACCOUNT`` and friends are set, with a key file
+    or a password (:func:`snowflake_sign_in`).
     """
     connector = pytest.importorskip(
         "snowflake.connector",
@@ -411,23 +433,20 @@ def vendor_snowflake() -> VendorTarget:
     )
     missing = [
         name
-        for name in (
-            "SNOWFLAKE_ACCOUNT",
-            "SNOWFLAKE_USER",
-            "SNOWFLAKE_PASSWORD",
-            "SNOWFLAKE_DATABASE",
-        )
+        for name in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_DATABASE")
         if not os.environ.get(name)
     ]
+    if not (os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE") or os.environ.get("SNOWFLAKE_PASSWORD")):
+        missing.append("SNOWFLAKE_PRIVATE_KEY_FILE or SNOWFLAKE_PASSWORD")
     if missing:
         pytest.skip(f"Snowflake credentials not configured: {', '.join(missing)}")
 
     conn = connector.connect(
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USER"],
-        password=os.environ["SNOWFLAKE_PASSWORD"],
         warehouse=os.environ.get("SNOWFLAKE_WAREHOUSE"),
         database=os.environ["SNOWFLAKE_DATABASE"],
+        **snowflake_sign_in(),
     )
 
     def _execute(sql: str) -> list[dict[str, Any]]:

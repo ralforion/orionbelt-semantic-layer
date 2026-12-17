@@ -84,13 +84,25 @@ class FakeResult:
 
 
 class FakeExecutor:
-    """Answers each probe from a table of SQL-substring -> outcome."""
+    """Answers each probe from a table of SQL-substring -> outcome.
 
-    def __init__(self, outcomes: list[Any]) -> None:
+    ``SELECT 1``, the probe's check that the source can be reached at all, is
+    answered apart, from *reachable*, and recorded in :attr:`pings` rather
+    than :attr:`sql`.
+    """
+
+    def __init__(self, outcomes: list[Any], reachable: bool = True) -> None:
         self.outcomes = list(outcomes)
         self.sql: list[str] = []
+        self.pings = 0
+        self.reachable = reachable
 
     def __call__(self, sql: str, *, dialect: str, source: Any = None) -> Any:
+        if sql == "SELECT 1":
+            self.pings += 1
+            if not self.reachable:
+                raise ExecutionError("Database execution failed: 251006: Password is empty")
+            return FakeResult([])
         self.sql.append(sql)
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
@@ -114,8 +126,8 @@ def model() -> Any:
 def stub(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Install a fake ``execute_sql`` and hand back the installer."""
 
-    def install(*outcomes: Any) -> FakeExecutor:
-        executor = FakeExecutor(list(outcomes))
+    def install(*outcomes: Any, reachable: bool = True) -> FakeExecutor:
+        executor = FakeExecutor(list(outcomes), reachable)
         monkeypatch.setattr("orionbelt.service.db_executor.execute_sql", executor, raising=True)
         return executor
 
@@ -180,6 +192,46 @@ class TestMissingTable:
         stub(ExecutionError("boom"), ExecutionError("boom"))
         (finding,) = probe_datasource(model, dialect="duckdb")
         assert finding.path == "dataObjects.Orders.code"
+
+    def test_a_source_that_cannot_be_reached_is_not_a_missing_table(
+        self, model: Any, stub: Any
+    ) -> None:
+        """When even ``SELECT 1`` fails, the sign-in or the connection is at
+        fault: a Snowflake password left unset read as a missing table."""
+        unset = ExecutionError("Database execution failed: 251006: Password is empty")
+        executor = stub(unset, unset, reachable=False)
+        (finding,) = probe_datasource(model, dialect="duckdb")
+        assert finding.code == "DATASOURCE_UNAVAILABLE"
+        assert "Password is empty" in finding.message
+        assert executor.pings == 1
+
+    def test_the_source_is_asked_once_for_all_its_missing_tables(self, stub: Any) -> None:
+        """A wrong schema leaves every table unread: one ``SELECT 1`` says the
+        source answers, not one per table."""
+        from orionbelt.parser.loader import TrackedLoader
+
+        two_tables = MODEL_YAML.replace(
+            "\ndimensions:",
+            '  Customers:\n    code: customers\n    database: ""\n    schema: main\n'
+            "    columns:\n      Customer ID:\n        code: customer_id\n"
+            "        abstractType: string\n\ndimensions:",
+        )
+        raw, source_map = TrackedLoader().load_string(two_tables)
+        resolved, result = ReferenceResolver().resolve(raw, source_map)
+        assert result.valid, result.errors
+        missing = ExecutionError("Table 'orders' does not exist")
+        executor = stub(missing, missing, missing, missing)
+
+        findings = probe_datasource(resolved, dialect="duckdb")
+
+        assert [f.code for f in findings] == ["DATASOURCE_TABLE_MISSING"] * 2
+        assert executor.pings == 1
+
+    def test_a_matching_model_never_asks(self, model: Any, stub: Any) -> None:
+        """The check runs only once a table could not be read."""
+        executor = stub(_matching_schema())
+        assert probe_datasource(model, dialect="duckdb") == []
+        assert executor.pings == 0
 
 
 class TestMissingColumn:

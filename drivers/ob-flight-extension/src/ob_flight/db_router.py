@@ -478,12 +478,13 @@ def get_connection(
     Raises:
         DataSourceBusyError: Every connection the source allows stayed in use
             for its ``ACQUIRE_TIMEOUT_SECONDS``.
-        DataSourceConfigError: The source says where its database is in two
-            ways (:meth:`~ob_flight.datasources.DataSource.endpoint`).
+        DataSourceConfigError: The source says where its database is, or how
+            it signs in, in two ways
+            (:meth:`~ob_flight.datasources.DataSource.unused_settings`).
     """
     datasource = _source(source)
     # Refused before it takes a slot, or another source's pooled connection.
-    _, conflict = datasource.endpoint()
+    _, conflict = datasource.unused_settings()
     if conflict is not None:
         raise DataSourceConfigError(conflict)
     pool = _get_pool(datasource)

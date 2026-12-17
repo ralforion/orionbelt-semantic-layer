@@ -65,18 +65,42 @@ def statements(vendor: str) -> Iterator[tuple[str, str]]:
                 yield name, body
 
 
+def _snowflake_sign_in() -> dict[str, str]:
+    """The key pair or the password, chosen as OBSL chooses: both set are
+    refused, with OBSL's message, as OBSL refuses them."""
+    from ob_flight.datasources import DataSourceConfigError
+    from ob_flight.db_router import get_credentials
+
+    try:
+        credentials = get_credentials("snowflake")
+    except DataSourceConfigError as exc:
+        raise SystemExit(str(exc)) from None
+    sign_in = {
+        name: credentials[name]
+        for name in ("password", "private_key_file_pwd")
+        if credentials.get(name)
+    }
+    if credentials.get("private_key_file"):
+        sign_in["private_key_file"] = os.path.expanduser(credentials["private_key_file"])
+    return sign_in
+
+
 def _snowflake() -> tuple[Callable[[str], None], Callable[[str], list[tuple]], Callable[[], None]]:
     import snowflake.connector
 
-    required = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD", "SNOWFLAKE_DATABASE")
-    if missing := [n for n in required if not os.environ.get(n)]:
+    required = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_DATABASE")
+    missing = [n for n in required if not os.environ.get(n)]
+    key_file = os.environ.get("SNOWFLAKE_PRIVATE_KEY_FILE")
+    if not (key_file or os.environ.get("SNOWFLAKE_PASSWORD")):
+        missing.append("SNOWFLAKE_PRIVATE_KEY_FILE or SNOWFLAKE_PASSWORD")
+    if missing:
         raise SystemExit(f"Missing environment: {', '.join(missing)}")
     conn = snowflake.connector.connect(
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USER"],
-        password=os.environ["SNOWFLAKE_PASSWORD"],
         warehouse=os.environ.get("SNOWFLAKE_WAREHOUSE"),
         database=os.environ["SNOWFLAKE_DATABASE"],
+        **_snowflake_sign_in(),
     )
     cur = conn.cursor()
     return (lambda sql: cur.execute(sql), lambda sql: cur.execute(sql).fetchall(), conn.close)
