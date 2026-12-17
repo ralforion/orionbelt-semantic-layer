@@ -513,3 +513,232 @@ def test_an_object_reached_through_a_named_path_is_read_the_same_selected_or_not
     by_month_and_date = _rows(model, setup, dimensions=["Month", "Date"], paths=path)
     assert by_month == [("Feb", 100), ("Jan", 200)]
     assert sorted((r[0], r[-1]) for r in by_month_and_date) == by_month
+
+
+# --- Review round 3.
+
+
+def _cfl_via_model() -> SemanticModel:
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_cfl_via_dimension import MODEL_YAML
+
+    raw, source_map = TrackedLoader().load_string(MODEL_YAML)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    return model
+
+
+CFL_VIA_SETUP = """
+CREATE TABLE channels AS SELECT * FROM (VALUES ('c1', 'Web'), ('c2', 'Shop')) t(id, name);
+CREATE TABLE sales AS SELECT * FROM (VALUES ('s1', 'c1', 10.0), ('s2', 'c2', 20.0))
+  t(id, channel_id, amount);
+CREATE TABLE purchases AS SELECT * FROM
+  (VALUES ('p1', 'c1', 's1', 3.0), ('p2', 'c2', 's2', 5.0), ('p3', 'c2', 's2', 7.0))
+  t(id, channel_id, sale_id, cost);
+"""
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_an_and_group_applies_each_condition_a_leg_can(grouped: bool) -> None:
+    """Purchase Channel (via Purchases) and Sales.Sale Id: the Sales leg
+    applies the sale filter and skips the role one, whether the two are
+    written apart or as one AND group."""
+    filters = [_is("Purchase Channel", "Web"), _is("Sales.Sale Id", "s1")]
+    where = [{"logic": "and", "filters": filters}] if grouped else filters
+    query = QueryObject.model_validate(
+        {"select": {"measures": ["Revenue", "Spend"]}, "where": where}
+    )
+    compiled = CompilationPipeline().compile(query, _cfl_via_model(), "duckdb")
+    con = duckdb.connect()
+    con.execute(CFL_VIA_SETUP)
+    assert con.execute(compiled.sql).fetchall() == [(10.0, 3.0)]
+
+
+def test_a_raw_union_leg_leaves_a_role_filter_it_cannot_reach() -> None:
+    """Listing sales and purchases: the sales rows are not cut by the channel
+    read through Purchases, and the query says so."""
+    query = QueryObject.model_validate(
+        {
+            "select": {"fields": ["Sales.Amount", "Purchases.Cost"]},
+            "where": [_is("Purchase Channel", "Web")],
+        }
+    )
+    compiled = CompilationPipeline().compile(query, _cfl_via_model(), "duckdb")
+    con = duckdb.connect()
+    con.execute(CFL_VIA_SETUP)
+    rows = sorted(con.execute(compiled.sql).fetchall(), key=str)
+    assert rows == [(10.0, None), (20.0, None), (None, 3.0)]
+    assert "FILTER_NOT_APPLIED" in {w.code for w in compiled.warnings}
+
+
+def test_the_rows_without_children_match_the_route_the_query_names() -> None:
+    """Credits live on Dates, which the query reaches through C on the named
+    path. The dates no accepted fact reaches are counted beside it, by that
+    same route: 6 for the date fact 1 reaches through C, 5 + 7 for the
+    others. By the direct join, date 2 counted twice and date 1 not at all."""
+    model = _model(
+        {
+            "Fact": (["Amount", "Note"], [("Dates", "many-to-one"), ("C", "many-to-one")]),
+            "C": ([], [("Dates", "many-to-one", "c_dates")]),
+            "Dates": (["Credits"], []),
+        },
+        {},
+        {"Credits": ("Dates", "Credits")},
+    )
+    setup = """
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 5), (2, 6), (3, 7)) t(id, credits);
+    CREATE TABLE c AS SELECT * FROM (VALUES (10, 2)) t(id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 10, 100, NULL))
+      t(id, dates_id, c_id, amount, note);
+    """
+    rows = _rows(
+        model,
+        setup,
+        where=[{"field": "Fact.Note", "op": "notset"}],
+        paths=[{"source": "C", "target": "Dates", "pathName": "c_dates"}],
+        measures=["Revenue", "Credits"],
+    )
+    assert rows == [(100, 18)]
+
+
+def test_a_parent_without_children_keeps_what_a_one_to_one_reached_backwards_holds() -> None:
+    """Profile 2 has no sales: the leg for it still reads its record's name
+    through Record -> Profile, joined against its declared direction."""
+    model = _model(
+        {
+            "Fact": (["Amount", "Note"], [("Profile", "many-to-one")]),
+            "Profile": (["Credits"], []),
+            "Record": (["Name"], [("Profile", "one-to-one")]),
+        },
+        {"Record Name": _dim("Record", "Name")},
+        {"Credits": ("Profile", "Credits")},
+    )
+    setup = """
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1, 5), (2, 6)) t(id, credits);
+    CREATE TABLE record AS SELECT * FROM (VALUES (11, 1, 'r1'), (12, 2, 'r2'))
+      t(id, profile_id, name);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 100, NULL)) t(id, profile_id, amount, note);
+    """
+    rows = _rows(
+        model,
+        setup,
+        where=[{"field": "Fact.Note", "op": "notset"}],
+        dimensions=["Record Name"],
+        measures=["Revenue", "Credits"],
+    )
+    assert rows == [("r1", 100, 5), ("r2", None, 6)]
+
+
+def test_two_chained_path_names_route_a_month_alone_as_with_its_date() -> None:
+    """C -> Dates and Dates -> Months (the calendar month) both named: a
+    grouping by Month alone passes through Dates by the same two paths as one
+    by Month and Date."""
+    objects: dict[str, Any] = {
+        "Fact": {
+            "code": "fact",
+            "columns": {
+                "ID": {"code": "id", "abstractType": "int", "primaryKey": True},
+                "Amount": {"code": "amount", "abstractType": "int"},
+                "DatesID": {"code": "dates_id", "abstractType": "int"},
+                "CID": {"code": "c_id", "abstractType": "int"},
+            },
+            "joins": [
+                {
+                    "joinType": "many-to-one",
+                    "joinTo": "Dates",
+                    "columnsFrom": ["DatesID"],
+                    "columnsTo": ["ID"],
+                },
+                {
+                    "joinType": "many-to-one",
+                    "joinTo": "C",
+                    "columnsFrom": ["CID"],
+                    "columnsTo": ["ID"],
+                },
+            ],
+        },
+        "C": {
+            "code": "c",
+            "columns": {
+                "ID": {"code": "id", "abstractType": "int", "primaryKey": True},
+                "DatesID": {"code": "dates_id", "abstractType": "int"},
+            },
+            "joins": [
+                {
+                    "joinType": "many-to-one",
+                    "joinTo": "Dates",
+                    "columnsFrom": ["DatesID"],
+                    "columnsTo": ["ID"],
+                    "secondary": True,
+                    "pathName": "c_dates",
+                },
+            ],
+        },
+        "Dates": {
+            "code": "dates",
+            "columns": {
+                "ID": {"code": "id", "abstractType": "int", "primaryKey": True},
+                "Name": {"code": "name", "abstractType": "string"},
+                "FiscalID": {"code": "fiscal_id", "abstractType": "int"},
+                "CalendarID": {"code": "calendar_id", "abstractType": "int"},
+            },
+            "joins": [
+                {
+                    "joinType": "many-to-one",
+                    "joinTo": "Months",
+                    "columnsFrom": ["FiscalID"],
+                    "columnsTo": ["ID"],
+                },
+                {
+                    "joinType": "many-to-one",
+                    "joinTo": "Months",
+                    "columnsFrom": ["CalendarID"],
+                    "columnsTo": ["ID"],
+                    "secondary": True,
+                    "pathName": "calendar",
+                },
+            ],
+        },
+        "Months": {
+            "code": "months",
+            "columns": {
+                "ID": {"code": "id", "abstractType": "int", "primaryKey": True},
+                "Name": {"code": "name", "abstractType": "string"},
+            },
+        },
+    }
+    raw = {
+        "version": "1.0",
+        "dataObjects": objects,
+        "dimensions": {"Date": _dim("Dates", "Name"), "Month": _dim("Months", "Name")},
+        "measures": {
+            "Revenue": {
+                "columns": [{"dataObject": "Fact", "column": "Amount"}],
+                "aggregation": "sum",
+                "resultType": "int",
+            }
+        },
+    }
+    model, result = ReferenceResolver().resolve(raw)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    # Fact 1 is dated d1 and its C d2; fact 2 the other way round. d1's
+    # calendar month is Jan and its fiscal one Feb; d2 the other way round.
+    setup = """
+    CREATE TABLE months AS SELECT * FROM (VALUES (1, 'Jan'), (2, 'Feb')) t(id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1', 2, 1), (2, 'd2', 1, 2))
+      t(id, name, fiscal_id, calendar_id);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 2, 200))
+      t(id, dates_id, c_id, amount);
+    """
+    paths = [
+        {"source": "C", "target": "Dates", "pathName": "c_dates"},
+        {"source": "Dates", "target": "Months", "pathName": "calendar"},
+    ]
+    by_month = _rows(model, setup, dimensions=["Month"], paths=paths)
+    by_month_and_date = _rows(model, setup, dimensions=["Month", "Date"], paths=paths)
+    # Through C: fact 1 is on d2 (calendar Feb), fact 2 on d1 (calendar Jan).
+    assert by_month == [("Feb", 100), ("Jan", 200)]
+    assert sorted((r[0], r[-1]) for r in by_month_and_date) == by_month

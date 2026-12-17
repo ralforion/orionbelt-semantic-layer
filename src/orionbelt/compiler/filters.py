@@ -1342,12 +1342,17 @@ def build_exists_filter_expr(
     touched_objects: set[str] | None = None,
     *,
     use_path_names: list[UsePathName] | None = None,
+    route: list[JoinStep] | None = None,
 ) -> Expr | None:
     """Compile an ``exists`` / ``nonexists`` filter into an ``Exists`` AST node.
 
     *use_path_names* are the query's secondary-path choices, so a correlation
     the planner builds itself follows the same relationship the query's rows
-    do; a ``subquery.pathName`` takes precedence.
+    do; a ``subquery.pathName`` takes precedence. *route*, oriented from
+    ``subject_object`` to the subquery's object as
+    :meth:`~orionbelt.compiler.graph.JoinGraph.find_join_path_undirected`
+    orients it, is the path to correlate by: the query's own, where the
+    planner must match the rows its joins read.
 
     The join path from ``subject_object`` to ``qf.subquery.dataObject`` is
     resolved by walking the model's existing ``joins:`` — the same machinery
@@ -1448,7 +1453,7 @@ def build_exists_filter_expr(
 
     # EXISTS correlates without multiplying outer rows, so cardinality
     # direction is irrelevant — use the undirected walker.
-    path = graph.find_join_path_undirected(subject_object, sub.data_object)
+    path = route or graph.find_join_path_undirected(subject_object, sub.data_object)
     if not path:
         errors.append(
             SemanticError(

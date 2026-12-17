@@ -351,14 +351,14 @@ def resolve_filter_group(
     child_exprs: list[Expr] = []
     all_fields: set[str] = set()
     subjects: set[tuple[str, str] | None] = set()
-    waypoints: set[str] = set()
+    roles: list[tuple[Expr, str]] = []
     for child in group.filters:
         resolved = resolver._resolve_filter_item(ctx, child, is_having=is_having)
         if resolved:
             child_exprs.append(resolved.expression)
             all_fields.update(resolved.referenced_fields)
             subjects.add(resolved.subject)
-            waypoints.update(resolved.waypoints)
+            roles.extend(resolved.roles)
 
     if not child_exprs:
         return None
@@ -381,7 +381,7 @@ def resolve_filter_group(
         is_aggregate=is_having,
         referenced_fields=frozenset(all_fields),
         subject=next(iter(subjects)) if len(subjects) == 1 else None,
-        waypoints=frozenset(waypoints),
+        roles=tuple(roles),
     )
 
 
@@ -579,7 +579,7 @@ def resolve_filter(
             if is_row_filter and subject_object is not None
             else None
         ),
-        waypoints=frozenset({dim.via}) if dim and dim.via else frozenset(),
+        roles=((filter_expr, dim.via),) if dim and dim.via else (),
     )
 
 

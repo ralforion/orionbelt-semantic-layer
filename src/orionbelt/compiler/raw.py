@@ -181,6 +181,8 @@ class RawPlanner:
         filter_objects: set[str] = set()
         for wf in resolved.where_filters:
             self._collect_table_refs(wf.expression, filter_objects)
+            # A filtered role is read through its waypoint, joined where reached.
+            filter_objects |= wf.waypoints
 
         union_legs: list[Select] = []
         leg_infos: list[CflLegInfo] = []
@@ -203,7 +205,12 @@ class RawPlanner:
             )
             union_legs.append(leg)
 
-            steps = graph.find_join_path({root}, leg_required) if len(leg_required) > 1 else []
+            vias = resolved.via_constraints or None
+            steps = (
+                graph.find_join_path({root}, leg_required, via_constraints=vias)
+                if len(leg_required) > 1
+                else []
+            )
             null_strategy = (
                 "non-reachable fields omitted (UNION ALL BY NAME fills them)"
                 if union_by_name
@@ -344,7 +351,9 @@ class RawPlanner:
         # by a filter but not by any projected field).
         leg_objects: set[str] = {root} | {o for o in leg_required if o in model.data_objects}
         if len(leg_required) > 1:
-            steps = graph.find_join_path({root}, leg_required)
+            steps = graph.find_join_path(
+                {root}, leg_required, via_constraints=resolved.via_constraints or None
+            )
             for step in steps:
                 target = model.data_objects.get(step.reached)
                 if target is None:
@@ -370,7 +379,9 @@ class RawPlanner:
         for wf in resolved.where_filters:
             missing: set[str] = set()
             for condition in conjuncts(wf.expression):
-                ref_objects: set[str] = set()
+                # The roles it tests too: a leg without the waypoint reads the
+                # table in another role.
+                ref_objects = wf.waypoints_of(condition)
                 self._collect_table_refs(condition, ref_objects)
                 if ref_objects <= leg_objects:
                     builder.where(condition)

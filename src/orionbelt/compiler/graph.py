@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import networkx as nx
 
@@ -559,13 +559,18 @@ class JoinGraph:
         wanted = set(to_objects)
         while True:
             # Via waypoints are targets too: their constrained targets are
-            # reached from them.
-            all_targets = wanted - from_objects
-            via_targets = {t for t in all_targets if t in via}
-            via_waypoints = {via[t] for t in via_targets} - from_objects - via_targets
-            targets = sorted(t for t in all_targets | via_waypoints if t in reached)
+            # reached from them. A waypoint whose own way in is fixed brings
+            # its waypoint in turn (C -> Dates -> Months, both named).
+            planned = set(wanted) - set(from_objects)
+            frontier = list(planned)
+            while frontier:
+                way = via.get(frontier.pop())
+                if way is not None and way not in planned and way not in from_objects:
+                    planned.add(way)
+                    frontier.append(way)
+            targets = sorted(t for t in planned if t in reached)
             named = set(from_objects) | set(targets)
-            pinned = {t for t in via_targets if via[t] in named}
+            pinned = {t for t in targets if t in via and via[t] in named}
             routes: dict[str, list[str]] = {}
             ties: dict[str, list[list[str]]] = {}
             for target in targets:
@@ -819,6 +824,39 @@ class JoinGraph:
         return errors
 
 
+def query_route(steps: list[JoinStep], start: str, end: str) -> list[JoinStep] | None:
+    """The path from *start* to *end* along the query's join tree *steps*,
+    oriented as :meth:`JoinGraph.find_join_path_undirected` orients one (each
+    step from its predecessor, columns swapped where it runs against the
+    declared join), or ``None`` when the tree does not connect them.
+    """
+    tree: nx.Graph[str] = nx.Graph()
+    declared: dict[frozenset[str], JoinStep] = {}
+    for step in steps:
+        tree.add_edge(step.from_object, step.to_object)
+        declared[frozenset((step.from_object, step.to_object))] = step
+    try:
+        nodes: list[str] = nx.shortest_path(tree, start, end)
+    except (nx.NodeNotFound, nx.NetworkXNoPath):
+        return None
+    route: list[JoinStep] = []
+    for pred, succ in zip(nodes, nodes[1:], strict=False):
+        step = declared[frozenset((pred, succ))]
+        # ``from_object`` is the side that declares the join, either way.
+        forward = step.from_object == pred
+        route.append(
+            replace(
+                step,
+                from_object=pred,
+                to_object=succ,
+                from_columns=step.from_columns if forward else step.to_columns,
+                to_columns=step.to_columns if forward else step.from_columns,
+                reversed=not forward,
+            )
+        )
+    return route
+
+
 def joined_beneath(steps: list[JoinStep], root: str) -> set[str]:
     """*root* and every object the query's join tree reaches through it.
 
@@ -830,7 +868,10 @@ def joined_beneath(steps: list[JoinStep], root: str) -> set[str]:
     while grew:
         grew = False
         for step in steps:
-            if step.from_object in beneath and step.to_object not in beneath:
-                beneath.add(step.to_object)
+            # As the step was walked: a one-to-one joined against its declared
+            # direction reaches its ``from_object``.
+            origin = step.to_object if step.reversed else step.from_object
+            if origin in beneath and step.reached not in beneath:
+                beneath.add(step.reached)
                 grew = True
     return beneath

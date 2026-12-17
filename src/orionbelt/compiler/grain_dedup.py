@@ -94,7 +94,7 @@ from orionbelt.compiler.filters import (
     build_measure_filter_condition,
     collect_measure_filter_objects,
 )
-from orionbelt.compiler.graph import JoinGraph, joined_beneath
+from orionbelt.compiler.graph import JoinGraph, joined_beneath, query_route
 from orionbelt.compiler.having_hoist import dimensions_to_aliases, windowed_aliases
 from orionbelt.compiler.metric_expansion import (
     metric_leaf_components,
@@ -1590,6 +1590,9 @@ def _rows_without_children(
         childless.qualify_table,
         errors,
         use_path_names=resolved.use_path_names or None,
+        # The parents without a child the query's joins would reach, not one
+        # by another route: the leg's rows and the plan's must not overlap.
+        route=query_route(resolved.join_steps, leg.parent, leg.child),
     )
     if no_child is None:
         raise ResolutionError(errors)

@@ -1772,10 +1772,33 @@ class ResolvedFilter:
     #: The anchored measures that read this filter inside a conformed fact's
     #: subquery (``conformed_filters``) rather than in the leg's WHERE.
     conformed_for: frozenset[str] = frozenset()
-    #: The ``via`` waypoints of the dimensions it tests: the predicate reads
-    #: its table in that role, so only a union leg reaching the waypoint can
-    #: apply it (``cfl.CFLPlanner``).
-    waypoints: frozenset[str] = frozenset()
+    #: Each tested dimension with a ``via``, as ``(its condition, the via)``:
+    #: the condition reads its table in that role, so only a union leg
+    #: reaching the waypoint can apply it (:meth:`waypoints_of`).
+    roles: tuple[tuple[Expr, str], ...] = ()
+
+    @property
+    def waypoints(self) -> set[str]:
+        """Every ``via`` this filter's conditions read their tables through."""
+        return {via for _, via in self.roles}
+
+    def waypoints_of(self, condition: Expr) -> set[str]:
+        """The ``via``s of the roles *condition*, one conjunct of the filter,
+        tests: in an AND group each condition has its own, so a leg applies
+        the ones it can reach."""
+        from orionbelt.compiler.expr_rewrite import map_nodes
+
+        found: set[str] = set()
+        for tested, via in self.roles:
+
+            def mark(node: Expr, tested: Expr = tested, via: str = via) -> Expr | None:
+                if node == tested:
+                    found.add(via)
+                    return node
+                return None
+
+            map_nodes(condition, mark)
+        return found
 
 
 @dataclass(frozen=True)
