@@ -236,11 +236,13 @@ connection settings, secrets included, so:
 
 The fingerprint is a hash and shows nothing of what went into it. For a key file,
 BigQuery's credentials or Snowflake's private key, the file's content counts, not
-only its path: a key replaced in place is a new login. A query already running
-when the file is replaced may sign in with the new key, and a BigQuery
-credentials file can name another service account, with other grants: such a
-query's result is returned, but not cached. The next query uses the new key's
-scope. For DuckDB the
+only its path: a key replaced in place is a new login. Each query reads the key
+file once, when it starts: its cache scope is built from that content, and its
+connection signs in with that content, so a file replaced while the query runs
+changes neither. This matters because a BigQuery credentials file can name
+another service account, with other grants. The next query uses the new key.
+A key file that cannot be read when the query starts fails the query; it is
+not read again later. For DuckDB the
 [setup and connection statements, memory, thread, spill and path settings](files-and-lakehouse.md)
 count too: a pool hands out connections opened with one set of them, and the
 paths a source may read decide what its queries can return.

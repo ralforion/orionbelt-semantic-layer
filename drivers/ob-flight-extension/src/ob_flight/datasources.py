@@ -34,7 +34,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 DATABASES_VARIABLE = "OBSL_DATABASES"
@@ -173,12 +173,32 @@ _SIGN_IN_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
 
 #: ``connect()`` arguments naming a key file whose content, not only its path,
 #: is part of a source's identity (:meth:`DataSource.fingerprint`): a key
-#: replaced in place is another login. The material name is kept as it was
-#: for BigQuery, so its fingerprints, and the cache keys built on them, stay.
-_KEY_FILE_KWARGS: dict[str, str] = {
-    "credentials_file": "credentials_file_sha256",
-    "private_key_file": "private_key_file_sha256",
+#: replaced in place is another login. Each maps to the fingerprint material
+#: its content is hashed as (kept as it was for BigQuery, so its fingerprints,
+#: and the cache keys built on them, stay) and to the ``connect()`` argument
+#: that takes the content itself, which a snapshot connects with
+#: (:meth:`DataSource.snapshot`).
+_KEY_FILE_KWARGS: dict[str, tuple[str, str]] = {
+    "credentials_file": ("credentials_file_sha256", "credentials_json"),
+    "private_key_file": ("private_key_file_sha256", "private_key_pem"),
 }
+
+
+class KeyFile(NamedTuple):
+    """A key file as read once: its path, and its content or why it had none."""
+
+    path: str
+    content: bytes | None
+    error: str = ""
+
+    @classmethod
+    def read(cls, path: str) -> KeyFile:
+        try:
+            with open(os.path.expanduser(path), "rb") as fh:
+                return cls(path, fh.read())
+        except OSError as exc:
+            return cls(path, None, exc.strerror or str(exc))
+
 
 # Alternate spellings accepted for a credential env var, tried in order when
 # the canonical name is unset.
@@ -357,6 +377,8 @@ class DataSource:
         description: What it holds, for a reader choosing between several.
         prefix: The variable prefix of a named source (``DB_CRM_``); empty for
             an implicit one.
+        key_files: Its key files, by ``connect()`` argument, as a snapshot
+            read them; ``None`` for a source that reads them when asked.
     """
 
     name: str
@@ -366,6 +388,7 @@ class DataSource:
     environ: Mapping[str, str] = field(
         default_factory=lambda: os.environ, repr=False, compare=False
     )
+    key_files: Mapping[str, KeyFile] | None = field(default=None, repr=False, compare=False)
 
     @property
     def named(self) -> bool:
@@ -432,9 +455,31 @@ class DataSource:
 
         A query keyed (cache, pool) by the fingerprint of these settings must
         also connect with them: read live, a change in between would store or
-        serve another database's rows under the old key.
+        serve another database's rows under the old key. Its key files are
+        read here, once: the fingerprint hashes that content, and
+        :meth:`credentials` hands the same content to ``connect()``, so a key
+        file replaced later (with another account's key, and back) changes
+        neither. A snapshot's snapshot is itself.
         """
-        return replace(self, environ=dict(self.environ))
+        if self.key_files is not None:
+            return self
+        pinned = replace(self, environ=dict(self.environ))
+        paths = pinned._raw_credentials(strict=False)
+        return replace(
+            pinned,
+            key_files={
+                kwarg: KeyFile.read(paths[kwarg])
+                for kwarg in _KEY_FILE_KWARGS
+                if isinstance(paths.get(kwarg), str)
+            },
+        )
+
+    def _key_file(self, kwarg: str, path: str) -> KeyFile:
+        """The key file *kwarg* names at *path*: as the snapshot read it, else read now."""
+        pinned = self.key_files.get(kwarg) if self.key_files is not None else None
+        if pinned is not None and pinned.path == path:
+            return pinned
+        return KeyFile.read(path)
 
     def getenv(self, variable: str) -> str | None:
         """A setting for this source.
@@ -557,11 +602,15 @@ class DataSource:
         that the caller overrode away — and would pass a tokenless ``md:``
         when the caller supplied one.
 
-        Only variables that are set are included.
+        Only variables that are set are included. A snapshot gives each key
+        file's content as it read it (``credentials_json``,
+        ``private_key_pem``) in place of its path, so the connection signs in
+        with the key its fingerprint hashed.
 
         Raises:
             DataSourceConfigError: The source says where its database is, or
-                how it signs in, in two ways (:meth:`unused_settings`).
+                how it signs in, in two ways (:meth:`unused_settings`), or a
+                snapshot could not read one of its key files.
         """
         _, conflict = self.unused_settings()
         if conflict is not None:
@@ -570,6 +619,17 @@ class DataSource:
         creds.update(overrides)
         if self.dialect == "duckdb":
             _apply_motherduck_token(creds)
+        for kwarg, (_, content_kwarg) in _KEY_FILE_KWARGS.items():
+            pinned = self.key_files.get(kwarg) if self.key_files is not None else None
+            if pinned is None or creds.get(kwarg) != pinned.path:
+                continue  # read live, overridden, or no key file
+            if pinned.content is None:
+                # Not read later instead: by then it may be another account's.
+                raise DataSourceConfigError(
+                    f"The key file {pinned.path} could not be read: {pinned.error}"
+                )
+            del creds[kwarg]
+            creds[content_kwarg] = pinned.content
         return creds
 
     def pool_size(self) -> int:
@@ -607,8 +667,9 @@ class DataSource:
         for the same target with the same credentials share it, and with it
         a pool: the rows they return are the same. For a key file (BigQuery's
         credentials, Snowflake's private key) the file's content counts, not
-        only its path, so a key replaced in place is another identity. The
-        hash shows nothing of what went into it.
+        only its path, so a key replaced in place is another identity; a
+        snapshot hashes the content it read, the content it connects with.
+        The hash shows nothing of what went into it.
 
         A source set up two ways (:meth:`endpoint`) counts the way it would
         not connect too: without it, it was the identity of a source set up
@@ -645,15 +706,14 @@ class DataSource:
             value = self.getenv(variable)
             if value is not None:
                 material[variable] = value
-        for kwarg, digest in _KEY_FILE_KWARGS.items():
-            key_file = material.get(kwarg)
-            if not isinstance(key_file, str):
+        for kwarg, (digest, _) in _KEY_FILE_KWARGS.items():
+            path = material.get(kwarg)
+            if not isinstance(path, str):
                 continue
-            try:
-                with open(os.path.expanduser(key_file), "rb") as fh:
-                    material[digest] = hashlib.sha256(fh.read()).hexdigest()
-            except OSError:
-                pass  # connect() reports the missing file; the path alone is the identity
+            content = self._key_file(kwarg, path).content
+            # Unread, the path alone is the identity; connect() reports why.
+            if content is not None:
+                material[digest] = hashlib.sha256(content).hexdigest()
         payload = json.dumps([self.dialect, sorted(material.items())], default=str)
         return hashlib.sha256(payload.encode()).hexdigest()[:16]
 

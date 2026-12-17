@@ -358,27 +358,23 @@ class TestCacheRace:
         assert stored["datasource"] == key_of_one
         assert key_of_one != implicit_datasource_key("duckdb")
 
-    @pytest.mark.parametrize("replaced", [False, True])
-    async def test_a_result_is_stored_only_while_its_key_holds(
-        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, replaced: bool
+    async def test_the_key_and_the_connection_read_one_key_file(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A BigQuery credentials file names its own service account. One
-        replaced while the query ran may have signed it in as another account,
-        with other grants: its rows are returned, and not stored under the
-        first account's key."""
+        replaced while the cache lookup awaits must not sign the query in as
+        the other account, whose rows would be stored under the first one's
+        key: the key and the connection use the content read once."""
         from orionbelt.api import query_cache
 
         key = tmp_path / "sa.json"
-        key.write_text('{"client_email": "a@x"}')
+        key.write_bytes(b'{"client_email": "a@x"}')
         monkeypatch.setenv("BIGQUERY_PROJECT", "p")
         monkeypatch.setenv("BIGQUERY_CREDENTIALS_FILE", str(key))
-
-        async def run() -> Any:
-            if replaced:
-                key.write_text('{"client_email": "b@x"}')
-            return execute_sql("SELECT 1 AS x", dialect="duckdb")
+        keyed: list[str] = []
 
         def plan(**kwargs: Any) -> SimpleNamespace:
+            keyed.append(kwargs["datasource"])
             return SimpleNamespace(
                 datasource=kwargs["datasource"],
                 cache_key="k",
@@ -386,20 +382,28 @@ class TestCacheRace:
             )
 
         async def miss(_cache: Any, _key: str) -> None:
-            return None
+            key.write_bytes(b'{"client_email": "b@x"}')  # another account's
 
         stored: list[str] = []
 
         async def store(**kwargs: Any) -> None:
             stored.append(kwargs["key"])
 
+        connected: list[DataSource] = []
+        result = execute_sql("SELECT 1 AS x", dialect="duckdb")
+
+        def run(sql: str, *, source: DataSource, **kwargs: Any) -> Any:
+            connected.append(source)
+            return result
+
         with (
             patch.object(query_cache, "resolve_cache_plan", side_effect=plan),
             patch.object(query_cache, "try_cache_get", side_effect=miss),
             patch.object(query_cache, "try_cache_set", side_effect=store),
             patch.object(query_cache, "build_result_columns", return_value=[]),
+            patch.object(query_cache, "execute_sql", side_effect=run),
         ):
-            result = await query_cache.execute_query_with_cache(
+            await query_cache.execute_query_with_cache(
                 store=None,
                 model=None,
                 compile_result=SimpleNamespace(
@@ -409,11 +413,12 @@ class TestCacheRace:
                 dialect="bigquery",
                 cache=MagicMock(),
                 cache_config=MagicMock(),
-                run=run,
             )
 
-        assert result.exec_result.rows == [[1]]
-        assert stored == ([] if replaced else ["k"])
+        (source,) = connected
+        assert source.credentials()["credentials_json"] == b'{"client_email": "a@x"}'
+        assert keyed == [datasource_key_for(source)]
+        assert stored == ["k"]
 
     async def test_a_misconfigured_default_connection_is_an_execution_error(
         self, monkeypatch: pytest.MonkeyPatch

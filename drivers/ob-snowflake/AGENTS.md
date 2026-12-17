@@ -32,7 +32,8 @@ queries, compiles them to snowflake SQL via the OrionBelt CompilationPipeline
 | user | str | Snowflake username |
 | password | str | Snowflake password |
 | private_key_file | str | PKCS#8 private key of a key pair, in place of a password (a `TYPE = SERVICE` user has none); `~` expanded |
-| private_key_file_pwd | str | Passphrase of an encrypted key file |
+| private_key_file_pwd | str | Passphrase of an encrypted key file, or of `private_key_pem` |
+| private_key_pem | bytes | The content of a `private_key_file`, in its place: OBSL reads the key once per query and signs in with that content |
 | database | str | Default database |
 | schema | str | Default schema |
 | warehouse | str | Virtual warehouse |

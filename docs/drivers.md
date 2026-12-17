@@ -440,8 +440,9 @@ that user. `SNOWFLAKE_PASSWORD` still works where Snowflake allows it. A source
 signs in one way: a named source's own key file or password decides, and a shared
 one counts only where it sets neither. Both set side by side are refused, with a
 message naming them. Replacing the key file is a new login: connections and cached
-results of the old key are not reused. It needs snowflake-connector-python 3.8.1 or
-later.
+results of the old key are not reused. Each query reads the key file once and signs
+in with what it read, so a key replaced while a query runs takes effect from the next
+query. It needs snowflake-connector-python 3.8.1 or later.
 
 The container makes **outbound** connections to the database — no extra port mapping needed for that. Works with cloud databases (Snowflake, Databricks, etc.) out of the box.
 

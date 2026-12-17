@@ -116,6 +116,35 @@ def test_connect_with_a_key_pair() -> None:
         assert "password" not in kwargs
 
 
+def test_connect_with_the_content_of_a_key() -> None:
+    """A caller that read the key file once signs in with what it read: the
+    connector gets the key decrypted, as it makes one of a key file."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.BestAvailableEncryption(b"phrase"),
+    )
+    with patch("snowflake.connector.connect") as mock_connect:
+        mock_connect.return_value = _make_mock_native()
+        ob_snowflake.connect(
+            account="xy12345", user="svc", private_key_pem=pem, private_key_file_pwd="phrase"
+        )
+        kwargs = mock_connect.call_args.kwargs
+        der = serialization.load_der_private_key(kwargs["private_key"], password=None)
+        assert der.public_key().public_numbers() == key.public_key().public_numbers()
+        assert "private_key_file" not in kwargs
+        assert "private_key_file_pwd" not in kwargs
+
+        with pytest.raises(ValueError, match="not both"):
+            ob_snowflake.connect(
+                account="xy12345", user="svc", private_key_pem=pem, private_key_file="k.p8"
+            )
+
+
 def test_connect_asks_for_exact_decimals() -> None:
     """NUMBER with a scale must arrive as ``decimal128``, not as a float.
 

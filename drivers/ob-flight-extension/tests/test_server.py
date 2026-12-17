@@ -608,44 +608,6 @@ class TestFlightCacheEnvelope:
     surface rebuilds fresh, carried as ``cache.set`` kwargs.)
     """
 
-    def test_a_result_whose_key_changed_while_it_ran_is_not_stored(self, tmp_path: Any) -> None:
-        """A BigQuery credentials file names its own service account: one
-        replaced while the query ran may have signed it in as another, whose
-        rows must not be stored under the first account's key."""
-        from ob_flight.datasources import implicit_datasource
-
-        key = tmp_path / "sa.json"
-        key.write_text('{"client_email": "a@x"}')
-        env = {"BIGQUERY_PROJECT": "p", "BIGQUERY_CREDENTIALS_FILE": str(key)}
-        source = implicit_datasource("bigquery", env).snapshot()
-        stored: list[str] = []
-
-        class FakeCache:
-            async def set(self, key: str, payload: bytes, **kwargs: Any) -> None:
-                stored.append(key)
-
-        server = _make_server()
-        server._cache = FakeCache()
-        meta = {
-            "key": "k1",
-            "ttl": 60,
-            "physical_tables": ["t"],
-            "datasource": "bigquery",
-            "model_id": "m",
-            "sql": "SELECT 1",
-            "dialect": "bigquery",
-            "source": source,
-            "fingerprint": source.fingerprint(),
-        }
-        table = pa.table({"x": [1]})
-
-        key.write_text('{"client_email": "b@x"}')
-        server._cache_put_table(table, meta)
-        assert stored == []
-
-        server._cache_put_table(table, {**meta, "fingerprint": source.fingerprint()})
-        assert stored == ["k1"]
-
     def test_flight_cache_payload_is_decodable_by_rest(self) -> None:
         import json
 

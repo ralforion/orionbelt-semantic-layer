@@ -452,6 +452,87 @@ class TestIdentity:
         assert implicit_datasource("mysql", {}).pool_size() == 5
 
 
+class TestPinnedKeyFiles:
+    """A snapshot reads its key files once: its fingerprint hashes that
+    content, and its connection signs in with it. A key file replaced while
+    a query runs, with another account's key (and back), changes neither."""
+
+    A = b'{"client_email": "a@x"}'
+    B = b'{"client_email": "b@x"}'
+
+    @staticmethod
+    def _bigquery(key: Any) -> DataSource:
+        return implicit_datasource(
+            "bigquery", {"BIGQUERY_PROJECT": "p", "BIGQUERY_CREDENTIALS_FILE": str(key)}
+        )
+
+    def test_a_snapshot_signs_in_with_the_key_it_hashed(self, tmp_path: Any) -> None:
+        key = tmp_path / "sa.json"
+        key.write_bytes(self.A)
+        live = self._bigquery(key)
+        pinned = live.snapshot()
+        keyed = pinned.fingerprint()
+        # The same identity as before snapshots pinned: no cache key changes.
+        assert keyed == live.fingerprint()
+
+        key.write_bytes(self.B)
+
+        assert pinned.fingerprint() == keyed
+        assert live.fingerprint() != keyed
+        creds = pinned.credentials()
+        assert creds["credentials_json"] == self.A
+        assert "credentials_file" not in creds
+        assert live.credentials()["credentials_file"] == str(key)
+
+    def test_a_snapshots_snapshot_keeps_what_it_read(self, tmp_path: Any) -> None:
+        key = tmp_path / "sa.json"
+        key.write_bytes(self.A)
+        pinned = self._bigquery(key).snapshot()
+        key.write_bytes(self.B)
+
+        assert pinned.snapshot() is pinned
+
+    def test_a_snowflake_key_is_handed_over_with_its_passphrase(self, tmp_path: Any) -> None:
+        key = tmp_path / "svc.p8"
+        key.write_bytes(b"PEM A")
+        env = {
+            "SNOWFLAKE_ACCOUNT": "xy12345",
+            "SNOWFLAKE_USER": "svc",
+            "SNOWFLAKE_PRIVATE_KEY_FILE": str(key),
+            "SNOWFLAKE_PRIVATE_KEY_FILE_PWD": "phrase",
+        }
+        pinned = implicit_datasource("snowflake", env).snapshot()
+        key.write_bytes(b"PEM B")
+
+        creds = pinned.credentials()
+        assert creds["private_key_pem"] == b"PEM A"
+        assert creds["private_key_file_pwd"] == "phrase"
+        assert "private_key_file" not in creds
+
+    def test_an_overridden_key_file_hands_over_no_content(self, tmp_path: Any) -> None:
+        """Signing in as the caller drops the service's key (``user_login``):
+        its content is not handed over in its place."""
+        key = tmp_path / "svc.p8"
+        key.write_bytes(b"PEM A")
+        env = {"SNOWFLAKE_ACCOUNT": "xy12345", "SNOWFLAKE_PRIVATE_KEY_FILE": str(key)}
+        pinned = implicit_datasource("snowflake", env).snapshot()
+
+        creds = pinned.credentials(private_key_file=None, private_key_file_pwd=None)
+        assert creds["private_key_file"] is None
+        assert "private_key_pem" not in creds
+
+    def test_a_key_file_it_could_not_read_is_not_read_later(self, tmp_path: Any) -> None:
+        """By then it may hold another account's key."""
+        key = tmp_path / "sa.json"
+        pinned = self._bigquery(key).snapshot()
+        keyed = pinned.fingerprint()
+        key.write_bytes(self.B)
+
+        assert pinned.fingerprint() == keyed
+        with pytest.raises(DataSourceConfigError, match="could not be read"):
+            pinned.credentials()
+
+
 @pytest.fixture
 def fresh_pools() -> Any:
     db_router.close_all_pools()
@@ -484,6 +565,23 @@ class TestPools:
 
         hosts = [c.kwargs["host"] for c in module.connect.call_args_list]
         assert hosts == ["eu.shop.internal", "us.shop.internal"]
+
+    def test_a_pool_connects_with_the_key_its_query_was_keyed_by(
+        self, tmp_path: Any, fresh_pools: None
+    ) -> None:
+        key = tmp_path / "sa.json"
+        key.write_bytes(b'{"client_email": "a@x"}')
+        env = {"BIGQUERY_PROJECT": "p", "BIGQUERY_CREDENTIALS_FILE": str(key)}
+        pinned = implicit_datasource("bigquery", env).snapshot()
+        key.write_bytes(b'{"client_email": "b@x"}')
+        module = MagicMock()
+        with (
+            patch("importlib.import_module", return_value=module),
+            db_router.get_connection(pinned),
+        ):
+            pass
+
+        assert module.connect.call_args.kwargs["credentials_json"] == b'{"client_email": "a@x"}'
 
     def test_one_target_under_two_names_reuses_the_connection(self, fresh_pools: None) -> None:
         env = {"OBSL_DATABASES": "a,b", "DB_A_TYPE": "mysql", "DB_B_TYPE": "mysql"}

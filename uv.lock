@@ -2565,6 +2565,7 @@ name = "ob-snowflake"
 version = "3.3.1"
 source = { editable = "drivers/ob-snowflake" }
 dependencies = [
+    { name = "cryptography" },
     { name = "ob-driver-core" },
     { name = "pyarrow" },
     { name = "snowflake-connector-python" },
@@ -2584,6 +2585,7 @@ sqlalchemy = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=3.1.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
     { name = "ob-driver-core", editable = "drivers/ob-driver-core" },
     { name = "pyarrow", specifier = ">=16.0" },
