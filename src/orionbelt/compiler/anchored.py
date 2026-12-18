@@ -250,7 +250,7 @@ def _conform_one(
         read |= filter_tables(condition)
     joined = {foreign}
     for step in graph.find_join_path({foreign}, read | {foreign}):
-        new_object = step.to_object
+        new_object = step.reached
         obj = model.data_objects.get(new_object)
         if new_object in joined or obj is None:
             continue

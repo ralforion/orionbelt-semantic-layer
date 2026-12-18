@@ -46,7 +46,14 @@ from orionbelt.compiler.filters import (
     collect_measure_filter_objects,
     static_filter_unreachable_error,
 )
-from orionbelt.compiler.graph import JoinGraph, JoinStep, joined_beneath, path_overrides
+from orionbelt.compiler.graph import (
+    JoinGraph,
+    JoinStep,
+    Roles,
+    Waypoint,
+    joined_beneath,
+    path_overrides,
+)
 from orionbelt.compiler.null_rejection import can_hold_without
 from orionbelt.compiler.type_resolver import (
     SOLE_REFERENCE,
@@ -1772,6 +1779,38 @@ class ResolvedFilter:
     #: The anchored measures that read this filter inside a conformed fact's
     #: subquery (``conformed_filters``) rather than in the leg's WHERE.
     conformed_for: frozenset[str] = frozenset()
+    #: The roles each condition tests, as ``(data object, via)``, one entry
+    #: per condition of :func:`~orionbelt.compiler.filter_resolution.conjuncts`,
+    #: in that order; empty when the filter tests no role. Recorded as the
+    #: filter is built, not found later by comparing expressions: ``Channel``
+    #: and ``Purchase Channel`` render the same predicate, and a ``notblank``
+    #: is two conditions.
+    conjunct_roles: tuple[frozenset[tuple[str, str]], ...] = ()
+
+    @property
+    def waypoints(self) -> set[str]:
+        """Every ``via`` this filter's conditions read their tables through."""
+        return {via for roles in self.conjunct_roles for _, via in roles}
+
+    def role_conditions(self) -> list[tuple[Expr, set[tuple[str, str]]]]:
+        """Each condition the filter ANDs, with the roles it tests."""
+        from orionbelt.compiler.filter_resolution import conjuncts
+
+        parts = conjuncts(self.expression)
+        if len(self.conjunct_roles) == len(parts):
+            return [
+                (part, set(roles)) for part, roles in zip(parts, self.conjunct_roles, strict=True)
+            ]
+        # No role, or an expression rewritten since: every condition keeps
+        # every role, so none is applied where its role is not reached.
+        every = {role for roles in self.conjunct_roles for role in roles}
+        return [(part, set(every)) for part in parts]
+
+    def conditions(self) -> list[tuple[Expr, set[str]]]:
+        """Each condition the filter ANDs, with the ``via``s of the roles it
+        tests: a union leg applies the conditions whose tables and waypoints
+        it reaches."""
+        return [(part, {via for _, via in roles}) for part, roles in self.role_conditions()]
 
 
 @dataclass(frozen=True)
@@ -1817,7 +1856,7 @@ class ResolvedQuery:
     measure_source_objects: set[str] = field(default_factory=set)
     metric_components: dict[str, ResolvedMeasure] = field(default_factory=dict)
     use_path_names: list[UsePathName] = field(default_factory=list)
-    via_constraints: dict[str, str] = field(default_factory=dict)
+    via_constraints: dict[str, Waypoint] = field(default_factory=dict)
     dimensions_exclude: bool = False
     allow_fan_out: bool = False
     """The query said its joins' row duplication is understood and intended.
@@ -2141,6 +2180,10 @@ class _ResolutionContext:
     #: Per anchored measure, :func:`conformed_reach`: the objects a filter may
     #: read to be applied inside that measure's conformed subqueries.
     conformed_reach: dict[str, dict[str, set[str]]] = field(default_factory=dict)
+    #: Per data object, the ``via`` of each selected role on it and the
+    #: dimensions selecting it: two are two roles of one object, which a plan
+    #: with one fact cannot read at once (``_refuse_selected_roles``).
+    selected_roles: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
 def _resolve_effective_grain(
@@ -2271,7 +2314,11 @@ class QueryResolver:
         # WHERE filters are resolved much later, so the objects they reference
         # are collected up front — the base has to be able to reach them, or
         # the filter is silently dropped as unreachable further down.
-        where_filter_objects = self._collect_where_filter_objects(query, model)
+        filter_waypoints: dict[str, dict[str, list[str]]] = {}
+        where_filter_fields = self._collect_where_filter_objects(query, model, filter_waypoints)
+        where_filter_objects = set(where_filter_fields)
+        self._route_filtered_roles(ctx, filter_waypoints)
+        self._use_path_names_as_waypoints(ctx, query)
         ctx.result.base_object = self._select_base_object(ctx, where_filter_objects)
         if ctx.result.base_object:
             ctx.result.required_objects.add(ctx.result.base_object)
@@ -2406,21 +2453,63 @@ class QueryResolver:
         # 4. Validate usePathNames before building join graph
         self._validate_use_path_names(ctx, query.use_path_names)
 
-        # 5. Resolve join paths
+        self._refuse_selected_roles(ctx)
+
+        # 5. Resolve join paths: one plan for every object the query names,
+        # selected or filtered. Each is reached from the nearest of them
+        # (``JoinGraph.find_join_path``), so the same filters in another order
+        # join the same way and return the same rows.
         ctx.graph = JoinGraph.of(model, use_path_names=query.use_path_names or None)
-        if ctx.result.base_object and len(ctx.result.required_objects) > 1:
+        filtered = self._filter_objects_to_plan(ctx, where_filter_objects)
+        planned = ctx.result.required_objects | filtered
+        if ctx.result.base_object and len(planned) > 1:
             ambiguous: dict[str, list[list[str]]] = {}
             ctx.result.join_steps = ctx.graph.find_join_path(
                 {ctx.result.base_object},
-                ctx.result.required_objects,
+                planned,
                 via_constraints=ctx.result.via_constraints or None,
                 ambiguous=ambiguous,
             )
+            # What a filter joins is read, as a selected field's object is.
+            ctx.result.required_objects |= filtered & {
+                step.reached for step in ctx.result.join_steps
+            }
             # A dimension the query reaches by two equally close routes is two
             # different roles of one data object, and they select different
             # rows. Refused rather than picked — the same stance the filter
             # path takes, since a projected dimension is no more guessable.
             for object_name, routes in sorted(ambiguous.items()):
+                way = ctx.result.via_constraints.get(object_name)
+                if isinstance(way, frozenset) and len(ctx.selected_roles.get(object_name, {})) > 1:
+                    continue  # two selected roles: refused by _refuse_selected_roles
+                if isinstance(way, frozenset):
+                    # Paths named to it from several objects the query reaches.
+                    ctx.errors.append(
+                        SemanticError(
+                            code="AMBIGUOUS_JOIN_PATH",
+                            message=(
+                                f"usePathNames names a path to '{object_name}' from "
+                                f"{' and '.join(repr(s) for s in sorted(way))}, and this "
+                                f"query reaches more than one of them. It joins "
+                                f"'{object_name}' once, so it reaches it one way only."
+                            ),
+                            path="usePathNames",
+                            hint=(
+                                "Name one path to each data object the query reaches, or "
+                                "declare each role as a dimension with 'via' and 'pathName'."
+                            ),
+                        )
+                    )
+                    continue
+                if object_name in filtered and not any(
+                    dim.object_name == object_name for dim in ctx.result.dimensions
+                ):
+                    ctx.errors.append(
+                        filter_resolution.ambiguous_filter_object(
+                            where_filter_fields[object_name], object_name, routes
+                        )
+                    )
+                    continue
                 names = (
                     ", ".join(
                         f"'{dim.name}'"
@@ -2453,7 +2542,7 @@ class QueryResolver:
         if ctx.result.base_object:
             ctx.joined_objects.add(ctx.result.base_object)
         for step in ctx.result.join_steps:
-            ctx.joined_objects.add(step.to_object)
+            ctx.joined_objects.add(step.reached)
 
         # Detect required objects that the star-schema planner cannot reach.
         # Many-to-one joins are forward-only (reverse traversal would inflate
@@ -2644,7 +2733,15 @@ class QueryResolver:
         if dim_def and dim_def.via:
             resolved_dim.via = dim_def.via
             ctx.result.required_objects.add(dim_def.via)
-            ctx.result.via_constraints[resolved_dim.object_name] = dim_def.via
+            roles = ctx.selected_roles.setdefault(resolved_dim.object_name, {})
+            roles.setdefault(dim_def.via, []).append(dim_ref.name)
+            # Several roles selected (a query over several facts, each its
+            # own): each plan takes the one it reaches, not the one selected
+            # last (``JoinGraph.find_join_path``).
+            vias = sorted(roles)
+            ctx.result.via_constraints[resolved_dim.object_name] = (
+                vias[0] if len(vias) == 1 else Roles(vias)
+            )
         if coalesce_alias is not None:
             resolved_dim.coalesce_alias = coalesce_alias
         else:
@@ -3845,8 +3942,16 @@ class QueryResolver:
     # -- base object selection -----------------------------------------------
 
     @staticmethod
-    def _collect_where_filter_objects(query: QueryObject, model: SemanticModel) -> set[str]:
-        """Data objects the query's WHERE clause references.
+    def _collect_where_filter_objects(
+        query: QueryObject,
+        model: SemanticModel,
+        waypoints: dict[str, dict[str, list[str]]] | None = None,
+    ) -> dict[str, list[str]]:
+        """Data objects the query's WHERE clause references, each with the
+        fields that name it, in the order written.
+
+        A filtered dimension with a ``via`` names its waypoint too, and the
+        waypoint is recorded in *waypoints*: object → via → the fields naming it.
 
         Walks ``query.where`` recursively; each ``field`` is either a dimension
         name or a qualified ``DataObject.Column``. Measure names are skipped —
@@ -3861,7 +3966,14 @@ class QueryResolver:
         reads as well — the predicate is only as reachable as the columns it
         compares.
         """
-        found: set[str] = set()
+        found: dict[str, list[str]] = {}
+
+        def add(objects: set[str] | list[str], field: str) -> None:
+            for name in objects:
+                fields = found.setdefault(name, [])
+                if field not in fields:
+                    fields.append(field)
+
         measure_names = model.effective_measures
 
         def visit(item: QueryFilterItem) -> None:
@@ -3875,15 +3987,20 @@ class QueryResolver:
             dimension = model.dimensions.get(field)
             if dimension is not None:
                 if dimension.view:
-                    found.add(dimension.view)
-                    found.update(model.column_reference_objects(dimension.view, dimension.column))
+                    add([dimension.view], field)
+                    add(model.column_reference_objects(dimension.view, dimension.column), field)
+                    if dimension.via:
+                        add([dimension.via], field)
+                        if waypoints is not None:
+                            vias = waypoints.setdefault(dimension.view, {})
+                            vias.setdefault(dimension.via, []).append(field)
                 return
             if "." in field:
                 object_name, _, column_name = field.partition(".")
                 object_name, column_name = object_name.strip(), column_name.strip()
                 if object_name in model.data_objects:
-                    found.add(object_name)
-                    found.update(model.column_reference_objects(object_name, column_name))
+                    add([object_name], field)
+                    add(model.column_reference_objects(object_name, column_name), field)
 
         for entry in query.where:
             visit(entry)
@@ -4049,7 +4166,7 @@ class QueryResolver:
         parents = sorted(
             {parent for name in names if (parent := self._parent_of(ctx, name, reached))} | required
         )
-        joined = {base} | {step.to_object for step in ctx.result.join_steps}
+        joined = {base} | {step.reached for step in ctx.result.join_steps}
         legs: list[ChildlessLeg] = []
         for parent in parents:
             needed = sorted(name for name, owner in admitting.items() if owner == parent)
@@ -4469,10 +4586,141 @@ class QueryResolver:
 
     # -- usePathNames validation ---------------------------------------------
 
+    @staticmethod
+    def _route_filtered_roles(
+        ctx: _ResolutionContext, waypoints: dict[str, dict[str, list[str]]]
+    ) -> None:
+        """Route each filtered dimension's object through its ``via``.
+
+        The query joins an object once, so its filters and selected fields
+        must agree on the role: ``Fact Date`` (via ``Fact``) and ``C Date``
+        (via ``C``) on one ``Dates`` would both bind to whichever route won,
+        and which one did followed the order of the filters. Two waypoints
+        are refused instead, as two equally near routes are.
+        """
+        for obj_name, vias in waypoints.items():
+            # Every role selected on it, not the last one: which came last is
+            # the order of the selection, not an answer.
+            selected = set(ctx.selected_roles.get(obj_name, {}))
+            if len(vias) == 1 and (not selected or set(vias) <= selected):
+                if not selected:
+                    ctx.result.via_constraints[obj_name] = next(iter(vias))
+                continue
+            fields = [field for named in vias.values() for field in named]
+            roles = sorted({*vias, *selected})
+            ctx.errors.append(
+                SemanticError(
+                    code="AMBIGUOUS_JOIN_PATH",
+                    message=(
+                        f"Filter field {', '.join(repr(f) for f in fields)} reads "
+                        f"'{obj_name}' through "
+                        f"{' and '.join(repr(r) for r in roles)}. The query joins "
+                        f"'{obj_name}' once, so it can read it in one role only."
+                    ),
+                    path="where",
+                    hint=(
+                        "Filter one role per query, or declare each role with 'via' "
+                        "and 'pathName' so each joins its own copy of the table."
+                    ),
+                )
+            )
+
+    @staticmethod
+    def _refuse_selected_roles(ctx: _ResolutionContext) -> None:
+        """Refuse two selected roles of one object in a plan with one fact.
+
+        ``Fact Date`` (via ``Fact``) and ``C Date`` (via ``C``) on one
+        ``Dates``: the plan joins ``Dates`` once, so both columns showed the
+        role whose dimension was selected last. A query over several facts
+        keeps them: each fact's leg projects the role it reaches and pads the
+        other. Declared with ``pathName``, each role is its own object.
+        """
+        if ctx.result.requires_cfl:
+            return
+        for obj_name, roles in sorted(ctx.selected_roles.items()):
+            if len(roles) < 2:
+                continue
+            names = ", ".join(repr(name) for named in roles.values() for name in named)
+            ctx.errors.append(
+                SemanticError(
+                    code="AMBIGUOUS_JOIN_PATH",
+                    message=(
+                        f"{names} read '{obj_name}' through "
+                        f"{' and '.join(repr(via) for via in sorted(roles))}. The query "
+                        f"joins '{obj_name}' once, so it reads it in one role only."
+                    ),
+                    path="select.dimensions",
+                    hint=(
+                        "Select one role per query, or declare each role with 'via' and "
+                        "'pathName' so each joins its own copy of the table."
+                    ),
+                )
+            )
+
+    @staticmethod
+    def _use_path_names_as_waypoints(ctx: _ResolutionContext, query: QueryObject) -> None:
+        """Each ``usePathNames`` entry routes its target through its source.
+
+        Naming the path from ``C`` to ``Dates`` says how this query reaches
+        ``Dates``: through ``C``, as a ``via:`` waypoint would, and not through
+        another object that also joins it. A dimension's own ``via`` is the
+        more specific statement and is kept.
+
+        Paths named to one target from several objects (each fact its own
+        shipping date) are kept as a set: each plan, the base's or a union
+        leg's, takes the one it reaches, and one reaching two is refused
+        (``JoinGraph.find_join_path``). Picking the first listed made the
+        answer follow the order of the entries.
+        """
+        sources: dict[str, set[str]] = {}
+        for entry in query.use_path_names:
+            sources.setdefault(entry.target, set()).add(entry.source)
+        for target, named in sorted(sources.items()):
+            way: Waypoint = next(iter(named)) if len(named) == 1 else frozenset(named)
+            ctx.result.via_constraints.setdefault(target, way)
+
+    @staticmethod
+    def _filter_objects_to_plan(ctx: _ResolutionContext, filter_objects: set[str]) -> set[str]:
+        """The WHERE objects joined in the query's one join plan.
+
+        Not one an anchored measure reaches by conforming: its filter is
+        applied inside that fact's subquery
+        (``_push_filters_into_conformed_facts``), not on a join from the base.
+        """
+        conformed = {
+            obj for facts in ctx.conformed_reach.values() for objs in facts.values() for obj in objs
+        }
+        return filter_objects - conformed
+
     def _validate_use_path_names(
         self, ctx: _ResolutionContext, use_path_names: list[UsePathName]
     ) -> None:
-        """Validate usePathNames references."""
+        """Validate usePathNames references.
+
+        Two path names for one ``(source, target)`` pair are refused: the
+        query joins that pair once, and the order of the entries decided
+        which one it was.
+        """
+        named: dict[tuple[str, str], set[str]] = {}
+        for upn in use_path_names:
+            named.setdefault((upn.source, upn.target), set()).add(upn.path_name)
+        for (source, target), paths in sorted(named.items()):
+            if len(paths) > 1:
+                ctx.errors.append(
+                    SemanticError(
+                        code="AMBIGUOUS_JOIN_PATH",
+                        message=(
+                            f"usePathNames names {' and '.join(repr(p) for p in sorted(paths))} "
+                            f"for the join from '{source}' to '{target}'. The query joins "
+                            f"them once, so it uses one path only."
+                        ),
+                        path="usePathNames",
+                        hint=(
+                            "Name one path per pair, or declare each role as a dimension "
+                            "with 'via' and 'pathName'."
+                        ),
+                    )
+                )
         for upn in use_path_names:
             if upn.source not in ctx.model.data_objects:
                 ctx.errors.append(

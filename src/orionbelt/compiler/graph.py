@@ -6,10 +6,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import networkx as nx
 
@@ -18,6 +18,23 @@ from orionbelt.ast.nodes import JoinType as ASTJoinType
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import UsePathName
 from orionbelt.models.semantic import Cardinality, DataObject, SemanticModel
+
+
+class Roles(frozenset[str]):
+    """The ``via``s of several selected roles of one data object.
+
+    A plan reads the one it reaches, its own fact's where it reaches more:
+    each fact shows its own role. Paths named to one target from several
+    objects are a plain ``frozenset``, with no such preference: two of them
+    a plan reaches are a tie however the plan starts.
+    """
+
+
+#: How a target is entered: through one object, or, where a query names paths
+#: to it from several (a ``frozenset``) or selects several of its roles
+#: (:class:`Roles`), through whichever of them a plan reaches
+#: (:meth:`JoinGraph.find_join_path`).
+Waypoint = str | frozenset[str]
 
 
 @dataclass
@@ -40,6 +57,12 @@ class JoinStep:
     loop - reasons about the query as a walk over the graph, and containment is
     an edge of that walk however it is rendered.
     """
+
+    @property
+    def reached(self) -> str:
+        """The object this step arrives at: ``to_object``, or for a step walked
+        against its declared direction, ``from_object``."""
+        return self.from_object if self.reversed else self.to_object
 
 
 def _join_type_for(edge_data: dict[str, object]) -> ASTJoinType:
@@ -513,18 +536,24 @@ class JoinGraph:
         self,
         from_objects: set[str],
         to_objects: set[str],
-        via_constraints: dict[str, str] | None = None,
+        via_constraints: Mapping[str, Waypoint] | None = None,
         prefer_from: str | None = None,
         ambiguous: dict[str, list[list[str]]] | None = None,
     ) -> list[JoinStep]:
         """Find a minimal join path connecting all required data objects.
 
-        Uses shortest path for each target object from the set of source
-        objects, ranked by :meth:`role_candidates` so the choice among several
-        reachable roles is deterministic rather than set-order dependent.
+        Each target is reached from the nearest of the objects this call names
+        (*from_objects* and the other targets), ranked by
+        :meth:`role_candidates`: the shortest route, then the source closest
+        to the base. So the route to an object never depends on the order the
+        targets come in, or on their names: a filter naming ``C`` and one
+        naming ``Dates`` reach ``Dates`` the same way whichever comes first.
 
         *via_constraints* maps ``target → via``: for constrained targets, only
         the ``via`` object is used as the source so the path is forced through it.
+        A set of objects (paths named to the target from several) is decided
+        here, per plan: the one this plan reaches, and two it reaches are a tie,
+        recorded in *ambiguous* like any other.
         *prefer_from* is the query's base object, which breaks ties in favour of
         the role it reaches directly.
 
@@ -535,33 +564,86 @@ class JoinGraph:
         """
         steps: list[JoinStep] = []
         visited_edges: set[tuple[str, str]] = set()
-        via = via_constraints or {}
 
-        # Process via waypoints first so they are in source_list when their
-        # constrained targets are processed.
-        all_targets = to_objects - from_objects
-        via_targets = {t for t in all_targets if t in via}
-        non_via_targets = all_targets - via_targets
-        via_waypoints = {via[t] for t in via_targets} - from_objects - via_targets
-        ordered_targets = sorted(via_waypoints) + sorted(non_via_targets) + sorted(via_targets)
-
-        source_list = list(from_objects)
         # A single starting object *is* the anchor — that is how the planner
         # calls this, from the query's base. Without it the tie-break falls
         # back to the source name, which is deterministic but arbitrary: it
         # bound a date filter to whichever fact sorted first.
         anchor = prefer_from or (next(iter(from_objects)) if len(from_objects) == 1 else None)
 
-        for target in ordered_targets:
-            sources = [via[target]] if target in via and via[target] in source_list else source_list
-            candidates = self.role_candidates(set(sources), target, prefer_from=anchor)
-            if len(candidates) > 1 and ambiguous is not None:
-                ambiguous[target] = candidates
-            best_path = candidates[0] if candidates else None
-
-            if best_path is None:
+        # A target nothing given reaches is left out, as is a route from it.
+        reached = set(from_objects).union(
+            *(nx.descendants(self._traversable, o) for o in from_objects if o in self._traversable)
+        )
+        via: dict[str, str] = {}
+        undecided: dict[str, list[str]] = {}
+        for target, given in (via_constraints or {}).items():
+            if isinstance(given, str):
+                via[target] = given
                 continue
+            usable = sorted(source for source in given if source in reached)
+            own = [source for source in usable if source in from_objects]
+            if len(usable) == 1:
+                via[target] = usable[0]
+            elif isinstance(given, Roles) and len(own) == 1:
+                # The plan's own start: a fact reads its own role.
+                via[target] = own[0]
+            elif usable:
+                undecided[target] = usable
+        wanted = set(to_objects)
+        while True:
+            # Via waypoints are targets too: their constrained targets are
+            # reached from them. A waypoint whose own way in is fixed brings
+            # its waypoint in turn (C -> Dates -> Months, both named).
+            planned = set(wanted) - set(from_objects)
+            frontier = list(planned)
+            while frontier:
+                way = via.get(frontier.pop())
+                if way is not None and way not in planned and way not in from_objects:
+                    planned.add(way)
+                    frontier.append(way)
+            targets = sorted(t for t in planned if t in reached)
+            named = set(from_objects) | set(targets)
+            pinned = {t for t in targets if t in via and via[t] in named}
+            routes: dict[str, list[str]] = {}
+            ties: dict[str, list[list[str]]] = {}
+            for target in targets:
+                sources = named - {target}
+                if target in pinned:
+                    sources = {via[target]}
+                candidates = self.role_candidates(sources, target, prefer_from=anchor)
+                if len(candidates) > 1:
+                    ties[target] = candidates
+                if candidates:
+                    routes[target] = candidates[0]
+            order = self._join_order(routes, set(from_objects), pinned, anchor, ties)
+            # A route passing through an object whose way in is fixed (a
+            # ``usePathNames`` target the query does not name itself) enters it
+            # by that way too: the object joins the plan, and routes beyond it
+            # start there. Grouping by a month read through a named date path
+            # reads the same date whether or not the date is selected. A route
+            # a cycle falls back on counts too.
+            # Every candidate of a tie too, and every shortest way into the
+            # same final join: which of them came first follows the object
+            # names, and a role is one final join however it was reached.
+            candidates_seen = [*order, *(path for tied in ties.values() for path in tied)]
+            passed = {
+                node
+                for path in candidates_seen
+                for node in self._on_same_role_routes(path)
+                if (node in via or node in undecided) and node not in named and node in reached
+            }
+            if not passed:
+                break
+            wanted |= passed
+        if ambiguous is not None:
+            ambiguous.update(ties)
+            # A target named from several objects this plan reaches.
+            for target, usable in undecided.items():
+                if target in named:
+                    ambiguous[target] = [[source, target] for source in usable]
 
+        for best_path in order:
             for i in range(len(best_path) - 1):
                 edge = (best_path[i], best_path[i + 1])
                 rev_edge = (best_path[i + 1], best_path[i])
@@ -600,11 +682,103 @@ class JoinGraph:
                     )
                 steps.append(step)
 
-            # Add target to sources for subsequent lookups
-            if target not in source_list:
-                source_list.append(target)
-
         return steps
+
+    def _on_same_role_routes(self, path: list[str]) -> set[str]:
+        """The objects inside any shortest route from *path*'s start to its
+        end that enters the end by the same final join: *path* is one such
+        route, the one ``networkx`` happened to return.
+
+        Found by distances, not by listing the routes, of which there can be
+        any number: an object is on one when its distance from the start and
+        its distance to the final join's other end add up to the shortest.
+        """
+        if len(path) < 3:
+            return set()
+        start, entry = path[0], path[-2]
+        from_start = nx.single_source_shortest_path_length(self._traversable, start)
+        to_entry = nx.single_source_shortest_path_length(
+            self._traversable.reverse(copy=False), entry
+        )
+        shortest = from_start[entry]
+        return {
+            node
+            for node, distance in from_start.items()
+            if node != start and node in to_entry and distance + to_entry[node] == shortest
+        }
+
+    def _join_order(
+        self,
+        routes: dict[str, list[str]],
+        joined: set[str],
+        pinned: set[str],
+        anchor: str | None,
+        ties: dict[str, list[list[str]]],
+    ) -> list[list[str]]:
+        """*routes* in the order they can be joined: each once the object it
+        starts from is joined.
+
+        Only joins walkable both ways can make two targets each other's
+        nearest; such a cycle is broken from what is already joined
+        (:meth:`_break_cycle`), and a tie found there is added to *ties*.
+        """
+        pending = dict(routes)
+        order: list[list[str]] = []
+        while pending:
+            ready = sorted(t for t, path in pending.items() if path[0] in joined)
+            if not ready:
+                ready = self._break_cycle(pending, joined, pinned, anchor, ties)
+                if not ready:
+                    break
+            for target in ready:
+                order.append(pending.pop(target))
+                joined.add(target)
+        return order
+
+    def _break_cycle(
+        self,
+        routes: dict[str, list[str]],
+        joined: set[str],
+        pinned: set[str],
+        anchor: str | None,
+        ties: dict[str, list[list[str]]],
+    ) -> list[str]:
+        """Re-route the members of a cycle of *routes* that are best reached
+        from *joined*, and return them.
+
+        A member is a target whose route starts at another member. A target
+        whose route a waypoint fixes (*pinned*) keeps it. Of the others, the
+        ones whose route from *joined* ranks best, as :meth:`role_candidates`
+        ranks (shortest, then the source nearest *anchor*), are re-routed: all
+        of them on a tie, so the object names never decide. A member whose
+        route from *joined* ties between roles is recorded in *ties*, as a
+        target that ties is. Nothing to re-route returns an empty list.
+        """
+        members: set[str] = set()
+        for start in routes:
+            chain: list[str] = []
+            node = start
+            while node in routes and node not in chain:
+                chain.append(node)
+                node = routes[node][0]
+            if node in chain:
+                members.update(chain[chain.index(node) :])
+        ranked: list[tuple[tuple[int, int], str, list[list[str]]]] = []
+        for member in members - pinned:
+            fallback = self.role_candidates(joined, member, prefer_from=anchor)
+            if fallback:
+                path = fallback[0]
+                ranked.append(((len(path), self._hops_from(anchor, path[0])), member, fallback))
+        if not ranked:
+            return []
+        best = min(rank for rank, _, _ in ranked)
+        rerouted = sorted(member for rank, member, _ in ranked if rank == best)
+        for rank, member, fallback in ranked:
+            if rank == best:
+                routes[member] = fallback[0]
+                if len(fallback) > 1:
+                    ties[member] = fallback
+        return rerouted
 
     def find_join_path_undirected(
         self,
@@ -733,6 +907,39 @@ class JoinGraph:
         return errors
 
 
+def query_route(steps: list[JoinStep], start: str, end: str) -> list[JoinStep] | None:
+    """The path from *start* to *end* along the query's join tree *steps*,
+    oriented as :meth:`JoinGraph.find_join_path_undirected` orients one (each
+    step from its predecessor, columns swapped where it runs against the
+    declared join), or ``None`` when the tree does not connect them.
+    """
+    tree: nx.Graph[str] = nx.Graph()
+    declared: dict[frozenset[str], JoinStep] = {}
+    for step in steps:
+        tree.add_edge(step.from_object, step.to_object)
+        declared[frozenset((step.from_object, step.to_object))] = step
+    try:
+        nodes: list[str] = nx.shortest_path(tree, start, end)
+    except (nx.NodeNotFound, nx.NetworkXNoPath):
+        return None
+    route: list[JoinStep] = []
+    for pred, succ in zip(nodes, nodes[1:], strict=False):
+        step = declared[frozenset((pred, succ))]
+        # ``from_object`` is the side that declares the join, either way.
+        forward = step.from_object == pred
+        route.append(
+            replace(
+                step,
+                from_object=pred,
+                to_object=succ,
+                from_columns=step.from_columns if forward else step.to_columns,
+                to_columns=step.to_columns if forward else step.from_columns,
+                reversed=not forward,
+            )
+        )
+    return route
+
+
 def joined_beneath(steps: list[JoinStep], root: str) -> set[str]:
     """*root* and every object the query's join tree reaches through it.
 
@@ -744,7 +951,10 @@ def joined_beneath(steps: list[JoinStep], root: str) -> set[str]:
     while grew:
         grew = False
         for step in steps:
-            if step.from_object in beneath and step.to_object not in beneath:
-                beneath.add(step.to_object)
+            # As the step was walked: a one-to-one joined against its declared
+            # direction reaches its ``from_object``.
+            origin = step.to_object if step.reversed else step.from_object
+            if origin in beneath and step.reached not in beneath:
+                beneath.add(step.reached)
                 grew = True
     return beneath

@@ -11,7 +11,7 @@ planner keeps thin delegators so the public surface is unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.builder import QueryBuilder
@@ -26,9 +26,9 @@ from orionbelt.ast.nodes import (
     Select,
 )
 from orionbelt.compiler import cfl_projection
-from orionbelt.compiler.filter_resolution import conjuncts
+from orionbelt.compiler.filter_resolution import ambiguous_leg_route, conjuncts
 from orionbelt.compiler.filters import static_filter_unreachable_error
-from orionbelt.compiler.graph import JoinGraph
+from orionbelt.compiler.graph import JoinGraph, Waypoint
 from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedDimension,
@@ -201,7 +201,7 @@ def build_group_distinct_select(
     model: SemanticModel,
     graph: JoinGraph,
     qualify: Callable[[DataObject], str],
-    via_constraints: dict[str, str] | None = None,
+    via_constraints: Mapping[str, Waypoint] | None = None,
     dialect: Dialect | None = None,
     enforced: Sequence[ResolvedFilter] = (),
 ) -> Select:
@@ -263,27 +263,39 @@ def build_group_distinct_select(
     # Join to reach all dimension objects (and enforced filter objects) from root
     all_needed = required_objects | filter_objects | {root}
     if len(all_needed) > 1:
+        ties: dict[str, list[list[str]]] = {}
         steps = graph.find_join_path(
             {root},
             all_needed,
             via_constraints=via_constraints,
+            ambiguous=ties,
         )
+        _refuse_ties(ties, root)
         joined_aliases: set[str] = {root}
         for step in steps:
-            if step.to_object in joined_aliases:
+            if step.reached in joined_aliases:
                 continue
-            target_obj = model.data_objects.get(step.to_object)
+            target_obj = model.data_objects.get(step.reached)
             if target_obj:
                 on_expr = graph.build_join_condition(step)
                 builder.join(
                     table=qualify(target_obj),
                     on=on_expr,
                     join_type=step.join_type,
-                    alias=step.to_object,
+                    alias=step.reached,
                 )
-                joined_aliases.add(step.to_object)
+                joined_aliases.add(step.reached)
 
     return builder.build()
+
+
+def _refuse_ties(ties: dict[str, list[list[str]]], root: str) -> None:
+    """Refuse a tie between routes in an exclusion leg, as the other legs do:
+    taking the first route made the combinations follow the object names."""
+    if ties:
+        raise ResolutionError(
+            [ambiguous_leg_route(name, routes, root) for name, routes in sorted(ties.items())]
+        )
 
 
 def build_existing_pairs_select(
@@ -337,11 +349,14 @@ def build_existing_pairs_select(
         filter_objects &= graph.descendants_without_unnest(root) | {root}
     all_needed = all_dim_objects | fact_tables | {best_fact} | filter_objects
     joined: set[str] = {best_fact}
+    ties: dict[str, list[list[str]]] = {}
     steps = graph.find_join_path(
         {best_fact},
         all_needed,
         via_constraints=resolved.via_constraints or None,
+        ambiguous=ties,
     )
+    _refuse_ties(ties, best_fact)
     for step in steps:
         # Determine the actual new table to join.
         # For reversed edges, to_object may already be joined and the
