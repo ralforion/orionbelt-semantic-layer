@@ -154,6 +154,19 @@ __all__ = [
 ]
 
 
+def _leg_projects(
+    dim: ResolvedDimension, reachable: set[str], leg_vias: Mapping[str, Waypoint]
+) -> bool:
+    """Whether a union leg reaching *reachable* shows *dim*: its object is
+    reached, and a role is the one the leg reads its object through
+    (*leg_vias*), not another fact's."""
+    if dim.object_name not in reachable:
+        return False
+    if dim.via is None:
+        return True
+    return dim.via in reachable and leg_vias.get(dim.object_name, dim.via) == dim.via
+
+
 class CFLPlanner:
     """Plans Composite Fact Layer queries: conformed dimensions + fact stitching.
 
@@ -758,6 +771,19 @@ class CFLPlanner:
             if wide_lead and obj_name in wide_reach and not anchored_leg:
                 reachable = wide_reach
 
+            # Roles of one object selected several times: the leg reads the one
+            # it reaches, and where it reaches more, its own fact's (each fact
+            # shows its own role and pads the others). Two others reached are a
+            # tie the leg's routing refuses.
+            leg_vias: dict[str, Waypoint] = dict(resolved.via_constraints)
+            for role_object, way in resolved.via_constraints.items():
+                if isinstance(way, frozenset):
+                    usable = sorted(v for v in way if v in reachable)
+                    if len(usable) == 1:
+                        leg_vias[role_object] = usable[0]
+                    elif obj_name in usable:
+                        leg_vias[role_object] = obj_name
+
             # SELECT conformed dimensions — only emit real column refs for
             # dimensions reachable from this leg's fact AND whose `via:`
             # waypoint (if any) is also reachable from this leg's fact.
@@ -777,8 +803,7 @@ class CFLPlanner:
                     resolved,
                 )
             for dim in resolved.dimensions:
-                via_ok = dim.via is None or dim.via in reachable
-                if dim.object_name in reachable and via_ok:
+                if _leg_projects(dim, reachable, leg_vias):
                     col: Expr = make_dimension_expr(model, dim, dialect)
                     leg_builder.select(AliasedExpr(expr=col, alias=dim.name))
                     projected.add(dim.name)
@@ -867,9 +892,7 @@ class CFLPlanner:
             # A role whose ``via`` the leg cannot reach is padded above, so it
             # joins nothing: a ``required`` join to its table would drop rows.
             leg_dims = [
-                dim
-                for dim in resolved.dimensions
-                if dim.object_name in reachable and (dim.via is None or dim.via in reachable)
+                dim for dim in resolved.dimensions if _leg_projects(dim, reachable, leg_vias)
             ]
             leg_required = {dim.object_name for dim in leg_dims}
             # A computed dimension inlines its expression, and the objects it
@@ -921,7 +944,7 @@ class CFLPlanner:
                 steps = graph.find_join_path(
                     {lead},
                     leg_required,
-                    via_constraints=resolved.via_constraints or None,
+                    via_constraints=leg_vias or None,
                     ambiguous=ties,
                 )
                 if ties:
@@ -966,7 +989,9 @@ class CFLPlanner:
             # A join that multiplies the leg's fact (a named path through a
             # many-to-many bridge) is refused here as in a plan with one fact,
             # rather than summing every fact row once per bridge row.
-            detect_fanout(leg_view, model)
+            # The dimensions the leg projects only: one it pads (another fact's)
+            # is not in its GROUP BY, so it cannot make a bridge a junction.
+            detect_fanout(replace(leg_view, dimensions=leg_dims), model)
             found = detect_dedup_measures(leg_view, model)
             for name, object_name in {**found.measures, **found.components}.items():
                 leg_dedup[name] = (object_name, len(union_legs), leg_view)

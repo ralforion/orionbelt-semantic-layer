@@ -1408,3 +1408,140 @@ def test_two_selected_roles_of_one_object_are_refused_in_either_order(
         with pytest.raises(ResolutionError) as raised:
             CompilationPipeline().compile(query, role_model, "duckdb")
         assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+# --- Review round 8.
+
+
+def _account_bridged_model(extra_dimensions: dict[str, Any] | None = None) -> SemanticModel:
+    """As ``_bridged_model``, with an Account between Fact and the bridge."""
+    return _model(
+        {
+            "Fact": (["Amount"], [("Dates", "many-to-one"), ("Account", "many-to-one")]),
+            "Account": ([], [("Bridge", "many-to-many")]),
+            "Bridge": ([], [("Dates", "many-to-one", "bridged")]),
+            "Purchases": (["Cost"], [("Dates", "many-to-one")]),
+            "Dates": (["Name"], [("Months", "many-to-one")]),
+            "Months": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name"), **(extra_dimensions or {})},
+        {"Spend": ("Purchases", "Cost")},
+    )
+
+
+BRIDGED = [{"source": "Bridge", "target": "Dates", "pathName": "bridged"}]
+
+
+@pytest.mark.parametrize("measures", [["Revenue"], ["Revenue", "Spend"]])
+def test_a_bridge_behind_another_join_is_refused_too(measures: list[str]) -> None:
+    """Fact -> Account -> Bridge: the bridge repeats each Account row and so
+    each sale joined to it, though the step starts from Account (600 for 300)."""
+    query = QueryObject.model_validate(
+        {"select": {"measures": measures}, "where": [_is("Date", "d1")], "usePathNames": BRIDGED}
+    )
+    with pytest.raises(FanoutError):
+        CompilationPipeline().compile(query, _account_bridged_model(), "duckdb")
+
+
+def test_a_role_a_leg_pads_does_not_make_a_bridge_a_junction() -> None:
+    """Purchase Month (via Purchases) is behind the bridge's Dates, but in the
+    Purchases leg only: the Fact leg pads it, so it is no month in that leg's
+    GROUP BY to tell the bridge's copies apart."""
+    model = _account_bridged_model({"Purchase Month": _dim("Months", "Name", via="Purchases")})
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": ["Purchase Month"], "measures": ["Revenue", "Spend"]},
+            "where": [_is("Date", "d1")],
+            "usePathNames": BRIDGED,
+        }
+    )
+    with pytest.raises(FanoutError):
+        CompilationPipeline().compile(query, model, "duckdb")
+
+
+def _store_roles_model() -> SemanticModel:
+    """Sales and Returns join Store; Sales and Store join Dates."""
+    return _model(
+        {
+            "Fact": (["Amount"], [("Dates", "many-to-one"), ("Store", "many-to-one")]),
+            "Returns": (["Refund"], [("Store", "many-to-one")]),
+            "Store": ([], [("Dates", "many-to-one")]),
+            "Dates": (["Name"], []),
+        },
+        {
+            "Sale Date": _dim("Dates", "Name", via="Fact"),
+            "Store Date": _dim("Dates", "Name", via="Store"),
+        },
+        {"Refunds": ("Returns", "Refund")},
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_each_leg_reads_its_own_facts_role_whatever_the_order(reverse: bool) -> None:
+    """The Fact leg reaches Dates as the sale's and as the store's date; it
+    shows its own fact's role (Sale Date) and pads the store's, and the
+    Returns leg shows Store Date. The last role selected was the route of
+    every leg, so the order of the selection changed Revenue (100 or 200)."""
+    dimensions = ["Sale Date", "Store Date"][::-1] if reverse else ["Sale Date", "Store Date"]
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": dimensions, "measures": ["Revenue", "Refunds"]},
+            "where": [_is("Sale Date", "d1")],
+        }
+    )
+    compiled = CompilationPipeline().compile(query, _store_roles_model(), "duckdb")
+    con = duckdb.connect()
+    con.execute(
+        """
+        CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+        CREATE TABLE store AS SELECT * FROM (VALUES (1, 2)) t(id, dates_id);
+        CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 1, 200))
+          t(id, dates_id, store_id, amount);
+        CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 10)) t(id, store_id, refund);
+        """
+    )
+    cursor = con.execute(compiled.sql)
+    names = [d[0] for d in cursor.description]
+    rows = sorted(
+        (
+            (r["Sale Date"], r["Store Date"], r["Revenue"], r["Refunds"])
+            for r in (dict(zip(names, row, strict=True)) for row in cursor.fetchall())
+        ),
+        key=str,
+    )
+    assert rows == [("d1", None, 100, None), (None, "d2", None, 10)]
+    assert "FILTER_NOT_APPLIED" in {w.code for w in compiled.warnings}
+
+
+def test_a_named_route_among_many_alternatives_is_found() -> None:
+    """Dates is four joins from the base through each of 70 objects A00..A69
+    (each joined to Hub one-to-one) and through P, which the query reaches
+    by the named path hp. Listing the routes stopped at 64, so P went unseen
+    and Month alone read another date than Month with Date."""
+    # The alternatives are declared first, so P's route is listed after them.
+    objects: dict[str, tuple[list[str], list[Join]]] = {
+        f"A{i:02d}": ([], [("Hub", "one-to-one"), ("Dates", "many-to-one")]) for i in range(70)
+    }
+    objects.update(
+        {
+            "Fact": (["Amount"], [("Hub", "many-to-one")]),
+            "Hub": ([], [("P", "many-to-one", "hp")]),
+            "P": ([], [("Dates", "many-to-one")]),
+            "Dates": (["Name"], [("Months", "many-to-one")]),
+            "Months": (["Name"], []),
+        }
+    )
+    model = _model(objects, {"Date": _dim("Dates", "Name"), "Month": _dim("Months", "Name")})
+    setup = """
+    CREATE TABLE months AS SELECT * FROM (VALUES (1, 'Jan'), (2, 'Feb')) t(id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 1, 'd1'), (2, 2, 'd2')) t(id, months_id, name);
+    CREATE TABLE p AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE hub AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, p_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 100), (2, 2, 200)) t(id, hub_id, amount);
+    """
+    path = [{"source": "Hub", "target": "P", "pathName": "hp"}]
+    # Through P: fact 1 is on d2 (Feb), fact 2 on d1 (Jan).
+    by_month = _rows(model, setup, dimensions=["Month"], paths=path)
+    assert by_month == [("Feb", 100), ("Jan", 200)]
+    with_date = _rows(model, setup, dimensions=["Month", "Date"], paths=path)
+    assert sorted((r[0], r[-1]) for r in with_date) == by_month

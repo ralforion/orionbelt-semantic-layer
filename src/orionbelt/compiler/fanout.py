@@ -258,7 +258,8 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
                 # declared direction (swapped); the actual traversal
                 # origin (whose rows get multiplied) is to_object.
                 multiplied_object = step.to_object if step.reversed else step.from_object
-                if multiplied_object in source_objects:
+                repeated = _repeated_with(step, resolved, model)
+                if source_objects & ({multiplied_object} | repeated):
                     # Check if the junction table pattern resolves the fanout
                     junction = _fanout_resolved_by_group_by(
                         step, multiplied_object, dim_objects, _get_graph()
@@ -317,6 +318,53 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
 
     if errors:
         raise FanoutError(errors=errors)
+
+
+def _repeated_with(step: JoinStep, resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
+    """The objects whose rows ``step`` repeats besides its own origin.
+
+    The step multiplies the rows that lead to it: the base's, and those of
+    an object joined to the base one-to-one on the way. In ``Fact -> Account
+    -> Bridge`` (many-to-many) the bridge repeats each Account row, and so
+    each Fact row joined to it, though the step starts from Account. An
+    object reached by a forward many-to-one on the way is replicated already
+    and its measures deduplicated (``grain_dedup``), so it is not counted. A
+    way that multiplies rows itself is left to that step's own check, and a
+    way across two data sources to the federation planner, which refuses it
+    in its own words.
+    """
+    origin = step.to_object if step.reversed else step.from_object
+
+    def source(name: str) -> str | None:
+        # As ``federation.source_name`` reads it: a nested object's is its root's.
+        if name not in model.data_objects:
+            return None
+        root = model.data_objects[model.unnest_root(name)]
+        default = model.settings.default_data_source if model.settings else None
+        return root.data_source or default
+
+    into: dict[str, JoinStep] = {}
+    for other in resolved.join_steps:
+        into.setdefault(other.reached, other)
+    chain = [origin]
+    while chain[-1] in into and chain[-1] != resolved.base_object and len(chain) <= len(into):
+        parent = into[chain[-1]]
+        if _step_causes_fanout(parent):
+            # Multiplied on the way already: that step's own check (and its
+            # junction exception) decides about the rows before it.
+            return set()
+        chain.append(parent.to_object if parent.reversed else parent.from_object)
+    if len({source(name) for name in (*chain, step.from_object, step.to_object)}) > 1:
+        return set()
+    repeated: set[str] = set()
+    for node in reversed(chain):
+        reaching = into.get(node)
+        if node != resolved.base_object and (
+            reaching is None or reaching.cardinality != Cardinality.ONE_TO_ONE
+        ):
+            break
+        repeated.add(node)
+    return repeated - {origin}
 
 
 def _dimensions_behind(step: JoinStep, resolved: ResolvedQuery) -> list[str]:

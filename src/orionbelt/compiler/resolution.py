@@ -2474,6 +2474,8 @@ class QueryResolver:
             # path takes, since a projected dimension is no more guessable.
             for object_name, routes in sorted(ambiguous.items()):
                 way = ctx.result.via_constraints.get(object_name)
+                if isinstance(way, frozenset) and len(ctx.selected_roles.get(object_name, {})) > 1:
+                    continue  # two selected roles: refused by _refuse_selected_roles
                 if isinstance(way, frozenset):
                     # Paths named to it from several objects the query reaches.
                     ctx.errors.append(
@@ -2725,9 +2727,15 @@ class QueryResolver:
         if dim_def and dim_def.via:
             resolved_dim.via = dim_def.via
             ctx.result.required_objects.add(dim_def.via)
-            ctx.result.via_constraints[resolved_dim.object_name] = dim_def.via
             roles = ctx.selected_roles.setdefault(resolved_dim.object_name, {})
             roles.setdefault(dim_def.via, []).append(dim_ref.name)
+            # Several roles selected (a query over several facts, each its
+            # own): each plan takes the one it reaches, not the one selected
+            # last (``JoinGraph.find_join_path``).
+            vias = sorted(roles)
+            ctx.result.via_constraints[resolved_dim.object_name] = (
+                vias[0] if len(vias) == 1 else frozenset(vias)
+            )
         if coalesce_alias is not None:
             resolved_dim.coalesce_alias = coalesce_alias
         else:

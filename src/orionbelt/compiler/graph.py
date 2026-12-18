@@ -10,7 +10,6 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from itertools import islice
 
 import networkx as nx
 
@@ -571,8 +570,12 @@ class JoinGraph:
                 via[target] = given
                 continue
             usable = sorted(source for source in given if source in reached)
+            own = [source for source in usable if source in from_objects]
             if len(usable) == 1:
                 via[target] = usable[0]
+            elif len(own) == 1:
+                # The plan's own start: a fact reads its own role.
+                via[target] = own[0]
             elif usable:
                 undecided[target] = usable
         wanted = set(to_objects)
@@ -615,8 +618,7 @@ class JoinGraph:
             passed = {
                 node
                 for path in candidates_seen
-                for way in self._same_role_routes(path)
-                for node in way[1:-1]
+                for node in self._on_same_role_routes(path)
                 if (node in via or node in undecided) and node not in named and node in reached
             }
             if not passed:
@@ -670,14 +672,28 @@ class JoinGraph:
 
         return steps
 
-    def _same_role_routes(self, path: list[str]) -> list[list[str]]:
-        """The shortest routes from *path*'s start to its end that enter the
-        end by the same final join: *path* is one of them, the one
-        ``networkx`` happened to return."""
+    def _on_same_role_routes(self, path: list[str]) -> set[str]:
+        """The objects inside any shortest route from *path*'s start to its
+        end that enters the end by the same final join: *path* is one such
+        route, the one ``networkx`` happened to return.
+
+        Found by distances, not by listing the routes, of which there can be
+        any number: an object is on one when its distance from the start and
+        its distance to the final join's other end add up to the shortest.
+        """
         if len(path) < 3:
-            return [path]
-        routes = nx.all_shortest_paths(self._traversable, path[0], path[-1])
-        return [route for route in islice(routes, 64) if route[-2] == path[-2]] or [path]
+            return set()
+        start, entry = path[0], path[-2]
+        from_start = nx.single_source_shortest_path_length(self._traversable, start)
+        to_entry = nx.single_source_shortest_path_length(
+            self._traversable.reverse(copy=False), entry
+        )
+        shortest = from_start[entry]
+        return {
+            node
+            for node, distance in from_start.items()
+            if node != start and node in to_entry and distance + to_entry[node] == shortest
+        }
 
     def _join_order(
         self,
