@@ -1545,3 +1545,171 @@ def test_a_named_route_among_many_alternatives_is_found() -> None:
     assert by_month == [("Feb", 100), ("Jan", 200)]
     with_date = _rows(model, setup, dimensions=["Month", "Date"], paths=path)
     assert sorted((r[0], r[-1]) for r in with_date) == by_month
+
+
+# --- Review round 9.
+
+
+def test_a_one_to_one_siblings_measure_is_repeated_by_the_bridge_too() -> None:
+    """Fact joins Profile one-to-one (one profile row per sale, holding its
+    credits) and Bridge many-to-many: a Date filter read through the bridge
+    repeats each sale and its profile row with it (600 for 300)."""
+    model = _model(
+        {
+            "Fact": (
+                ["Amount"],
+                [
+                    ("Dates", "many-to-one"),
+                    ("Profile", "one-to-one"),
+                    ("Bridge", "many-to-many"),
+                ],
+            ),
+            "Profile": (["Credits"], []),
+            "Bridge": ([], [("Dates", "many-to-one", "bridged")]),
+            "Dates": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name")},
+        {"Credits": ("Profile", "Credits")},
+    )
+    query = QueryObject.model_validate(
+        {"select": {"measures": ["Credits"]}, "where": [_is("Date", "d1")], "usePathNames": BRIDGED}
+    )
+    with pytest.raises(FanoutError):
+        CompilationPipeline().compile(query, model, "duckdb")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_role_filter_on_a_table_a_leg_reads_in_another_role_is_refused(reverse: bool) -> None:
+    """The Fact leg reads Dates as the sale's date (its own role, selected):
+    a Store Date filter there compared the sale's date (Revenue 200 for 300)."""
+    dimensions = ["Sale Date", "Store Date"][::-1] if reverse else ["Sale Date", "Store Date"]
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": dimensions, "measures": ["Revenue", "Refunds"]},
+            "where": [_is("Store Date", "d2")],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, _store_roles_model(), "duckdb")
+    assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+def test_a_leg_reaching_two_roles_neither_its_own_is_refused() -> None:
+    """Fact reaches Dates as X's and as Y's date, and neither is its own; the
+    other facts each reach one. Padding both in the Fact leg hid the question."""
+    model = _model(
+        {
+            "Fact": (
+                ["Amount"],
+                [("Dates", "many-to-one"), ("X", "many-to-one"), ("Y", "many-to-one")],
+            ),
+            "Returns": (["Refund"], [("X", "many-to-one")]),
+            "Purchases": (["Cost"], [("Y", "many-to-one")]),
+            "X": ([], [("Dates", "many-to-one")]),
+            "Y": ([], [("Dates", "many-to-one")]),
+            "Dates": (["Name"], []),
+        },
+        {"X Date": _dim("Dates", "Name", via="X"), "Y Date": _dim("Dates", "Name", via="Y")},
+        {"Refunds": ("Returns", "Refund"), "Spend": ("Purchases", "Cost")},
+    )
+    query = QueryObject.model_validate(
+        {
+            "select": {
+                "dimensions": ["X Date", "Y Date"],
+                "measures": ["Revenue", "Refunds", "Spend"],
+            }
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+def test_two_named_paths_are_a_tie_even_from_the_plans_own_start() -> None:
+    """Sales names its shipping path to Dates and C its own; a plan from
+    Sales reaches both. The fact's own preference is for selected roles,
+    not for paths the query named: refused, as before round 8."""
+    raw = {
+        "version": "1.0",
+        "dataObjects": {
+            "Sales": {
+                "code": "sales",
+                "columns": {
+                    "ID": {"code": "id", "abstractType": "int", "primaryKey": True},
+                    "Amount": {"code": "amount", "abstractType": "int"},
+                    "OrderDateID": {"code": "order_date_id", "abstractType": "int"},
+                    "ShipDateID": {"code": "ship_date_id", "abstractType": "int"},
+                    "CID": {"code": "c_id", "abstractType": "int"},
+                },
+                "joins": [
+                    {
+                        "joinType": "many-to-one",
+                        "joinTo": "Dates",
+                        "columnsFrom": ["OrderDateID"],
+                        "columnsTo": ["ID"],
+                    },
+                    {
+                        "joinType": "many-to-one",
+                        "joinTo": "Dates",
+                        "columnsFrom": ["ShipDateID"],
+                        "columnsTo": ["ID"],
+                        "secondary": True,
+                        "pathName": "shipped",
+                    },
+                    {
+                        "joinType": "many-to-one",
+                        "joinTo": "C",
+                        "columnsFrom": ["CID"],
+                        "columnsTo": ["ID"],
+                    },
+                ],
+            },
+            "C": {
+                "code": "c",
+                "columns": {
+                    "ID": {"code": "id", "abstractType": "int", "primaryKey": True},
+                    "DatesID": {"code": "dates_id", "abstractType": "int"},
+                },
+                "joins": [
+                    {
+                        "joinType": "many-to-one",
+                        "joinTo": "Dates",
+                        "columnsFrom": ["DatesID"],
+                        "columnsTo": ["ID"],
+                        "secondary": True,
+                        "pathName": "c_dates",
+                    }
+                ],
+            },
+            "Dates": {
+                "code": "dates",
+                "columns": {
+                    "ID": {"code": "id", "abstractType": "int", "primaryKey": True},
+                    "Name": {"code": "name", "abstractType": "string"},
+                },
+            },
+        },
+        "dimensions": {"Date": _dim("Dates", "Name")},
+        "measures": {
+            "Revenue": {
+                "columns": [{"dataObject": "Sales", "column": "Amount"}],
+                "aggregation": "sum",
+                "resultType": "int",
+            }
+        },
+    }
+    model, result = ReferenceResolver().resolve(raw)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": ["Date"], "measures": ["Revenue"]},
+            "usePathNames": [
+                {"source": "Sales", "target": "Dates", "pathName": "shipped"},
+                {"source": "C", "target": "Dates", "pathName": "c_dates"},
+            ],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}

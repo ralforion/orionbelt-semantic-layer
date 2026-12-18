@@ -323,8 +323,9 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
 def _repeated_with(step: JoinStep, resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     """The objects whose rows ``step`` repeats besides its own origin.
 
-    The step multiplies the rows that lead to it: the base's, and those of
-    an object joined to the base one-to-one on the way. In ``Fact -> Account
+    The step multiplies the rows that lead to it: the base's, and with them
+    those of every object joined to the base one-to-one, on the way to the
+    step or beside it (a profile one row per sale). In ``Fact -> Account
     -> Bridge`` (many-to-many) the bridge repeats each Account row, and so
     each Fact row joined to it, though the step starts from Account. An
     object reached by a forward many-to-one on the way is replicated already
@@ -356,14 +357,28 @@ def _repeated_with(step: JoinStep, resolved: ResolvedQuery, model: SemanticModel
         chain.append(parent.to_object if parent.reversed else parent.from_object)
     if len({source(name) for name in (*chain, step.from_object, step.to_object)}) > 1:
         return set()
-    repeated: set[str] = set()
-    for node in reversed(chain):
-        reaching = into.get(node)
-        if node != resolved.base_object and (
-            reaching is None or reaching.cardinality != Cardinality.ONE_TO_ONE
-        ):
-            break
-        repeated.add(node)
+    if chain[-1] != resolved.base_object:
+        return set()
+    # The base and everything joined to it one-to-one, a sibling of the way
+    # to the step included, except what the step itself brings in.
+    behind = {step.reached}
+    for other in resolved.join_steps:
+        if (other.to_object if other.reversed else other.from_object) in behind:
+            behind.add(other.reached)
+    repeated = {resolved.base_object}
+    grew = True
+    while grew:
+        grew = False
+        for other in resolved.join_steps:
+            origin_of = other.to_object if other.reversed else other.from_object
+            if (
+                other.cardinality == Cardinality.ONE_TO_ONE
+                and origin_of in repeated
+                and other.reached not in repeated
+                and other.reached not in behind
+            ):
+                repeated.add(other.reached)
+                grew = True
     return repeated - {origin}
 
 

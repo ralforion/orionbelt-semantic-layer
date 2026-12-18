@@ -19,8 +19,20 @@ from orionbelt.models.errors import SemanticError
 from orionbelt.models.query import UsePathName
 from orionbelt.models.semantic import Cardinality, DataObject, SemanticModel
 
+
+class Roles(frozenset[str]):
+    """The ``via``s of several selected roles of one data object.
+
+    A plan reads the one it reaches, its own fact's where it reaches more:
+    each fact shows its own role. Paths named to one target from several
+    objects are a plain ``frozenset``, with no such preference: two of them
+    a plan reaches are a tie however the plan starts.
+    """
+
+
 #: How a target is entered: through one object, or, where a query names paths
-#: to it from several, through whichever of them a plan reaches
+#: to it from several (a ``frozenset``) or selects several of its roles
+#: (:class:`Roles`), through whichever of them a plan reaches
 #: (:meth:`JoinGraph.find_join_path`).
 Waypoint = str | frozenset[str]
 
@@ -573,7 +585,7 @@ class JoinGraph:
             own = [source for source in usable if source in from_objects]
             if len(usable) == 1:
                 via[target] = usable[0]
-            elif len(own) == 1:
+            elif isinstance(given, Roles) and len(own) == 1:
                 # The plan's own start: a fact reads its own role.
                 via[target] = own[0]
             elif usable:

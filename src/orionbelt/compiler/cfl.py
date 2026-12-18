@@ -42,7 +42,7 @@ from orionbelt.compiler.filter_resolution import (
 )
 from orionbelt.compiler.filters import static_filter_unreachable_error
 from orionbelt.compiler.grain_dedup import dedup_identity, detect_dedup_measures
-from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint
+from orionbelt.compiler.graph import JoinGraph, JoinStep, Roles, Waypoint
 from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedDimension,
@@ -431,6 +431,27 @@ class CFLPlanner:
             ]
         )
 
+    @staticmethod
+    def _refuse_role_read_otherwise(
+        roles: set[tuple[str, str]], leg_vias: Mapping[str, Waypoint], leg: str
+    ) -> None:
+        """Refuse a role condition on a table the leg joins in another role.
+
+        The leg joins each table once: reading ``Dates`` as the sale's date
+        (its own role, selected), it cannot test the store's date on the same
+        join, and the predicate compared the sale's date instead.
+        """
+        for role_object, via in sorted(roles):
+            read_as = leg_vias.get(role_object)
+            if isinstance(read_as, str) and read_as != via:
+                raise ResolutionError(
+                    [
+                        ambiguous_leg_route(
+                            role_object, [[read_as, role_object], [via, role_object]], leg
+                        )
+                    ]
+                )
+
     def _collect_leg_condition_tables(self, condition: Expr, tables: set[str]) -> None:
         """The tables one filter condition reads in a leg, a correlated EXISTS
         body's included."""
@@ -781,8 +802,21 @@ class CFLPlanner:
                     usable = sorted(v for v in way if v in reachable)
                     if len(usable) == 1:
                         leg_vias[role_object] = usable[0]
-                    elif obj_name in usable:
+                    elif isinstance(way, Roles) and obj_name in usable:
                         leg_vias[role_object] = obj_name
+                    elif isinstance(way, Roles) and len(usable) > 1:
+                        # Two roles reached, neither the fact's own: which one
+                        # this leg shows is not the compiler's call, and
+                        # padding both hid the question.
+                        raise ResolutionError(
+                            [
+                                ambiguous_leg_route(
+                                    role_object,
+                                    [[via, role_object] for via in usable],
+                                    obj_name,
+                                )
+                            ]
+                        )
 
             # SELECT conformed dimensions — only emit real column refs for
             # dimensions reachable from this leg's fact AND whose `via:`
@@ -1032,10 +1066,12 @@ class CFLPlanner:
                 missing: set[str] = set()
                 # The roles a condition tests too: a leg without the waypoint
                 # reads the table in another role.
-                for condition, condition_objects in wf.conditions():
+                for condition, roles in wf.role_conditions():
+                    condition_objects = {via for _, via in roles}
                     self._collect_table_refs(condition, condition_objects)
                     cfl_projection.collect_correlated_tables(condition, condition_objects)
                     if condition_objects <= leg_objects:
+                        self._refuse_role_read_otherwise(roles, leg_vias, obj_name)
                         leg_builder.where(condition)
                     else:
                         missing |= condition_objects - leg_objects

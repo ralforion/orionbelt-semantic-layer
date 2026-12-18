@@ -49,6 +49,7 @@ from orionbelt.compiler.filters import (
 from orionbelt.compiler.graph import (
     JoinGraph,
     JoinStep,
+    Roles,
     Waypoint,
     joined_beneath,
     path_overrides,
@@ -1778,23 +1779,21 @@ class ResolvedFilter:
     #: The anchored measures that read this filter inside a conformed fact's
     #: subquery (``conformed_filters``) rather than in the leg's WHERE.
     conformed_for: frozenset[str] = frozenset()
-    #: The ``via`` waypoints of the roles each condition tests, one entry per
-    #: condition of :func:`~orionbelt.compiler.filter_resolution.conjuncts`,
+    #: The roles each condition tests, as ``(data object, via)``, one entry
+    #: per condition of :func:`~orionbelt.compiler.filter_resolution.conjuncts`,
     #: in that order; empty when the filter tests no role. Recorded as the
     #: filter is built, not found later by comparing expressions: ``Channel``
     #: and ``Purchase Channel`` render the same predicate, and a ``notblank``
     #: is two conditions.
-    conjunct_roles: tuple[frozenset[str], ...] = ()
+    conjunct_roles: tuple[frozenset[tuple[str, str]], ...] = ()
 
     @property
     def waypoints(self) -> set[str]:
         """Every ``via`` this filter's conditions read their tables through."""
-        return set().union(*self.conjunct_roles)
+        return {via for roles in self.conjunct_roles for _, via in roles}
 
-    def conditions(self) -> list[tuple[Expr, set[str]]]:
-        """Each condition the filter ANDs, with the ``via``s of the roles it
-        tests: a union leg applies the conditions whose tables and waypoints
-        it reaches."""
+    def role_conditions(self) -> list[tuple[Expr, set[tuple[str, str]]]]:
+        """Each condition the filter ANDs, with the roles it tests."""
         from orionbelt.compiler.filter_resolution import conjuncts
 
         parts = conjuncts(self.expression)
@@ -1804,7 +1803,14 @@ class ResolvedFilter:
             ]
         # No role, or an expression rewritten since: every condition keeps
         # every role, so none is applied where its role is not reached.
-        return [(part, self.waypoints) for part in parts]
+        every = {role for roles in self.conjunct_roles for role in roles}
+        return [(part, set(every)) for part in parts]
+
+    def conditions(self) -> list[tuple[Expr, set[str]]]:
+        """Each condition the filter ANDs, with the ``via``s of the roles it
+        tests: a union leg applies the conditions whose tables and waypoints
+        it reaches."""
+        return [(part, {via for _, via in roles}) for part, roles in self.role_conditions()]
 
 
 @dataclass(frozen=True)
@@ -2734,7 +2740,7 @@ class QueryResolver:
             # last (``JoinGraph.find_join_path``).
             vias = sorted(roles)
             ctx.result.via_constraints[resolved_dim.object_name] = (
-                vias[0] if len(vias) == 1 else frozenset(vias)
+                vias[0] if len(vias) == 1 else Roles(vias)
             )
         if coalesce_alias is not None:
             resolved_dim.coalesce_alias = coalesce_alias

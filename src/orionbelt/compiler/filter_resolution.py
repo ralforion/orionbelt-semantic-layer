@@ -367,7 +367,7 @@ def leg_filter_tables(
     return tables
 
 
-def _aligned_roles(resolved: ResolvedFilter) -> tuple[frozenset[str], ...]:
+def _aligned_roles(resolved: ResolvedFilter) -> tuple[frozenset[tuple[str, str]], ...]:
     """*resolved*'s roles, one entry per condition, empty ones included."""
     if resolved.conjunct_roles:
         return resolved.conjunct_roles
@@ -400,7 +400,7 @@ def resolve_filter_group(
     child_exprs: list[Expr] = []
     all_fields: set[str] = set()
     subjects: set[tuple[str, str] | None] = set()
-    child_roles: list[tuple[frozenset[str], ...]] = []
+    child_roles: list[tuple[frozenset[tuple[str, str]], ...]] = []
     for child in group.filters:
         resolved = resolver._resolve_filter_item(ctx, child, is_having=is_having)
         if resolved:
@@ -429,7 +429,10 @@ def resolve_filter_group(
     if (op == "AND" or len(child_exprs) == 1) and not group.negated:
         roles = tuple(role for aligned in child_roles for role in aligned)
     else:
-        roles = (frozenset().union(*(role for aligned in child_roles for role in aligned)),)
+        merged: frozenset[tuple[str, str]] = frozenset().union(
+            *(role for aligned in child_roles for role in aligned)
+        )
+        roles = (merged,)
     # A group over one column tests that column, whatever its logic: a date
     # range written as a group is as much a time filter as two leaf filters.
     # A group mixing columns has no single subject.
@@ -639,7 +642,9 @@ def resolve_filter(
         # Every condition the predicate renders to (a ``notblank`` is two)
         # tests the role.
         conjunct_roles=(
-            (frozenset({dim.via}),) * len(conjuncts(filter_expr)) if dim and dim.via else ()
+            (frozenset({(dim.view, dim.via)}),) * len(conjuncts(filter_expr))
+            if dim and dim.via
+            else ()
         ),
     )
 
