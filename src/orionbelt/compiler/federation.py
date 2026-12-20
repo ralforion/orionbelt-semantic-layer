@@ -670,10 +670,8 @@ def _outer_objects(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     }
     objects |= _per_objects(resolved, model) | _step_objects(_per_steps(resolved, model))
     unjoined = (set(_period_dates(resolved, model).values()) | ordered) - objects
-    if unjoined:
-        graph = JoinGraph.of(model)
-        for obj in sorted(unjoined):
-            objects |= {obj} | _step_objects(graph.find_join_path({resolved.base_object}, {obj}))
+    for obj in sorted(unjoined):
+        objects |= {obj} | _step_objects(_steps_to(resolved, model, {obj}))
     return objects
 
 
@@ -728,12 +726,15 @@ def _per_steps(resolved: ResolvedQuery, model: SemanticModel) -> list[JoinStep]:
 
 
 def _steps_to(resolved: ResolvedQuery, model: SemanticModel, objects: set[str]) -> list[JoinStep]:
-    """The joins from the base object to *objects* that the query does not make."""
+    """The joins from the base object to *objects* that the query does not make,
+    by the routes the query names (``via``, ``usePathNames``)."""
     unjoined = objects - _joined_objects(resolved)
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
     steps: list[JoinStep] = []
     for obj in sorted(unjoined):
-        path = graph.find_join_path({resolved.base_object}, {obj})
+        path = graph.find_join_path(
+            {resolved.base_object}, {obj}, via_constraints=resolved.via_constraints or None
+        )
         steps += [s for s in path if s not in steps and s not in resolved.join_steps]
     return steps
 

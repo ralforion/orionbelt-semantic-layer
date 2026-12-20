@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from orionbelt.compiler.graph import JoinGraph, JoinStep
+from orionbelt.compiler.graph import JoinStep, joined_beneath
 from orionbelt.compiler.metric_expansion import metric_leaf_measure_names
 from orionbelt.compiler.resolution import ResolvedQuery
 from orionbelt.models.errors import SemanticError
@@ -148,7 +148,7 @@ def _fanout_resolved_by_group_by(
     step: JoinStep,
     multiplied_object: str,
     dim_objects: set[str],
-    graph: JoinGraph,
+    join_steps: list[JoinStep],
 ) -> str | None:
     """Check if a fanout-causing step is resolved by GROUP BY dimensions.
 
@@ -163,23 +163,22 @@ def _fanout_resolved_by_group_by(
     number of directors, but grouping by ``Director`` makes each
     ``(movie, director)`` pair unique, so ``COUNT(movie_id)`` is correct.
 
-    The check identifies junction tables by verifying the "new" table
-    (the one causing multiplication) reaches objects *beyond* the
-    multiplied table via directed joins.  If any of those "other side"
-    objects have a dimension in the GROUP BY, the fanout is resolved.
+    The check identifies junction tables by what the query joined *through*
+    the "new" table (the one causing multiplication): the objects its join
+    steps reach beyond it.  If any of those "other side" objects have a
+    dimension in the GROUP BY, the fanout is resolved.  An object the model
+    reaches from the bridge but the query joined another way (a channel
+    joined to the fact directly) says nothing about the bridge's copies.
 
     Returns the junction table name if resolved, ``None`` otherwise.
     """
     # The "new" table being joined (causes multiplication of the base)
     new_table = step.from_object if step.reversed else step.to_object
 
-    # Objects reachable from the new table via directed joins
-    reachable = graph.descendants(new_table) | {new_table}
-
-    # "Other side" = reachable objects excluding the multiplied base and
-    # the junction table itself.  These are the tables whose dimensions
-    # can disambiguate the fanout.
-    other_sides = reachable - {multiplied_object} - {new_table}
+    # "Other side" = the objects joined beyond the new table, excluding the
+    # multiplied base and the junction table itself.  These are the tables
+    # whose dimensions can disambiguate the fanout.
+    other_sides = joined_beneath(join_steps, new_table) - {multiplied_object, new_table}
 
     if other_sides & dim_objects:
         return new_table
@@ -220,15 +219,6 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
         for col_name in obj.columns:
             global_columns[col_name] = obj_name
 
-    # Lazy-create the JoinGraph (only when a fanout step is found)
-    _graph: JoinGraph | None = None
-
-    def _get_graph() -> JoinGraph:
-        nonlocal _graph
-        if _graph is None:
-            _graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
-        return _graph
-
     effective_measures = model.effective_measures
     for measure_name in unique_measures:
         model_measure = effective_measures.get(measure_name)
@@ -262,7 +252,7 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
                 if source_objects & ({multiplied_object} | repeated):
                     # Check if the junction table pattern resolves the fanout
                     junction = _fanout_resolved_by_group_by(
-                        step, multiplied_object, dim_objects, _get_graph()
+                        step, multiplied_object, dim_objects, resolved.join_steps
                     )
                     if junction is not None:
                         # Warn for additive aggregations: grand totals may

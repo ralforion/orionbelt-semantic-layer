@@ -692,7 +692,7 @@ A filter on a fact the anchor conforms chooses that fact's rows, so it is
 applied inside the conformed subquery, before they are aggregated to the shared
 key. This holds for a query `where`, a static model filter and the measure's own
 `filters:`. An object reached only through the conformed fact is joined inside
-the subquery:
+the subquery, by the route the query names (`via`, `usePathNames`):
 
 ```sql
 -- Anchored Cross by year, WHERE Reason Category = 'damage'

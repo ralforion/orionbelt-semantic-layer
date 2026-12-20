@@ -342,8 +342,9 @@ The query decides the route by what it names, in its selected fields and its fil
 | Names fields of both `A` and `C` | Through `A`: both are one join from `Dates`, and `A` is nearer the base `Fact` |
 | Names neither | Through `A`, the shortest route from the base |
 | Two routes as near, from objects as near the base | Refused with `AMBIGUOUS_JOIN_PATH`. Add a `via` to the dimension, or a `usePathNames` entry |
+| Two such routes that meet before the object (`Months`, read through `Dates`) | Refused too: the month differs with the route into `Dates` |
 
-The order of the filters plays no part, nor do the names of the data objects: the same filters in another order join the same way and return the same rows. A field reaches its data object the same way whether it is selected or filtered.
+The order of the filters plays no part, nor do the names of the data objects: the same filters in another order join the same way and return the same rows. A field reaches its data object the same way whether it is selected or filtered. The model's static filters, the filters of a fact an [anchored measure](compilation.md#filters-on-a-conformed-fact) conforms, and the first stage of a `reaggregate` metric take the same route.
 
 A query joins each data object once, so it reads it in one role:
 

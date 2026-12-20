@@ -10,6 +10,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from itertools import islice
 
 import networkx as nx
 
@@ -488,11 +489,12 @@ class JoinGraph:
         different role from run to run, since string hashing is randomised per
         process.
 
-        Returns every path tied at the best rank that enters *to_object* by a
-        *different* join, deduplicated on that last edge: two routes arriving
-        on the same key are the same role, however they got there. One element
-        means the choice is clear; more than one means it is genuinely
-        ambiguous and only the query can resolve it.
+        Returns the paths tied at the best rank, one per *last* join into
+        *to_object*. Where that join is the same for all, the routes that
+        part before it: ``Months`` through ``Dates``, entered from ``A`` or
+        from ``P``, are two roles, though both arrive by ``Dates``' month
+        key. One element means the choice is clear; more than one means it is
+        genuinely ambiguous and only the query can resolve it.
         """
         ranked: list[tuple[tuple[int, int, str], list[str]]] = []
         for source in sorted(from_objects):
@@ -502,35 +504,33 @@ class JoinGraph:
             distance = lengths.get(to_object)
             if distance is None:
                 continue
-            # What separates one role from another is the *last* edge — which
-            # join actually lands on the target. Every predecessor sitting one
-            # hop closer to the source is the last edge of some shortest path,
-            # so one traversal yields the complete set of roles. Enumerating
-            # the paths instead would need a cap, and a cap applied before
-            # roles are distinguished can hide one behind many routes that
-            # share an entry.
+            # Every predecessor sitting one hop closer to the source is the
+            # last edge of some shortest path, so one traversal yields them
+            # all. Enumerating the paths instead would need a cap, and a cap
+            # applied before the last edges are told apart can hide one behind
+            # many routes that share another. Per last edge, two ways into it
+            # already decide that the choice is not clear.
             for entry in sorted(self._traversable.predecessors(to_object)):
                 if lengths.get(entry) != distance - 1:
                     continue
-                prefix: list[str] = nx.shortest_path(self._traversable, source, entry)
-                candidate = [*prefix, to_object]
-                rank = (len(candidate), self._hops_from(prefer_from, source), source)
-                ranked.append((rank, candidate))
+                prefixes = (
+                    islice(nx.all_shortest_paths(self._traversable, source, entry), 2)
+                    if entry != source
+                    else [[source]]
+                )
+                for prefix in prefixes:
+                    candidate = [*prefix, to_object]
+                    rank = (len(candidate), self._hops_from(prefer_from, source), source)
+                    ranked.append((rank, candidate))
         if not ranked:
             return []
 
         best = min(rank for rank, _ in ranked)[:2]
-        by_entry: dict[tuple[str, str], list[str]] = {}
-        for rank, candidate in sorted(ranked):
-            if rank[:2] != best:
-                continue
-            last_edge = (
-                (candidate[-2], candidate[-1])
-                if len(candidate) > 1
-                else (candidate[0], candidate[0])
-            )
-            by_entry.setdefault(last_edge, candidate)
-        return list(by_entry.values())
+        tied = [candidate for rank, candidate in sorted(ranked) if rank[:2] == best]
+        by_entry: dict[tuple[str, ...], list[str]] = {}
+        for candidate in tied:
+            by_entry.setdefault(tuple(candidate[-2:]), candidate)
+        return list(by_entry.values()) if len(by_entry) > 1 else tied
 
     def find_join_path(
         self,

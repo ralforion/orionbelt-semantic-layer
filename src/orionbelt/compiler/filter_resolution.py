@@ -285,15 +285,21 @@ def resolve_filter_object(
             )
         )
         return False
-    roles = ctx.graph.role_candidates(
-        ctx.joined_objects, obj_name, prefer_from=ctx.result.base_object
-    )
-    if len(roles) > 1:
-        ctx.errors.append(ambiguous_filter_object([_field_label], obj_name, roles, filter_path))
-        return False
+    # By the routes the query names (``via``, ``usePathNames``), as an object
+    # it plans itself: a static filter, joined after the plan, read its table
+    # by the default route instead.
+    ties: dict[str, list[list[str]]] = {}
     new_steps = ctx.graph.find_join_path(
-        ctx.joined_objects, {obj_name}, prefer_from=ctx.result.base_object
+        ctx.joined_objects,
+        {obj_name},
+        via_constraints=ctx.result.via_constraints or None,
+        prefer_from=ctx.result.base_object,
+        ambiguous=ties,
     )
+    if ties:
+        tied = obj_name if obj_name in ties else sorted(ties)[0]
+        ctx.errors.append(ambiguous_filter_object([_field_label], tied, ties[tied], filter_path))
+        return False
     for step in new_steps:
         if step.reached not in ctx.joined_objects:
             ctx.result.join_steps.append(step)

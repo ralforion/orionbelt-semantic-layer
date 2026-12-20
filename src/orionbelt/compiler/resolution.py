@@ -2586,7 +2586,9 @@ class QueryResolver:
             resolved_filter = self._resolve_filter_item(ctx, qfi, is_having=False)
             if not resolved_filter:
                 continue
-            if resolved_filter.expression not in static_exprs:
+            # A role filter is kept beside an identical static one, whose copy
+            # reads the table in whatever role the plan joined it.
+            if resolved_filter.expression not in static_exprs or resolved_filter.conjunct_roles:
                 ctx.result.where_filters.append(resolved_filter)
                 continue
             ctx.result.where_filters = [
@@ -3576,7 +3578,11 @@ class QueryResolver:
             for name in computed:
                 # Every conformed fact reaching it: a dimension both facts join
                 # restricts both, whatever they are called.
-                fitting = [f for f, objs in reach.get(name, {}).items() if tables <= objs]
+                # And each role's waypoint: a fact that cannot reach it would
+                # read the table in another role.
+                fitting = [
+                    f for f, objs in reach.get(name, {}).items() if tables | wf.waypoints <= objs
+                ]
                 if fitting:
                     facts[name] = fitting
                     continue

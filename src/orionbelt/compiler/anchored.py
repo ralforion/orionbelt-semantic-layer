@@ -59,10 +59,12 @@ from orionbelt.compiler.expr_rewrite import (
     map_nodes,
 )
 from orionbelt.compiler.fanout import FanoutError
+from orionbelt.compiler.filter_resolution import ambiguous_leg_route
 from orionbelt.compiler.filters import collect_measure_filter_objects
-from orionbelt.compiler.graph import JoinGraph, path_overrides
+from orionbelt.compiler.graph import JoinGraph, Waypoint, path_overrides
 from orionbelt.compiler.nested import emit_join_step
 from orionbelt.compiler.resolution import (
+    ResolutionError,
     ResolvedQuery,
     conformed_reach,
     filter_tables,
@@ -151,6 +153,10 @@ class ConformedFact:
     compare by value, which is what the lookup needs."""
 
     object_name: str
+    read_objects: frozenset[str]
+    """Every object the subquery joins, the fact and the hops included: the
+    result depends on their tables."""
+
     measure_name: str
     """The anchored measure this conformed fact was built for.
 
@@ -204,11 +210,13 @@ def _conform_one(
     overrides: dict[tuple[str, str], str],
     filters: list[Expr],
     graph: JoinGraph,
+    via_constraints: dict[str, Waypoint],
 ) -> ConformedFact:
     """Aggregate *foreign* to the key it shares with *anchor*.
 
     *filters* choose the foreign rows first: a WHERE inside the subquery,
-    joining from *foreign* whatever they read beyond it.
+    joining from *foreign* whatever they read beyond it, each table entered
+    as the query enters it (*via_constraints*: a filter's role, a path named).
     """
     shared = _shared_key(model, anchor, foreign, overrides)
     if shared is None:
@@ -249,7 +257,15 @@ def _conform_one(
     for condition in filters:
         read |= filter_tables(condition)
     joined = {foreign}
-    for step in graph.find_join_path({foreign}, read | {foreign}):
+    ties: dict[str, list[list[str]]] = {}
+    steps = graph.find_join_path(
+        {foreign}, read | {foreign}, via_constraints=via_constraints or None, ambiguous=ties
+    )
+    if ties:
+        raise ResolutionError(
+            [ambiguous_leg_route(name, routes, foreign) for name, routes in sorted(ties.items())]
+        )
+    for step in steps:
         new_object = step.reached
         obj = model.data_objects.get(new_object)
         if new_object in joined or obj is None:
@@ -282,6 +298,7 @@ def _conform_one(
         on=on,
         value_aliases=value_aliases,
         object_name=foreign,
+        read_objects=frozenset(joined),
         measure_name=measure_name,
     )
 
@@ -359,7 +376,9 @@ def plan_conformed_facts(
                     *resolved.conformed_measure_filters.get((resolved_measure.name, foreign), []),
                 ],
                 graph,
+                resolved.via_constraints,
             )
+            resolved.subquery_objects.update(fact.read_objects)
             conformed.append(fact)
             measure_facts.append(fact)
             expression = _point_at_conformed(expression, fact)

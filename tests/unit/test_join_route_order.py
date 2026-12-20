@@ -45,13 +45,15 @@ def _model(
     objects: dict[str, tuple[list[str], list[Join]]],
     dimensions: dict[str, dict[str, Any]],
     measures: dict[str, tuple[str, str]] | None = None,
+    filters: list[dict[str, Any]] | None = None,
 ) -> SemanticModel:
     """A model of *objects* (name → its columns, its joins), validated.
 
     Each object has an integer key ``ID``; a join to ``T`` is on ``TID``, of
     the cardinality given, and a third element makes it a secondary join of
     that ``pathName``. Columns are integers, ``Name`` text. ``Revenue`` sums
-    ``Fact.Amount``; *measures* adds sums of other ``(object, column)``s.
+    ``Fact.Amount``; *measures* adds sums of other ``(object, column)``s, and
+    *filters* the model's static filters.
     """
     raw_objects: dict[str, Any] = {}
     for name, (columns, joins) in objects.items():
@@ -84,6 +86,7 @@ def _model(
             }
             for name, (obj, column) in {"Revenue": ("Fact", "Amount"), **(measures or {})}.items()
         },
+        **({"filters": filters} if filters else {}),
     }
     model, result = ReferenceResolver().resolve(raw)
     assert result.valid, result.errors
@@ -1713,3 +1716,331 @@ def test_two_named_paths_are_a_tie_even_from_the_plans_own_start() -> None:
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(query, model, "duckdb")
     assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+# --- Review round 10.
+
+
+@pytest.mark.parametrize("measure", ["Revenue", "Credits"])
+def test_an_object_joined_past_the_bridge_is_no_junction_for_it(measure: str) -> None:
+    """Grouped by Channel, which the bridge reaches too but the query joins
+    from the fact directly: the channel does not tell the bridge's copies of
+    a sale apart, nor those of its one-to-one profile row."""
+    model = _model(
+        {
+            "Fact": (
+                ["Amount"],
+                [
+                    ("Channel", "many-to-one"),
+                    ("Profile", "one-to-one"),
+                    ("Bridge", "many-to-many"),
+                ],
+            ),
+            "Profile": (["Credits"], []),
+            "Bridge": ([], [("Channel", "many-to-one"), ("Dates", "many-to-one", "bridged")]),
+            "Channel": (["Name"], []),
+            "Dates": (["Name"], []),
+        },
+        {"Channel": _dim("Channel", "Name"), "Date": _dim("Dates", "Name")},
+        {"Credits": ("Profile", "Credits")},
+    )
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": ["Channel"], "measures": [measure]},
+            "where": [_is("Date", "d1")],
+            "usePathNames": BRIDGED,
+        }
+    )
+    with pytest.raises(FanoutError):
+        CompilationPipeline().compile(query, model, "duckdb")
+
+
+@pytest.mark.parametrize("enforce", ["relevant", "always"])
+def test_a_role_filter_like_a_static_one_keeps_its_role(enforce: str) -> None:
+    """A Store Date filter written the same as the model's static filter on
+    Dates: dropped as a duplicate, it lost its role, and the Fact leg tested
+    the sale's date. Kept, it is refused as any role filter there."""
+    base = _store_roles_model()
+    model = base.model_copy(
+        update={
+            "filters": _model(
+                {"Fact": (["Amount"], [("Dates", "many-to-one")]), "Dates": (["Name"], [])},
+                {},
+                filters=[
+                    {
+                        "dataObject": "Dates",
+                        "column": "Name",
+                        "operator": "equals",
+                        "value": "d1",
+                        "enforce": enforce,
+                    }
+                ],
+            ).filters
+        }
+    )
+    query = QueryObject.model_validate(
+        {
+            "select": {
+                "dimensions": ["Sale Date", "Store Date"],
+                "measures": ["Revenue", "Refunds"],
+            },
+            "where": [_is("Store Date", "d1")],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+CONFORMED_MODEL = """
+version: 1.0
+dataObjects:
+  Customers:
+    code: customers
+    columns:
+      Customer ID: {code: id, abstractType: int, primaryKey: true}
+  Dates:
+    code: dates
+    columns:
+      Date ID: {code: id, abstractType: int, primaryKey: true}
+      Date Name: {code: name, abstractType: string}
+  C:
+    code: c
+    columns:
+      C ID: {code: id, abstractType: int, primaryKey: true}
+      C Date ID: {code: dates_id, abstractType: int}
+    joins:
+      - joinType: many-to-one
+        joinTo: Dates
+        columnsFrom: [C Date ID]
+        columnsTo: [Date ID]
+        secondary: true
+        pathName: c_dates
+  Orders:
+    code: orders
+    columns:
+      Order ID: {code: id, abstractType: int, primaryKey: true}
+      Order Customer ID: {code: customer_id, abstractType: int}
+      Order Amount: {code: amount, abstractType: int}
+    joins:
+      - joinType: many-to-one
+        joinTo: Customers
+        columnsFrom: [Order Customer ID]
+        columnsTo: [Customer ID]
+  Returns:
+    code: returns
+    columns:
+      Return ID: {code: id, abstractType: int, primaryKey: true}
+      Return Customer ID: {code: customer_id, abstractType: int}
+      Return Date ID: {code: dates_id, abstractType: int}
+      Return C ID: {code: c_id, abstractType: int}
+      Return Amount: {code: amount, abstractType: int}
+    joins:
+      - joinType: many-to-one
+        joinTo: Customers
+        columnsFrom: [Return Customer ID]
+        columnsTo: [Customer ID]
+      - joinType: many-to-one
+        joinTo: Dates
+        columnsFrom: [Return Date ID]
+        columnsTo: [Date ID]
+      - joinType: many-to-one
+        joinTo: C
+        columnsFrom: [Return C ID]
+        columnsTo: [C ID]
+dimensions:
+  Date: {dataObject: Dates, column: Date Name, resultType: string}
+  C Date: {dataObject: Dates, column: Date Name, resultType: string, via: C}
+measures:
+  Refunds:
+    columns: [{dataObject: Returns, column: Return Amount}]
+    aggregation: sum
+    resultType: int
+  Order Refunds:
+    aggregation: sum
+    anchor: Orders
+    expression: '{[Orders].[Order Amount]} + {[Returns].[Return Amount]}'
+    resultType: int
+"""
+
+
+@pytest.mark.parametrize("route", ["via", "path"])
+def test_a_conformed_subquery_reads_a_filter_by_the_querys_route(route: str) -> None:
+    """Refunds where the date through C is d1: 200, for the plain measure and
+    for the one anchored at Orders (each customer has one order, of amount 0).
+    Conformed, the returns were read by their own date instead (100)."""
+    # A via needs an ordinary join from C to Dates, a named path a secondary
+    # one, which no dimension may name with ``via``.
+    secondary = "        secondary: true\n        pathName: c_dates\n"
+    role = "  C Date: {dataObject: Dates, column: Date Name, resultType: string, via: C}\n"
+    text = CONFORMED_MODEL.replace(secondary if route == "via" else role, "")
+    assert text != CONFORMED_MODEL
+    raw, source_map = TrackedLoader().load_string(text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 0), (2, 2, 0)) t(id, customer_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 2, 2, 2, 200))
+      t(id, customer_id, dates_id, c_id, amount);
+    """
+    query: dict[str, Any] = (
+        {"where": [_is("C Date", "d1")]}
+        if route == "via"
+        else {
+            "where": [_is("Date", "d1")],
+            "usePathNames": [{"source": "C", "target": "Dates", "pathName": "c_dates"}],
+        }
+    )
+    for measure in ("Refunds", "Order Refunds"):
+        compiled = CompilationPipeline().compile(
+            QueryObject.model_validate({"select": {"measures": [measure]}, **query}),
+            model,
+            "duckdb",
+        )
+        con = duckdb.connect()
+        con.execute(setup)
+        assert con.execute(compiled.sql).fetchall() == [(200,)], measure
+        # A change to C changes the result: the cache depends on its table.
+        assert "c" in compiled.physical_tables, measure
+
+
+@pytest.mark.parametrize("a", ["A", "Z"])
+def test_two_named_routes_into_one_join_are_a_tie_whatever_the_names(a: str) -> None:
+    """Both named paths lead into Dates, and Months is read through Dates:
+    the month differs by the route into Dates, though its last join is the
+    same. Refused, as it is when Date is selected too."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [(a, "many-to-one", "fa"), ("P", "many-to-one", "fp")]),
+            a: ([], [("Dates", "many-to-one")]),
+            "P": ([], [("Dates", "many-to-one")]),
+            "Dates": (["Name"], [("Months", "many-to-one")]),
+            "Months": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name"), "Month": _dim("Months", "Name")},
+    )
+    paths = [
+        {"source": "Fact", "target": a, "pathName": "fa"},
+        {"source": "Fact", "target": "P", "pathName": "fp"},
+    ]
+    for dimensions in (["Month"], ["Month", "Date"]):
+        query = QueryObject.model_validate(
+            {"select": {"dimensions": dimensions, "measures": ["Revenue"]}, "usePathNames": paths}
+        )
+        with pytest.raises(ResolutionError) as raised:
+            CompilationPipeline().compile(query, model, "duckdb")
+        assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}, dimensions
+
+
+def test_a_static_filter_takes_the_route_the_query_names() -> None:
+    """The model keeps dates d1 only. Read through C, as the query names,
+    fact 2 is on d1 (200); by the direct join fact 1 was (100). Written in
+    the query as well, it is the same filter by the same route."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("Dates", "many-to-one"), ("C", "many-to-one")]),
+            "C": ([], [("Dates", "many-to-one", "c_dates")]),
+            "Dates": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name")},
+        filters=[{"dataObject": "Dates", "column": "Name", "operator": "equals", "value": "d1"}],
+    )
+    setup = """
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 2, 200))
+      t(id, dates_id, c_id, amount);
+    """
+    path = [{"source": "C", "target": "Dates", "pathName": "c_dates"}]
+    assert _rows(model, setup, paths=path) == [(200,)]
+    assert _rows(model, setup, where=[_is("Date", "d1")], paths=path) == [(200,)]
+
+
+@pytest.mark.parametrize("measure", ["Revenue", "Best Day"])
+def test_a_metrics_first_stage_takes_the_named_route_across_sources(measure: str) -> None:
+    """Dates read through C, which another source holds. Best Day's first
+    stage groups by that date: planned by the fact's own join to Dates, it
+    was sent whole to the shop, joining a C the shop does not have."""
+    text = """
+version: 1.0
+settings: {defaultDataSource: shop}
+dataObjects:
+  Dates:
+    code: dates
+    columns:
+      Date ID: {code: id, abstractType: int, primaryKey: true}
+      Date Name: {code: name, abstractType: string}
+  C:
+    code: c
+    dataSource: crm
+    columns:
+      C ID: {code: id, abstractType: int, primaryKey: true}
+      C Date ID: {code: dates_id, abstractType: int}
+    joins:
+      - joinType: many-to-one
+        joinTo: Dates
+        columnsFrom: [C Date ID]
+        columnsTo: [Date ID]
+        secondary: true
+        pathName: c_dates
+  Fact:
+    code: fact
+    columns:
+      Fact ID: {code: id, abstractType: int, primaryKey: true}
+      Fact Date ID: {code: dates_id, abstractType: int}
+      Fact C ID: {code: c_id, abstractType: int}
+      Amount: {code: amount, abstractType: int}
+    joins:
+      - joinType: many-to-one
+        joinTo: Dates
+        columnsFrom: [Fact Date ID]
+        columnsTo: [Date ID]
+      - joinType: many-to-one
+        joinTo: C
+        columnsFrom: [Fact C ID]
+        columnsTo: [C ID]
+dimensions:
+  Date: {dataObject: Dates, column: Date Name, resultType: string}
+measures:
+  Revenue:
+    columns: [{dataObject: Fact, column: Amount}]
+    aggregation: sum
+    resultType: int
+metrics:
+  Best Day: {type: reaggregate, measure: Revenue, per: [Date], aggregation: max}
+"""
+    raw, source_map = TrackedLoader().load_string(text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    assert SemanticValidator().validate(model) == []
+    select = {"dimensions": ["Date"] if measure == "Revenue" else [], "measures": [measure]}
+    compiled = CompilationPipeline().compile(
+        QueryObject.model_validate(
+            {
+                "select": select,
+                "usePathNames": [{"source": "C", "target": "Dates", "pathName": "c_dates"}],
+            }
+        ),
+        model,
+        "duckdb",
+    )
+    sources = {"shop": duckdb.connect(), "crm": duckdb.connect()}
+    sources["shop"].execute("""
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 1, 200), (3, 2, 2, 50))
+      t(id, dates_id, c_id, amount);
+    """)
+    sources["crm"].execute(
+        "CREATE TABLE c AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id)"
+    )
+    assert compiled.federation is not None
+    combine = duckdb.connect()
+    for leg in compiled.federation.legs:
+        combine.register(leg.name, sources[leg.data_source].sql(leg.sql).to_arrow_table())
+    # By the facts' own dates: 100 and 250.
+    expected = [("d1", 300), ("d2", 50)] if measure == "Revenue" else [(300,)]
+    assert sorted(combine.execute(compiled.sql).fetchall()) == expected
