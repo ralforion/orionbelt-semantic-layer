@@ -73,6 +73,7 @@ from orionbelt.compiler.cfl_projection import (
 from orionbelt.compiler.composability import metric_leaf_measures, metric_measure_names
 from orionbelt.compiler.count_zero import read_as_counts
 from orionbelt.compiler.expr_rewrite import map_nodes, rewrite_column_refs
+from orionbelt.compiler.fanout import _step_causes_fanout
 from orionbelt.compiler.fill_wrap import fill_bounds
 from orionbelt.compiler.filter_resolution import (
     report_unapplied_query_filter,
@@ -87,6 +88,7 @@ from orionbelt.compiler.filters import (
     clock_times_shown,
     enforced_filter_reads,
     subquery_filter_reads,
+    subquery_ways,
 )
 from orionbelt.compiler.grain_dedup import (
     MULTIPLICITY_SAFE_AGGREGATIONS,
@@ -118,7 +120,7 @@ from orionbelt.compiler.resolution import (
     timestamps_in_zone,
     zone_read_in,
 )
-from orionbelt.compiler.scope_check import tables_read
+from orionbelt.compiler.scope_check import scans
 from orionbelt.compiler.star import grouping_flag_alias
 from orionbelt.compiler.type_resolver import (
     combined_averages,
@@ -679,7 +681,7 @@ def _outer_objects(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     objects |= _per_objects(resolved, model) | _step_objects(_per_steps(resolved, model))
     unjoined = (set(_period_dates(resolved, model).values()) | ordered) - objects
     for obj in sorted(unjoined):
-        objects |= {obj} | _step_objects(_steps_to(resolved, model, {obj}))
+        objects |= {obj} | _step_objects(_steps_to(resolved, model, [(obj, "")]))
     return objects
 
 
@@ -730,38 +732,33 @@ def _per_steps(resolved: ResolvedQuery, model: SemanticModel) -> list[JoinStep]:
     month. An object no join reaches from the base (on the many side of
     one) has no path, and the planner refuses the query.
     """
-    return _steps_to(
-        resolved,
-        model,
-        _per_objects(resolved, model),
-        _role_vias(model, _per_dimensions(resolved, model)),
-    )
+    return _steps_to(resolved, model, _roles_read(model, _per_dimensions(resolved, model)))
 
 
-def _role_vias(model: SemanticModel, names: Iterable[str]) -> dict[str, str]:
-    """The waypoint of each dimension of *names* declaring one, by its object."""
-    return {
-        model.dimensions[name].view: via for name in names if (via := model.dimensions[name].via)
-    }
+def _roles_read(model: SemanticModel, dimensions: Iterable[str]) -> set[tuple[str, str]]:
+    """The objects *dimensions* read, each with the ``via`` it is read through
+    (empty for none): two dimensions can read one object in two roles."""
+    roles: set[tuple[str, str]] = set()
+    for name in dimensions:
+        dimension = model.dimensions[name]
+        roles |= {(obj, "") for obj in model.dimension_join_objects(name)}
+        roles.add((dimension.view, dimension.via or ""))
+    return {(obj, via) for obj, via in roles if obj}
 
 
 def _steps_to(
-    resolved: ResolvedQuery,
-    model: SemanticModel,
-    objects: set[str],
-    vias: Mapping[str, str] | None = None,
+    resolved: ResolvedQuery, model: SemanticModel, roles: Iterable[tuple[str, str]]
 ) -> list[JoinStep]:
-    """The joins from the base object to *objects* that the query does not make,
-    by the routes it names (``via``, ``usePathNames``), and *vias*: the roles
-    the objects are read in here, an object the query joins in another role
-    included."""
-    vias = vias or {}
+    """The joins from the base object to *roles* (an object and the ``via`` it
+    is read through) that the query does not make, by the routes it names
+    (``via``, ``usePathNames``) where a role names none."""
     joined = _joined_objects(resolved)
-    unjoined = {o for o in objects if o not in joined or vias.get(o, o) not in joined}
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
-    ways: dict[str, Waypoint] = {**resolved.via_constraints, **vias}
     steps: list[JoinStep] = []
-    for obj in sorted(unjoined):
+    for obj, via in sorted(roles):
+        if obj in joined and (not via or via in joined):
+            continue
+        ways: dict[str, Waypoint] = {**resolved.via_constraints, **({obj: via} if via else {})}
         path = graph.find_join_path({resolved.base_object}, {obj}, via_constraints=ways or None)
         steps += [s for s in path if s not in steps and s not in resolved.join_steps]
     return steps
@@ -809,33 +806,23 @@ def _refusal(code: str, message: str, hint: str | None = None) -> ResolutionErro
     )
 
 
-def refuse_tables_apart(
-    ast: Select, model: SemanticModel, qualify_table: Callable[[DataObject], str]
-) -> None:
+def refuse_tables_apart(ast: Select, model: SemanticModel) -> None:
     """Refuse a statement for one data source that reads tables of several.
 
     A query reading several is federated before it is planned, by what its
     resolution and its legs join. A pass planning a query of its own (a
     reaggregate metric's first stage) can still join a table neither named:
-    sent as it is, the database would not find it. Only a table all of whose
-    data objects are of one source counts, as two may hold one of its name.
+    sent as it is, the database would not find it, or would read one of its
+    own of that name.
     """
     sources = object_sources(model)
     if len(set(sources.values())) < 2:
         return
-    holders: dict[str, dict[str, str | None]] = {}
-    for name, obj in model.data_objects.items():
-        if not obj.is_nested:
-            holders.setdefault(qualify_table(obj), {})[name] = sources[name]
-    read: dict[str, str | None] = {}
-    for table in tables_read(ast):
-        held = holders.get(table, {})
-        if len(set(held.values())) == 1:
-            read.update(held)
-    if len(set(read.values())) > 1:
+    read = sorted(scans(ast) & sources.keys())
+    if len({sources[name] for name in read}) > 1:
         raise _refusal(
             "UNSUPPORTED_QUERY",
-            f"One step of the query joins {', '.join(sorted(read))}, which no one database holds",
+            f"One step of the query joins {', '.join(read)}, which no one database holds",
             hint="Keep them on one data source, or ask for the metric on its own.",
         )
 
@@ -3133,7 +3120,9 @@ class _Planner:
         def reach(root: str) -> set[str]:
             return graph.descendants_without_unnest(root) | {root}
 
-        groups, across = group_measures_by_object(CFLPlanner(), self.resolved, self.model)
+        planner = CFLPlanner()
+        groups, across = group_measures_by_object(planner, self.resolved, self.model)
+        planner._reject_unreachable_dimensions(groups, self.resolved, self.model)
         island_of = {o: i for i, island in enumerate(islands) for o in island}
         if len({island_of.get(root) for root in groups}) < 2:
             return None
@@ -3966,6 +3955,7 @@ class _Planner:
         # The islands whose legs the query reads beside the first stages.
         shared = {island_of[o] for o in _joined_objects(self.resolved) if o in island_of}
         reaggregates = _reaggregates(self.resolved, self.model)
+        selected = self.resolved.measures
         reads = {
             name: {
                 o
@@ -3987,16 +3977,16 @@ class _Planner:
                 for entry in self.model.metrics[other].per
             ]
             others |= _step_objects(
-                _steps_to(self.resolved, self.model, others, _role_vias(self.model, other_pers))
+                _steps_to(self.resolved, self.model, _roles_read(self.model, other_pers))
             )
             beside = shared | {island_of[o] for o in others if o in island_of}
             for per in refs:
                 objects = self._dimension_objects(per)
+                steps = _steps_to(self.resolved, self.model, _roles_read(self.model, [per]))
+                repeating = [step.reached for step in steps if _step_causes_fanout(step)]
                 limiting = sorted(
                     step.to_object
-                    for step in _steps_to(
-                        self.resolved, self.model, objects, _role_vias(self.model, [per])
-                    )
+                    for step in steps
                     if (step.join_type == JoinType.INNER or step.nested)
                     and island_of.get(step.to_object) in beside
                 )
@@ -4012,6 +4002,12 @@ class _Planner:
                         f"reached by a required join to {', '.join(limiting)} the query "
                         "does not make: across data sources it would limit the query's "
                         "other measures and metrics too"
+                    )
+                elif repeating and len({*reaggregates, *(m.name for m in selected)}) > 1:
+                    why = (
+                        f"reached by a join to {', '.join(repeating)} that repeats the rows "
+                        "of its measure: across data sources it would repeat them for the "
+                        "query's other measures and metrics too"
                     )
                 elif metric.population == ReaggregatePopulation.DIMENSION and fact in homes:
                     why = (
@@ -6260,8 +6256,11 @@ def _subquery_reads(sub: Subquery, subject: str | None, model: SemanticModel) ->
         body.discard(subject)
     # What its filters read, then what the enforced static filters do, each
     # in one plan from what the body joins already, as the body joins them.
-    for reads in (subquery_filter_reads(sub, model), enforced_filter_reads(model, subject)):
-        body |= reads | _step_objects(graph.find_join_path(set(body), reads | body))
+    own, roles = subquery_filter_reads(sub, model, body)
+    ways = subquery_ways(sub, roles, None) or None
+    for reads in (own, enforced_filter_reads(model, subject)):
+        steps = graph.find_join_path(set(body), reads | body, via_constraints=ways)
+        body |= reads | _step_objects(steps)
     inner: set[str] = set()
     for item in sub.filter:
         ref = _resolve_subquery_filter_field(item.field, model, sub.data_object, [])

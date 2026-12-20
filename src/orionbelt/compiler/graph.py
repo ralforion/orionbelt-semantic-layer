@@ -31,6 +31,16 @@ class Roles(frozenset[str]):
     """
 
 
+class Named(str):
+    """The object a query names a path from, as a waypoint.
+
+    The path is the query's where its plan reaches that object on its own: not
+    only through the target, nor by a many-to-many join walked backwards. Such
+    an entry is about another fact (the sales' date, in a query on the returns)
+    and would join its rows in. A dimension's ``via`` is a plain ``str``.
+    """
+
+
 #: How a target is entered: through one object, or, where a query names paths
 #: to it from several (a ``frozenset``) or selects several of its roles
 #: (:class:`Roles`), through whichever of them a plan reaches
@@ -532,6 +542,26 @@ class JoinGraph:
             by_entry.setdefault(tuple(candidate[-2:]), candidate)
         return list(by_entry.values()) if len(by_entry) > 1 else tied
 
+    def _reaches(self, starts: set[str], source: str, target: str) -> bool:
+        """Whether a plan from *starts* reaches *source*, a path's, on its own:
+        not through *target*, nor by a many-to-many join walked backwards."""
+        seen = {start for start in starts if start in self._traversable}
+        pending = list(seen)
+        while pending:
+            here = pending.pop()
+            for there in self._traversable.successors(here):
+                edge = self._graph.edges[here, there]
+                backwards = edge.get("source_object", here) != here
+                if (
+                    there in seen
+                    or there == target
+                    or (backwards and edge["cardinality"] == Cardinality.MANY_TO_MANY)
+                ):
+                    continue
+                seen.add(there)
+                pending.append(there)
+        return source in seen
+
     def find_join_path(
         self,
         from_objects: set[str],
@@ -598,9 +628,15 @@ class JoinGraph:
         undecided: dict[str, list[str]] = {}
         for target, given in (via_constraints or {}).items():
             if isinstance(given, str):
-                via[target] = given
+                if not isinstance(given, Named) or self._reaches(from_objects, given, target):
+                    via[target] = given
                 continue
-            usable = sorted(source for source in given if source in reached)
+            usable = sorted(
+                source
+                for source in given
+                if source in reached
+                and (isinstance(given, Roles) or self._reaches(from_objects, source, target))
+            )
             own = [source for source in usable if source in from_objects]
             if len(usable) == 1:
                 via[target] = usable[0]
@@ -957,6 +993,18 @@ def query_route(steps: list[JoinStep], start: str, end: str) -> list[JoinStep] |
             )
         )
     return route
+
+
+def path_waypoints(use_path_names: list[UsePathName] | None) -> dict[str, Waypoint]:
+    """Each path the query names, as how its target is entered: the source,
+    or the set of sources where several objects name one to it."""
+    sources: dict[str, set[str]] = {}
+    for entry in use_path_names or []:
+        sources.setdefault(entry.target, set()).add(entry.source)
+    return {
+        target: Named(next(iter(named))) if len(named) == 1 else frozenset(named)
+        for target, named in sorted(sources.items())
+    }
 
 
 def joined_beneath(steps: list[JoinStep], root: str) -> set[str]:

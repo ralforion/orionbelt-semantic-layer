@@ -237,7 +237,7 @@ def resolve_filter_object(
     # Read only through a fact an anchored measure conforms: the filter is
     # applied inside that fact's subquery, which joins what it reads
     # (``QueryResolver._push_filters_into_conformed_facts``).
-    if ctx.read_by_conforming(obj_name):
+    if ctx.read_by_conforming(obj_name) or ctx.conformed_role(obj_name):
         return True
     if ctx.graph is None:
         return False
@@ -324,7 +324,13 @@ def join_static_filter_objects(ctx: _ResolutionContext, filters: list[ModelFilte
             mf.data_object, mf.column
         ):
             fields.setdefault(name, []).append(f"{mf.data_object}.{mf.column}")
-    wanted = {n for n in fields if n not in ctx.joined_objects and not ctx.read_by_conforming(n)}
+    wanted = {
+        name
+        for name in fields
+        if name not in ctx.joined_objects
+        and not ctx.read_by_conforming(name)
+        and not ctx.conformed_role(name)
+    }
     if not wanted:
         return
     ties: dict[str, list[list[str]]] = {}
@@ -544,7 +550,7 @@ def resolve_filter(
         # A role only a conformed fact reaches is read in that fact's subquery,
         # which joins what the filter reads: no join from the base, whose own
         # way to the object is another role.
-        if not (dim.via and ctx.read_by_conforming(dim.via)) and not (
+        if not ctx.conformed_role(obj_name, dim.via) and not (
             resolver._resolve_filter_object(ctx, obj_name, filter_path, qf.field)
             and _join_expression_objects(resolver, ctx, obj_name, col_name, filter_path, qf.field)
         ):

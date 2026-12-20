@@ -68,7 +68,7 @@ from orionbelt.models.semantic import (
 )
 
 if TYPE_CHECKING:
-    from orionbelt.compiler.graph import JoinGraph, JoinStep
+    from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint
 
 
 #: Operators a measure filter accepts, in the order ``_build_single_measure_filter`` matches them.
@@ -1166,11 +1166,16 @@ def _resolve_subquery_filter_field(
     return None
 
 
-def subquery_filter_reads(sub: Subquery, model: SemanticModel) -> set[str]:
-    """The objects an ``EXISTS`` body joins for its own filters: each field's
-    object, and what a computed column reads. Of an inner ``EXISTS`` the object
-    its field is on alone, which it correlates to."""
+def subquery_filter_reads(
+    sub: Subquery, model: SemanticModel, scope: set[str]
+) -> tuple[set[str], dict[str, dict[str, list[str]]]]:
+    """What an ``EXISTS`` body already reading *scope* joins for its own
+    filters: each field's object, and what a computed column reads (of an
+    inner ``EXISTS`` the object its field is on alone, which it correlates
+    to). And the roles they are read in: object → ``via`` → the fields, the
+    ``via`` joined too. An object of *scope* is read as the body reads it."""
     reads: set[str] = set()
+    roles: dict[str, dict[str, list[str]]] = {}
     for item in sub.filter:
         ref = _resolve_subquery_filter_field(item.field, model, sub.data_object, [])
         if ref is None:
@@ -1178,7 +1183,24 @@ def subquery_filter_reads(sub: Subquery, model: SemanticModel) -> set[str]:
         reads.add(ref[0])
         if item.op not in (FilterOperator.EXISTS, FilterOperator.NONEXISTS):
             reads |= model.column_reference_objects(*ref)
-    return reads
+        dim = _subquery_filter_dimension(item.field, model, sub.data_object)
+        if dim is not None and dim.via and dim.view not in scope:
+            reads.add(dim.via)
+            roles.setdefault(dim.view, {}).setdefault(dim.via, []).append(item.field)
+    return reads, roles
+
+
+def subquery_ways(
+    sub: Subquery,
+    roles: dict[str, dict[str, list[str]]],
+    use_path_names: list[UsePathName] | None,
+) -> dict[str, Waypoint]:
+    """How an ``EXISTS`` body enters each object: in its filters' *roles*, else
+    by the paths the query names, unless the subquery names its own."""
+    from orionbelt.compiler.graph import path_waypoints
+
+    ways = path_waypoints(use_path_names if sub.path_name is None else None)
+    return {**ways, **{obj: min(vias) for obj, vias in roles.items()}}
 
 
 def enforced_filter_reads(model: SemanticModel, subject_object: str | None) -> set[str]:
@@ -1194,6 +1216,8 @@ def enforced_filter_reads(model: SemanticModel, subject_object: str | None) -> s
 
 def _join_reads_into_subquery(
     reads: set[str],
+    ways: dict[str, Waypoint],
+    errors: list[SemanticError],
     *,
     graph: JoinGraph,
     model: SemanticModel,
@@ -1202,13 +1226,23 @@ def _join_reads_into_subquery(
     joins: list[Join | Unnest],
     qualify_table: Callable[[DataObject], str],
 ) -> None:
-    """Join *reads* into the ``EXISTS`` body, all in one plan.
+    """Join *reads* into the ``EXISTS`` body, all in one plan, each entered as
+    *ways* say. Two routes as near are refused, as in the outer query.
 
     Joined one filter at a time, the same filters in another order read an
     object by another route. What this plan cannot join is left to
     :func:`_join_filter_object_into_subquery`, which refuses it by its filter.
     """
-    steps = graph.find_join_path(set(scope), reads | scope)
+    from orionbelt.compiler.filter_resolution import ambiguous_filter_object
+
+    ties: dict[str, list[list[str]]] = {}
+    steps = graph.find_join_path(
+        set(scope), reads | scope, via_constraints=ways or None, ambiguous=ties
+    )
+    errors += [
+        ambiguous_filter_object([name], name, routes, "filters")
+        for name, routes in sorted(ties.items())
+    ]
     if any(step.reached == subject_object for step in steps):
         return
     for step in steps:
@@ -1339,6 +1373,7 @@ def _enforced_filters_in_subquery(
     joins: list[Join | Unnest],
     qualify_table: Callable[[DataObject], str],
     errors: list[SemanticError],
+    ways: dict[str, Waypoint],
 ) -> list[Expr]:
     """The ``enforce: always`` static filters an ``EXISTS`` body must apply.
 
@@ -1351,6 +1386,8 @@ def _enforced_filters_in_subquery(
     """
     _join_reads_into_subquery(
         enforced_filter_reads(model, subject_object),
+        ways,
+        errors,
         graph=graph,
         model=model,
         subject_object=subject_object,
@@ -1625,8 +1662,27 @@ def build_exists_filter_expr(
     # correlation path walked through. The subject stays outside — it is
     # referenced by the correlation predicate, not joined.
     scope = {step.to_object for step in path} | body_objects
+    reads, roles = subquery_filter_reads(sub, model, scope)
+    for name, vias in sorted(roles.items()):
+        if len(vias) > 1:
+            fields = ", ".join(repr(field) for named in vias.values() for field in named)
+            errors.append(
+                SemanticError(
+                    code="AMBIGUOUS_JOIN_PATH",
+                    message=(
+                        f"Subquery filter field {fields} reads '{name}' through "
+                        f"{' and '.join(repr(via) for via in sorted(vias))}. The subquery "
+                        f"joins '{name}' once, so it can read it in one role only."
+                    ),
+                    path="filters",
+                    hint="Filter one role per subquery.",
+                )
+            )
+    ways = subquery_ways(sub, roles, use_path_names)
     _join_reads_into_subquery(
-        subquery_filter_reads(sub, model),
+        reads,
+        ways,
+        errors,
         graph=graph,
         model=model,
         subject_object=subject_object,
@@ -1650,6 +1706,9 @@ def build_exists_filter_expr(
             # An EXISTS inside the body correlates to the object its field is
             # on, which the body joins: only the object is the subject.
             needed = needed[:1]
+        # Its role's waypoint first: one the body cannot join refuses the
+        # filter, rather than reading the object by another route.
+        needed = [(via, False) for via in roles.get(ref_object, {})] + needed
         if not all(
             _join_filter_object_into_subquery(
                 obj,
@@ -1715,6 +1774,7 @@ def build_exists_filter_expr(
             joins=joins,
             qualify_table=qualify_table,
             errors=errors,
+            ways=ways,
         )
     )
 

@@ -320,7 +320,7 @@ query = QueryObject(
 }
 ```
 
-If a `usePathNames` entry references a non-existent data object or pathName, the query will return a resolution error. Entries naming paths to the same data object from different objects are kept apart: in a query over several facts, each fact takes the one it reaches (each its own shipping date). A query, or one fact's part of it, that reaches more than one of them is refused with `AMBIGUOUS_JOIN_PATH`: it joins that object once, so it reaches it one way only, and the order of the entries is no answer. Two path names for the same join are refused too.
+If a `usePathNames` entry references a non-existent data object or pathName, the query will return a resolution error. Entries naming paths to the same data object from different objects are kept apart: in a query over several facts, each fact takes the one it reaches (each its own shipping date). A query, or one fact's part of it, that reaches more than one of them is refused with `AMBIGUOUS_JOIN_PATH`: it joins that object once, so it reaches it one way only, and the order of the entries is no answer. Two path names for the same join are refused too. An entry whose `source` the query reaches only through the `target`, or only by walking a many-to-many join backwards, is about another fact and changes nothing: the sales' way to their date, in a query on the returns.
 
 `usePathNames` applies to the whole query, so it selects one join per pair: a query cannot ask for the departure and the arrival airport at the same time this way. For that, declare role dimensions in the model with `via` and `pathName` (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)). Each role joins its own aliased copy of the table and ignores `usePathNames`.
 
@@ -341,10 +341,10 @@ The query decides the route by what it names, in its selected fields and its fil
 | Names a field of `C`, and none of `A` | Through `C`, the nearest object the query names |
 | Names fields of both `A` and `C` | Through `A`: both are one join from `Dates`, and `A` is nearer the base `Fact` |
 | Names neither | Through `A`, the shortest route from the base |
-| Two routes as near, from objects as near the base | Refused with `AMBIGUOUS_JOIN_PATH`. Add a `via` to the dimension, or a `usePathNames` entry |
+| Two routes as near, from objects as near the base (in an `exists` subquery too) | Refused with `AMBIGUOUS_JOIN_PATH`. Add a `via` to the dimension, or a `usePathNames` entry |
 | Two such routes that meet before the object (`Months`, read through `Dates`) | Refused too: the month differs with the route into `Dates` |
 
-The order of the filters plays no part, nor do the names of the data objects: the same filters in another order join the same way and return the same rows. A field reaches its data object the same way whether it is selected or filtered. The model's static filters, the filters of a fact an [anchored measure](compilation.md#filters-on-a-conformed-fact) conforms, and the first stage of a `reaggregate` metric take the same route. Static filters are joined after the query's own fields, so they never change the route of a field the query names. The filters inside an `exists` subquery are joined together too, so their order plays no part either.
+The order of the filters plays no part, nor do the names of the data objects: the same filters in another order join the same way and return the same rows. A field reaches its data object the same way whether it is selected or filtered. The model's static filters, the filters of a fact an [anchored measure](compilation.md#filters-on-a-conformed-fact) conforms, and the first stage of a `reaggregate` metric take the same route. Static filters are joined after the query's own fields, so they never change the route of a field the query names. The filters inside an `exists` subquery are joined together too, so their order plays no part either. A dimension's `via` holds there as well; `usePathNames` does not, as the subquery has a `pathName` of its own.
 
 A query joins each data object once, so it reads it in one role:
 

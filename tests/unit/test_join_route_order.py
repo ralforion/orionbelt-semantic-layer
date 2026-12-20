@@ -2149,21 +2149,35 @@ def test_a_conformed_subquery_refuses_a_bridge_as_a_plan_with_one_fact_does(meas
         CompilationPipeline().compile(query, model, "duckdb")
 
 
-def test_an_object_behind_a_one_to_one_walked_backwards_is_no_junctions_side() -> None:
-    """Extra holds one row per bridge row and names its channel: two bridge
-    rows of one sale can name the same channel, so grouping by it does not
-    tell them apart."""
+@pytest.mark.parametrize("dimension", ["Extra", "Channel", "Country"])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_only_what_the_bridge_names_is_a_junctions_other_side(
+    backwards: bool, dimension: str
+) -> None:
+    """Extra holds one row per bridge row and names its channel, and the
+    bridge names a shop in a country: two bridge rows of one sale can share
+    the channel or the country, so grouping by it does not tell them apart."""
+    one_to_one: list[Join] = [("Extra", "one-to-one")]
     model = _model(
         {
             "Fact": (["Amount"], [("Bridge", "many-to-many")]),
-            "Bridge": ([], []),
-            "Extra": ([], [("Bridge", "one-to-one"), ("Channel", "many-to-one")]),
+            "Bridge": ([], [("Shop", "many-to-one"), *([] if backwards else one_to_one)]),
+            "Extra": (
+                ["Name"],
+                [("Channel", "many-to-one"), *([("Bridge", "one-to-one")] if backwards else [])],
+            ),
+            "Shop": (["Name"], [("Country", "many-to-one")]),
             "Channel": (["Name"], []),
+            "Country": (["Name"], []),
         },
-        {"Channel": _dim("Channel", "Name")},
+        {name: _dim(name, "Name") for name in ("Extra", "Channel", "Country", "Shop")},
     )
+    by_shop = QueryObject.model_validate(
+        {"select": {"dimensions": ["Shop"], "measures": ["Revenue"]}}
+    )
+    assert CompilationPipeline().compile(by_shop, model, "duckdb").warnings
     query = QueryObject.model_validate(
-        {"select": {"dimensions": ["Channel"], "measures": ["Revenue"]}}
+        {"select": {"dimensions": [dimension], "measures": ["Revenue"]}}
     )
     with pytest.raises(FanoutError):
         CompilationPipeline().compile(query, model, "duckdb")
@@ -2212,28 +2226,41 @@ CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 2, 200))
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-@pytest.mark.parametrize("with_order_date", [False, True])
+@pytest.mark.parametrize("with_orders", [False, True])
+@pytest.mark.parametrize("field", ["C Date", "Date", "Dates.Dates Name"])
 def test_a_role_only_the_conformed_fact_reaches_filters_that_fact(
-    with_order_date: bool, grouped: bool
+    field: str, with_orders: bool, grouped: bool
 ) -> None:
-    """Orders reach Dates themselves, but the filter names the returns' date,
-    through C: 200 is on d1. Kept outside the subquery it tested the orders'
-    date, d1 for both (300). A filter on that one stays on the orders."""
+    """Orders reach Dates themselves, but the query names the returns' date,
+    through C, by the dimension's via or by a path: 200 is on d1. Kept outside
+    the subquery the filter tested the orders' date, d1 for both (300). One
+    on the orders stays on them."""
     model = _anchored_model(
         orders=(_join("Orders", "Dates"),),
         returns=[_join("Returns", "C")],
-        others={"Dates": [], "C": [_join("C", "Dates")]},
+        others={
+            "Dates": [],
+            "C": [_join("C", "Dates", path="" if field == "C Date" else "c_dates")],
+        },
         dimensions={
             "Order Date": {"dataObject": "Dates", "via": "Orders"},
-            "C Date": {"dataObject": "Dates", "via": "C"},
+            **(
+                {"C Date": {"dataObject": "Dates", "via": "C"}}
+                if field == "C Date"
+                else {"Date": {"dataObject": "Dates"}}
+            ),
         },
     )
-    filters = [_is("C Date", "d1")]
-    assert _rows(model, ORDER_DATE_SETUP, where=filters, measures=["Refunds"]) == [(200,)]
-    if with_order_date:
+    paths = [{"source": "C", "target": "Dates", "pathName": "c_dates"}]
+    asked: dict[str, Any] = {"paths": None if field == "C Date" else paths}
+    filters = [_is(field, "d1")]
+    plain = _rows(model, ORDER_DATE_SETUP, where=filters, measures=["Refunds"], **asked)
+    assert plain == [(200,)]
+    if with_orders:
         filters.append(_is("Orders.Orders Amount", 0))
     where = [{"logic": "and", "filters": filters}] if grouped else filters
-    assert _rows(model, ORDER_DATE_SETUP, where=where, measures=["Order Refunds"]) == [(200,)]
+    rows = _rows(model, ORDER_DATE_SETUP, where=where, measures=["Order Refunds"], **asked)
+    assert rows == [(200,)]
 
 
 def _combined(model: SemanticModel, query: dict[str, Any], sources: dict[str, str]) -> list[Any]:
@@ -2502,3 +2529,264 @@ def test_filters_inside_exists_join_the_same_way_in_either_order(flag_first: boo
         "subquery": {"dataObject": "Fact", "filter": filters if flag_first else filters[::-1]},
     }
     assert _rows(model, setup, where=[exists], measures=["Total"]) == [(10,)]
+
+
+# --- Review round 12.
+
+
+@pytest.mark.parametrize("flags", [(), ("before",), ("after",)])
+def test_a_filters_via_inside_exists_is_its_route(flags: tuple[str, ...]) -> None:
+    """Heads with a fact whose date through A is the target: head 2, by its
+    own route. A flag of C that every row has joined C, the date then read
+    from there."""
+    model = _model(
+        {
+            "Head": (["Total"], []),
+            "Fact": (
+                ["Amount"],
+                [("Head", "many-to-one"), ("A", "many-to-one"), ("B", "many-to-one")],
+            ),
+            "A": (["Flag"], [("Dates", "many-to-one")]),
+            "B": ([], []),
+            "C": (["Flag"], [("B", "one-to-one"), ("Dates", "many-to-one")]),
+            "Dates": (["Name"], []),
+        },
+        {"Head": _dim("Head", "Total"), "A Date": _dim("Dates", "Name", "A")},
+        {"Total": ("Head", "Total")},
+    )
+    setup = """
+    CREATE TABLE head AS SELECT * FROM (VALUES (1, 10), (2, 20)) t(id, total);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'target'), (2, 'other')) t(id, name);
+    CREATE TABLE a AS SELECT * FROM (VALUES (1, 2, 1), (2, 1, 1)) t(id, dates_id, flag);
+    CREATE TABLE b AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE c AS SELECT * FROM (VALUES (11, 1, 1, 1), (12, 2, 2, 1))
+      t(id, b_id, dates_id, flag);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 2, 2, 2, 200))
+      t(id, head_id, a_id, b_id, amount);
+    """
+    inner = [_is("A Date", "target")]
+    if flags:
+        inner.insert(0 if flags == ("before",) else 1, _is("C.Flag", 1))
+    exists = {"field": "Head", "op": "exists", "subquery": {"dataObject": "Fact", "filter": inner}}
+    assert _rows(model, setup, where=[exists], measures=["Total"]) == [(20,)]
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "bigquery", "databricks"])
+def test_an_unused_table_of_another_source_does_not_matter(dialect: str) -> None:
+    """Remote has a database and no schema, which this dialect cannot name.
+    The query does not read it."""
+    objects = _objects({"Fact": [], "Remote": []}, {"Remote": "crm"})
+    objects["Remote"]["database"] = "only_a_database"
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "settings": {"defaultDataSource": "shop"},
+            "dataObjects": objects,
+            "measures": {
+                "Revenue": {
+                    "columns": [{"dataObject": "Fact", "column": "Fact Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+    query = QueryObject.model_validate({"select": {"measures": ["Revenue"]}})
+    assert CompilationPipeline().compile(query, model, dialect).sql
+
+
+def test_a_conformed_fact_of_another_source_is_seen_without_a_filter() -> None:
+    """Returns are in the CRM, in a table of the name the shop's orders have:
+    both were read from the shop."""
+    model = _anchored_model(
+        returns=[], others={}, dimensions={}, sources={"Returns": "crm", "Customers": "shop"}
+    )
+    model.data_objects["Returns"].code = model.data_objects["Orders"].code
+    query = QueryObject.model_validate({"select": {"measures": ["Order Refunds"]}})
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+
+
+@pytest.mark.parametrize("federated", [False, True])
+def test_two_first_stages_by_two_roles_of_one_date(federated: bool) -> None:
+    """The best day by the facts' own date is 250, by the date through C 300.
+    Across sources, both stages were grouped by one of the two: the combine
+    step joins a source once, so the two are refused together."""
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            **({"settings": {"defaultDataSource": "shop"}} if federated else {}),
+            "dataObjects": _objects(
+                {
+                    "Dates": [],
+                    "C": [_join("C", "Dates")],
+                    "Fact": [_join("Fact", "Dates"), _join("Fact", "C")],
+                },
+                {"C": "crm"} if federated else None,
+            ),
+            "dimensions": {
+                f"{via} Date": {
+                    "dataObject": "Dates",
+                    "column": "Dates Name",
+                    "resultType": "string",
+                    "via": via,
+                }
+                for via in ("Fact", "C")
+            },
+            "measures": {
+                "Revenue": {
+                    "columns": [{"dataObject": "Fact", "column": "Fact Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                }
+            },
+            "metrics": {
+                f"Best {via}": {
+                    "type": "reaggregate",
+                    "measure": "Revenue",
+                    "per": [f"{via} Date"],
+                    "aggregation": "max",
+                }
+                for via in ("Fact", "C")
+            },
+        }
+    )
+    shop = """
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 1, 200), (3, 2, 2, 50))
+      t(id, dates_id, c_id, amount);
+    """
+    crm = "CREATE TABLE c AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);"
+    both = ["Best Fact", "Best C"]
+    if not federated:
+        assert _rows(model, shop + crm, measures=both) == [(250, 300)]
+        return
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(
+            QueryObject.model_validate({"select": {"measures": both}}), model, "duckdb"
+        )
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_JOIN"]
+    for name, best in (("Best Fact", 250), ("Best C", 300)):
+        alone = {"select": {"measures": [name]}}
+        if name == "Best C":
+            assert _combined(model, alone, {"shop": shop, "crm": crm}) == [(best,)]
+        else:
+            assert _rows(model, shop, measures=[name]) == [(best,)]
+
+
+def test_a_second_repeating_join_behind_a_junction_is_refused() -> None:
+    """The bridge tells a sale's copies apart by shop. A tag of the shop, many
+    to many, repeats them again: a sale was counted once per tag."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("Bridge", "many-to-many")]),
+            "Bridge": ([], [("Shop", "many-to-one")]),
+            "Shop": (["Name"], [("Tag", "many-to-many")]),
+            "Tag": (["Name"], []),
+        },
+        {"Shop": _dim("Shop", "Name"), "Tag": _dim("Tag", "Name")},
+    )
+    select = {"dimensions": ["Shop"], "measures": ["Revenue"]}
+    assert CompilationPipeline().compile(
+        QueryObject.model_validate({"select": select}), model, "duckdb"
+    )
+    with pytest.raises(FanoutError):
+        CompilationPipeline().compile(
+            QueryObject.model_validate({"select": select, "where": [_is("Tag", "t1")]}),
+            model,
+            "duckdb",
+        )
+
+
+def test_a_path_of_another_fact_joins_nothing() -> None:
+    """The path is the sales' way to Dates. The returns reach Dates through
+    Deal, and the sales only from there, backwards: 100 on d1, with the path
+    or without. Entering Dates from the sales, the returns were multiplied."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("Deal", "many-to-one")]),
+            "Deal": ([], [("Dates", "one-to-one")]),
+            "Sales": ([], [("Deal", "many-to-many"), ("Dates", "many-to-one", "sale_date")]),
+            "Dates": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name")},
+    )
+    setup = """
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE deal AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE sales AS SELECT * FROM (VALUES (1, 1, 1), (2, 1, 1), (3, 1, 2))
+      t(id, deal_id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 100), (2, 2, 200)) t(id, deal_id, amount);
+    """
+    path = [{"source": "Sales", "target": "Dates", "pathName": "sale_date"}]
+    for paths in (None, path):
+        rows = _rows(model, setup, dimensions=["Date"], paths=paths)
+        assert rows == [("d1", 100), ("d2", 200)], paths
+
+
+def test_a_first_stage_repeating_another_metrics_rows_is_refused() -> None:
+    """Best Tag groups by the tags of a sale, many to many. Over two sources
+    both metrics read the same rows, so each sale counted once per tag in
+    Best Region too."""
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "settings": {"defaultDataSource": "shop"},
+            "dataObjects": _objects(
+                {
+                    "Fact": [_join("Fact", "Region"), _join("Fact", "Tagging", "many-to-many")],
+                    "Tagging": [_join("Tagging", "Tag")],
+                    "Tag": [],
+                    "Region": [],
+                },
+                {"Region": "crm"},
+            ),
+            "dimensions": {
+                name: {"dataObject": name, "column": f"{name} Name", "resultType": "string"}
+                for name in ("Region", "Tag")
+            },
+            "measures": {
+                "Revenue": {
+                    "columns": [{"dataObject": "Fact", "column": "Fact Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                }
+            },
+            "metrics": {
+                f"Best {name}": {
+                    "type": "reaggregate",
+                    "measure": "Revenue",
+                    "per": [name],
+                    "aggregation": "max",
+                }
+                for name in ("Region", "Tag")
+            },
+        }
+    )
+    query = QueryObject.model_validate({"select": {"measures": ["Best Region", "Best Tag"]}})
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_METRIC"]
+
+
+@pytest.mark.parametrize("federated", [False, True])
+def test_a_dimension_no_fact_reaches_is_refused_over_two_sources_too(federated: bool) -> None:
+    """The date is on neither fact's side. Over two sources the query reached
+    the database, which found no such column."""
+    model = _anchored_model(
+        orders=(_join("Orders", "Dates", path="order_date"),),
+        returns=[_join("Returns", "C")],
+        others={"Dates": [], "C": []},
+        dimensions={"Date": {"dataObject": "Dates"}, "C": {"dataObject": "C"}},
+        sources={"C": "crm", "Returns": "crm"} if federated else None,
+    )
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": ["Date"], "measures": ["Ordered", "Refunds"]},
+            "where": [_is("C", "c1")],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert {e.code for e in raised.value.errors} == {"UNREACHABLE_REQUIRED_OBJECT"}

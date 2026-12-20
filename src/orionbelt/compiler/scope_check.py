@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import fields, is_dataclass
 
-from orionbelt.ast.nodes import Expr, From, Join, Select, Unnest
+from orionbelt.ast.nodes import CTE, Expr, From, Join, Select, Unnest
 from orionbelt.compiler.expr_rewrite import collect_referenced_tables
 
 
@@ -39,20 +39,24 @@ def out_of_scope_tables(select: Select) -> set[str]:
     return referenced - _in_scope(select)
 
 
-def tables_read(node: object) -> set[str]:
-    """Every table a statement names in a FROM or a join, at any depth: its
-    CTEs, subqueries and ``EXISTS`` bodies included. CTE names are among them."""
-    found: set[str] = set()
+def scans(node: object) -> set[str]:
+    """The name of every table scan of a statement, at any depth: its CTEs,
+    subqueries and ``EXISTS`` bodies included, the CTEs it reads not. A data
+    object is scanned under its own name."""
+    names: set[str] = set()
+    ctes: set[str] = set()
     pending = [node]
     while pending:
         current = pending.pop()
         if isinstance(current, (list, tuple)):
             pending.extend(current)
         elif is_dataclass(current):
-            if isinstance(current, (From, Join)) and isinstance(current.source, str):
-                found.add(current.source)
+            if isinstance(current, CTE):
+                ctes.add(current.name)
+            elif isinstance(current, (From, Join)) and isinstance(current.source, str):
+                names.add(current.alias or current.source)
             pending.extend(getattr(current, f.name) for f in fields(current))
-    return found
+    return names - ctes
 
 
 def _in_scope(select: Select) -> set[str]:

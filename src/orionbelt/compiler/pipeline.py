@@ -565,7 +565,7 @@ class CompilationPipeline:
             if not (as_leg and query_timezone(model)):
                 wrapped_ast = with_period_offsets(wrapped_ast, resolved, model, dialect)
 
-        refuse_tables_apart(wrapped_ast, model, qualify_table)
+        refuse_tables_apart(wrapped_ast, model)
 
         # Phase 3: Dialect-specific SQL rendering
         codegen = CodeGenerator(dialect)

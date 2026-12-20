@@ -53,6 +53,7 @@ from orionbelt.compiler.graph import (
     Waypoint,
     joined_beneath,
     path_overrides,
+    path_waypoints,
 )
 from orionbelt.compiler.null_rejection import can_hold_without
 from orionbelt.compiler.type_resolver import (
@@ -1288,12 +1289,21 @@ def conformed_filter_reads(
 
 
 def conformed_reads(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
-    """Every object the query's conformed subqueries join to filter their facts,
-    the hops included: tables the result depends on, which the query itself
-    does not join. Planned as each subquery is (``anchored``)."""
+    """Every object the query's conformed subqueries read: their facts and what
+    these join to be filtered, the hops included. The result depends on them,
+    and the query itself does not join them. Planned as each subquery is
+    (``anchored``)."""
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
     reads: set[str] = set()
-    for measure, fact in {*resolved.conformed_filters, *resolved.conformed_measure_filters}:
+    conformed = {
+        (name, fact)
+        for name in resolved.anchored_measures
+        if name in model.effective_measures
+        for fact in anchored_conformed_objects(
+            model, model.effective_measures[name], resolved.use_path_names
+        )
+    }
+    for measure, fact in conformed:
         named, static = conformed_filter_reads(resolved, measure, fact)
         reads |= {fact} | named | static
         for step in graph.find_join_path(
@@ -2213,6 +2223,14 @@ class _ResolutionContext:
         return any(
             name in objects for facts in self.conformed_reach.values() for objects in facts.values()
         )
+
+    def conformed_role(self, name: str, via: str | None = None) -> str | None:
+        """The waypoint a filter on *name* is read through, if only a conformed
+        fact reaches it: its own *via*, else how the query enters *name* (a
+        role it names, or a path to it). The filter is then on that fact's
+        side, whether or not the base reaches *name* by a way of its own."""
+        way = via or self.result.via_constraints.get(name)
+        return way if isinstance(way, str) and self.read_by_conforming(way) else None
 
     def base_ways(self) -> dict[str, Waypoint] | None:
         """How the plan from the base enters each object: ``via_constraints``
@@ -3616,14 +3634,14 @@ class QueryResolver:
         computed = self._computed_measure_names(ctx)
         graph = JoinGraph.of(ctx.model, use_path_names=ctx.result.use_path_names or None)
         kept: list[ResolvedFilter] = []
-        for wf in self._conditions_per_side(ctx.result.where_filters, pushable):
+        for wf in self._conditions_per_side(ctx, pushable):
             tables = filter_tables(wf.expression)
             # Read in a role only a conformed fact reaches (the returns' date,
             # where the orders have a date of their own), a table is on that
             # fact's side, whether or not the anchor reaches it too.
-            apart = {
-                obj for _, roles in wf.role_conditions() for obj, via in roles if via in pushable
-            }
+            ways = self._conformed_ways(ctx, wf)
+            apart = set(ways)
+            waypoints = wf.waypoints.union(ways.values())
             if not tables & pushable and not apart:
                 kept.append(wf)
                 continue
@@ -3637,7 +3655,7 @@ class QueryResolver:
                 fitting = [
                     fact
                     for fact, objs in reach.get(name, {}).items()
-                    if (tables - apart) | wf.waypoints <= objs
+                    if (tables - apart) | waypoints <= objs
                     and apart <= graph.descendants_without_unnest(fact)
                 ]
                 if fitting:
@@ -3646,7 +3664,7 @@ class QueryResolver:
                 measure = ctx.model.effective_measures.get(name)
                 sources = measure.source_objects if measure is not None else set()
                 reaches = ctx.result.requires_cfl and any(
-                    tables | wf.waypoints <= graph.descendants_without_unnest(src) | {src}
+                    tables | waypoints <= graph.descendants_without_unnest(src) | {src}
                     for src in sources
                 )
                 if not reaches:
@@ -3691,24 +3709,34 @@ class QueryResolver:
         ctx.result.where_filters = kept
 
     @staticmethod
+    def _conformed_ways(ctx: _ResolutionContext, wf: ResolvedFilter) -> dict[str, str]:
+        """The tables *wf* reads in a role only a conformed fact reaches, each
+        with the waypoint of it."""
+        own = {obj: via for _, roles in wf.role_conditions() for obj, via in roles}
+        ways = {
+            name: ctx.conformed_role(name, own.get(name)) for name in filter_tables(wf.expression)
+        }
+        return {name: way for name, way in ways.items() if way is not None}
+
     def _conditions_per_side(
-        filters: list[ResolvedFilter], pushable: set[str]
+        self, ctx: _ResolutionContext, pushable: set[str]
     ) -> list[ResolvedFilter]:
-        """*filters*, an AND group reading a conformed fact as its conditions.
+        """The WHERE, an AND group reading a conformed fact as its conditions.
 
         Each condition restricts rows on its own, so one on the conformed side
         and one on the anchor's are placed apart, as two filters are.
         """
         split: list[ResolvedFilter] = []
-        for wf in filters:
-            parts = wf.role_conditions()
-            if len(parts) < 2 or not (filter_tables(wf.expression) | wf.waypoints) & pushable:
-                split.append(wf)
-                continue
-            split += [
+        for wf in ctx.result.where_filters:
+            parts = [
                 replace(wf, expression=part, conjunct_roles=(frozenset(roles),) if roles else ())
-                for part, roles in parts
+                for part, roles in wf.role_conditions()
             ]
+            placed = any(
+                self._conformed_ways(ctx, part) or filter_tables(part.expression) & pushable
+                for part in parts
+            )
+            split += parts if placed else [wf]
         return split
 
     @staticmethod
@@ -4746,11 +4774,7 @@ class QueryResolver:
         (``JoinGraph.find_join_path``). Picking the first listed made the
         answer follow the order of the entries.
         """
-        sources: dict[str, set[str]] = {}
-        for entry in query.use_path_names:
-            sources.setdefault(entry.target, set()).add(entry.source)
-        for target, named in sorted(sources.items()):
-            way: Waypoint = next(iter(named)) if len(named) == 1 else frozenset(named)
+        for target, way in path_waypoints(query.use_path_names).items():
             ctx.result.via_constraints.setdefault(target, way)
 
     @staticmethod
@@ -4770,7 +4794,7 @@ class QueryResolver:
             for name, fields in filter_fields.items()
             if not ctx.read_by_conforming(name)
             and not all(
-                dim is not None and dim.via is not None and ctx.read_by_conforming(dim.via)
+                ctx.conformed_role(name, dim.via if dim is not None else None)
                 for dim in map(ctx.model.dimensions.get, fields)
             )
         }
