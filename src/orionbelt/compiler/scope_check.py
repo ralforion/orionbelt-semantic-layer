@@ -41,9 +41,11 @@ def out_of_scope_tables(select: Select) -> set[str]:
 
 def scans(node: object) -> set[str]:
     """The name of every table scan of a statement, at any depth: its CTEs,
-    subqueries and ``EXISTS`` bodies included, the CTEs it reads not. A data
-    object is scanned under its own name."""
-    names: set[str] = set()
+    subqueries and ``EXISTS`` bodies included. A data object is scanned under
+    its own name. Reading a CTE is no scan: its source is the CTE's bare name,
+    where a table's is written as the dialect quotes it, so a data object may
+    share a CTE's name."""
+    read: list[From | Join] = []
     ctes: set[str] = set()
     pending = [node]
     while pending:
@@ -53,10 +55,14 @@ def scans(node: object) -> set[str]:
         elif is_dataclass(current):
             if isinstance(current, CTE):
                 ctes.add(current.name)
-            elif isinstance(current, (From, Join)) and isinstance(current.source, str):
-                names.add(current.alias or current.source)
+            elif isinstance(current, (From, Join)):
+                read.append(current)
             pending.extend(getattr(current, f.name) for f in fields(current))
-    return names - ctes
+    return {
+        one.alias or one.source
+        for one in read
+        if isinstance(one.source, str) and one.source not in ctes
+    }
 
 
 def _in_scope(select: Select) -> set[str]:

@@ -2091,6 +2091,7 @@ def _anchored_model(
     others: dict[str, list[dict[str, Any]]],
     dimensions: dict[str, dict[str, Any]],
     sources: dict[str, str] | None = None,
+    filters: tuple[dict[str, Any], ...] = (),
 ) -> SemanticModel:
     """Orders and Returns share Customers. ``Refunds`` sums the returns,
     ``Order Refunds`` the same per order, the returns conformed."""
@@ -2105,6 +2106,7 @@ def _anchored_model(
             "version": "1.0",
             **({"settings": {"defaultDataSource": "shop"}} if sources else {}),
             "dataObjects": _objects(joins, sources),
+            "filters": list(filters),
             "dimensions": {
                 label: {"resultType": "string", "column": f"{dim['dataObject']} Name", **dim}
                 for label, dim in dimensions.items()
@@ -2149,14 +2151,14 @@ def test_a_conformed_subquery_refuses_a_bridge_as_a_plan_with_one_fact_does(meas
         CompilationPipeline().compile(query, model, "duckdb")
 
 
-@pytest.mark.parametrize("dimension", ["Extra", "Channel", "Country"])
+@pytest.mark.parametrize("dimension", ["Extra", "Channel"])
 @pytest.mark.parametrize("backwards", [False, True])
 def test_only_what_the_bridge_names_is_a_junctions_other_side(
     backwards: bool, dimension: str
 ) -> None:
-    """Extra holds one row per bridge row and names its channel, and the
-    bridge names a shop in a country: two bridge rows of one sale can share
-    the channel or the country, so grouping by it does not tell them apart."""
+    """Extra holds one row per bridge row and names its channel: it is as the
+    bridge's own columns are, which group no sale. The bridge names a shop,
+    and through it a country."""
     one_to_one: list[Join] = [("Extra", "one-to-one")]
     model = _model(
         {
@@ -2172,10 +2174,11 @@ def test_only_what_the_bridge_names_is_a_junctions_other_side(
         },
         {name: _dim(name, "Name") for name in ("Extra", "Channel", "Country", "Shop")},
     )
-    by_shop = QueryObject.model_validate(
-        {"select": {"dimensions": ["Shop"], "measures": ["Revenue"]}}
-    )
-    assert CompilationPipeline().compile(by_shop, model, "duckdb").warnings
+    for named in ("Shop", "Country"):
+        by_named = QueryObject.model_validate(
+            {"select": {"dimensions": [named], "measures": ["Revenue"]}}
+        )
+        assert CompilationPipeline().compile(by_named, model, "duckdb").warnings
     query = QueryObject.model_validate(
         {"select": {"dimensions": [dimension], "measures": ["Revenue"]}}
     )
@@ -2790,3 +2793,446 @@ def test_a_dimension_no_fact_reaches_is_refused_over_two_sources_too(federated: 
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(query, model, "duckdb")
     assert {e.code for e in raised.value.errors} == {"UNREACHABLE_REQUIRED_OBJECT"}
+
+
+# --- Review round 13.
+
+
+@pytest.mark.parametrize("enforce", ["relevant", "always"])
+@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize("route", ["via", "path"])
+def test_a_static_filter_restricts_the_base_rows_whatever_the_query_names(
+    route: str, repeated: bool, enforce: str
+) -> None:
+    """The model shows dates d1 only. The query reads the returns' date through
+    C: the orders, by their own date, stay restricted too, and d2 is not shown."""
+    only_d1 = {"dataObject": "Dates", "column": "Dates Name", "operator": "equals", "value": "d1"}
+    model = _anchored_model(
+        orders=(_join("Orders", "Dates"),),
+        returns=[_join("Returns", "C")],
+        others={"Dates": [], "C": [_join("C", "Dates", path="" if route == "via" else "c_dates")]},
+        dimensions={
+            "Date": {"dataObject": "Dates"},
+            "Customer": {"dataObject": "Customers"},
+            **({"C Date": {"dataObject": "Dates", "via": "C"}} if route == "via" else {}),
+        },
+        filters=({**only_d1, "enforce": enforce},),
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1, 'x'), (2, 'y')) t(id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 2, 2, 20))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 1, 200), (3, 1, 2, 400))
+      t(id, customers_id, c_id, amount);
+    """
+    paths = [{"source": "C", "target": "Dates", "pathName": "c_dates"}]
+    field = "C Date" if route == "via" else "Date"
+    rows = _rows(
+        model,
+        setup,
+        dimensions=["Date", "Customer"],
+        where=[_is(field, "d1")] if repeated else [_is("C.C ID", 1)],
+        paths=paths if route == "path" else None,
+        measures=["Order Refunds"],
+    )
+    assert rows == [("d1", "x", 110)]
+
+
+@pytest.mark.parametrize("name", ["Region", "reagg_1", "reagg_1_inner", "leg_0"])
+def test_a_source_is_seen_whatever_its_object_is_called(name: str) -> None:
+    """D4 of the first-stage test, named as a step the compiler generates."""
+    joins = {
+        "Fact": [_join("Fact", "D0", "one-to-one"), _join("Fact", "D3", path="fact_d3")],
+        "Other": [_join("Other", "D1"), _join("Other", "D3", "one-to-one")],
+        "D0": [_join("D0", name, "one-to-one")],
+        "D1": [_join("D1", name, "one-to-one")],
+        "D3": [],
+        name: [],
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "settings": {"defaultDataSource": "shop"},
+            "dataObjects": _objects(joins, {name: "crm"}),
+            "dimensions": {
+                f"{d} Name": {"dataObject": d, "column": f"{d} Name", "resultType": "string"}
+                for d in ("D0", "D1")
+            },
+            "measures": {
+                "Revenue": {
+                    "columns": [{"dataObject": "Fact", "column": "Fact Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                }
+            },
+            "metrics": {
+                "Best": {
+                    "type": "reaggregate",
+                    "measure": "Revenue",
+                    "per": ["D0 Name"],
+                    "aggregation": "max",
+                }
+            },
+        }
+    )
+    query = QueryObject.model_validate(
+        {
+            "select": {"dimensions": ["D1 Name"], "measures": ["Best"]},
+            "usePathNames": [{"source": "Fact", "target": "D3", "pathName": "fact_d3"}],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+
+
+TAGGED_SETUP = """
+CREATE TABLE country AS SELECT * FROM (VALUES (1, 'c')) t(id, name);
+CREATE TABLE tag AS SELECT * FROM (VALUES (1, 't1', 7, 1), (2, 't2', 7, 1), (3, 't3', 8, 1))
+  t(id, name, category, country_id);
+CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1, 1), (2, 1, 2), (3, 2, 1), (4, 2, 3))
+  t(id, fact_id, tag_id);
+CREATE TABLE fact AS SELECT * FROM (VALUES (1, 100), (2, 200)) t(id, amount);
+"""
+
+
+@pytest.mark.parametrize(
+    ("dimension", "expected"),
+    [
+        ("Tag", [("t1", 300), ("t2", 100), ("t3", 200)]),
+        ("Category", [(7, 300), (8, 200)]),
+        ("Country", [("c", 300)]),
+    ],
+)
+def test_behind_a_bridge_each_group_counts_a_row_once(
+    dimension: str, expected: list[tuple[Any, ...]]
+) -> None:
+    """Sale 1 has tags t1 and t2 of one category and country: it is 100 there,
+    not 200. Each tag holds the whole sale."""
+    joins: dict[str, list[dict[str, Any]]] = {
+        "Fact": [],
+        "Bridge": [_join("Bridge", "Tag")],
+        "Tag": [_join("Tag", "Country")],
+        "Country": [],
+    }
+    objects = _objects(joins)
+    objects["Bridge"]["columns"]["Bridge Fact ID"] = {"code": "fact_id", "abstractType": "int"}
+    objects["Fact"]["joins"] = [
+        {
+            "joinType": "many-to-many",
+            "joinTo": "Bridge",
+            "columnsFrom": ["Fact ID"],
+            "columnsTo": ["Bridge Fact ID"],
+        }
+    ]
+    objects["Tag"]["columns"]["Category"] = {"code": "category", "abstractType": "int"}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "dimensions": {
+                "Tag": {"dataObject": "Tag", "column": "Tag Name", "resultType": "string"},
+                "Category": {"dataObject": "Tag", "column": "Category", "resultType": "int"},
+                "Country": {
+                    "dataObject": "Country",
+                    "column": "Country Name",
+                    "resultType": "string",
+                },
+            },
+            "measures": {
+                "Revenue": {
+                    "columns": [{"dataObject": "Fact", "column": "Fact Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+    assert _rows(model, TAGGED_SETUP, dimensions=[dimension]) == expected
+
+
+def test_a_first_stage_role_beside_a_filter_in_another_role() -> None:
+    """Best Sale Day groups by the sale's date, the filter reads the customer's
+    registration date. Over two sources the stage was grouped by the latter."""
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "settings": {"defaultDataSource": "shop"},
+            "dataObjects": _objects(
+                {
+                    "Dates": [],
+                    "Customers": [_join("Customers", "Dates")],
+                    "Fact": [_join("Fact", "Dates"), _join("Fact", "Customers")],
+                },
+                {"Customers": "crm"},
+            ),
+            "dimensions": {
+                f"{via} Date": {
+                    "dataObject": "Dates",
+                    "column": "Dates Name",
+                    "resultType": "string",
+                    "via": via,
+                }
+                for via in ("Fact", "Customers")
+            },
+            "measures": {
+                "Revenue": {
+                    "columns": [{"dataObject": "Fact", "column": "Fact Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                }
+            },
+            "metrics": {
+                "Best Sale Day": {
+                    "type": "reaggregate",
+                    "measure": "Revenue",
+                    "per": ["Fact Date"],
+                    "aggregation": "max",
+                }
+            },
+        }
+    )
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": ["Best Sale Day"]},
+            "where": [_is("Customers Date", "d1")],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert {e.code for e in raised.value.errors} <= {
+        "AMBIGUOUS_JOIN_PATH",
+        "FEDERATION_UNSUPPORTED_JOIN",
+    }
+
+
+def test_a_path_of_another_fact_opens_no_shorter_route() -> None:
+    """The returns reach Dates in three joins. The sales' path would make it
+    two, over the sales of the deal, joined many to many."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("Deal", "many-to-one")]),
+            "Deal": ([], [("Stage", "many-to-one")]),
+            "Stage": ([], [("Step", "many-to-one")]),
+            "Step": ([], [("Dates", "many-to-one")]),
+            "Sales": ([], [("Deal", "many-to-many"), ("Dates", "many-to-one", "sale_date")]),
+            "Dates": (["Name"], []),
+        },
+        {"Date": _dim("Dates", "Name")},
+    )
+    setup = """
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE step AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE stage AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, step_id);
+    CREATE TABLE deal AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, stage_id);
+    CREATE TABLE sales AS SELECT * FROM (VALUES (1, 1, 2), (2, 2, 1)) t(id, deal_id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 100), (2, 2, 200)) t(id, deal_id, amount);
+    """
+    path = [{"source": "Sales", "target": "Dates", "pathName": "sale_date"}]
+    for paths in (None, path):
+        rows = _rows(model, setup, dimensions=["Date"], paths=paths)
+        assert rows == [("d1", 100), ("d2", 200)], paths
+
+
+@pytest.mark.parametrize("via", ["Link", "Other"])
+def test_a_via_inside_exists_holds_on_the_way_to_the_target_too(via: str) -> None:
+    """The subquery goes from Head over Link and Parent to Target. A parent by
+    Link is the one it reads, a parent by Other is another row."""
+    model = _model(
+        {
+            "Head": (["Total"], [("Link", "many-to-one")]),
+            "Link": ([], [("Parent", "many-to-one")]),
+            "Parent": (["Name"], []),
+            "Target": ([], [("Parent", "many-to-one"), ("Other", "many-to-one")]),
+            "Other": ([], [("Parent", "many-to-one")]),
+            "Fact": (["Amount"], []),
+        },
+        {"Head": _dim("Head", "Total"), "Its Parent": _dim("Parent", "Name", via)},
+        {"Total": ("Head", "Total")},
+    )
+    exists = {
+        "field": "Head",
+        "op": "exists",
+        "subquery": {"dataObject": "Target", "filter": [_is("Its Parent", "p1")]},
+    }
+    query = QueryObject.model_validate({"select": {"measures": ["Total"]}, "where": [exists]})
+    if via == "Link":
+        assert CompilationPipeline().compile(query, model, "duckdb").sql
+        return
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert "AMBIGUOUS_JOIN_PATH" in {e.code for e in raised.value.errors}
+
+
+def test_a_static_filter_holds_where_the_base_joins_its_table_too() -> None:
+    """The query shows the returns' region, which the orders reach through
+    the return of their customer's profile, one to one. The model allows the
+    north alone: shown, south was there."""
+    north = {
+        "dataObject": "Region",
+        "column": "Region Name",
+        "operator": "equals",
+        "value": "north",
+        "enforce": "always",
+    }
+    model = _anchored_model(
+        orders=(_join("Orders", "Profile", "one-to-one"),),
+        returns=[_join("Returns", "Profile", "one-to-one"), _join("Returns", "Region")],
+        others={"Profile": [], "Region": []},
+        dimensions={"Region": {"dataObject": "Region"}},
+        filters=(north,),
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE region AS SELECT * FROM (VALUES (1, 'north'), (2, 'south')) t(id, name);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 0), (2, 2, 2, 0))
+      t(id, customers_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 2, 2, 2, 200))
+      t(id, customers_id, profile_id, region_id, amount);
+    """
+    rows = _rows(model, setup, dimensions=["Region"], measures=["Order Refunds"])
+    assert rows and all(region == "north" for region, _ in rows)
+
+
+def test_a_query_filter_holds_where_the_base_joins_its_table_too() -> None:
+    """As the static filter above: asked for the north, the query showed the
+    south as well, which it joins to show the region."""
+    model = _anchored_model(
+        orders=(_join("Orders", "Profile", "one-to-one"),),
+        returns=[_join("Returns", "Profile", "one-to-one"), _join("Returns", "Region")],
+        others={"Profile": [], "Region": []},
+        dimensions={"Region": {"dataObject": "Region"}},
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE region AS SELECT * FROM (VALUES (1, 'north'), (2, 'south')) t(id, name);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 0), (2, 2, 2, 0))
+      t(id, customers_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 2, 2, 2, 200))
+      t(id, customers_id, profile_id, region_id, amount);
+    """
+    rows = _rows(
+        model,
+        setup,
+        dimensions=["Region"],
+        where=[_is("Region", "north")],
+        measures=["Order Refunds"],
+    )
+    assert rows == [("north", 100)]
+
+
+def test_a_path_whose_source_is_behind_its_joined_target_changes_nothing() -> None:
+    """D0 is reached only through D1, the path's target. The model filters D0:
+    by the path or not, the returns cannot reach it, and say so."""
+    flag = {"dataObject": "D0", "column": "Flag", "operator": "equals", "value": 1}
+    model = _model(
+        {
+            "Fact": (["Amount"], [("D1", "one-to-one")]),
+            "D0": (["Flag"], [("D1", "one-to-one", "d0_d1")]),
+            "D1": (["Name"], []),
+        },
+        {"D1": _dim("D1", "Name")},
+        filters=[flag],
+    )
+    path = [{"source": "D0", "target": "D1", "pathName": "d0_d1"}]
+    warned = []
+    for paths in (None, path):
+        query: dict[str, Any] = {"select": {"measures": ["Revenue"]}, "where": [_is("D1", "a")]}
+        if paths:
+            query["usePathNames"] = paths
+        compiled = CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
+        warned.append(sorted(w.code for w in compiled.warnings))
+    assert warned[0] == warned[1] == ["STATIC_FILTER_NOT_APPLIED"]
+
+
+def test_a_role_whose_via_hangs_off_its_own_object_is_refused() -> None:
+    """D1 is reached only through D2 and a many-to-many join walked backwards,
+    so the sales cannot enter D2 from D1: 'D2 by D1' showed the sales' own D2."""
+    model = _model(
+        {
+            "Fact": (["Amount"], [("D2", "many-to-one")]),
+            "D2": (["Name"], [("D4", "one-to-one")]),
+            "D1": ([], [("D2", "many-to-one"), ("D4", "many-to-many")]),
+            "D4": ([], []),
+        },
+        {"D2 by D1": _dim("D2", "Name", "D1")},
+    )
+    query = QueryObject.model_validate(
+        {"select": {"dimensions": ["D2 by D1"], "measures": ["Revenue"]}}
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert {e.code for e in raised.value.errors} == {"UNREACHABLE_REQUIRED_OBJECT"}
+
+
+def test_a_first_stage_repeating_rows_is_refused_beside_a_shorter_join_of_the_query() -> None:
+    """Best Tag groups by the tag's region through the sale's tags, many to
+    many. The model's filter on Region joins it from the sale directly, and
+    the check followed that shorter way and let Best Region repeat rows."""
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "settings": {"defaultDataSource": "shop"},
+            "dataObjects": _objects(
+                {
+                    "Fact": [_join("Fact", "Region"), _join("Fact", "Tagging", "many-to-many")],
+                    "Tagging": [_join("Tagging", "Region")],
+                    "Region": [_join("Region", "Zone")],
+                    "Zone": [],
+                },
+                {"Zone": "crm"},
+            ),
+            "filters": [
+                {
+                    "dataObject": "Region",
+                    "column": "Region Name",
+                    "operator": "equals",
+                    "value": "north",
+                    "enforce": "always",
+                }
+            ],
+            "dimensions": {
+                "Zone": {"dataObject": "Zone", "column": "Zone Name", "resultType": "string"},
+                "Tag Region": {
+                    "dataObject": "Region",
+                    "column": "Region Name",
+                    "resultType": "string",
+                    "via": "Tagging",
+                },
+                "Region": {
+                    "dataObject": "Region",
+                    "column": "Region Name",
+                    "resultType": "string",
+                },
+            },
+            "measures": {
+                "Revenue": {
+                    "columns": [{"dataObject": "Fact", "column": "Fact Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                }
+            },
+            "metrics": {
+                f"Best {name}": {
+                    "type": "reaggregate",
+                    "measure": "Revenue",
+                    "per": [per],
+                    "aggregation": "max",
+                }
+                for name, per in (("Region", "Region"), ("Tag", "Tag Region"))
+            },
+        }
+    )
+    query = QueryObject.model_validate(
+        {"select": {"dimensions": ["Zone"], "measures": ["Best Region", "Best Tag"]}}
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert {e.code for e in raised.value.errors} <= {
+        "FEDERATION_UNSUPPORTED_METRIC",
+        "FEDERATION_UNSUPPORTED_JOIN",
+    }

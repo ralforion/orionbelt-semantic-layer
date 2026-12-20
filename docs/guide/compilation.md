@@ -569,6 +569,13 @@ over `NULL` sale columns: the same leg as a `WHERE` that admits them (see
 `CUBE`, or under `ROLLUP` / `CUBE` every measure on that object filtered so) the query is refused with `FILTER_ADMITS_ROWS_WITHOUT` rather than answered without
 them.
 
+A join through a bridge table works the same way. Grouped by what the bridge's rows name
+(a movie's director, the director's country), a movie with two directors is on two rows,
+and two directors can share a group. Its measures are aggregated over rows deduplicated on
+the movie's key, so each group counts each movie once: a movie whose two directors share a
+country counts once for that country. Without a `primaryKey` on the movie, the query is
+refused rather than guessed at.
+
 ## Cross-fact measure expressions
 
 **Module:** `orionbelt.compiler.anchored`
@@ -695,7 +702,9 @@ key. This holds for a query `where`, a static model filter and the measure's own
 the subquery, by the route the query names (`via`, `usePathNames`). A filter on a
 dimension whose `via` only the conformed fact reaches is applied there too, even
 where the anchor reaches the same data object in another role. So is a filter on a
-data object a `usePathNames` entry leads to from there. A filter whose
+data object a `usePathNames` entry leads to from there. Where the query joins
+the filtered data object itself, to show it, the filter restricts those rows too;
+a static model filter always does, whatever role or path the query names. A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself:
 

@@ -1663,6 +1663,30 @@ def build_exists_filter_expr(
     # referenced by the correlation predicate, not joined.
     scope = {step.to_object for step in path} | body_objects
     reads, roles = subquery_filter_reads(sub, model, scope)
+    on_the_way = {subject_object, *(step.to_object for step in path)}
+    for sub_qf in sub.filter:
+        # An object between the subject and the target is read as the rows on
+        # the way there, so its role has to be on the way too.
+        dim = _subquery_filter_dimension(sub_qf.field, model, sub.data_object)
+        if (
+            dim is not None
+            and dim.via
+            and dim.view in on_the_way - {subject_object, sub.data_object}
+            and dim.via not in on_the_way
+        ):
+            errors.append(
+                SemanticError(
+                    code="AMBIGUOUS_JOIN_PATH",
+                    message=(
+                        f"Subquery filter field '{sub_qf.field}' reads '{dim.view}' through "
+                        f"'{dim.via}', and the subquery reads '{dim.view}' on its way from "
+                        f"'{subject_object}' to '{sub.data_object}'. It joins '{dim.view}' "
+                        f"once, so it can read it in one role only."
+                    ),
+                    path="filters",
+                    hint="Filter the role in the outer 'where', or in a subquery of its own.",
+                )
+            )
     for name, vias in sorted(roles.items()):
         if len(vias) > 1:
             fields = ", ".join(repr(field) for named in vias.values() for field in named)

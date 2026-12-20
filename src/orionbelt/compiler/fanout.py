@@ -154,14 +154,14 @@ def _fanout_resolved_by_group_by(
 
     A reversed many-to-one join through a **junction/bridge table** is
     harmless when dimensions from the "other side" of the junction are
-    in the query's GROUP BY.  The junction table ensures unique
-    ``(base_row, dimension_value)`` tuples, so the cross-product
-    produced by the join is fully disambiguated by the GROUP BY.
+    in the query's GROUP BY: each group holds the base rows that belong
+    to it, and :mod:`~orionbelt.compiler.grain_dedup` aggregates each of
+    them once per group.
 
     Example: ``Movies ← Movie Directors → Directors`` — the reversed
     join ``Movies ← Movie Directors`` multiplies movie rows by the
-    number of directors, but grouping by ``Director`` makes each
-    ``(movie, director)`` pair unique, so ``COUNT(movie_id)`` is correct.
+    number of directors, and grouping by ``Director`` counts the movies
+    of each.
 
     The check identifies junction tables by what the query joined *through*
     the "new" table (the one causing multiplication): the objects its rows
@@ -176,17 +176,18 @@ def _fanout_resolved_by_group_by(
     new_table = step.from_object if step.reversed else step.to_object
 
     # "Other side" = the objects the junction's own rows name by a join (a
-    # movie's director), and what is one-to-one with those.  Their dimensions
-    # tell the copies of a base row apart.  Not an object one row per junction
-    # row (as the junction's own columns do not either), nor anything behind it
-    # or behind the other side (the directors' country): two junction rows of
-    # one base row can share that.
+    # movie's director), and what these lead to (the director's country).  Not
+    # an object one row per junction row, as the junction's own columns do not
+    # count either.  Two junction rows of one base row can share a value there,
+    # two directors of one country: ``grain_dedup`` aggregates the base's rows
+    # once per group.
     named = {
         s.to_object
         for s in join_steps
         if s.from_object == new_table and not s.reversed and s.cardinality != Cardinality.ONE_TO_ONE
     }
-    other_sides: set[str] = set().union(*(_alike(name, join_steps) for name in named))
+    onward = [s for s in join_steps if not s.reversed or s.cardinality == Cardinality.ONE_TO_ONE]
+    other_sides: set[str] = set().union(*(joined_beneath(onward, name) for name in named))
     other_sides -= {multiplied_object, new_table}
 
     if other_sides & dim_objects:

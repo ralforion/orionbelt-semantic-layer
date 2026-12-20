@@ -49,11 +49,13 @@ from orionbelt.compiler.filters import (
 from orionbelt.compiler.graph import (
     JoinGraph,
     JoinStep,
+    Named,
     Roles,
     Waypoint,
     joined_beneath,
     path_overrides,
     path_waypoints,
+    query_route,
 )
 from orionbelt.compiler.null_rejection import can_hold_without
 from orionbelt.compiler.type_resolver import (
@@ -2608,6 +2610,10 @@ class QueryResolver:
             ctx.joined_objects.add(ctx.result.base_object)
         for step in ctx.result.join_steps:
             ctx.joined_objects.add(step.reached)
+        # A plan made around a refused tie follows the object names; its roles
+        # say nothing more.
+        if ctx.result.base_object and not ctx.result.requires_cfl and not ctx.errors:
+            self._refuse_roles_not_followed(ctx)
 
         # Detect required objects that the star-schema planner cannot reach.
         # Many-to-one joins are forward-only (reverse traversal would inflate
@@ -2652,8 +2658,14 @@ class QueryResolver:
             if not resolved_filter:
                 continue
             # A role filter is kept beside an identical static one, whose copy
-            # reads the table in whatever role the plan joined it.
-            if resolved_filter.expression not in static_exprs or resolved_filter.conjunct_roles:
+            # reads the table in whatever role the plan joined it, and so is
+            # one a conformed subquery applies: it leaves the base's rows to
+            # the static filter.
+            if (
+                resolved_filter.expression not in static_exprs
+                or resolved_filter.conjunct_roles
+                or any(map(ctx.conformed_role, filter_tables(resolved_filter.expression)))
+            ):
                 ctx.result.where_filters.append(resolved_filter)
                 continue
             ctx.result.where_filters = [
@@ -3642,9 +3654,18 @@ class QueryResolver:
             ways = self._conformed_ways(ctx, wf)
             apart = set(ways)
             waypoints = wf.waypoints.union(ways.values())
-            if not tables & pushable and not apart:
+            # A filter holds for every row the query reads: the base's, where
+            # the base joins its tables (to show them, or as its own), and the
+            # subquery's. Only a role or path the query names for the conformed
+            # fact keeps it from the base, and not a static filter's. A union of
+            # facts has no one base: each leg joins what it reaches itself.
+            shown = not ctx.result.requires_cfl and tables <= ctx.joined_objects
+            joined = shown or not tables & pushable
+            on_base = joined and (wf.static or not apart)
+            if on_base:
                 kept.append(wf)
-                continue
+                if not apart:
+                    continue
             facts: dict[str, list[str]] = {}
             missing: list[str] = []
             for name in computed:
@@ -3667,10 +3688,12 @@ class QueryResolver:
                     tables | waypoints <= graph.descendants_without_unnest(src) | {src}
                     for src in sources
                 )
-                if not reaches:
+                if not reaches and not on_base:
                     missing.append(name)
             read = ", ".join(sorted((tables & pushable) | apart))
             if not facts:
+                if on_base:
+                    continue
                 if not wf.static or wf.enforced:
                     self._refuse_filter_on_conformed_object(ctx, (tables & pushable) | apart)
                 else:
@@ -3703,7 +3726,7 @@ class QueryResolver:
                     bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
                     if wf not in bucket:
                         bucket.append(wf)
-            if len(facts) + len(missing) < len(computed):
+            if not on_base and len(facts) + len(missing) < len(computed):
                 # Measures on a union leg that reaches the filter natively.
                 kept.append(replace(wf, conformed_for=frozenset(facts)))
         ctx.result.where_filters = kept
@@ -4724,6 +4747,47 @@ class QueryResolver:
                         "Filter one role per query, or declare each role with 'via' "
                         "and 'pathName' so each joins its own copy of the table."
                     ),
+                )
+            )
+
+    @staticmethod
+    def _refuse_roles_not_followed(ctx: _ResolutionContext) -> None:
+        """Refuse a role the plan could not follow: its ``via`` is not on the
+        way from the base to its data object.
+
+        The plan reaches the ``via`` only through the object itself (``D2 by
+        D1``, where ``D1`` hangs off ``D2``), so it enters the object another
+        way, and the dimension showed another role's rows. A role only a
+        conformed fact reaches is that fact's subquery's to follow, and a path
+        the query names may be another fact's.
+        """
+        base = ctx.result.base_object
+        for name, way in sorted(ctx.result.via_constraints.items()):
+            if (
+                not isinstance(way, str)
+                or isinstance(way, Named)
+                or name == base
+                or name not in ctx.joined_objects
+                or ctx.read_by_conforming(way)
+            ):
+                continue
+            route = query_route(ctx.result.join_steps, base, name) or []
+            if way in {base, *(step.from_object for step in route)}:
+                continue
+            fields = [
+                *(d.name for d in ctx.result.dimensions if d.object_name == name and d.via == way),
+                *ctx.selected_roles.get(name, {}).get(way, []),
+            ]
+            named = ", ".join(f"'{field}'" for field in dict.fromkeys(fields)) or f"'{name}'"
+            ctx.errors.append(
+                SemanticError(
+                    code="UNREACHABLE_REQUIRED_OBJECT",
+                    message=(
+                        f"{named} reads '{name}' through '{way}', which this query reaches "
+                        f"only through '{name}' itself, so it cannot enter '{name}' from there."
+                    ),
+                    path="select.dimensions",
+                    hint=f"Select a measure whose data object reaches '{way}' on its own.",
                 )
             )
 

@@ -161,6 +161,7 @@ class JoinGraph:
         # in reverse); one-to-one and many-to-many are bidirectional.
         self._traversable: nx.DiGraph[str] = nx.DiGraph()
         self._model = model
+        self._use_path_names = list(use_path_names or [])
         self._build(model, use_path_names)
 
     def _build(
@@ -542,6 +543,27 @@ class JoinGraph:
             by_entry.setdefault(tuple(candidate[-2:]), candidate)
         return list(by_entry.values()) if len(by_entry) > 1 else tied
 
+    def _paths_apart(
+        self, starts: set[str], via_constraints: Mapping[str, Waypoint]
+    ) -> list[UsePathName]:
+        """The paths the query names that are about another fact than *starts*:
+        a plan from there meets their source, but not on its own."""
+        reached = set(starts).union(
+            *(nx.descendants(self._traversable, o) for o in starts if o in self._traversable)
+        )
+        return [
+            entry
+            for entry in self._use_path_names
+            if entry.source in reached
+            # Its target already joined is no way to it either.
+            and not self._reaches(starts - {entry.target}, entry.source, entry.target)
+            # A dimension's own ``via`` through the same join is a demand for it.
+            and (
+                isinstance(way := via_constraints.get(entry.target), (Named, type(None)))
+                or way != entry.source
+            )
+        ]
+
     def _reaches(self, starts: set[str], source: str, target: str) -> bool:
         """Whether a plan from *starts* reaches *source*, a path's, on its own:
         not through *target*, nor by a many-to-many join walked backwards."""
@@ -611,6 +633,18 @@ class JoinGraph:
                 )
                 if step.reached not in joined
             ]
+        if foreign := self._paths_apart(from_objects, via_constraints or {}):
+            # Planned as if it were not named: its join is no way in here either.
+            apart = {(entry.source, entry.target) for entry in foreign}
+            return JoinGraph.of(
+                self._model, [p for p in self._use_path_names if p not in foreign]
+            ).find_join_path(
+                from_objects,
+                to_objects,
+                _without_paths(via_constraints or {}, apart) or None,
+                prefer_from,
+                ambiguous,
+            )
         steps: list[JoinStep] = []
         visited_edges: set[tuple[str, str]] = set()
 
@@ -628,15 +662,9 @@ class JoinGraph:
         undecided: dict[str, list[str]] = {}
         for target, given in (via_constraints or {}).items():
             if isinstance(given, str):
-                if not isinstance(given, Named) or self._reaches(from_objects, given, target):
-                    via[target] = given
+                via[target] = given
                 continue
-            usable = sorted(
-                source
-                for source in given
-                if source in reached
-                and (isinstance(given, Roles) or self._reaches(from_objects, source, target))
-            )
+            usable = sorted(source for source in given if source in reached)
             own = [source for source in usable if source in from_objects]
             if len(usable) == 1:
                 via[target] = usable[0]
@@ -1005,6 +1033,24 @@ def path_waypoints(use_path_names: list[UsePathName] | None) -> dict[str, Waypoi
         target: Named(next(iter(named))) if len(named) == 1 else frozenset(named)
         for target, named in sorted(sources.items())
     }
+
+
+def _without_paths(
+    via_constraints: Mapping[str, Waypoint], apart: set[tuple[str, str]]
+) -> dict[str, Waypoint]:
+    """*via_constraints* without the ways the paths *apart* (source, target) gave."""
+    ways: dict[str, Waypoint] = {}
+    for target, way in via_constraints.items():
+        if isinstance(way, str):
+            if not isinstance(way, Named) or (way, target) not in apart:
+                ways[target] = way
+            continue
+        left = way if isinstance(way, Roles) else {s for s in way if (s, target) not in apart}
+        if len(left) == 1 and not isinstance(way, Roles):
+            ways[target] = Named(next(iter(left)))
+        elif left:
+            ways[target] = way if isinstance(way, Roles) else frozenset(left)
+    return ways
 
 
 def joined_beneath(steps: list[JoinStep], root: str) -> set[str]:

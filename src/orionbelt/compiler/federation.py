@@ -95,7 +95,7 @@ from orionbelt.compiler.grain_dedup import (
     dedup_identity,
     detect_dedup_measures,
 )
-from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint
+from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint, query_route
 from orionbelt.compiler.metric_resolution import reaggregate_per_ref
 from orionbelt.compiler.null_rejection import is_null_without
 from orionbelt.compiler.passes import refuse_grain_under_grouping
@@ -755,13 +755,27 @@ def _steps_to(
     joined = _joined_objects(resolved)
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
     steps: list[JoinStep] = []
+    base = resolved.base_object
     for obj, via in sorted(roles):
-        if obj in joined and (not via or via in joined):
+        if obj in joined and not via:
             continue
         ways: dict[str, Waypoint] = {**resolved.via_constraints, **({obj: via} if via else {})}
-        path = graph.find_join_path({resolved.base_object}, {obj}, via_constraints=ways or None)
+        path = graph.find_join_path({base}, {obj}, via_constraints=ways or None)
+        # Joined already in that role, not merely joined: the query enters it
+        # from its ``via`` as this stage does.
+        if obj in joined and _way_from(resolved.join_steps, base, via, obj) == _way_from(
+            path, base, via, obj
+        ):
+            continue
         steps += [s for s in path if s not in steps and s not in resolved.join_steps]
     return steps
+
+
+def _way_from(steps: list[JoinStep], base: str, via: str, obj: str) -> list[str]:
+    """The objects *steps* pass from *via* on to *obj*, on the way from *base*;
+    empty where *via* is not on that way."""
+    way = [base, *(step.to_object for step in query_route(steps, base, obj) or [])]
+    return way[way.index(via) :] if via in way else []
 
 
 def _joined_objects(resolved: ResolvedQuery) -> set[str]:
@@ -3983,7 +3997,16 @@ class _Planner:
             for per in refs:
                 objects = self._dimension_objects(per)
                 steps = _steps_to(self.resolved, self.model, _roles_read(self.model, [per]))
-                repeating = [step.reached for step in steps if _step_causes_fanout(step)]
+                # Every join on the way to it: the stage's own, and the query's
+                # where the stage goes the query's way.
+                on_the_way = [
+                    step
+                    for obj in objects
+                    for step in query_route(self.join_steps, self.resolved.base_object, obj) or []
+                ]
+                repeating = sorted(
+                    {step.reached for step in [*steps, *on_the_way] if _step_causes_fanout(step)}
+                )
                 limiting = sorted(
                     step.to_object
                     for step in steps

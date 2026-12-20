@@ -237,7 +237,9 @@ def resolve_filter_object(
     # Read only through a fact an anchored measure conforms: the filter is
     # applied inside that fact's subquery, which joins what it reads
     # (``QueryResolver._push_filters_into_conformed_facts``).
-    if ctx.read_by_conforming(obj_name) or ctx.conformed_role(obj_name):
+    # A static filter restricts the base's rows too, in the role the base
+    # reads the object in, so it is joined there as well.
+    if ctx.read_by_conforming(obj_name) or (not static and ctx.conformed_role(obj_name)):
         return True
     if ctx.graph is None:
         return False
@@ -327,9 +329,7 @@ def join_static_filter_objects(ctx: _ResolutionContext, filters: list[ModelFilte
     wanted = {
         name
         for name in fields
-        if name not in ctx.joined_objects
-        and not ctx.read_by_conforming(name)
-        and not ctx.conformed_role(name)
+        if name not in ctx.joined_objects and not ctx.read_by_conforming(name)
     }
     if not wanted:
         return

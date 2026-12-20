@@ -88,7 +88,7 @@ from orionbelt.compiler.expr_rewrite import (
     map_nodes,
     rewrite_column_refs,
 )
-from orionbelt.compiler.fanout import FanoutError
+from orionbelt.compiler.fanout import FanoutError, _step_causes_fanout
 from orionbelt.compiler.filters import (
     build_exists_filter_expr,
     build_measure_filter_condition,
@@ -207,8 +207,19 @@ def replicated_objects(resolved: ResolvedQuery) -> set[str]:
     query's whole join tree is replicated except the elements themselves, which
     is why a nested-side ``SUM`` is right as it stands while a parent-side one
     counts a charge once per label it happens to have.
+
+    So does a **junction**: ``detect_fanout`` lets a join that multiplies the
+    rows before it stand where the query groups by what the junction names, and
+    a movie two of whose directors share the group is on two of its rows.
+    Everything but what lies behind such a join is replicated by it.
     """
     replicated: set[str] = set()
+    joined = {resolved.base_object} | {
+        name for step in resolved.join_steps for name in (step.from_object, step.to_object)
+    }
+    for step in resolved.join_steps:
+        if _step_causes_fanout(step):
+            replicated |= joined - joined_beneath(resolved.join_steps, step.reached)
     for step in resolved.join_steps:
         if step.nested:
             continue
@@ -222,10 +233,7 @@ def replicated_objects(resolved: ResolvedQuery) -> set[str]:
 
     unnested = {step.to_object for step in resolved.join_steps if step.nested}
     if unnested:
-        in_query = {resolved.base_object} | {
-            name for step in resolved.join_steps for name in (step.from_object, step.to_object)
-        }
-        replicated |= in_query - unnested
+        replicated |= joined - unnested
     return replicated
 
 
@@ -499,7 +507,9 @@ def _identity_columns(
             return pk
 
     for step in resolved.join_steps:
-        if not step.reversed and step.to_object == object_name:
+        # Walked either way, the one side of a many-to-one is one row per key.
+        unique = not step.reversed or step.cardinality == Cardinality.MANY_TO_ONE
+        if unique and step.to_object == object_name:
             return list(step.to_columns)
 
     return []
