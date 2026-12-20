@@ -237,7 +237,7 @@ def resolve_filter_object(
     # Read only through a fact an anchored measure conforms: the filter is
     # applied inside that fact's subquery, which joins what it reads
     # (``QueryResolver._push_filters_into_conformed_facts``).
-    if any(obj_name in objs for facts in ctx.conformed_reach.values() for objs in facts.values()):
+    if ctx.read_by_conforming(obj_name):
         return True
     if ctx.graph is None:
         return False
@@ -292,7 +292,7 @@ def resolve_filter_object(
     new_steps = ctx.graph.find_join_path(
         ctx.joined_objects,
         {obj_name},
-        via_constraints=ctx.result.via_constraints or None,
+        via_constraints=ctx.base_ways(),
         prefer_from=ctx.result.base_object,
         ambiguous=ties,
     )
@@ -300,12 +300,47 @@ def resolve_filter_object(
         tied = obj_name if obj_name in ties else sorted(ties)[0]
         ctx.errors.append(ambiguous_filter_object([_field_label], tied, ties[tied], filter_path))
         return False
-    for step in new_steps:
-        if step.reached not in ctx.joined_objects:
-            ctx.result.join_steps.append(step)
-            ctx.joined_objects.add(step.reached)
-            ctx.result.required_objects.add(step.reached)
+    ctx.join(new_steps)
     return True
+
+
+def join_static_filter_objects(ctx: _ResolutionContext, filters: list[ModelFilter]) -> None:
+    """Join what the static *filters* read, all in one plan.
+
+    Joined one at a time, each from what the ones before it had joined, the
+    same filters in another order read an object by another route. Planned
+    after the query's own objects, whose routes a model's filters leave as
+    they are. An object the query cannot reach is left out, and its filter
+    skipped or refused where it is resolved.
+    """
+    if ctx.graph is None or not ctx.joined_objects:
+        return
+    fields: dict[str, list[str]] = {}
+    for mf in filters:
+        obj = ctx.model.data_objects.get(mf.data_object)
+        if obj is None or mf.column not in obj.columns:
+            continue
+        for name in {mf.data_object} | ctx.model.column_reference_objects(
+            mf.data_object, mf.column
+        ):
+            fields.setdefault(name, []).append(f"{mf.data_object}.{mf.column}")
+    wanted = {n for n in fields if n not in ctx.joined_objects and not ctx.read_by_conforming(n)}
+    if not wanted:
+        return
+    ties: dict[str, list[list[str]]] = {}
+    steps = ctx.graph.find_join_path(
+        ctx.joined_objects,
+        wanted,
+        via_constraints=ctx.base_ways(),
+        prefer_from=ctx.result.base_object,
+        ambiguous=ties,
+    )
+    every = sorted({field for named in fields.values() for field in named})
+    ctx.errors += [
+        ambiguous_filter_object(fields.get(name, every), name, routes, "filters")
+        for name, routes in sorted(ties.items())
+    ]
+    ctx.join(steps)
 
 
 def ambiguous_filter_object(
@@ -505,10 +540,14 @@ def resolve_filter(
         # object by another route.
         if dim.via and not resolver._resolve_filter_object(ctx, dim.via, filter_path, qf.field):
             return None
-        if not resolver._resolve_filter_object(ctx, obj_name, filter_path, qf.field):
-            return None
         col_name = dim.column
-        if not _join_expression_objects(resolver, ctx, obj_name, col_name, filter_path, qf.field):
+        # A role only a conformed fact reaches is read in that fact's subquery,
+        # which joins what the filter reads: no join from the base, whose own
+        # way to the object is another role.
+        if not (dim.via and ctx.read_by_conforming(dim.via)) and not (
+            resolver._resolve_filter_object(ctx, obj_name, filter_path, qf.field)
+            and _join_expression_objects(resolver, ctx, obj_name, col_name, filter_path, qf.field)
+        ):
             return None
         # A grained dimension is filtered by its period, at its own grain
         # whatever grain the query shows it at: the filter means the same in

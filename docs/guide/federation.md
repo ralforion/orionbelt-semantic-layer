@@ -1155,6 +1155,7 @@ These cases are refused:
 | Revenue, the number of tickets and the number of customers per order month. The customers are counted through the orders here, on one database | Ask for the number of customers beside the revenue alone | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per region, with one of the options listed below the table | Ask for each table's measures in its own query, or leave out the option | `FEDERATION_UNSUPPORTED_QUERY` |
 | Columns of the orders and of the tickets in [raw mode](#raw-mode) (`select.fields`) | One query per table, or ask for dimensions and measures instead | `FEDERATION_UNSUPPORTED_QUERY` |
+| A measure whose `expression` reads two facts, such as the orders' amount minus the returns' (an [anchored measure](compilation.md#filters-on-a-conformed-fact)), when the query reads a second database | Ask for it over tables of one database, or ask for a measure of each fact | `FEDERATION_UNSUPPORTED_QUERY` |
 
 The options: a measure that reads both tables; a running total or rolling
 window when the query filters its date or does not select it, or over a

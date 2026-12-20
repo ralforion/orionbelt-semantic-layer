@@ -50,7 +50,7 @@ from orionbelt.compiler.period_literals import (
     has_period_literal,
 )
 from orionbelt.models.errors import SemanticError
-from orionbelt.models.query import FilterOperator, QueryFilter, UsePathName
+from orionbelt.models.query import FilterOperator, QueryFilter, Subquery, UsePathName
 from orionbelt.models.semantic import (
     NUMBER_TYPES,
     DataObject,
@@ -1166,6 +1166,62 @@ def _resolve_subquery_filter_field(
     return None
 
 
+def subquery_filter_reads(sub: Subquery, model: SemanticModel) -> set[str]:
+    """The objects an ``EXISTS`` body joins for its own filters: each field's
+    object, and what a computed column reads. Of an inner ``EXISTS`` the object
+    its field is on alone, which it correlates to."""
+    reads: set[str] = set()
+    for item in sub.filter:
+        ref = _resolve_subquery_filter_field(item.field, model, sub.data_object, [])
+        if ref is None:
+            continue
+        reads.add(ref[0])
+        if item.op not in (FilterOperator.EXISTS, FilterOperator.NONEXISTS):
+            reads |= model.column_reference_objects(*ref)
+    return reads
+
+
+def enforced_filter_reads(model: SemanticModel, subject_object: str | None) -> set[str]:
+    """The objects an ``EXISTS`` body joins for the enforced static filters,
+    but for those on its subject, whose rows the outer query has filtered."""
+    reads: set[str] = set()
+    for mf in model.filters:
+        needed = {mf.data_object} | model.column_reference_objects(mf.data_object, mf.column)
+        if mf.enforce == FilterEnforcement.ALWAYS and not needed <= {subject_object}:
+            reads |= needed
+    return reads
+
+
+def _join_reads_into_subquery(
+    reads: set[str],
+    *,
+    graph: JoinGraph,
+    model: SemanticModel,
+    subject_object: str,
+    scope: set[str],
+    joins: list[Join | Unnest],
+    qualify_table: Callable[[DataObject], str],
+) -> None:
+    """Join *reads* into the ``EXISTS`` body, all in one plan.
+
+    Joined one filter at a time, the same filters in another order read an
+    object by another route. What this plan cannot join is left to
+    :func:`_join_filter_object_into_subquery`, which refuses it by its filter.
+    """
+    steps = graph.find_join_path(set(scope), reads | scope)
+    if any(step.reached == subject_object for step in steps):
+        return
+    for step in steps:
+        obj = step.reached
+        if obj in scope or obj not in model.data_objects:
+            continue
+        hop = _body_hop(step, obj, model, graph, qualify_table)
+        if hop is None:
+            return
+        joins.append(hop)
+        scope.add(obj)
+
+
 def _join_filter_object_into_subquery(
     ref_object: str,
     field: str,
@@ -1293,6 +1349,15 @@ def _enforced_filters_in_subquery(
     query has already filtered - and one the body cannot reach refuses the
     query (``STATIC_FILTER_UNREACHABLE``).
     """
+    _join_reads_into_subquery(
+        enforced_filter_reads(model, subject_object),
+        graph=graph,
+        model=model,
+        subject_object=subject_object,
+        scope=scope,
+        joins=joins,
+        qualify_table=qualify_table,
+    )
     predicates: list[Expr] = []
     for mf in model.filters:
         if mf.enforce != FilterEnforcement.ALWAYS:
@@ -1560,6 +1625,15 @@ def build_exists_filter_expr(
     # correlation path walked through. The subject stays outside — it is
     # referenced by the correlation predicate, not joined.
     scope = {step.to_object for step in path} | body_objects
+    _join_reads_into_subquery(
+        subquery_filter_reads(sub, model),
+        graph=graph,
+        model=model,
+        subject_object=subject_object,
+        scope=scope,
+        joins=joins,
+        qualify_table=qualify_table,
+    )
 
     for sub_qf in sub.filter:
         ref = _resolve_subquery_filter_field(sub_qf.field, model, sub.data_object, errors)

@@ -943,15 +943,24 @@ class CFLPlanner:
             # it never can - the leg has no unnest to reach it with - and one
             # whose tables or role it cannot reach is skipped below, so it must
             # join nothing (a ``required`` join would drop the leg's rows).
-            leg_required.update(
-                leg_filter_tables(
-                    (wf for wf, _ in leg_filters), reachable, self._collect_leg_condition_tables
-                )
+            leg_required |= leg_filter_tables(
+                (wf for wf, _ in leg_filters if not wf.static),
+                reachable,
+                self._collect_leg_condition_tables,
             )
             # Include objects referenced by measure expressions, but only
             # those reachable from this leg's fact — cross-fact filter
             # tables would otherwise pull unrelated facts into the leg.
             leg_required.update(measure_expr_objects & reachable)
+            static_only = (
+                leg_filter_tables(
+                    (wf for wf, _ in leg_filters if wf.static),
+                    reachable,
+                    self._collect_leg_condition_tables,
+                )
+                - leg_required
+            )
+            leg_required |= static_only
             lead = graph.find_common_root(leg_required)
             lead_obj = model.data_objects.get(lead)
 
@@ -980,6 +989,7 @@ class CFLPlanner:
                     leg_required,
                     via_constraints=leg_vias or None,
                     ambiguous=ties,
+                    after=static_only,
                 )
                 if ties:
                     raise ResolutionError(
@@ -1009,9 +1019,9 @@ class CFLPlanner:
 
             # The leg reads its lead and every table on its joins, a bridge on
             # the way included, and the result cache is invalidated by them.
-            resolved.subquery_objects.add(lead)
-            for step in steps:
-                resolved.subquery_objects.update((step.from_object, step.to_object))
+            reads = {lead}.union(*((s.from_object, s.to_object) for s in steps))
+            resolved.subquery_objects |= reads
+            resolved.leg_objects |= reads
 
             # A measure sourced from an object this leg's own joins replicate
             # would be summed once per row of the many side. Resolution cannot

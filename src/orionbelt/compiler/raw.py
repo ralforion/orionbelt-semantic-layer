@@ -186,13 +186,25 @@ class RawPlanner:
             leg_required.add(root)
             # The tables of the filter conditions this leg applies only: one it
             # skips joins nothing, or a ``required`` join would drop its rows.
-            leg_required.update(
-                leg_filter_tables(resolved.where_filters, reachable, self._collect_table_refs)
+            leg_required |= leg_filter_tables(
+                (wf for wf in resolved.where_filters if not wf.static),
+                reachable,
+                self._collect_table_refs,
             )
+            static_only = (
+                leg_filter_tables(
+                    (wf for wf in resolved.where_filters if wf.static),
+                    reachable,
+                    self._collect_table_refs,
+                )
+                - leg_required
+            )
+            leg_required |= static_only
 
             leg = self._build_cfl_leg(
                 root,
                 leg_required,
+                static_only,
                 resolved,
                 model,
                 graph,
@@ -204,7 +216,7 @@ class RawPlanner:
 
             vias = resolved.via_constraints or None
             steps = (
-                graph.find_join_path({root}, leg_required, via_constraints=vias)
+                graph.find_join_path({root}, leg_required, via_constraints=vias, after=static_only)
                 if len(leg_required) > 1
                 else []
             )
@@ -302,6 +314,7 @@ class RawPlanner:
         self,
         root: str,
         leg_required: set[str],
+        static_only: set[str],
         resolved: ResolvedQuery,
         model: SemanticModel,
         graph: JoinGraph,
@@ -354,6 +367,7 @@ class RawPlanner:
                 leg_required,
                 via_constraints=resolved.via_constraints or None,
                 ambiguous=ties,
+                after=static_only,
             )
             if ties:
                 raise ResolutionError(
@@ -375,6 +389,7 @@ class RawPlanner:
         # The leg reads its root and every table on its joins, a bridge on the
         # way included, and the result cache is invalidated by them.
         resolved.subquery_objects.update(leg_objects)
+        resolved.leg_objects.update(leg_objects)
 
         # WHERE — apply filters whose referenced objects are in this leg.
         # Filters that touch objects unreachable from this leg are skipped

@@ -692,7 +692,11 @@ A filter on a fact the anchor conforms chooses that fact's rows, so it is
 applied inside the conformed subquery, before they are aggregated to the shared
 key. This holds for a query `where`, a static model filter and the measure's own
 `filters:`. An object reached only through the conformed fact is joined inside
-the subquery, by the route the query names (`via`, `usePathNames`):
+the subquery, by the route the query names (`via`, `usePathNames`). A filter on a
+dimension whose `via` only the conformed fact reaches is applied there too, even
+where the anchor reaches the same data object in another role. A filter whose
+joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
+fact itself:
 
 ```sql
 -- Anchored Cross by year, WHERE Reason Category = 'damage'

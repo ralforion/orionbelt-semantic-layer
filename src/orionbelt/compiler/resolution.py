@@ -1272,19 +1272,38 @@ def computed_measures(model: SemanticModel, names: Iterable[str]) -> set[str]:
     return found
 
 
-def conformed_join_objects(
-    model: SemanticModel,
-    fact: str,
-    tables: set[str],
-    use_path_names: list[UsePathName] | None = None,
-) -> set[str]:
-    """Every object a conformed subquery on *fact* joins to read *tables*,
-    the hops between included: they are tables the result depends on."""
-    graph = JoinGraph.of(model, use_path_names=use_path_names or None)
-    joined = {fact} | tables
-    for step in graph.find_join_path({fact}, joined):
-        joined |= {step.from_object, step.to_object}
-    return joined
+def conformed_filter_reads(
+    resolved: ResolvedQuery, measure: str, fact: str
+) -> tuple[set[str], set[str]]:
+    """What the filters applied in *measure*'s conformed subquery on *fact*
+    read: the query's and the measure's own, and what only the model's static
+    ones do, joined after."""
+    named: set[str] = set()
+    static: set[str] = set()
+    for wf in resolved.conformed_filters.get((measure, fact), []):
+        (static if wf.static else named).update(filter_tables(wf.expression))
+    for condition in resolved.conformed_measure_filters.get((measure, fact), []):
+        named |= filter_tables(condition)
+    return named, static - named
+
+
+def conformed_reads(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
+    """Every object the query's conformed subqueries join to filter their facts,
+    the hops included: tables the result depends on, which the query itself
+    does not join. Planned as each subquery is (``anchored``)."""
+    graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
+    reads: set[str] = set()
+    for measure, fact in {*resolved.conformed_filters, *resolved.conformed_measure_filters}:
+        named, static = conformed_filter_reads(resolved, measure, fact)
+        reads |= {fact} | named | static
+        for step in graph.find_join_path(
+            {fact},
+            {fact} | named | static,
+            via_constraints=resolved.via_constraints or None,
+            after=static,
+        ):
+            reads |= {step.from_object, step.to_object}
+    return reads
 
 
 def filter_tables(expression: Expr) -> set[str]:
@@ -1995,6 +2014,9 @@ class ResolvedQuery:
     its subquery the same way. Part of the measure: no context drops them."""
 
     subquery_objects: set[str] = field(default_factory=set)
+    leg_objects: set[str] = field(default_factory=set)
+    """Every object the legs of a union of facts join, the hops included. Each
+    leg plans its own joins, so they are known once the union is planned."""
     """Data objects read outside the outer FROM/JOIN chain.
 
     A correlated ``EXISTS`` body's own target, the hops its correlation path
@@ -2184,6 +2206,31 @@ class _ResolutionContext:
     #: dimensions selecting it: two are two roles of one object, which a plan
     #: with one fact cannot read at once (``_refuse_selected_roles``).
     selected_roles: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+
+    def read_by_conforming(self, name: str) -> bool:
+        """Whether *name* is reached only through a fact an anchored measure
+        conforms: a filter on it is applied inside that fact's subquery."""
+        return any(
+            name in objects for facts in self.conformed_reach.values() for objects in facts.values()
+        )
+
+    def base_ways(self) -> dict[str, Waypoint] | None:
+        """How the plan from the base enters each object: ``via_constraints``
+        but for a role only a conformed fact reaches, which is how that fact's
+        subquery reads the object, not how the query's own fields do."""
+        return {
+            name: way
+            for name, way in self.result.via_constraints.items()
+            if not (isinstance(way, str) and self.read_by_conforming(way))
+        } or None
+
+    def join(self, steps: list[JoinStep]) -> None:
+        """Add *steps* to the query's joins, for the objects not joined yet."""
+        for step in steps:
+            if step.reached not in self.joined_objects:
+                self.result.join_steps.append(step)
+                self.joined_objects.add(step.reached)
+                self.result.required_objects.add(step.reached)
 
 
 def _resolve_effective_grain(
@@ -2460,14 +2507,14 @@ class QueryResolver:
         # (``JoinGraph.find_join_path``), so the same filters in another order
         # join the same way and return the same rows.
         ctx.graph = JoinGraph.of(model, use_path_names=query.use_path_names or None)
-        filtered = self._filter_objects_to_plan(ctx, where_filter_objects)
+        filtered = self._filter_objects_to_plan(ctx, where_filter_fields)
         planned = ctx.result.required_objects | filtered
         if ctx.result.base_object and len(planned) > 1:
             ambiguous: dict[str, list[list[str]]] = {}
             ctx.result.join_steps = ctx.graph.find_join_path(
                 {ctx.result.base_object},
                 planned,
-                via_constraints=ctx.result.via_constraints or None,
+                via_constraints=ctx.base_ways(),
                 ambiguous=ambiguous,
             )
             # What a filter joins is read, as a selected field's object is.
@@ -2571,9 +2618,9 @@ class QueryResolver:
         # 5b. Inject static model filters — always applied as WHERE conditions
         static_exprs: list[Expr] = []
         after_join = _after_join.get()
-        for mf in model.filters:
-            if mf.data_object in after_join:
-                continue
+        static_filters = [mf for mf in model.filters if mf.data_object not in after_join]
+        filter_resolution.join_static_filter_objects(ctx, static_filters)
+        for mf in static_filters:
             static_filter = self._resolve_static_filter(ctx, mf)
             if static_filter:
                 ctx.result.where_filters.append(static_filter)
@@ -2604,6 +2651,7 @@ class QueryResolver:
                 ctx.result.having_filters.append(resolved_filter)
 
         self._push_filters_into_conformed_facts(ctx)
+        ctx.result.subquery_objects |= conformed_reads(ctx.result, model)
         self._plan_rows_without_children(ctx)
 
         # 7. Resolve order by — a dimension or measure in SELECT, or a measure
@@ -3568,9 +3616,15 @@ class QueryResolver:
         computed = self._computed_measure_names(ctx)
         graph = JoinGraph.of(ctx.model, use_path_names=ctx.result.use_path_names or None)
         kept: list[ResolvedFilter] = []
-        for wf in ctx.result.where_filters:
+        for wf in self._conditions_per_side(ctx.result.where_filters, pushable):
             tables = filter_tables(wf.expression)
-            if not tables & pushable:
+            # Read in a role only a conformed fact reaches (the returns' date,
+            # where the orders have a date of their own), a table is on that
+            # fact's side, whether or not the anchor reaches it too.
+            apart = {
+                obj for _, roles in wf.role_conditions() for obj, via in roles if via in pushable
+            }
+            if not tables & pushable and not apart:
                 kept.append(wf)
                 continue
             facts: dict[str, list[str]] = {}
@@ -3581,7 +3635,10 @@ class QueryResolver:
                 # And each role's waypoint: a fact that cannot reach it would
                 # read the table in another role.
                 fitting = [
-                    f for f, objs in reach.get(name, {}).items() if tables | wf.waypoints <= objs
+                    fact
+                    for fact, objs in reach.get(name, {}).items()
+                    if (tables - apart) | wf.waypoints <= objs
+                    and apart <= graph.descendants_without_unnest(fact)
                 ]
                 if fitting:
                     facts[name] = fitting
@@ -3589,14 +3646,15 @@ class QueryResolver:
                 measure = ctx.model.effective_measures.get(name)
                 sources = measure.source_objects if measure is not None else set()
                 reaches = ctx.result.requires_cfl and any(
-                    tables <= graph.descendants_without_unnest(src) | {src} for src in sources
+                    tables | wf.waypoints <= graph.descendants_without_unnest(src) | {src}
+                    for src in sources
                 )
                 if not reaches:
                     missing.append(name)
-            read = ", ".join(sorted(tables & pushable))
+            read = ", ".join(sorted((tables & pushable) | apart))
             if not facts:
                 if not wf.static or wf.enforced:
-                    self._refuse_filter_on_conformed_object(ctx, tables & pushable)
+                    self._refuse_filter_on_conformed_object(ctx, (tables & pushable) | apart)
                 else:
                     filter_resolution.report_unapplied_static_filter(
                         [], ctx.result.warnings, None, read
@@ -3627,15 +3685,31 @@ class QueryResolver:
                     bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
                     if wf not in bucket:
                         bucket.append(wf)
-            for fitting in facts.values():
-                for fact in fitting:
-                    ctx.result.subquery_objects.update(
-                        conformed_join_objects(ctx.model, fact, tables, ctx.result.use_path_names)
-                    )
             if len(facts) + len(missing) < len(computed):
                 # Measures on a union leg that reaches the filter natively.
                 kept.append(replace(wf, conformed_for=frozenset(facts)))
         ctx.result.where_filters = kept
+
+    @staticmethod
+    def _conditions_per_side(
+        filters: list[ResolvedFilter], pushable: set[str]
+    ) -> list[ResolvedFilter]:
+        """*filters*, an AND group reading a conformed fact as its conditions.
+
+        Each condition restricts rows on its own, so one on the conformed side
+        and one on the anchor's are placed apart, as two filters are.
+        """
+        split: list[ResolvedFilter] = []
+        for wf in filters:
+            parts = wf.role_conditions()
+            if len(parts) < 2 or not (filter_tables(wf.expression) | wf.waypoints) & pushable:
+                split.append(wf)
+                continue
+            split += [
+                replace(wf, expression=part, conjunct_roles=(frozenset(roles),) if roles else ())
+                for part, roles in parts
+            ]
+        return split
 
     @staticmethod
     def _computed_measure_names(ctx: _ResolutionContext) -> list[str]:
@@ -3891,14 +3965,8 @@ class QueryResolver:
         ctx.result.subquery_objects.update(conformed)
         pushed, _ = split_conformed_filters(ctx.model, measure, ctx.result.use_path_names)
         reach = conformed_reach(ctx.model, measure, ctx.result.use_path_names)
-        for fact, items in pushed.items():
+        for fact in pushed:
             result -= reach[fact]
-            read: set[str] = set()
-            for item in items:
-                collect_measure_filter_objects(item, read)
-            ctx.result.subquery_objects.update(
-                conformed_join_objects(ctx.model, fact, read, ctx.result.use_path_names)
-            )
         result.add(anchor)
 
     def _get_measure_source_objects(self, ctx: _ResolutionContext, name: str) -> set[str]:
@@ -4686,17 +4754,26 @@ class QueryResolver:
             ctx.result.via_constraints.setdefault(target, way)
 
     @staticmethod
-    def _filter_objects_to_plan(ctx: _ResolutionContext, filter_objects: set[str]) -> set[str]:
-        """The WHERE objects joined in the query's one join plan.
+    def _filter_objects_to_plan(
+        ctx: _ResolutionContext, filter_fields: dict[str, list[str]]
+    ) -> set[str]:
+        """The WHERE objects joined in the query's one join plan, of
+        *filter_fields*: object → the fields naming it.
 
-        Not one an anchored measure reaches by conforming: its filter is
-        applied inside that fact's subquery
-        (``_push_filters_into_conformed_facts``), not on a join from the base.
+        Not one an anchored measure reaches by conforming, nor one only fields
+        read in such a fact's role name: their filters are applied inside that
+        fact's subquery (``_push_filters_into_conformed_facts``), not on a join
+        from the base.
         """
-        conformed = {
-            obj for facts in ctx.conformed_reach.values() for objs in facts.values() for obj in objs
+        return {
+            name
+            for name, fields in filter_fields.items()
+            if not ctx.read_by_conforming(name)
+            and not all(
+                dim is not None and dim.via is not None and ctx.read_by_conforming(dim.via)
+                for dim in map(ctx.model.dimensions.get, fields)
+            )
         }
-        return filter_objects - conformed
 
     def _validate_use_path_names(
         self, ctx: _ResolutionContext, use_path_names: list[UsePathName]

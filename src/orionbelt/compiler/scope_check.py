@@ -20,7 +20,9 @@ answer for themselves.
 
 from __future__ import annotations
 
-from orionbelt.ast.nodes import Expr, Join, Select, Unnest
+from dataclasses import fields, is_dataclass
+
+from orionbelt.ast.nodes import Expr, From, Join, Select, Unnest
 from orionbelt.compiler.expr_rewrite import collect_referenced_tables
 
 
@@ -35,6 +37,22 @@ def out_of_scope_tables(select: Select) -> set[str]:
     for expr in _outer_expressions(select):
         collect_referenced_tables(expr, referenced)
     return referenced - _in_scope(select)
+
+
+def tables_read(node: object) -> set[str]:
+    """Every table a statement names in a FROM or a join, at any depth: its
+    CTEs, subqueries and ``EXISTS`` bodies included. CTE names are among them."""
+    found: set[str] = set()
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+        elif is_dataclass(current):
+            if isinstance(current, (From, Join)) and isinstance(current.source, str):
+                found.add(current.source)
+            pending.extend(getattr(current, f.name) for f in fields(current))
+    return found
 
 
 def _in_scope(select: Select) -> set[str]:

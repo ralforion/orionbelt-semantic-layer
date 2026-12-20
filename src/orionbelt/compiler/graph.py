@@ -539,6 +539,7 @@ class JoinGraph:
         via_constraints: Mapping[str, Waypoint] | None = None,
         prefer_from: str | None = None,
         ambiguous: dict[str, list[list[str]]] | None = None,
+        after: set[str] | None = None,
     ) -> list[JoinStep]:
         """Find a minimal join path connecting all required data objects.
 
@@ -561,7 +562,25 @@ class JoinGraph:
         only need *a* join. Pass *ambiguous* to learn about it: each target that
         tied is recorded there with the routes it tied between, so a caller that
         must not guess — query resolution — can refuse instead.
+
+        *after* are targets too, joined once the others are and from them: what
+        only the model's static filters read, which moves no route of what the
+        query names itself.
         """
+        if after and (later := after - from_objects):
+            first = self.find_join_path(
+                from_objects, to_objects - later, via_constraints, prefer_from, ambiguous
+            )
+            joined = from_objects | {step.reached for step in first}
+            if len(from_objects) == 1:
+                prefer_from = prefer_from or next(iter(from_objects))
+            return first + [
+                step
+                for step in self.find_join_path(
+                    joined, joined | later, via_constraints, prefer_from, ambiguous
+                )
+                if step.reached not in joined
+            ]
         steps: list[JoinStep] = []
         visited_edges: set[tuple[str, str]] = set()
 

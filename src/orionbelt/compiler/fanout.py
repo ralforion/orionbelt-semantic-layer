@@ -177,8 +177,11 @@ def _fanout_resolved_by_group_by(
 
     # "Other side" = the objects joined beyond the new table, excluding the
     # multiplied base and the junction table itself.  These are the tables
-    # whose dimensions can disambiguate the fanout.
-    other_sides = joined_beneath(join_steps, new_table) - {multiplied_object, new_table}
+    # whose dimensions can disambiguate the fanout.  In declared directions
+    # only: a one-to-one walked backwards leads to rows that belong to the
+    # junction's own, not to an object its rows name.
+    forward = [s for s in join_steps if not s.reversed]
+    other_sides = joined_beneath(forward, new_table) - {multiplied_object, new_table}
 
     if other_sides & dim_objects:
         return new_table

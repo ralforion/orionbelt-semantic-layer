@@ -269,6 +269,7 @@ def build_group_distinct_select(
             all_needed,
             via_constraints=via_constraints,
             ambiguous=ties,
+            after=filter_objects - required_objects,
         )
         _refuse_ties(ties, root)
         joined_aliases: set[str] = {root}
@@ -342,12 +343,18 @@ def build_existing_pairs_select(
     # objects its filters read too, where it reaches them; one it cannot
     # reach is another root's (below).
     filter_objects: set[str] = set()
+    static_only: set[str] = set()
     if root:
         for wf in resolved.where_filters:
-            cfl_projection.collect_table_refs(wf.expression, filter_objects)
-            cfl_projection.collect_correlated_tables(wf.expression, filter_objects)
-        filter_objects &= graph.descendants_without_unnest(root) | {root}
+            read = static_only if wf.static else filter_objects
+            cfl_projection.collect_table_refs(wf.expression, read)
+            cfl_projection.collect_correlated_tables(wf.expression, read)
+        reached = graph.descendants_without_unnest(root) | {root}
+        filter_objects &= reached
+        static_only &= reached
     all_needed = all_dim_objects | fact_tables | {best_fact} | filter_objects
+    static_only -= all_needed
+    all_needed |= static_only
     joined: set[str] = {best_fact}
     ties: dict[str, list[list[str]]] = {}
     steps = graph.find_join_path(
@@ -355,6 +362,7 @@ def build_existing_pairs_select(
         all_needed,
         via_constraints=resolved.via_constraints or None,
         ambiguous=ties,
+        after=static_only,
     )
     _refuse_ties(ties, best_fact)
     for step in steps:

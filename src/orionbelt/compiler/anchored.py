@@ -58,16 +58,16 @@ from orionbelt.compiler.expr_rewrite import (
     collect_column_refs,
     map_nodes,
 )
-from orionbelt.compiler.fanout import FanoutError
+from orionbelt.compiler.fanout import FanoutError, _step_causes_fanout
 from orionbelt.compiler.filter_resolution import ambiguous_leg_route
 from orionbelt.compiler.filters import collect_measure_filter_objects
-from orionbelt.compiler.graph import JoinGraph, Waypoint, path_overrides
+from orionbelt.compiler.graph import JoinGraph, JoinStep, path_overrides
 from orionbelt.compiler.nested import emit_join_step
 from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedQuery,
+    conformed_filter_reads,
     conformed_reach,
-    filter_tables,
     make_column_expr,
     split_conformed_filters,
 )
@@ -134,6 +134,29 @@ class AnchoredFilterNotSupportedError(FanoutError):
         )
 
 
+class ConformedFanoutError(FanoutError):
+    """A filter joins a conformed fact to more than one row per fact row.
+
+    The fact is summed inside its subquery, over the joins its filters need:
+    one that repeats its rows sums them more than once, as it does in a query
+    on the fact itself, which refuses it with the same code.
+    """
+
+    def __init__(self, measure_name: str, foreign: str, step: JoinStep) -> None:
+        super().__init__(
+            f"Measure '{measure_name}' would be inflated by a filter on '{foreign}': "
+            f"reaching what it reads requires a one-to-many join (from "
+            f"'{step.from_object}' to '{step.to_object}') that duplicates the rows of "
+            f"'{foreign}', so its totals would be overcounted. Filter another way, or "
+            f"set allowFanOut: true on the measure if the duplication is intended.",
+            context={
+                "measure": measure_name,
+                "fromObject": step.from_object,
+                "toObject": step.to_object,
+            },
+        )
+
+
 @dataclass(frozen=True)
 class ConformedFact:
     """One foreign fact, aggregated to the shared key and ready to join in."""
@@ -153,10 +176,6 @@ class ConformedFact:
     compare by value, which is what the lookup needs."""
 
     object_name: str
-    read_objects: frozenset[str]
-    """Every object the subquery joins, the fact and the hops included: the
-    result depends on their tables."""
-
     measure_name: str
     """The anchored measure this conformed fact was built for.
 
@@ -210,13 +229,13 @@ def _conform_one(
     overrides: dict[tuple[str, str], str],
     filters: list[Expr],
     graph: JoinGraph,
-    via_constraints: dict[str, Waypoint],
+    resolved: ResolvedQuery,
 ) -> ConformedFact:
     """Aggregate *foreign* to the key it shares with *anchor*.
 
     *filters* choose the foreign rows first: a WHERE inside the subquery,
     joining from *foreign* whatever they read beyond it, each table entered
-    as the query enters it (*via_constraints*: a filter's role, a path named).
+    as the query enters it (``via_constraints``: a filter's role, a path named).
     """
     shared = _shared_key(model, anchor, foreign, overrides)
     if shared is None:
@@ -253,18 +272,24 @@ def _conform_one(
         return qualify(obj) if qualify else obj.qualified_code
 
     builder.from_(qualify_object(foreign_obj), alias=foreign)
-    read: set[str] = set()
-    for condition in filters:
-        read |= filter_tables(condition)
+    named, static = conformed_filter_reads(resolved, measure_name, foreign)
     joined = {foreign}
     ties: dict[str, list[list[str]]] = {}
     steps = graph.find_join_path(
-        {foreign}, read | {foreign}, via_constraints=via_constraints or None, ambiguous=ties
+        {foreign},
+        {foreign} | named | static,
+        via_constraints=resolved.via_constraints or None,
+        ambiguous=ties,
+        after=static,
     )
     if ties:
         raise ResolutionError(
             [ambiguous_leg_route(name, routes, foreign) for name, routes in sorted(ties.items())]
         )
+    measure = model.effective_measures.get(measure_name)
+    repeating = next((step for step in steps if _step_causes_fanout(step)), None)
+    if repeating is not None and not (measure is not None and measure.allow_fan_out):
+        raise ConformedFanoutError(measure_name, foreign, repeating)
     for step in steps:
         new_object = step.reached
         obj = model.data_objects.get(new_object)
@@ -298,7 +323,6 @@ def _conform_one(
         on=on,
         value_aliases=value_aliases,
         object_name=foreign,
-        read_objects=frozenset(joined),
         measure_name=measure_name,
     )
 
@@ -376,9 +400,8 @@ def plan_conformed_facts(
                     *resolved.conformed_measure_filters.get((resolved_measure.name, foreign), []),
                 ],
                 graph,
-                resolved.via_constraints,
+                resolved,
             )
-            resolved.subquery_objects.update(fact.read_objects)
             conformed.append(fact)
             measure_facts.append(fact)
             expression = _point_at_conformed(expression, fact)
