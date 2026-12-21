@@ -150,6 +150,7 @@ def _fanout_resolved_by_group_by(
     dim_objects: set[str],
     join_steps: list[JoinStep],
     deduplicated: bool,
+    keyed: set[str],
 ) -> str | None:
     """Check if a fanout-causing step is resolved by GROUP BY dimensions.
 
@@ -177,30 +178,28 @@ def _fanout_resolved_by_group_by(
     new_table = step.from_object if step.reversed else step.to_object
 
     # "Other side" = the objects the junction's own rows name by a join (a
-    # movie's director), and what is one-to-one with those.  Not an object one
-    # row per junction row, as the junction's own columns do not count either.
-    # What these lead to (the director's country) counts for a measure
-    # ``grain_dedup`` aggregates once per group (*deduplicated*): two junction
-    # rows of one base row can share a value there, two directors of one
-    # country.
+    # movie's director), and what these lead to (the director's country).  Not
+    # an object one row per junction row, as the junction's own columns do not
+    # count either.  Two junction rows of one base row can share a group there,
+    # two directors of one country: a measure ``grain_dedup`` aggregates once
+    # per group (*deduplicated*) is right all the same.  Another one only where
+    # the group tells the junction's rows apart: by the key of what they name
+    # (*keyed*, every primary key column grouped), not by another of its
+    # columns, which two directors can share.
     named = {
         s.to_object
         for s in join_steps
         if s.from_object == new_table and not s.reversed and s.cardinality != Cardinality.ONE_TO_ONE
-    }
-    other_sides: set[str]
+    } - {multiplied_object, new_table}
     if deduplicated:
         onward = [
             s for s in join_steps if not s.reversed or s.cardinality == Cardinality.ONE_TO_ONE
         ]
-        other_sides = set().union(*(joined_beneath(onward, name) for name in named))
+        other_sides: set[str] = set().union(*(joined_beneath(onward, name) for name in named))
+        grouped = (other_sides - {multiplied_object, new_table}) & dim_objects
     else:
-        other_sides = set().union(*(_alike(name, join_steps) for name in named))
-    other_sides -= {multiplied_object, new_table}
-
-    if other_sides & dim_objects:
-        return new_table
-    return None
+        grouped = named & keyed
+    return new_table if grouped else None
 
 
 def _alike(name: str, join_steps: list[JoinStep]) -> set[str]:
@@ -231,6 +230,18 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
     # Dimension objects in the query (these become GROUP BY columns)
     dim_objects = {d.object_name for d in resolved.dimensions}
     joined = {resolved.base_object} | {step.reached for step in resolved.join_steps}
+    # Objects the query groups by every primary key column of, at no grain.
+    grouped_columns: dict[str, set[str]] = {}
+    for d in resolved.dimensions:
+        if d.grain is None:
+            grouped_columns.setdefault(d.object_name, set()).add(d.column_name)
+    keyed = {
+        name
+        for name, columns in grouped_columns.items()
+        if name in model.data_objects
+        and (key := {c for c, col in model.data_objects[name].columns.items() if col.primary_key})
+        and key <= columns
+    }
 
     # Direct measures plus metric components, followed through nested derived
     # metrics — those inline into the same expression, so their leaves face the
@@ -280,7 +291,12 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
                 if source_objects & ({multiplied_object} | repeated):
                     # Check if the junction table pattern resolves the fanout
                     junction = _fanout_resolved_by_group_by(
-                        step, multiplied_object, dim_objects, resolved.join_steps, deduplicated
+                        step,
+                        multiplied_object,
+                        dim_objects,
+                        resolved.join_steps,
+                        deduplicated,
+                        keyed,
                     )
                     if junction is not None:
                         # Warn for additive aggregations: grand totals may

@@ -3280,7 +3280,12 @@ def _bridged_orders_model() -> SemanticModel:
             "Tag": [_join("Tag", "Country")],
             "Country": [],
         },
-        dimensions={"Tag": {"dataObject": "Tag"}, "Country": {"dataObject": "Country"}},
+        dimensions={
+            "Tag": {"dataObject": "Tag"},
+            "Tag Id": {"dataObject": "Tag", "column": "Tag ID", "resultType": "int"},
+            "Tag Country": {"dataObject": "Tag", "column": "Tag Country ID", "resultType": "int"},
+            "Country": {"dataObject": "Country"},
+        },
     )
 
 
@@ -3295,12 +3300,12 @@ CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 300)) t(id, customers_id, a
 
 
 def test_an_anchored_measure_behind_a_bridge_is_counted_once_per_group_or_refused() -> None:
-    """Order 1 has two tags of one country. Grouped by the tag, each row is
-    the order once: 330. By the country the two tags are one group, which
+    """Order 1 has two tags of one country. Grouped by the tag's key, each row
+    is the order once: 330. By the country the two tags are one group, which
     the anchored measure, reading the returns too, cannot count once: 660."""
     model = _bridged_orders_model()
-    rows = _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Tag"], measures=["Order Refunds"])
-    assert rows == [("t1", 330), ("t2", 330)]
+    rows = _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Tag Id"], measures=["Order Refunds"])
+    assert rows == [(1, 330), (2, 330)]
     assert _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Country"], measures=["Ordered"]) == [
         ("c", 30)
     ]
@@ -3498,3 +3503,95 @@ def test_a_filter_only_another_facts_path_reaches_is_refused() -> None:
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(query, _yaml_model(raw), "duckdb")
     assert "UNREACHABLE_FILTER_OBJECT" in {e.code for e in raised.value.errors}
+
+
+@pytest.mark.parametrize("enforced", [False, True])
+def test_a_selected_role_only_the_conformed_fact_reaches_filters_that_fact_too(
+    enforced: bool,
+) -> None:
+    """Customer 1 has a return through C on d1 and one on d2. Grouped by the
+    returns' date and filtered to d1, the subquery sums the d1 return alone:
+    100. Selected, the role was the base's only, and the subquery summed both:
+    300."""
+    on_d1 = {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "operator": "equals",
+        "value": "d1",
+        "enforce": "always",
+    }
+    model = _anchored_model(
+        orders=(_join("Orders", "Dates"), _join("Orders", "Profile", "one-to-one")),
+        returns=[_join("Returns", "Profile", "one-to-one"), _join("Returns", "C")],
+        others={"Dates": [], "Profile": [], "C": [_join("C", "Dates")]},
+        dimensions={
+            "Order Date": {"dataObject": "Dates", "via": "Orders"},
+            "C Date": {"dataObject": "Dates", "via": "C"},
+        },
+        filters=(on_d1,) if enforced else (),
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 0))
+      t(id, customers_id, dates_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+      t(id, customers_id, profile_id, c_id, amount);
+    """
+    where = () if enforced else (_is("C Date", "d1"),)
+    if not enforced:
+        assert _rows(model, setup, where=where, measures=["Order Refunds"]) == [(100,)]
+    rows = _rows(model, setup, dimensions=["C Date"], where=where, measures=["Order Refunds"])
+    assert rows == [("d1", 100)]
+
+
+def test_an_anchored_measure_behind_a_bridge_needs_a_unique_group() -> None:
+    """The tags' country id is a column of the tags themselves, but two tags of
+    order 1 share it: one group, the order counted twice (660). Only the tags'
+    key tells them apart."""
+    model = _bridged_orders_model()
+    rows = _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Tag Id"], measures=["Order Refunds"])
+    assert rows == [(1, 330), (2, 330)]
+    for dimension in ("Tag Country", "Tag"):
+        with pytest.raises(FanoutError):
+            _rows(model, BRIDGED_ORDERS_SETUP, dimensions=[dimension], measures=["Order Refunds"])
+
+
+@pytest.mark.parametrize("dates_first", [False, True])
+def test_enforced_filters_inside_exists_join_the_same_way_in_either_order(
+    dates_first: bool,
+) -> None:
+    """Inside the subquery, Dates is as near through Head, the subject, as
+    through C (and X, one to one walked backwards), and the target's own way
+    wins: through the subject, which the subquery cannot join. Joined one
+    filter at a time, C first made the C way win, and Dates first refused."""
+    on_dates = {"dataObject": "Dates", "column": "Name", "operator": "equals", "value": "d1"}
+    on_c = {"dataObject": "C", "column": "Flag", "operator": "equals", "value": 1}
+    filters = [
+        f | {"enforce": "always"} for f in ([on_dates, on_c] if dates_first else [on_c, on_dates])
+    ]
+    model = _model(
+        {
+            "Head": (["Total"], [("Dates", "many-to-one"), ("B", "many-to-one")]),
+            "Target": (["Code"], [("Head", "many-to-one"), ("B", "many-to-one")]),
+            "B": ([], [("C", "many-to-one")]),
+            "C": (["Flag"], []),
+            "X": ([], [("C", "one-to-one"), ("Dates", "many-to-one")]),
+            "Dates": (["Name"], []),
+            "Fact": (["Amount"], []),
+        },
+        {"Head": _dim("Head", "Total"), "Code": _dim("Target", "Code")},
+        {"Total": ("Head", "Total")},
+        filters=filters,
+    )
+    exists = {
+        "field": "Head",
+        "op": "exists",
+        "subquery": {"dataObject": "Target", "filter": [_is("Code", 1)]},
+    }
+    query = QueryObject.model_validate({"select": {"measures": ["Total"]}, "where": [exists]})
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert {e.code for e in raised.value.errors} == {"STATIC_FILTER_UNREACHABLE"}

@@ -2230,12 +2230,19 @@ class _ResolutionContext:
         """The waypoint a filter on *name* is read through, if only a conformed
         fact reaches it: its own *via*, else how the query enters *name* (a
         role it names, or a path to it). The filter is then on that fact's
-        side, whether or not the base reaches *name* by a way of its own. A
-        role the query selects is the base's own: it shows *name* that way."""
+        side, whether or not the base reaches *name* by a way of its own."""
         way = via or self.result.via_constraints.get(name)
-        if not isinstance(way, str) or way in self.selected_roles.get(name, {}):
-            return None
-        return way if self.read_by_conforming(way) else None
+        return way if isinstance(way, str) and self.read_by_conforming(way) else None
+
+    def subquerys_role(self, name: str, way: Waypoint | None) -> bool:
+        """Whether *way* into *name* is a conformed fact's alone: only that
+        fact reaches it, and the query does not select *name* that way. A
+        selected role is the base's too: it shows *name* so."""
+        return (
+            isinstance(way, str)
+            and self.conformed_role(name, way) is not None
+            and way not in self.selected_roles.get(name, {})
+        )
 
     def base_ways(self) -> dict[str, Waypoint] | None:
         """How the plan from the base enters each object: ``via_constraints``
@@ -2244,7 +2251,7 @@ class _ResolutionContext:
         return {
             name: way
             for name, way in self.result.via_constraints.items()
-            if not (isinstance(way, str) and self.conformed_role(name, way))
+            if not self.subquerys_role(name, way)
         } or None
 
     def join(self, steps: list[JoinStep]) -> None:
@@ -3661,11 +3668,13 @@ class QueryResolver:
             # the base joins its tables (to show them, or as its own), and the
             # subquery's, where a conformed fact reaches them. Only a role or
             # path the query names for the conformed fact keeps it from the
-            # base, and not a static filter's. A union of facts has no one
-            # base: each leg joins what it reaches itself.
+            # base, and not a static filter's, nor a role the query selects,
+            # which the base shows. A union of facts has no one base: each leg
+            # joins what it reaches itself.
             shown = not ctx.result.requires_cfl and tables <= ctx.joined_objects
             joined = shown or not tables & pushable
-            on_base = joined and (wf.static or not apart)
+            followed = not any(ctx.subquerys_role(name, way) for name, way in ways.items())
+            on_base = joined and (wf.static or followed)
             if on_base:
                 kept.append(wf)
                 if not apart and not tables & pushable:
@@ -4774,7 +4783,7 @@ class QueryResolver:
                 or isinstance(way, Named)
                 or name == base
                 or name not in ctx.joined_objects
-                or ctx.conformed_role(name, way)
+                or ctx.subquerys_role(name, way)
             ):
                 continue
             route = query_route(ctx.result.join_steps, base, name) or []

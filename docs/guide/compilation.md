@@ -576,7 +576,8 @@ the movie's key, so each group counts each movie once: a movie whose two directo
 country counts once for that country. Without a `primaryKey` on the movie, the query is
 refused rather than guessed at. So is an anchored measure grouped by the directors'
 country: it also reads its conformed fact, which these rows do not hold, so it cannot be
-counted once per movie (`FANOUT`). Grouped by the director, it can.
+counted once per movie (`FANOUT`). Grouped by the director's key, it can; by the
+director's name, which two directors can share, it cannot.
 
 ## Cross-fact measure expressions
 
@@ -708,7 +709,8 @@ data object a `usePathNames` entry leads to from there. Where the query joins
 the filtered data object itself, to show it, the filter restricts those rows too,
 as well as the conformed fact's rows in the subquery; a static model filter always
 restricts the anchor's rows, whatever role or path the query names. A dimension whose
-`via` only the conformed fact reaches, selected by the query, is shown in that role. A filter whose
+`via` only the conformed fact reaches, selected by the query, is shown in that role,
+and a filter on it is applied in the subquery too. A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself:
 

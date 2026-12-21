@@ -1225,7 +1225,7 @@ def _join_reads_into_subquery(
     scope: set[str],
     joins: list[Join | Unnest],
     qualify_table: Callable[[DataObject], str],
-    refuse_through_subject: bool = False,
+    static: bool = False,
 ) -> None:
     """Join *reads* into the ``EXISTS`` body, all in one plan, each entered as
     *ways* say. Two routes as near are refused, as in the outer query.
@@ -1233,9 +1233,10 @@ def _join_reads_into_subquery(
     Joined one filter at a time, the same filters in another order read an
     object by another route. What this plan cannot join is left to
     :func:`_join_filter_object_into_subquery`, which refuses it by its filter.
-    With *refuse_through_subject*, a read whose nearest way passes the
-    correlation subject is refused here: another way in, which that function
-    would find, reads it in another role than the outer query does.
+    A read whose nearest way passes the correlation subject, which the body
+    cannot join, is refused here, a *static* filter's as unreachable: another
+    way in, which that function would find from what it joined first, reads
+    it in another role.
     """
     from orionbelt.compiler.filter_resolution import ambiguous_filter_object
 
@@ -1252,30 +1253,42 @@ def _join_reads_into_subquery(
     for step in steps:
         origin.setdefault(step.reached, step.to_object if step.reversed else step.from_object)
     _refuse_roles_not_followed(origin, ways, errors)
-    if subject_object in origin:
-        if refuse_through_subject:
-            errors += [
-                SemanticError(
-                    code="SUBQUERY_FILTER_OBJECT_NOT_JOINABLE",
-                    message=(
-                        f"A subquery filter is on '{name}', which the subquery reaches nearest "
-                        f"through '{subject_object}', the subject of the correlation, which "
-                        f"cannot be joined inside the subquery. Another way in would read "
-                        f"'{name}' in another role than the outer query does."
-                    ),
-                    path="filters",
-                    hint=(
-                        f"Filter '{name}' in the outer 'where', or name the role you mean with "
-                        f"a dimension's 'via'."
-                    ),
+    behind = {
+        name
+        for name in origin
+        if name == subject_object or subject_object in _way_into(origin, name)
+    }
+    # The subject itself is refused by its filter, in its own words.
+    for name in sorted(reads & behind - {subject_object}):
+        if static:
+            errors.append(
+                static_filter_unreachable_error(
+                    f"static filter on '{name}'",
+                    name,
+                    f"the subquery, other than through '{subject_object}', the subject of "
+                    f"its correlation,",
                 )
-                for name in sorted(reads)
-                if subject_object in _way_into(origin, name)
-            ]
-        return
+            )
+            continue
+        errors.append(
+            SemanticError(
+                code="SUBQUERY_FILTER_OBJECT_NOT_JOINABLE",
+                message=(
+                    f"A subquery filter is on '{name}', which the subquery reaches nearest "
+                    f"through '{subject_object}', the subject of the correlation, which "
+                    f"cannot be joined inside the subquery. Another way in would read "
+                    f"'{name}' in another role than the outer query does."
+                ),
+                path="filters",
+                hint=(
+                    f"Filter '{name}' in the outer 'where', or name the role you mean with "
+                    f"a dimension's 'via'."
+                ),
+            )
+        )
     for step in steps:
         obj = step.reached
-        if obj in scope or obj not in model.data_objects:
+        if obj in scope or obj in behind or obj not in model.data_objects:
             continue
         hop = _body_hop(step, obj, model, graph, qualify_table)
         if hop is None:
@@ -1459,6 +1472,7 @@ def _enforced_filters_in_subquery(
         scope=scope,
         joins=joins,
         qualify_table=qualify_table,
+        static=True,
     )
     predicates: list[Expr] = []
     for mf in model.filters:
@@ -1778,7 +1792,6 @@ def build_exists_filter_expr(
         scope=scope,
         joins=joins,
         qualify_table=qualify_table,
-        refuse_through_subject=True,
     )
 
     for sub_qf in sub.filter:
