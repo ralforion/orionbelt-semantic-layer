@@ -716,10 +716,15 @@ and a filter on it is applied in the subquery too. A static model filter also ho
 inside the subquery wherever its fact reaches the filtered data object without repeating
 rows (the returns' date, through C), and wherever the subquery joins that data object for
 another filter, a static one too, by a one-to-one join walked backwards too. It is joined
-after the subquery's other filters, also when the query repeats it. An unnested array
-repeats rows (one per element), so a static filter whose data object the subquery reaches
-through an unnest is left to the anchor's rows, also where a longer route without one
-exists: the route the subquery takes decides. A filter whose
+after the subquery's other filters, also when the query repeats it, alone or in an AND
+group, and for a `notblank` too, which is two conditions. Where the model has the same
+filter twice, once applied where relevant and once enforced, a query repeating it repeats
+the enforced one. An unnested array repeats rows (one per element), so a static filter
+whose data object the subquery reaches through an unnest is left to the anchor's rows,
+also where a longer route without one exists: the route the subquery takes decides. Such
+a filter is left out alone. Another static filter whose own route keeps the rows one each
+still holds, even where the first one's route would have led it through the unnest too.
+A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per
 element), a static filter the anchor does not apply too, since the subquery

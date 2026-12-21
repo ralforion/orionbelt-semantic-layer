@@ -2238,11 +2238,20 @@ class _ResolutionContext:
     static_filters: list[ResolvedFilter] = field(default_factory=list)
 
     def as_static(self, wf: ResolvedFilter) -> ResolvedFilter:
-        """The model's static filter *wf* repeats, else *wf*. A role filter
-        repeats none: it reads its table in the role it names."""
+        """The model's static filter *wf* repeats, else *wf*: the whole
+        filter, or one of its conditions, as that condition (a ``notblank`` is
+        two, and a query's AND group may hold one). Of two alike, the enforced
+        one, whichever the model lists first: it holds wherever either would.
+        A role filter repeats none: it reads its table in the role it names."""
         if wf.static or wf.conjunct_roles:
             return wf
-        return next((sf for sf in self.static_filters if sf.expression == wf.expression), wf)
+        alike = [
+            replace(sf, expression=wf.expression)
+            for sf in self.static_filters
+            if wf.expression == sf.expression
+            or wf.expression in filter_resolution.conjuncts(sf.expression)
+        ]
+        return max(alike, key=lambda sf: sf.enforced, default=wf)
 
     def read_by_conforming(self, name: str) -> bool:
         """Whether *name* is reached only through a fact an anchored measure
@@ -3681,7 +3690,10 @@ class QueryResolver:
         computed = self._computed_measure_names(ctx)
         graph = JoinGraph.of(ctx.model, use_path_names=ctx.result.use_path_names or None)
         kept: list[ResolvedFilter] = []
-        for wf in self._conditions_per_side(ctx, pushable):
+        # The model's static filters the base applies, as the model declares
+        # them: a query filter repeating one counts as that filter.
+        statics: list[ResolvedFilter] = []
+        for wf, pushed in self._conditions_per_side(ctx, pushable):
             tables = filter_tables(wf.expression)
             # Read in a role only a conformed fact reaches (the returns' date,
             # where the orders have a date of their own), a table is on that
@@ -3702,6 +3714,8 @@ class QueryResolver:
             on_base = joined and (wf.static or followed)
             if on_base:
                 kept.append(wf)
+                if pushed.static and pushed not in statics:
+                    statics.append(pushed)
                 if not apart and not tables & pushable:
                     continue
             facts: dict[str, list[str]] = {}
@@ -3763,7 +3777,6 @@ class QueryResolver:
                     )
             # Repeating a static filter, it is applied there as that filter,
             # joined after the rest: the query takes the same routes either way.
-            pushed = ctx.as_static(wf)
             for name, fitting in facts.items():
                 for fact in fitting:
                     bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
@@ -3773,68 +3786,80 @@ class QueryResolver:
                 # Measures on a union leg that reaches the filter natively.
                 kept.append(replace(wf, conformed_for=frozenset(facts)))
         ctx.result.where_filters = kept
-        self._static_filters_in_conformed_facts(ctx, graph)
+        self._static_filters_in_conformed_facts(ctx, graph, statics)
 
-    @staticmethod
-    def _static_filters_in_conformed_facts(ctx: _ResolutionContext, graph: JoinGraph) -> None:
-        """Apply the model's static filters inside each conformed subquery whose
-        fact reaches their tables, joined after its other filters, as each
-        fact's part of a union applies them. A static filter holds for every
-        row the query reads, whatever else the subquery joins: one on Dates
-        restricts the returns it reaches through C whether or not the query
-        also filters their month. A query filter repeating one is applied
-        here as the static filter it repeats: written or not, apart or in an
-        AND group, the query takes the same routes.
+    @classmethod
+    def _static_filters_in_conformed_facts(
+        cls, ctx: _ResolutionContext, graph: JoinGraph, statics: list[ResolvedFilter]
+    ) -> None:
+        """Apply the model's static filters the base applies (*statics*)
+        inside each conformed subquery whose fact reaches their tables, joined
+        after its other filters, as each fact's part of a union applies them.
+        A static filter holds for every row the query reads, whatever else the
+        subquery joins: one on Dates restricts the returns it reaches through
+        C whether or not the query also filters their month. A query filter
+        repeating one is applied here as the static filter it repeats:
+        written or not, apart or in an AND group, the query takes the same
+        routes.
 
         Reached one row each, by declared joins (``descendants_without_fanout``,
         no unnest) or by the joins the subquery makes, a one-to-one walked
-        backwards included, for its other filters, static ones too: added
-        until the plan reaches no more. Then the route the subquery takes
-        decides: one through an unnest or a join that repeats rows would count
-        a return once per match, so a filter the anchor applies too is taken
-        out again, and the anchor's rows carry it alone, as they do where the
-        fact does not reach its table. One only the subquery applies stays,
-        and the subquery is refused (``FANOUT``), as a query on the fact is. A
-        plan with two routes as near is refused there too, whichever came
-        first, so nothing is decided by the one listed first. One reading a
-        table the fact reaches and one it does not (a computed column on Dates
-        reading Policy) cannot be applied there: refused when enforced, else
-        named (``STATIC_FILTER_NOT_APPLIED``).
+        backwards included, for its other filters, static ones too. Then the
+        route the subquery takes decides: one through an unnest or a join
+        that repeats rows would count a return once per match. So each filter
+        is added where the subquery, applying it with those added so far,
+        still reaches every one of their tables one row each, until none
+        more is; the rest are left to the anchor's rows, as where the fact
+        does not reach their tables. Each is tried again once others are
+        added, so none is left out for a route another filter would have
+        taken; of two that hold apart but not together, the one whose rows
+        repeat then is left out. A
+        static filter only the subquery applies (one the anchor does not
+        reach) stays whatever its route, and the subquery is refused
+        (``FANOUT``) there, as a query on the fact is. A plan with two routes
+        as near is refused there too, whichever filter came first. One
+        reading a table the fact reaches and one it does not (a computed
+        column on Dates reading Policy) cannot be applied there: refused when
+        enforced, else named (``STATIC_FILTER_NOT_APPLIED``).
         """
-        statics: list[ResolvedFilter] = []
-        for wf in ctx.result.where_filters:
-            static = ctx.as_static(wf)
-            if static.static and static not in statics:
-                statics.append(static)
         for name in sorted(ctx.conformed_reach):
             for fact in sorted(ctx.conformed_reach[name]):
-                bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
+                key = (name, fact)
+                given = ctx.result.conformed_filters.get(key, [])
+                own = [wf for wf in given if wf not in statics]
                 declared = graph.descendants_without_fanout(fact, through_unnest=False)
-                pending = [wf for wf in statics if wf not in bucket]
+                reach = declared
+                applied: list[ResolvedFilter] = []
+                pending = list(statics)
                 while True:
-                    ties: dict[str, list[list[str]]] = {}
-                    steps = conformed_join_steps(ctx.result, graph, name, fact, ambiguous=ties)
-                    once = joined_beneath(steps, fact, one_each=True)
-                    reach = declared | once
-                    if ties:
+                    once = cls._joined_once(ctx, graph, key, own + applied)
+                    if once is None:
                         pending = []
                         break
-                    repeating = [
-                        wf
-                        for wf in bucket
-                        if wf in statics and not filter_tables(wf.expression) <= once
-                    ]
+                    reach = declared | once
+                    repeating = [wf for wf in applied if not filter_tables(wf.expression) <= once]
                     if repeating:
-                        bucket[:] = [wf for wf in bucket if wf not in repeating]
+                        applied = [wf for wf in applied if wf not in repeating]
                         continue
-                    new = [wf for wf in pending if filter_tables(wf.expression) <= reach]
-                    if not new:
+                    fitting = [
+                        wf
+                        for wf in pending
+                        if (wf in given or filter_tables(wf.expression) <= reach)
+                        and cls._held_once(ctx, graph, key, own, [*applied, wf])
+                    ]
+                    if not fitting:
                         break
-                    bucket += new
-                    pending = [wf for wf in pending if wf not in new]
+                    applied += fitting
+                    pending = [wf for wf in pending if wf not in fitting]
+                kept = [wf for wf in given if wf in own or wf in applied]
+                kept += [wf for wf in applied if wf not in kept]
+                if kept:
+                    ctx.result.conformed_filters[key] = kept
+                else:
+                    ctx.result.conformed_filters.pop(key, None)
                 for wf in pending:
                     tables = filter_tables(wf.expression)
-                    if not tables & reach:
+                    if wf in given or tables <= reach or not tables & reach:
                         continue
                     read = ", ".join(sorted(tables - reach))
                     if wf.enforced:
@@ -3849,8 +3874,36 @@ class QueryResolver:
                         filter_resolution.report_unapplied_static_filter(
                             [], ctx.result.warnings, None, read, f"'{name}'"
                         )
-                if not bucket:
-                    del ctx.result.conformed_filters[(name, fact)]
+
+    @staticmethod
+    def _joined_once(
+        ctx: _ResolutionContext,
+        graph: JoinGraph,
+        key: tuple[str, str],
+        filters: list[ResolvedFilter],
+    ) -> set[str] | None:
+        """What the conformed subquery *key* (measure, fact) reaches one row
+        each, applying *filters* (``joined_beneath``); ``None`` where two of
+        its routes are as near."""
+        ctx.result.conformed_filters[key] = filters
+        ties: dict[str, list[list[str]]] = {}
+        steps = conformed_join_steps(ctx.result, graph, *key, ambiguous=ties)
+        return None if ties else joined_beneath(steps, key[1], one_each=True)
+
+    @classmethod
+    def _held_once(
+        cls,
+        ctx: _ResolutionContext,
+        graph: JoinGraph,
+        key: tuple[str, str],
+        own: list[ResolvedFilter],
+        statics: list[ResolvedFilter],
+    ) -> bool:
+        """Whether the subquery *key*, applying *own* and then *statics*,
+        reaches the tables of every one of *statics* one row each. Two routes
+        as near count: the plan is refused for them."""
+        once = cls._joined_once(ctx, graph, key, own + statics)
+        return once is None or all(filter_tables(wf.expression) <= once for wf in statics)
 
     @staticmethod
     def _conformed_ways(ctx: _ResolutionContext, wf: ResolvedFilter) -> dict[str, str]:
@@ -3864,24 +3917,41 @@ class QueryResolver:
 
     def _conditions_per_side(
         self, ctx: _ResolutionContext, pushable: set[str]
-    ) -> list[ResolvedFilter]:
-        """The WHERE, an AND group reading a conformed fact as its conditions.
+    ) -> list[tuple[ResolvedFilter, ResolvedFilter]]:
+        """The WHERE, an AND group reading a conformed fact as its conditions,
+        each with the static filter it repeats (``as_static``), split alike.
 
         Each condition restricts rows on its own, so one on the conformed side
-        and one on the anchor's are placed apart, as two filters are.
+        and one on the anchor's are placed apart, as two filters are. The
+        static filter is found before the split, and for each condition after
+        it: a query filter repeating a ``notblank`` is two conditions, and
+        neither is the filter repeated; an AND group holding one is not
+        either, but two of its conditions are that filter's.
         """
-        split: list[ResolvedFilter] = []
+        split: list[tuple[ResolvedFilter, ResolvedFilter]] = []
         for wf in ctx.result.where_filters:
-            parts = [
-                replace(wf, expression=part, conjunct_roles=(frozenset(roles),) if roles else ())
-                for part, roles in wf.role_conditions()
-            ]
+            static = ctx.as_static(wf)
+            parts = self._conditions_of(wf)
             placed = any(
                 self._conformed_ways(ctx, part) or filter_tables(part.expression) & pushable
                 for part in parts
             )
-            split += parts if placed else [wf]
+            if placed:
+                split += [
+                    (part, ctx.as_static(condition))
+                    for part, condition in zip(parts, self._conditions_of(static), strict=True)
+                ]
+            else:
+                split.append((wf, static))
         return split
+
+    @staticmethod
+    def _conditions_of(wf: ResolvedFilter) -> list[ResolvedFilter]:
+        """A filter per condition *wf* ANDs, each with the roles it tests."""
+        return [
+            replace(wf, expression=part, conjunct_roles=(frozenset(roles),) if roles else ())
+            for part, roles in wf.role_conditions()
+        ]
 
     @staticmethod
     def _computed_measure_names(ctx: _ResolutionContext) -> list[str]:

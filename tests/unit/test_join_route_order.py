@@ -4275,3 +4275,183 @@ def test_a_static_filter_only_the_conformed_fact_reaches_moves_no_route_when_rep
         filters=(static,),
     )
     assert _rows(model, FAR_PROFILE_SETUP, where=where, measures=["Order Refunds"]) == [(110,)]
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize("always_first", [False, True])
+def test_the_enforced_one_of_two_alike_static_filters_holds_whichever_comes_first(
+    repeated: bool, always_first: bool
+) -> None:
+    """The model keeps the dates of d1 and policy p1, a column of Dates
+    computed from Policy, twice: applied where relevant and enforced. The
+    returns reach Dates through C, not Policy, so the subquery cannot apply
+    it and the enforced one refuses the query. Repeated by the query, it was
+    applied as the first one the model lists: listed first, the relevant one
+    let the query run without it (310)."""
+    relevant = {
+        "dataObject": "Dates",
+        "column": "Policy Label",
+        "operator": "equals",
+        "value": "d1p1",
+    }
+    statics = [relevant, {**relevant, "enforce": "always"}]
+    model = _anchored_model(
+        orders=(_join("Orders", "Dates"), _join("Orders", "Policy")),
+        returns=[_join("Returns", "C")],
+        others={"Dates": [], "Policy": [], "C": [_join("C", "Dates")]},
+        columns={
+            "Dates": {
+                "Policy Label": {
+                    "expression": "{[Dates].[Dates Name]} || {[Policy].[Policy Name]}",
+                    "abstractType": "string",
+                }
+            }
+        },
+        dimensions={"C Date": {"dataObject": "Dates", "via": "C"}},
+        filters=tuple(reversed(statics) if always_first else statics),
+    )
+    where = [_is("Dates.Policy Label", "d1p1")] if repeated else []
+    with pytest.raises(ResolutionError) as raised:
+        _compiled(model, where, "Order Refunds")
+    assert "STATIC_FILTER_UNREACHABLE" in [e.code for e in raised.value.errors]
+
+
+def _tagged_returns_model(statics: list[dict[str, Any]]) -> SemanticModel:
+    """The returns reach their owner through W, walking the owner's one-to-one
+    join to W backwards, and their tags through R1, R2 and R3 or, nearer, by
+    unnesting their labels; a tag names an owner too. The orders reach their
+    tag and its owner."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Tags")],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "W"),
+                _join("Returns", "R1"),
+            ],
+            "W": [],
+            "Owners": [_join("Owners", "W", "one-to-one")],
+            "Tags": [_join("Tags", "Owners")],
+            "R1": [_join("R1", "R2")],
+            "R2": [_join("R2", "R3")],
+            "R3": [_join("R3", "Tags")],
+        }
+    )
+    objects["Return Labels"] = {
+        "nestedIn": {"dataObject": "Returns", "column": "Labels"},
+        "columns": {"Return Labels Tags ID": {"code": "Tag", "abstractType": "int"}},
+        "joins": [_join("Return Labels", "Tags")],
+    }
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": statics,
+            "measures": {
+                "Order Refunds": {
+                    "aggregation": "sum",
+                    "anchor": "Orders",
+                    "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+
+
+TAGGED_RETURNS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE w AS SELECT * FROM (VALUES (1), (2)) t(id);
+CREATE TABLE owners AS SELECT * FROM (VALUES (1, 'x', 1), (2, 'y', 2)) t(id, name, w_id);
+CREATE TABLE tags AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, owners_id);
+CREATE TABLE r1 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, r2_id);
+CREATE TABLE r2 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, r3_id);
+CREATE TABLE r3 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, tags_id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+  t(id, customers_id, tags_id, amount);
+CREATE TABLE returns
+  (id INT, customers_id INT, w_id INT, r1_id INT, amount INT, Labels STRUCT("Tag" INT)[]);
+INSERT INTO returns VALUES (1, 1, 1, 1, 100, [{'Tag': 1}]), (2, 1, 2, 2, 200, [{'Tag': 2}]);
+"""
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize(
+    "tagged", ["none", "after", "before", "repeated"], ids=lambda tagged: f"tags-{tagged}"
+)
+def test_a_static_filter_left_out_with_another_ones_route_is_tried_again(
+    tagged: str, enforced: bool
+) -> None:
+    """The model keeps owner x; the return of y is out, 110. An always-true
+    filter on Tags is nearest through the labels' unnest, and Owners is
+    nearest from Tags then: the subquery left both out, its rows repeated,
+    and counted the return of y (310). Without the one on Tags, the owner's
+    is applied through W, one row each, and holds."""
+    owner = _always("Owners", "x") if enforced else _relevant("Owners", "x")
+    every_tag = {
+        "dataObject": "Tags",
+        "column": "Tags ID",
+        "operator": "is_not_null",
+        "enforce": "always",
+    }
+    statics = {
+        "none": [owner],
+        "after": [owner, every_tag],
+        "before": [every_tag, owner],
+        "repeated": [owner, every_tag],
+    }[tagged]
+    where = [_is("Owners.Owners Name", "x")] if tagged == "repeated" else []
+    model = _tagged_returns_model(statics)
+    rows = _rows(model, TAGGED_RETURNS_SETUP, where=where, measures=["Order Refunds"])
+    assert rows == [(110,)]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("orders_reach", [True, False], ids=["orders-reach", "returns-only"])
+@pytest.mark.parametrize(
+    "where",
+    [
+        [_is("T", "t1")],
+        [_is("T", "t1"), {"field": "Profile.Profile Name", "op": "notblank"}],
+        [{"field": "Profile.Profile Name", "op": "notblank"}, _is("T", "t1")],
+        [
+            {
+                "logic": "and",
+                "filters": [_is("T", "t1"), {"field": "Profile.Profile Name", "op": "notblank"}],
+            }
+        ],
+    ],
+    ids=["alone", "repeated", "repeated-first", "grouped"],
+)
+def test_a_notblank_static_filter_moves_no_route_when_repeated(
+    where: list[dict[str, Any]], orders_reach: bool, enforced: bool
+) -> None:
+    """As in ``test_a_static_filter_only_the_conformed_fact_reaches_moves_no_
+    route_when_repeated``, with a ``notblank`` filter on Profile: profile 2's
+    name is blank. It is two conditions, and the query's copy was split
+    before it was found to repeat the model's: it went into the subquery as
+    two query filters and moved T's route through S (10 for 110)."""
+    static: dict[str, Any] = {
+        "dataObject": "Profile",
+        "column": "Profile Name",
+        "operator": "notblank",
+    }
+    if enforced:
+        static["enforce"] = "always"
+    model = _anchored_model(
+        orders=(_join("Orders", "Profile"),) if orders_reach else (),
+        returns=[_join("Returns", "P0"), _join("Returns", "E")],
+        others={
+            "P0": [_join("P0", "Profile")],
+            "Profile": [],
+            "S": [_join("S", "Profile", "one-to-one"), _join("S", "T")],
+            "T": [],
+            "E": [_join("E", "F")],
+            "F": [_join("F", "T")],
+        },
+        dimensions={"T": {"dataObject": "T"}},
+        filters=(static,),
+    )
+    setup = FAR_PROFILE_SETUP.replace("(2, 'p2')) t(id, name)", "(2, '')) t(id, name)")
+    assert _rows(model, setup, where=where, measures=["Order Refunds"]) == [(110,)]
