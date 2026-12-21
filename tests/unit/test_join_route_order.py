@@ -2092,9 +2092,11 @@ def _anchored_model(
     dimensions: dict[str, dict[str, Any]],
     sources: dict[str, str] | None = None,
     filters: tuple[dict[str, Any], ...] = (),
+    measures: dict[str, dict[str, Any]] | None = None,
 ) -> SemanticModel:
     """Orders and Returns share Customers. ``Refunds`` sums the returns,
-    ``Order Refunds`` the same per order, the returns conformed."""
+    ``Order Refunds`` the same per order, the returns conformed; *measures*
+    adds more."""
     joins = {
         "Customers": [],
         "Orders": [_join("Orders", "Customers"), *orders],
@@ -2126,6 +2128,7 @@ def _anchored_model(
                     "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
                     "resultType": "int",
                 },
+                **(measures or {}),
             },
         }
     )
@@ -3271,9 +3274,11 @@ def test_a_filter_the_base_applies_holds_in_the_conformed_subquery_too(enforced:
     assert rows == [("north", 100)]
 
 
-def _bridged_orders_model() -> SemanticModel:
-    """Each order has tags, many to many through Bridge, each tag a country."""
-    return _anchored_model(
+def _bridged_orders_model(pair_key: bool = True) -> SemanticModel:
+    """Each order has tags, many to many through Bridge, each tag a country.
+    With *pair_key*, a bridge row is one per order and tag: those two columns
+    are its primary key."""
+    model = _anchored_model(
         returns=[],
         others={
             "Bridge": [_join("Bridge", "Orders", "many-to-many"), _join("Bridge", "Tag")],
@@ -3287,6 +3292,12 @@ def _bridged_orders_model() -> SemanticModel:
             "Country": {"dataObject": "Country"},
         },
     )
+    if pair_key:
+        columns = model.data_objects["Bridge"].columns
+        columns["Bridge ID"].primary_key = False
+        columns["Bridge Orders ID"].primary_key = True
+        columns["Bridge Tag ID"].primary_key = True
+    return model
 
 
 BRIDGED_ORDERS_SETUP = """
@@ -3444,7 +3455,7 @@ def test_a_filter_inside_exists_nearest_through_the_subject_is_refused(d3_first:
     query = QueryObject.model_validate({"select": {"measures": ["Total"]}, "where": [exists]})
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(query, model, "duckdb")
-    assert {e.code for e in raised.value.errors} == {"SUBQUERY_FILTER_OBJECT_NOT_JOINABLE"}
+    assert [e.code for e in raised.value.errors] == ["SUBQUERY_FILTER_OBJECT_NOT_JOINABLE"]
 
 
 def test_a_filter_only_another_facts_path_reaches_is_refused() -> None:
@@ -3594,4 +3605,131 @@ def test_enforced_filters_inside_exists_join_the_same_way_in_either_order(
     query = QueryObject.model_validate({"select": {"measures": ["Total"]}, "where": [exists]})
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(query, model, "duckdb")
-    assert {e.code for e in raised.value.errors} == {"STATIC_FILTER_UNREACHABLE"}
+    assert [e.code for e in raised.value.errors] == ["STATIC_FILTER_UNREACHABLE"]
+
+
+def test_a_static_filter_holds_on_a_table_the_conformed_subquery_passes() -> None:
+    """The model keeps January's d1. The query asks for the returns' month,
+    through C and Dates, February: the subquery joins Dates on the way, and
+    without the model's filter there it summed the February return (210 for
+    10)."""
+    january = {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "operator": "equals",
+        "value": "d1",
+        "enforce": "always",
+    }
+    model = _anchored_model(
+        orders=(_join("Orders", "Dates"),),
+        returns=[_join("Returns", "C")],
+        others={"Dates": [_join("Dates", "Months")], "Months": [], "C": [_join("C", "Dates")]},
+        dimensions={"C Month": {"dataObject": "Months", "via": "C"}},
+        filters=(january,),
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE months AS SELECT * FROM (VALUES (1, 'jan'), (2, 'feb')) t(id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1', 1), (2, 'd2', 2)) t(id, name, months_id);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 2)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 200)) t(id, customers_id, c_id, amount);
+    """
+    rows = _rows(model, setup, where=[_is("C Month", "feb")], measures=["Order Refunds"])
+    assert rows == [(10,)]
+
+
+def _tagged_customers_model(pair_key: bool) -> SemanticModel:
+    """Customers have tags through Bridge. ``Customer Net`` reads the orders
+    and the returns per customer, anchored there, ``Customer Total`` the same
+    with the anchor inferred. With *pair_key*, a bridge row is one per
+    customer and tag: those two columns are its primary key."""
+    measure = {
+        "aggregation": "sum",
+        "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+        "resultType": "int",
+    }
+    model = _anchored_model(
+        returns=[],
+        others={
+            "Bridge": [_join("Bridge", "Customers", "many-to-many"), _join("Bridge", "Tag")],
+            "Tag": [],
+        },
+        dimensions={"Tag Id": {"dataObject": "Tag", "column": "Tag ID", "resultType": "int"}},
+        measures={"Customer Net": measure | {"anchor": "Customers"}, "Customer Total": measure},
+    )
+    if pair_key:
+        columns = model.data_objects["Bridge"].columns
+        columns["Bridge ID"].primary_key = False
+        columns["Bridge Customers ID"].primary_key = True
+        columns["Bridge Tag ID"].primary_key = True
+    return model
+
+
+TAGGED_CUSTOMERS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE tag AS SELECT * FROM (VALUES (1, 't1'), (2, 't2')) t(id, name);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 30)) t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 300)) t(id, customers_id, amount);
+"""
+
+
+@pytest.mark.parametrize("measure", ["Customer Net", "Customer Total"])
+def test_an_anchor_on_a_shared_key_is_checked_for_fanout(measure: str) -> None:
+    """Customer 1 has tags t1 and t2: by the tag it is 330 each, and filtered
+    to t1 330. Behind a bridge whose rows are not one per customer and tag,
+    the customer's rows were counted twice for its one tag (660)."""
+    unique = TAGGED_CUSTOMERS_SETUP + (
+        "CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1, 1), (2, 1, 2))"
+        " t(id, customers_id, tag_id);"
+    )
+    model = _tagged_customers_model(pair_key=True)
+    assert _rows(model, unique, dimensions=["Tag Id"], measures=[measure]) == [(1, 330), (2, 330)]
+    model = _tagged_customers_model(pair_key=False)
+    for query in ({"dimensions": ["Tag Id"]}, {"where": [_is("Tag Id", 1)]}):
+        with pytest.raises(FanoutError):
+            _rows(model, unique, measures=[measure], **query)
+
+
+def test_a_bridge_proves_its_pairs_unique_for_an_anchored_measure() -> None:
+    """Two bridge rows name order 1 and tag 1: grouped by the tag's key the
+    order was counted twice (660 for 330). Only a bridge whose primary key is
+    the pair tells its rows apart."""
+    model = _bridged_orders_model(pair_key=False)
+    setup = BRIDGED_ORDERS_SETUP.replace("(1, 1, 1), (2, 1, 2)", "(1, 1, 1), (2, 1, 1)")
+    with pytest.raises(FanoutError):
+        _rows(model, setup, dimensions=["Tag Id"], measures=["Order Refunds"])
+
+
+def test_an_enforced_filter_only_the_subject_reaches_is_refused_once() -> None:
+    """Inside the subquery Dates is reached only through Head, the subject:
+    the model's filter on it is refused once, where the plan of all filters
+    and the filter on its own both reported it."""
+    on_dates = {
+        "dataObject": "Dates",
+        "column": "Name",
+        "operator": "equals",
+        "value": "d1",
+        "enforce": "always",
+    }
+    model = _model(
+        {
+            "Head": (["Total"], [("Dates", "many-to-one")]),
+            "Target": (["Code"], [("Head", "many-to-one")]),
+            "Dates": (["Name"], []),
+            "Fact": (["Amount"], []),
+        },
+        {"Head": _dim("Head", "Total"), "Code": _dim("Target", "Code")},
+        {"Total": ("Head", "Total")},
+        filters=[on_dates],
+    )
+    exists = {
+        "field": "Head",
+        "op": "exists",
+        "subquery": {"dataObject": "Target", "filter": [_is("Code", 1)]},
+    }
+    query = QueryObject.model_validate({"select": {"measures": ["Total"]}, "where": [exists]})
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["STATIC_FILTER_UNREACHABLE"]

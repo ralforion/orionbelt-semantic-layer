@@ -151,6 +151,7 @@ def _fanout_resolved_by_group_by(
     join_steps: list[JoinStep],
     deduplicated: bool,
     keyed: set[str],
+    model: SemanticModel,
 ) -> str | None:
     """Check if a fanout-causing step is resolved by GROUP BY dimensions.
 
@@ -185,7 +186,9 @@ def _fanout_resolved_by_group_by(
     # per group (*deduplicated*) is right all the same.  Another one only where
     # the group tells the junction's rows apart: by the key of what they name
     # (*keyed*, every primary key column grouped), not by another of its
-    # columns, which two directors can share.
+    # columns, which two directors can share; and only where the junction's
+    # rows are one per pair, its primary key within the columns of its two
+    # joins: two rows naming one movie and one director are counted twice.
     named = {
         s.to_object
         for s in join_steps
@@ -198,7 +201,17 @@ def _fanout_resolved_by_group_by(
         other_sides: set[str] = set().union(*(joined_beneath(onward, name) for name in named))
         grouped = (other_sides - {multiplied_object, new_table}) & dim_objects
     else:
-        grouped = named & keyed
+        junction = model.data_objects.get(new_table)
+        key = {c for c, col in junction.columns.items() if col.primary_key} if junction else set()
+        to_base = set(step.from_columns if step.from_object == new_table else step.to_columns)
+        grouped = {
+            s.to_object
+            for s in join_steps
+            if s.from_object == new_table
+            and s.to_object in named & keyed
+            and key
+            and key <= to_base | set(s.from_columns)
+        }
     return new_table if grouped else None
 
 
@@ -272,6 +285,11 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
             for obj_name, _col_name in col_refs:
                 source_objects.add(obj_name)
 
+        # An anchored measure is evaluated per row of its anchor, a shared key
+        # included (per customer), whose rows a join repeats as a fact's.
+        if anchor := resolved.anchored_measures.get(measure_name):
+            source_objects.add(anchor)
+
         if not source_objects:
             continue
         # ``grain_dedup`` counts a row once per group when it reads every
@@ -297,6 +315,7 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
                         resolved.join_steps,
                         deduplicated,
                         keyed,
+                        model,
                     )
                     if junction is not None:
                         # Warn for additive aggregations: grand totals may

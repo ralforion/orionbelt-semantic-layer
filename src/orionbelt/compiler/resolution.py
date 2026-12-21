@@ -3745,6 +3745,34 @@ class QueryResolver:
                 # Measures on a union leg that reaches the filter natively.
                 kept.append(replace(wf, conformed_for=frozenset(facts)))
         ctx.result.where_filters = kept
+        self._static_filters_on_the_way(ctx, graph)
+
+    @staticmethod
+    def _static_filters_on_the_way(ctx: _ResolutionContext, graph: JoinGraph) -> None:
+        """Apply a static filter inside each conformed subquery that joins its
+        tables on the way to what its other filters read: ``Dates``, passed on
+        the way to the returns' month. The subquery reads those rows, and a
+        static filter holds for every row the query reads, as where the base
+        joins its table."""
+        statics = [wf for wf in ctx.result.where_filters if wf.static]
+        pairs = set(ctx.result.conformed_filters) | set(ctx.result.conformed_measure_filters)
+        for name, fact in sorted(pairs):
+            bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
+            named = {t for wf in bucket if not wf.static for t in filter_tables(wf.expression)}
+            for condition in ctx.result.conformed_measure_filters.get((name, fact), []):
+                named |= filter_tables(condition)
+            passed = {fact} | {
+                obj
+                for step in graph.find_join_path(
+                    {fact}, {fact} | named, via_constraints=ctx.result.via_constraints or None
+                )
+                for obj in (step.from_object, step.to_object)
+            }
+            bucket += [
+                wf for wf in statics if wf not in bucket and filter_tables(wf.expression) <= passed
+            ]
+            if not bucket:
+                del ctx.result.conformed_filters[(name, fact)]
 
     @staticmethod
     def _conformed_ways(ctx: _ResolutionContext, wf: ResolvedFilter) -> dict[str, str]:

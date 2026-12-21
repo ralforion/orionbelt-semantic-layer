@@ -1225,18 +1225,17 @@ def _join_reads_into_subquery(
     scope: set[str],
     joins: list[Join | Unnest],
     qualify_table: Callable[[DataObject], str],
-    static: bool = False,
-) -> None:
+) -> set[str]:
     """Join *reads* into the ``EXISTS`` body, all in one plan, each entered as
     *ways* say. Two routes as near are refused, as in the outer query.
 
     Joined one filter at a time, the same filters in another order read an
     object by another route. What this plan cannot join is left to
     :func:`_join_filter_object_into_subquery`, which refuses it by its filter.
-    A read whose nearest way passes the correlation subject, which the body
-    cannot join, is refused here, a *static* filter's as unreachable: another
-    way in, which that function would find from what it joined first, reads
-    it in another role.
+    Returns the reads whose nearest way passes the correlation subject, which
+    the body cannot join: the caller refuses their filters, as another way in,
+    which that function would find from what was joined first, reads them in
+    another role. The subject itself is refused there, in its own words.
     """
     from orionbelt.compiler.filter_resolution import ambiguous_filter_object
 
@@ -1258,43 +1257,16 @@ def _join_reads_into_subquery(
         for name in origin
         if name == subject_object or subject_object in _way_into(origin, name)
     }
-    # The subject itself is refused by its filter, in its own words.
-    for name in sorted(reads & behind - {subject_object}):
-        if static:
-            errors.append(
-                static_filter_unreachable_error(
-                    f"static filter on '{name}'",
-                    name,
-                    f"the subquery, other than through '{subject_object}', the subject of "
-                    f"its correlation,",
-                )
-            )
-            continue
-        errors.append(
-            SemanticError(
-                code="SUBQUERY_FILTER_OBJECT_NOT_JOINABLE",
-                message=(
-                    f"A subquery filter is on '{name}', which the subquery reaches nearest "
-                    f"through '{subject_object}', the subject of the correlation, which "
-                    f"cannot be joined inside the subquery. Another way in would read "
-                    f"'{name}' in another role than the outer query does."
-                ),
-                path="filters",
-                hint=(
-                    f"Filter '{name}' in the outer 'where', or name the role you mean with "
-                    f"a dimension's 'via'."
-                ),
-            )
-        )
     for step in steps:
         obj = step.reached
         if obj in scope or obj in behind or obj not in model.data_objects:
             continue
         hop = _body_hop(step, obj, model, graph, qualify_table)
         if hop is None:
-            return
+            break
         joins.append(hop)
         scope.add(obj)
+    return reads & behind - {subject_object}
 
 
 def _way_into(origin: dict[str, str], name: str) -> list[str]:
@@ -1462,7 +1434,7 @@ def _enforced_filters_in_subquery(
     query has already filtered - and one the body cannot reach refuses the
     query (``STATIC_FILTER_UNREACHABLE``).
     """
-    _join_reads_into_subquery(
+    behind = _join_reads_into_subquery(
         enforced_filter_reads(model, subject_object),
         ways,
         errors,
@@ -1472,7 +1444,6 @@ def _enforced_filters_in_subquery(
         scope=scope,
         joins=joins,
         qualify_table=qualify_table,
-        static=True,
     )
     predicates: list[Expr] = []
     for mf in model.filters:
@@ -1483,6 +1454,17 @@ def _enforced_filters_in_subquery(
             *sorted(model.column_reference_objects(mf.data_object, mf.column)),
         ]
         if set(needed) <= {subject_object}:
+            continue
+        label = f"static filter on '{mf.data_object}.{mf.column}'"
+        if reached := sorted(set(needed) & behind):
+            errors.append(
+                static_filter_unreachable_error(
+                    label,
+                    reached[0],
+                    f"the subquery, other than through '{subject_object}', the subject of "
+                    f"its correlation,",
+                )
+            )
             continue
         unreachable: list[SemanticError] = []
         if not all(
@@ -1782,7 +1764,7 @@ def build_exists_filter_expr(
                 )
             )
     ways = subquery_ways(sub, roles, use_path_names)
-    _join_reads_into_subquery(
+    behind = _join_reads_into_subquery(
         reads,
         ways,
         errors,
@@ -1812,6 +1794,25 @@ def build_exists_filter_expr(
         # Its role's waypoint first: one the body cannot join refuses the
         # filter, rather than reading the object by another route.
         needed = [(via, False) for via in roles.get(ref_object, {})] + needed
+        if reached := sorted({obj for obj, _ in needed} & behind):
+            errors.append(
+                SemanticError(
+                    code="SUBQUERY_FILTER_OBJECT_NOT_JOINABLE",
+                    message=(
+                        f"Subquery filter field '{sub_qf.field}' reads '{reached[0]}', which "
+                        f"the subquery reaches nearest through '{subject_object}', the subject "
+                        f"of the correlation, which cannot be joined inside the subquery. "
+                        f"Another way in would read '{reached[0]}' in another role than the "
+                        f"outer query does."
+                    ),
+                    path="filters",
+                    hint=(
+                        f"Filter '{reached[0]}' in the outer 'where', or name the role you "
+                        f"mean with a dimension's 'via'."
+                    ),
+                )
+            )
+            continue
         if not all(
             _join_filter_object_into_subquery(
                 obj,
