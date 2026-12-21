@@ -110,6 +110,7 @@ from orionbelt.compiler.resolution import (
     join_key_types,
     make_column_expr,
     make_dimension_expr,
+    split_conformed_filters,
     union_integer_type,
 )
 from orionbelt.compiler.star import grouped_by_name, grouping_flag_alias
@@ -472,7 +473,7 @@ def _dedup_target(
     for clause, referenced in auxiliary_references(measure).items():
         outside = referenced - {target}
         # A filter is applied to the rows before they are deduplicated
-        # (:func:`_cross_object_gate`), so its columns never reach the DISTINCT.
+        # (:func:`cross_object_gate`), so its columns never reach the DISTINCT.
         # A sort key has to ride along into the aggregate and cannot.
         if not outside or clause == "filters":
             continue
@@ -877,7 +878,7 @@ def wrap_with_grain_dedup(
     by_group: dict[tuple[str, tuple[str, ...], str], list[str]] = {}
     gates: dict[str, Expr] = {}
     for measure_name, object_name in dedup_targets.items():
-        gate = _cross_object_gate(measure_name, object_name, model)
+        gate = cross_object_gate(measure_name, object_name, model, resolved)
         gate_key = repr(gate) if gate is not None else ""
         if gate is not None:
             gates[gate_key] = gate
@@ -1270,7 +1271,9 @@ def _window_inputs(resolved: ResolvedQuery) -> list[str]:
     return names
 
 
-def _cross_object_gate(measure_name: str, object_name: str, model: SemanticModel) -> Expr | None:
+def cross_object_gate(
+    measure_name: str, object_name: str, model: SemanticModel, resolved: ResolvedQuery
+) -> Expr | None:
     """The filter of a measure that reads beyond *object_name*, if any.
 
     Evaluated after deduplicating, as a ``CASE WHEN`` inside the aggregate, a
@@ -1280,17 +1283,22 @@ def _cross_object_gate(measure_name: str, object_name: str, model: SemanticModel
     measure filter only decides which rows contribute (the gate gives NULL
     otherwise, and every aggregate skips NULL), so dropping those rows first is
     the same answer. A filter on the object's own columns stays where it is.
+    An anchored measure's filter on what a conformed fact reaches is applied
+    inside that fact's subquery: only the rest gate its anchor's rows.
     """
     measure = model.effective_measures.get(measure_name)
     if measure is None or not measure.filters:
         return None
+    items = list(measure.filters)
+    if measure_name in resolved.anchored_measures:
+        _, items = split_conformed_filters(model, measure, resolved.use_path_names)
     objects: set[str] = set()
-    for item in measure.filters:
+    for item in items:
         collect_measure_filter_objects(item, objects)
     if not objects - {object_name}:
         return None
     errors: list[SemanticError] = []
-    gate = build_measure_filter_condition(measure.filters, model, errors)
+    gate = build_measure_filter_condition(items, model, errors)
     if gate is None:
         raise ResolutionError(errors)
     return gate

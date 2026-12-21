@@ -41,7 +41,11 @@ from orionbelt.compiler.filter_resolution import (
     report_unapplied_static_filter,
 )
 from orionbelt.compiler.filters import static_filter_unreachable_error
-from orionbelt.compiler.grain_dedup import dedup_identity, detect_dedup_measures
+from orionbelt.compiler.grain_dedup import (
+    cross_object_gate,
+    dedup_identity,
+    detect_dedup_measures,
+)
 from orionbelt.compiler.graph import JoinGraph, JoinStep, Roles, Waypoint
 from orionbelt.compiler.resolution import (
     ResolutionError,
@@ -1414,6 +1418,12 @@ class CFLPlanner:
                 not_null = IsNull(expr=key, negated=True)
                 present = not_null if present is None else BinaryOp(present, "AND", not_null)
             assert present is not None
+            # The first copy the measure's own filter admits: copies of one
+            # row differ in what the repeating join brings (a tag), and the
+            # first may be one the filter drops.
+            gate = cross_object_gate(name, object_name, model, resolved)
+            if gate is not None:
+                present = BinaryOp(present, "AND", gate)
             for idx, leg in enumerate(legs):
                 if idx == owner:
                     dims = self._leg_grouping(resolved, leg)
@@ -1423,7 +1433,7 @@ class CFLPlanner:
                                 present,
                                 WindowFunction(
                                     func_name="ROW_NUMBER",
-                                    partition_by=[*dims, *keys],
+                                    partition_by=[*dims, *keys, *([gate] if gate else [])],
                                     order_by=[OrderByItem(expr=key) for key in keys],
                                 ),
                             )

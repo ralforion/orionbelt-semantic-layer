@@ -66,7 +66,7 @@ from orionbelt.compiler.nested import emit_join_step
 from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedQuery,
-    conformed_filter_reads,
+    conformed_join_steps,
     conformed_reach,
     make_column_expr,
     split_conformed_filters,
@@ -272,16 +272,9 @@ def _conform_one(
         return qualify(obj) if qualify else obj.qualified_code
 
     builder.from_(qualify_object(foreign_obj), alias=foreign)
-    named, static = conformed_filter_reads(resolved, measure_name, foreign)
     joined = {foreign}
     ties: dict[str, list[list[str]]] = {}
-    steps = graph.find_join_path(
-        {foreign},
-        {foreign} | named | static,
-        via_constraints=resolved.via_constraints or None,
-        ambiguous=ties,
-        after=static,
-    )
+    steps = conformed_join_steps(resolved, graph, measure_name, foreign, ambiguous=ties)
     if ties:
         raise ResolutionError(
             [ambiguous_leg_route(name, routes, foreign) for name, routes in sorted(ties.items())]

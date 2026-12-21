@@ -2093,21 +2093,26 @@ def _anchored_model(
     sources: dict[str, str] | None = None,
     filters: tuple[dict[str, Any], ...] = (),
     measures: dict[str, dict[str, Any]] | None = None,
+    metrics: dict[str, dict[str, Any]] | None = None,
+    columns: dict[str, dict[str, Any]] | None = None,
 ) -> SemanticModel:
     """Orders and Returns share Customers. ``Refunds`` sums the returns,
     ``Order Refunds`` the same per order, the returns conformed; *measures*
-    adds more."""
+    and *metrics* add more, *columns* columns no join declares."""
     joins = {
         "Customers": [],
         "Orders": [_join("Orders", "Customers"), *orders],
         "Returns": [_join("Returns", "Customers"), *returns],
         **others,
     }
+    objects = _objects(joins, sources)
+    for name, extra in (columns or {}).items():
+        objects[name]["columns"].update(extra)
     return _yaml_model(
         {
             "version": "1.0",
             **({"settings": {"defaultDataSource": "shop"}} if sources else {}),
-            "dataObjects": _objects(joins, sources),
+            "dataObjects": objects,
             "filters": list(filters),
             "dimensions": {
                 label: {"resultType": "string", "column": f"{dim['dataObject']} Name", **dim}
@@ -2130,6 +2135,7 @@ def _anchored_model(
                 },
                 **(measures or {}),
             },
+            **({"metrics": metrics} if metrics else {}),
         }
     )
 
@@ -3798,3 +3804,142 @@ def test_static_filters_on_a_table_and_its_parent_both_hold_in_the_subquery() ->
     model = _monthly_returns_model((_always("Dates", "d1"), _always("Months", "jan")))
     rows = _rows(model, MONTHLY_RETURNS_SETUP, dimensions=["C Month"], measures=["Order Refunds"])
     assert rows == [("jan", 110)]
+
+
+def test_an_always_true_static_filter_changes_nothing() -> None:
+    """The model keeps d1. Grouped by the returns' month, through C, the
+    subquery joined Dates only for another filter: without one it counted the
+    return on d3 (310), with an always-true one on Months it did not (110).
+    Each conformed subquery applies every static filter its fact reaches."""
+    everything = {
+        "dataObject": "Months",
+        "column": "Months ID",
+        "operator": "is_not_null",
+        "enforce": "always",
+    }
+    for statics in ((_always("Dates", "d1"),), (_always("Dates", "d1"), everything)):
+        model = _monthly_returns_model(statics)
+        rows = _rows(
+            model, MONTHLY_RETURNS_SETUP, dimensions=["C Month"], measures=["Order Refunds"]
+        )
+        assert rows == [("jan", 110)], statics
+
+
+def _big_refunds_model() -> SemanticModel:
+    """The bridged orders, with anchored measures reading only large returns,
+    and each tag's share."""
+    measure = {
+        "aggregation": "sum",
+        "anchor": "Orders",
+        "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+        "resultType": "int",
+    }
+
+    def where(obj: str, column: str, operator: str, value: Any) -> dict[str, Any]:
+        kind = "int" if isinstance(value, int) else "string"
+        return {
+            "column": {"dataObject": obj, "column": column},
+            "operator": operator,
+            "values": [{"dataType": kind, f"value{kind.capitalize()}": value}],
+        }
+
+    to_bridge = {
+        "joinType": "many-to-many",
+        "joinTo": "Bridge",
+        "columnsFrom": ["Orders ID"],
+        "columnsTo": ["Bridge Orders ID"],
+    }
+    return _anchored_model(
+        orders=(to_bridge,),
+        returns=[],
+        others={
+            "Bridge": [_join("Bridge", "Tag")],
+            "Tag": [_join("Tag", "Country")],
+            "Country": [],
+        },
+        columns={"Bridge": {"Bridge Orders ID": {"code": "orders_id", "abstractType": "int"}}},
+        dimensions={
+            "Tag Id": {"dataObject": "Tag", "column": "Tag ID", "resultType": "int"},
+            "Country": {"dataObject": "Country"},
+        },
+        measures={
+            "Big Refunds": measure | {"filters": [where("Returns", "Returns Amount", "gt", 100)]},
+            "T1 Refunds": measure | {"filters": [where("Tag", "Tag Name", "equals", "t1")]},
+            "T2 Refunds": measure | {"filters": [where("Tag", "Tag Name", "equals", "t2")]},
+        },
+        metrics={"Big Refunds Twice": {"type": "derived", "expression": "{[Big Refunds]} * 2"}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("measure", "expected"),
+    [("Big Refunds", [(1, 330), (2, 330)]), ("Big Refunds Twice", [(1, 660), (2, 660)])],
+)
+def test_an_anchored_measure_with_filters_is_deduplicated_on_its_anchor(
+    measure: str, expected: list[tuple[Any, ...]]
+) -> None:
+    """The filter on the returns is applied inside their subquery: the
+    deduplicated rows applied it again, naming a table they do not read."""
+    rows = _rows(
+        _big_refunds_model(), BRIDGED_ORDERS_SETUP, dimensions=["Tag Id"], measures=[measure]
+    )
+    assert rows == expected
+
+
+def test_an_independent_measure_changes_no_filtered_anchored_measure() -> None:
+    """Order 1 has tags t1 and t2 of one country: each tag's share of it is
+    330. Beside the returns' own sum, in a union of facts, the first copy of
+    the order was counted for both, and it carries only t1 (NULL for t2)."""
+    alone = _rows(
+        _big_refunds_model(),
+        BRIDGED_ORDERS_SETUP,
+        dimensions=["Country"],
+        measures=["T1 Refunds", "T2 Refunds"],
+    )
+    assert alone == [("c", 330, 330)]
+    together = _rows(
+        _big_refunds_model(),
+        BRIDGED_ORDERS_SETUP,
+        dimensions=["Country"],
+        measures=["T1 Refunds", "T2 Refunds", "Refunds"],
+    )
+    assert [row[:3] for row in together if row[0] == "c"] == [("c", 330, 330)]
+
+
+def test_a_static_filter_on_a_computed_column_joins_what_it_reads_in_the_subquery() -> None:
+    """The model keeps the dates of policy p1, a column of Dates computed from
+    Policy: d1 only. The returns reach Dates through C, and Policy beyond: the
+    one on d3 (p2) is out, 110. Needing Policy, the subquery left the filter
+    out (310)."""
+    policy = {
+        "dataObject": "Dates",
+        "column": "Policy Label",
+        "operator": "equals",
+        "value": "p1",
+        "enforce": "always",
+    }
+    model = _anchored_model(
+        orders=(_join("Orders", "Dates"),),
+        returns=[_join("Returns", "C")],
+        others={"Dates": [_join("Dates", "Policy")], "Policy": [], "C": [_join("C", "Dates")]},
+        columns={
+            "Dates": {
+                "Policy Label": {"expression": "{[Policy].[Policy Name]}", "abstractType": "string"}
+            }
+        },
+        dimensions={"C Date": {"dataObject": "Dates", "via": "C"}},
+        filters=(policy,),
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE policy AS SELECT * FROM (VALUES (1, 'p1'), (2, 'p2')) t(id, name);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1', 1), (3, 'd3', 2)) t(id, name, policy_id);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 1), (2, 3)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, c_id, amount);
+    """
+    assert _rows(model, setup, measures=["Order Refunds"]) == [(110,)]
+    rows = _rows(model, setup, where=[_is("C Date", "d1")], measures=["Order Refunds"])
+    assert rows == [(110,)]

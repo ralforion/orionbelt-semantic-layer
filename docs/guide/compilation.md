@@ -577,7 +577,7 @@ country counts once for that country. Without a `primaryKey` on the movie, the q
 refused rather than guessed at. An anchored measure is deduplicated the same way, on
 its anchor's key (the movie, or the customer for a key two facts share): its other
 facts are joined per key, so it counts each movie once per group too, at every subtotal
-of a rollup or cube as well. Filtered by the directors without grouping by them, no
+of a rollup or cube as well, its own `filters:` included. Filtered by the directors without grouping by them, no
 group tells a movie's copies apart, and the query is refused (`FANOUT`).
 
 ## Cross-fact measure expressions
@@ -712,8 +712,8 @@ as well as the conformed fact's rows in the subquery; a static model filter alwa
 restricts the anchor's rows, whatever role or path the query names. A dimension whose
 `via` only the conformed fact reaches, selected by the query, is shown in that role,
 and a filter on it is applied in the subquery too. A static model filter also holds
-inside the subquery where it joins the filtered data object on the way to another
-filter's (the returns' date, on the way to their month). A filter whose
+inside the subquery wherever its fact reaches the filtered data object without repeating
+rows (the returns' date, through C), joined after the subquery's other filters. A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself:
 

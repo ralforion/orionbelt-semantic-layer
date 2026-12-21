@@ -1308,14 +1308,29 @@ def conformed_reads(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     for measure, fact in conformed:
         named, static = conformed_filter_reads(resolved, measure, fact)
         reads |= {fact} | named | static
-        for step in graph.find_join_path(
-            {fact},
-            {fact} | named | static,
-            via_constraints=resolved.via_constraints or None,
-            after=static,
-        ):
+        for step in conformed_join_steps(resolved, graph, measure, fact):
             reads |= {step.from_object, step.to_object}
     return reads
+
+
+def conformed_join_steps(
+    resolved: ResolvedQuery,
+    graph: JoinGraph,
+    measure: str,
+    fact: str,
+    ambiguous: dict[str, list[list[str]]] | None = None,
+) -> list[JoinStep]:
+    """The joins *measure*'s conformed subquery on *fact* makes for its
+    filters: by the routes the query names, the model's static filters after
+    the rest (``conformed_filter_reads``)."""
+    named, static = conformed_filter_reads(resolved, measure, fact)
+    return graph.find_join_path(
+        {fact},
+        {fact} | named | static,
+        via_constraints=resolved.via_constraints or None,
+        ambiguous=ambiguous,
+        after=static,
+    )
 
 
 def filter_tables(expression: Expr) -> set[str]:
@@ -3749,39 +3764,63 @@ class QueryResolver:
                 # Measures on a union leg that reaches the filter natively.
                 kept.append(replace(wf, conformed_for=frozenset(facts)))
         ctx.result.where_filters = kept
-        self._static_filters_on_the_way(ctx, graph)
+        self._static_filters_in_conformed_facts(ctx, graph)
 
     @staticmethod
-    def _static_filters_on_the_way(ctx: _ResolutionContext, graph: JoinGraph) -> None:
-        """Apply a static filter inside each conformed subquery that joins its
-        tables on the way to what its other filters read: ``Dates``, passed on
-        the way to the returns' month. The subquery reads those rows, and a
-        static filter holds for every row the query reads, as where the base
-        joins its table."""
-        # A query filter repeating a static one is kept in its place.
+    def _static_filters_in_conformed_facts(ctx: _ResolutionContext, graph: JoinGraph) -> None:
+        """Apply the model's static filters inside each conformed subquery whose
+        fact reaches their tables, joined after its other filters, as each
+        fact's part of a union applies them. A static filter holds for every
+        row the query reads, whatever else the subquery joins: one on Dates
+        restricts the returns it reaches through C whether or not the query
+        also filters their month. A query filter repeating one is kept in its
+        place.
+
+        Reached one row each (``descendants_without_fanout``), in the roles the
+        query names: otherwise the anchor's rows carry it alone. One reading a
+        table the fact reaches and one it does not (a computed column on Dates
+        reading Policy) cannot be applied there: refused when enforced, else
+        named (``STATIC_FILTER_NOT_APPLIED``).
+        """
         statics = [
             wf
             for wf in ctx.result.where_filters
             if wf.static or wf.expression in ctx.static_expressions
         ]
-        pairs = set(ctx.result.conformed_filters) | set(ctx.result.conformed_measure_filters)
-        for name, fact in sorted(pairs):
-            bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
-            named = {t for wf in bucket for t in filter_tables(wf.expression)}
-            for condition in ctx.result.conformed_measure_filters.get((name, fact), []):
-                named |= filter_tables(condition)
-            passed = {fact} | {
-                obj
-                for step in graph.find_join_path(
-                    {fact}, {fact} | named, via_constraints=ctx.result.via_constraints or None
-                )
-                for obj in (step.from_object, step.to_object)
-            }
-            bucket += [
-                wf for wf in statics if wf not in bucket and filter_tables(wf.expression) <= passed
-            ]
-            if not bucket:
-                del ctx.result.conformed_filters[(name, fact)]
+        for name in sorted(ctx.conformed_reach):
+            for fact in sorted(ctx.conformed_reach[name]):
+                reach = graph.descendants_without_fanout(fact) | {fact}
+                bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
+                added: list[ResolvedFilter] = []
+                for wf in statics:
+                    tables = filter_tables(wf.expression)
+                    if wf in bucket or not tables & reach:
+                        continue
+                    if tables <= reach:
+                        added.append(wf)
+                        continue
+                    read = ", ".join(sorted(tables - reach))
+                    if wf.enforced:
+                        ctx.errors.append(
+                            static_filter_unreachable_error(
+                                f"static filter on '{', '.join(sorted(tables & reach))}'",
+                                read,
+                                f"the subquery of '{name}' on '{fact}'",
+                            )
+                        )
+                    else:
+                        filter_resolution.report_unapplied_static_filter(
+                            [], ctx.result.warnings, None, read, f"'{name}'"
+                        )
+                bucket += added
+                joined = {fact} | {
+                    step.reached for step in conformed_join_steps(ctx.result, graph, name, fact)
+                }
+                bucket[:] = [
+                    wf for wf in bucket if wf not in added or filter_tables(wf.expression) <= joined
+                ]
+                if not bucket:
+                    del ctx.result.conformed_filters[(name, fact)]
 
     @staticmethod
     def _conformed_ways(ctx: _ResolutionContext, wf: ResolvedFilter) -> dict[str, str]:
