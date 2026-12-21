@@ -4455,3 +4455,141 @@ def test_a_notblank_static_filter_moves_no_route_when_repeated(
     )
     setup = FAR_PROFILE_SETUP.replace("(2, 'p2')) t(id, name)", "(2, '')) t(id, name)")
     assert _rows(model, setup, where=where, measures=["Order Refunds"]) == [(110,)]
+
+
+def _refunds_per(anchor: str) -> dict[str, Any]:
+    return {
+        "aggregation": "sum",
+        "anchor": anchor,
+        "expression": f"{{[{anchor}].[{anchor} Amount]}} + {{[Returns].[Returns Amount]}}",
+        "resultType": "int",
+    }
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Order Refunds"], [(110,)]),
+        (["Shipment Refunds"], [(120,)]),
+        (["Order Refunds", "Shipment Refunds"], [(110, 120)]),
+        (["Shipment Refunds", "Order Refunds"], [(120, 110)]),
+    ],
+    ids=["orders", "shipments", "both", "both-reversed"],
+)
+def test_a_static_filter_holds_in_each_anchored_measures_subquery_together(
+    measures: list[str], expected: list[tuple[int, ...]], repeated: bool, enforced: bool
+) -> None:
+    """The model keeps owner x; the orders and the returns reach an owner,
+    the shipments do not. Asked together, the anchored measures are a union
+    of the orders and the shipments: the filter is kept for the orders' leg
+    and applied inside the shipments' subquery alone, and the orders'
+    subquery summed the return of y as well (310 for 110)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Owners": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Owners")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Owners")],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Owners", "x") if enforced else _relevant("Owners", "x")],
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Shipment Refunds": _refunds_per("Shipments"),
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE owners AS SELECT * FROM (VALUES (1, 'x'), (2, 'y')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, owners_id, amount);
+    CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20)) t(id, customers_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, owners_id, amount);
+    """
+    where = [_is("Owners.Owners Name", "x")] if repeated else []
+    assert _rows(model, setup, where=where, measures=measures) == expected
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize(
+    "order",
+    list(permutations(("dim", "ti", "owner"))),
+    ids=lambda order: ",".join(order),
+)
+def test_a_static_filter_taken_out_with_another_ones_route_is_tried_again(
+    order: tuple[str, ...], enforced: bool
+) -> None:
+    """The model keeps owner x, and every Dim and every Ti. The returns reach
+    Ti through P1 and P2; from Dim, through A, the unnest of its items is
+    nearer. Owners is nearest from Ti, and through W otherwise, walking the
+    owner's one-to-one join backwards. Each filter alone holds one row each;
+    added together, Ti is reached through Dim's items and Owners through Ti,
+    and both filters were taken out for good: the return of y counted (310
+    for 110). Tried again against Dim's filter, the owner's holds."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "Dim"),
+                _join("Orders", "Ti"),
+            ],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "W"),
+                _join("Returns", "P1"),
+                _join("Returns", "A"),
+            ],
+            "W": [],
+            "Owners": [_join("Owners", "W", "one-to-one")],
+            "Ti": [_join("Ti", "Owners")],
+            "P1": [_join("P1", "P2")],
+            "P2": [_join("P2", "Ti")],
+            "A": [_join("A", "Dim")],
+            "Dim": [],
+        }
+    )
+    objects["Dim Items"] = {
+        "nestedIn": {"dataObject": "Dim", "column": "Items"},
+        "columns": {"Dim Items Ti ID": {"code": "Ti", "abstractType": "int"}},
+        "joins": [_join("Dim Items", "Ti")],
+    }
+    every = {"operator": "is_not_null", "enforce": "always"}
+    filters = {
+        "dim": {"dataObject": "Dim", "column": "Dim ID", **every},
+        "ti": {"dataObject": "Ti", "column": "Ti ID", **every},
+        "owner": _always("Owners", "x") if enforced else _relevant("Owners", "x"),
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [filters[name] for name in order],
+            "measures": {"Order Refunds": _refunds_per("Orders")},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE w AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE owners AS SELECT * FROM (VALUES (1, 'x', 1), (2, 'y', 2)) t(id, name, w_id);
+    CREATE TABLE ti AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, owners_id);
+    CREATE TABLE p1 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, p2_id);
+    CREATE TABLE p2 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, ti_id);
+    CREATE TABLE a AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dim_id);
+    CREATE TABLE dim (id INT, Items STRUCT("Ti" INT)[]);
+    INSERT INTO dim VALUES (1, [{'Ti': 1}, {'Ti': 1}]), (2, [{'Ti': 2}, {'Ti': 2}]);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 10))
+      t(id, customers_id, dim_id, ti_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 1, 100), (2, 1, 2, 2, 2, 200))
+      t(id, customers_id, w_id, p1_id, a_id, amount);
+    """
+    assert _rows(model, setup, measures=["Order Refunds"]) == [(110,)]

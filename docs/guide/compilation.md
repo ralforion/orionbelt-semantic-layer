@@ -723,7 +723,10 @@ the enforced one. An unnested array repeats rows (one per element), so a static 
 whose data object the subquery reaches through an unnest is left to the anchor's rows,
 also where a longer route without one exists: the route the subquery takes decides. Such
 a filter is left out alone. Another static filter whose own route keeps the rows one each
-still holds, even where the first one's route would have led it through the unnest too.
+still holds, even where the first one's route would have led it through the unnest too,
+or where filters added together led its route through one: it is tried again against the
+filters that stay. With two anchored measures in one query, each subquery applies the
+static filters its own anchor applies, whatever the other measure's subquery does.
 A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per
