@@ -3274,11 +3274,9 @@ def test_a_filter_the_base_applies_holds_in_the_conformed_subquery_too(enforced:
     assert rows == [("north", 100)]
 
 
-def _bridged_orders_model(pair_key: bool = True) -> SemanticModel:
-    """Each order has tags, many to many through Bridge, each tag a country.
-    With *pair_key*, a bridge row is one per order and tag: those two columns
-    are its primary key."""
-    model = _anchored_model(
+def _bridged_orders_model() -> SemanticModel:
+    """Each order has tags, many to many through Bridge, each tag a country."""
+    return _anchored_model(
         returns=[],
         others={
             "Bridge": [_join("Bridge", "Orders", "many-to-many"), _join("Bridge", "Tag")],
@@ -3292,12 +3290,6 @@ def _bridged_orders_model(pair_key: bool = True) -> SemanticModel:
             "Country": {"dataObject": "Country"},
         },
     )
-    if pair_key:
-        columns = model.data_objects["Bridge"].columns
-        columns["Bridge ID"].primary_key = False
-        columns["Bridge Orders ID"].primary_key = True
-        columns["Bridge Tag ID"].primary_key = True
-    return model
 
 
 BRIDGED_ORDERS_SETUP = """
@@ -3310,18 +3302,57 @@ CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 300)) t(id, customers_id, a
 """
 
 
-def test_an_anchored_measure_behind_a_bridge_is_counted_once_per_group_or_refused() -> None:
-    """Order 1 has two tags of one country. Grouped by the tag's key, each row
-    is the order once: 330. By the country the two tags are one group, which
-    the anchored measure, reading the returns too, cannot count once: 660."""
-    model = _bridged_orders_model()
-    rows = _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Tag Id"], measures=["Order Refunds"])
-    assert rows == [(1, 330), (2, 330)]
-    assert _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Country"], measures=["Ordered"]) == [
-        ("c", 30)
-    ]
-    with pytest.raises(FanoutError):
-        _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Country"], measures=["Order Refunds"])
+BRIDGED_ORDERS_TWICE = BRIDGED_ORDERS_SETUP.replace("(1, 1, 1), (2, 1, 2)", "(1, 1, 1), (2, 1, 1)")
+BRIDGED_ORDERS_UNTAGGED = BRIDGED_ORDERS_SETUP.replace(
+    "(1, 1, 1), (2, 1, 2)", "(1, 1, 7), (2, 1, 8)"
+)
+
+
+@pytest.mark.parametrize(
+    ("dimension", "setup", "expected"),
+    [
+        ("Tag Id", BRIDGED_ORDERS_SETUP, [(1, 330), (2, 330)]),
+        ("Tag", BRIDGED_ORDERS_SETUP, [("t1", 330), ("t2", 330)]),
+        ("Tag Country", BRIDGED_ORDERS_SETUP, [(1, 330)]),
+        ("Country", BRIDGED_ORDERS_SETUP, [("c", 330)]),
+        ("Tag Id", BRIDGED_ORDERS_TWICE, [(1, 330)]),
+        ("Tag Id", BRIDGED_ORDERS_UNTAGGED, [(None, 330)]),
+    ],
+)
+def test_an_anchored_measure_behind_a_bridge_counts_an_order_once_per_group(
+    dimension: str, setup: str, expected: list[tuple[Any, ...]]
+) -> None:
+    """Order 1 is 330, orders and returns, and has two tags. Each group holds
+    it once: two tags sharing a country or a country id, two bridge rows
+    naming one tag, or two naming tags that do not exist (both NULL). The
+    measure is deduplicated on its anchor, the order, which these joins
+    repeat; it read the returns per customer beside them and was counted
+    twice (660), or refused."""
+    rows = _rows(_bridged_orders_model(), setup, dimensions=[dimension], measures=["Order Refunds"])
+    assert rows == expected
+
+
+@pytest.mark.parametrize("grouping", ["rollup", "cube"])
+def test_an_anchored_measure_behind_a_bridge_counts_an_order_once_per_subtotal(
+    grouping: str,
+) -> None:
+    """A subtotal by the country alone holds both tags of order 1: still 330,
+    as the orders' own amount is still 30, at every level."""
+    query = QueryObject.model_validate(
+        {
+            "select": {
+                "dimensions": ["Country", "Tag Id"],
+                "measures": ["Order Refunds", "Ordered"],
+            },
+            "grouping": grouping,
+        }
+    )
+    sql = CompilationPipeline().compile(query, _bridged_orders_model(), "duckdb").sql
+    con = duckdb.connect()
+    con.execute(BRIDGED_ORDERS_SETUP)
+    rows = con.execute(sql).fetchall()
+    assert len(rows) == (4 if grouping == "rollup" else 6)
+    assert {(row[2], row[3]) for row in rows} == {(330, 30)}
 
 
 @pytest.mark.parametrize("with_date", [False, True])
@@ -3558,18 +3589,6 @@ def test_a_selected_role_only_the_conformed_fact_reaches_filters_that_fact_too(
     assert rows == [("d1", 100)]
 
 
-def test_an_anchored_measure_behind_a_bridge_needs_a_unique_group() -> None:
-    """The tags' country id is a column of the tags themselves, but two tags of
-    order 1 share it: one group, the order counted twice (660). Only the tags'
-    key tells them apart."""
-    model = _bridged_orders_model()
-    rows = _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Tag Id"], measures=["Order Refunds"])
-    assert rows == [(1, 330), (2, 330)]
-    for dimension in ("Tag Country", "Tag"):
-        with pytest.raises(FanoutError):
-            _rows(model, BRIDGED_ORDERS_SETUP, dimensions=[dimension], measures=["Order Refunds"])
-
-
 @pytest.mark.parametrize("dates_first", [False, True])
 def test_enforced_filters_inside_exists_join_the_same_way_in_either_order(
     dates_first: bool,
@@ -3640,17 +3659,16 @@ def test_a_static_filter_holds_on_a_table_the_conformed_subquery_passes() -> Non
     assert rows == [(10,)]
 
 
-def _tagged_customers_model(pair_key: bool) -> SemanticModel:
+def _tagged_customers_model() -> SemanticModel:
     """Customers have tags through Bridge. ``Customer Net`` reads the orders
     and the returns per customer, anchored there, ``Customer Total`` the same
-    with the anchor inferred. With *pair_key*, a bridge row is one per
-    customer and tag: those two columns are its primary key."""
+    with the anchor inferred."""
     measure = {
         "aggregation": "sum",
         "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
         "resultType": "int",
     }
-    model = _anchored_model(
+    return _anchored_model(
         returns=[],
         others={
             "Bridge": [_join("Bridge", "Customers", "many-to-many"), _join("Bridge", "Tag")],
@@ -3659,12 +3677,6 @@ def _tagged_customers_model(pair_key: bool) -> SemanticModel:
         dimensions={"Tag Id": {"dataObject": "Tag", "column": "Tag ID", "resultType": "int"}},
         measures={"Customer Net": measure | {"anchor": "Customers"}, "Customer Total": measure},
     )
-    if pair_key:
-        columns = model.data_objects["Bridge"].columns
-        columns["Bridge ID"].primary_key = False
-        columns["Bridge Customers ID"].primary_key = True
-        columns["Bridge Tag ID"].primary_key = True
-    return model
 
 
 TAGGED_CUSTOMERS_SETUP = """
@@ -3677,29 +3689,18 @@ CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 300)) t(id, customers_id, a
 
 @pytest.mark.parametrize("measure", ["Customer Net", "Customer Total"])
 def test_an_anchor_on_a_shared_key_is_checked_for_fanout(measure: str) -> None:
-    """Customer 1 has tags t1 and t2: by the tag it is 330 each, and filtered
-    to t1 330. Behind a bridge whose rows are not one per customer and tag,
-    the customer's rows were counted twice for its one tag (660)."""
-    unique = TAGGED_CUSTOMERS_SETUP + (
-        "CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1, 1), (2, 1, 2))"
+    """Customer 1 is 330 and has tags t1 and t2, t1 named twice: by the tag it
+    is 330 each, deduplicated on the customer the bridge repeats. Filtered by
+    the tag alone, no group tells the bridge's rows apart: refused, where the
+    customer was counted once per bridge row (660)."""
+    setup = TAGGED_CUSTOMERS_SETUP + (
+        "CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1, 1), (2, 1, 1), (3, 1, 2))"
         " t(id, customers_id, tag_id);"
     )
-    model = _tagged_customers_model(pair_key=True)
-    assert _rows(model, unique, dimensions=["Tag Id"], measures=[measure]) == [(1, 330), (2, 330)]
-    model = _tagged_customers_model(pair_key=False)
-    for query in ({"dimensions": ["Tag Id"]}, {"where": [_is("Tag Id", 1)]}):
-        with pytest.raises(FanoutError):
-            _rows(model, unique, measures=[measure], **query)
-
-
-def test_a_bridge_proves_its_pairs_unique_for_an_anchored_measure() -> None:
-    """Two bridge rows name order 1 and tag 1: grouped by the tag's key the
-    order was counted twice (660 for 330). Only a bridge whose primary key is
-    the pair tells its rows apart."""
-    model = _bridged_orders_model(pair_key=False)
-    setup = BRIDGED_ORDERS_SETUP.replace("(1, 1, 1), (2, 1, 2)", "(1, 1, 1), (2, 1, 1)")
+    model = _tagged_customers_model()
+    assert _rows(model, setup, dimensions=["Tag Id"], measures=[measure]) == [(1, 330), (2, 330)]
     with pytest.raises(FanoutError):
-        _rows(model, setup, dimensions=["Tag Id"], measures=["Order Refunds"])
+        _rows(model, setup, measures=[measure], where=[_is("Tag Id", 1)])
 
 
 def test_an_enforced_filter_only_the_subject_reaches_is_refused_once() -> None:
@@ -3733,3 +3734,67 @@ def test_an_enforced_filter_only_the_subject_reaches_is_refused_once() -> None:
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(query, model, "duckdb")
     assert [e.code for e in raised.value.errors] == ["STATIC_FILTER_UNREACHABLE"]
+
+
+def _monthly_returns_model(statics: tuple[dict[str, Any], ...]) -> SemanticModel:
+    """The returns reach their month through C and Dates; the orders reach
+    the returns' C by their profile, one to one, and have a date of their
+    own."""
+    return _anchored_model(
+        orders=(_join("Orders", "Dates"), _join("Orders", "Profile", "one-to-one")),
+        returns=[_join("Returns", "Profile", "one-to-one"), _join("Returns", "C")],
+        others={
+            "Dates": [_join("Dates", "Months")],
+            "Months": [],
+            "Profile": [],
+            "C": [_join("C", "Dates")],
+        },
+        dimensions={"C Month": {"dataObject": "Months", "via": "C"}},
+        filters=statics,
+    )
+
+
+def _always(obj: str, value: str) -> dict[str, Any]:
+    return {
+        "dataObject": obj,
+        "column": f"{obj} Name",
+        "operator": "equals",
+        "value": value,
+        "enforce": "always",
+    }
+
+
+MONTHLY_RETURNS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE months AS SELECT * FROM (VALUES (1, 'jan'), (2, 'feb')) t(id, name);
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1', 1), (2, 'd2', 2), (3, 'd3', 1))
+  t(id, name, months_id);
+CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+CREATE TABLE c AS SELECT * FROM (VALUES (1, 1), (2, 3)) t(id, dates_id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 10))
+  t(id, customers_id, dates_id, profile_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+  t(id, customers_id, profile_id, c_id, amount);
+"""
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_a_static_filter_repeated_by_the_query_holds_in_the_conformed_subquery(
+    grouped: bool,
+) -> None:
+    """The model keeps d1; the query repeats it and asks for the returns'
+    January. The return on d3, also January, is out: 110. Written apart, the
+    query's copy took the static filter's place and left the subquery (310)."""
+    model = _monthly_returns_model((_always("Dates", "d1"),))
+    filters = [_is("C Month", "jan"), _is("Dates.Dates Name", "d1")]
+    where = [{"logic": "and", "filters": filters}] if grouped else filters
+    assert _rows(model, MONTHLY_RETURNS_SETUP, where=where, measures=["Order Refunds"]) == [(110,)]
+
+
+def test_static_filters_on_a_table_and_its_parent_both_hold_in_the_subquery() -> None:
+    """The model keeps January and d1. Grouped by the returns' month, through
+    C, the subquery applied January alone, joined Dates for it, and counted
+    the return on d3 (310 for 110)."""
+    model = _monthly_returns_model((_always("Dates", "d1"), _always("Months", "jan")))
+    rows = _rows(model, MONTHLY_RETURNS_SETUP, dimensions=["C Month"], measures=["Order Refunds"])
+    assert rows == [("jan", 110)]

@@ -285,7 +285,13 @@ def detect_dedup_measures(resolved: ResolvedQuery, model: SemanticModel) -> Dedu
             )
             continue
 
-        target = _dedup_target(resolved_measure.name, effective, replicated, force=force)
+        target = _dedup_target(
+            resolved_measure.name,
+            effective,
+            replicated,
+            force=force,
+            anchor=resolved.anchored_measures.get(resolved_measure.name),
+        )
         if target is not None:
             measures[resolved_measure.name] = target
 
@@ -359,7 +365,13 @@ def _metric_component_targets(
     targets: dict[str, str] = {}
     for component in metric_leaf_components(metric, resolved.metric_components):
         if not component.component_measures:
-            target = _dedup_target(component.name, effective, replicated, force=force)
+            target = _dedup_target(
+                component.name,
+                effective,
+                replicated,
+                force=force,
+                anchor=resolved.anchored_measures.get(component.name),
+            )
             if target is not None:
                 targets[component.name] = target
             continue
@@ -371,7 +383,17 @@ def _metric_component_targets(
             or component.cumulative_measure
             or component.pop_base_measure
         )
-        target = None if base is None else _dedup_target(base, effective, replicated, force=force)
+        target = (
+            None
+            if base is None
+            else _dedup_target(
+                base,
+                effective,
+                replicated,
+                force=force,
+                anchor=resolved.anchored_measures.get(base),
+            )
+        )
         if target is None or base is None:
             continue
         if component.window_base_measure is not None:
@@ -395,12 +417,15 @@ def _dedup_target(
     replicated: set[str],
     *,
     force: bool = False,
+    anchor: str | None = None,
 ) -> str | None:
     """The replicated object a measure must be deduplicated on, if any.
 
     *force* deduplicates a measure duplication would not change too (``min``,
     ``distinct``): the rows of its object without child rows are added beside
-    the deduplicated ones, and only that path reads them.
+    the deduplicated ones, and only that path reads them. An anchored measure
+    is evaluated per row of its *anchor*, its conformed facts joined there per
+    key, so that is the object it is deduplicated on.
     """
     measure = effective.get(measure_name)
     if measure is None or measure.allow_fan_out:
@@ -419,7 +444,7 @@ def _dedup_target(
     ):
         return None
 
-    sources = measure_source_objects(measure)
+    sources = {anchor} if anchor else measure_source_objects(measure)
     if not sources or not sources <= replicated:
         return None
 
@@ -1911,7 +1936,9 @@ def mixed_grain_measures(resolved: ResolvedQuery, model: SemanticModel) -> dict[
         aggregation = measure.aggregation.lower()
         if aggregation in MULTIPLICITY_SAFE_AGGREGATIONS or aggregation == _DELEGATED_AGGREGATION:
             continue
-        objects = measure.source_objects
+        # An anchored measure reads its anchor's rows, the rest per key.
+        anchor = resolved.anchored_measures.get(resolved_measure.name)
+        objects = {anchor} if anchor else measure.source_objects
         hit = objects & replicated
         # Wholly-replicated measures are the dedup pass's job, not this one.
         if hit and objects - replicated:

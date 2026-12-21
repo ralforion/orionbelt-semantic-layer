@@ -150,8 +150,6 @@ def _fanout_resolved_by_group_by(
     dim_objects: set[str],
     join_steps: list[JoinStep],
     deduplicated: bool,
-    keyed: set[str],
-    model: SemanticModel,
 ) -> str | None:
     """Check if a fanout-causing step is resolved by GROUP BY dimensions.
 
@@ -182,37 +180,21 @@ def _fanout_resolved_by_group_by(
     # movie's director), and what these lead to (the director's country).  Not
     # an object one row per junction row, as the junction's own columns do not
     # count either.  Two junction rows of one base row can share a group there,
-    # two directors of one country: a measure ``grain_dedup`` aggregates once
-    # per group (*deduplicated*) is right all the same.  Another one only where
-    # the group tells the junction's rows apart: by the key of what they name
-    # (*keyed*, every primary key column grouped), not by another of its
-    # columns, which two directors can share; and only where the junction's
-    # rows are one per pair, its primary key within the columns of its two
-    # joins: two rows naming one movie and one director are counted twice.
+    # two directors of one country, or name one director twice: ``grain_dedup``
+    # aggregates the base's rows once per group.  A measure it does not
+    # deduplicate (*deduplicated* false) is counted once per junction row, and
+    # no group makes up for that.
+    if not deduplicated:
+        return None
     named = {
         s.to_object
         for s in join_steps
         if s.from_object == new_table and not s.reversed and s.cardinality != Cardinality.ONE_TO_ONE
-    } - {multiplied_object, new_table}
-    if deduplicated:
-        onward = [
-            s for s in join_steps if not s.reversed or s.cardinality == Cardinality.ONE_TO_ONE
-        ]
-        other_sides: set[str] = set().union(*(joined_beneath(onward, name) for name in named))
-        grouped = (other_sides - {multiplied_object, new_table}) & dim_objects
-    else:
-        junction = model.data_objects.get(new_table)
-        key = {c for c, col in junction.columns.items() if col.primary_key} if junction else set()
-        to_base = set(step.from_columns if step.from_object == new_table else step.to_columns)
-        grouped = {
-            s.to_object
-            for s in join_steps
-            if s.from_object == new_table
-            and s.to_object in named & keyed
-            and key
-            and key <= to_base | set(s.from_columns)
-        }
-    return new_table if grouped else None
+    }
+    onward = [s for s in join_steps if not s.reversed or s.cardinality == Cardinality.ONE_TO_ONE]
+    other_sides: set[str] = set().union(*(joined_beneath(onward, name) for name in named))
+    other_sides -= {multiplied_object, new_table}
+    return new_table if other_sides & dim_objects else None
 
 
 def _alike(name: str, join_steps: list[JoinStep]) -> set[str]:
@@ -243,18 +225,6 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
     # Dimension objects in the query (these become GROUP BY columns)
     dim_objects = {d.object_name for d in resolved.dimensions}
     joined = {resolved.base_object} | {step.reached for step in resolved.join_steps}
-    # Objects the query groups by every primary key column of, at no grain.
-    grouped_columns: dict[str, set[str]] = {}
-    for d in resolved.dimensions:
-        if d.grain is None:
-            grouped_columns.setdefault(d.object_name, set()).add(d.column_name)
-    keyed = {
-        name
-        for name, columns in grouped_columns.items()
-        if name in model.data_objects
-        and (key := {c for c, col in model.data_objects[name].columns.items() if col.primary_key})
-        and key <= columns
-    }
 
     # Direct measures plus metric components, followed through nested derived
     # metrics — those inline into the same expression, so their leaves face the
@@ -293,9 +263,10 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
         if not source_objects:
             continue
         # ``grain_dedup`` counts a row once per group when it reads every
-        # column the measure does, on the query's joins: an anchored measure
-        # reads a conformed fact's beside them.
-        deduplicated = source_objects <= joined
+        # column the measure does on the query's joins, or, for an anchored
+        # measure, its anchor's rows: the conformed facts are joined per key.
+        counted = {anchor} if anchor else source_objects
+        deduplicated = counted <= joined
 
         # Check each join step for fanout
         for step in resolved.join_steps:
@@ -314,8 +285,6 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
                         dim_objects,
                         resolved.join_steps,
                         deduplicated,
-                        keyed,
-                        model,
                     )
                     if junction is not None:
                         # Warn for additive aggregations: grand totals may

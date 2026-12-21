@@ -2218,6 +2218,9 @@ class _ResolutionContext:
     #: dimensions selecting it: two are two roles of one object, which a plan
     #: with one fact cannot read at once (``_refuse_selected_roles``).
     selected_roles: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    #: The model's static filters, as resolved: a query filter repeating one
+    #: is kept in its place, and holds wherever the static one would.
+    static_expressions: list[Expr] = field(default_factory=list)
 
     def read_by_conforming(self, name: str) -> bool:
         """Whether *name* is reached only through a fact an anchored measure
@@ -2659,6 +2662,7 @@ class QueryResolver:
             if static_filter:
                 ctx.result.where_filters.append(static_filter)
                 static_exprs.append(static_filter.expression)
+        ctx.static_expressions = static_exprs
 
         # 6. Classify filters — a query-time duplicate of a static filter is
         # not added twice, but the one kept now carries the query's demand: a
@@ -3754,11 +3758,16 @@ class QueryResolver:
         the way to the returns' month. The subquery reads those rows, and a
         static filter holds for every row the query reads, as where the base
         joins its table."""
-        statics = [wf for wf in ctx.result.where_filters if wf.static]
+        # A query filter repeating a static one is kept in its place.
+        statics = [
+            wf
+            for wf in ctx.result.where_filters
+            if wf.static or wf.expression in ctx.static_expressions
+        ]
         pairs = set(ctx.result.conformed_filters) | set(ctx.result.conformed_measure_filters)
         for name, fact in sorted(pairs):
             bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
-            named = {t for wf in bucket if not wf.static for t in filter_tables(wf.expression)}
+            named = {t for wf in bucket for t in filter_tables(wf.expression)}
             for condition in ctx.result.conformed_measure_filters.get((name, fact), []):
                 named |= filter_tables(condition)
             passed = {fact} | {

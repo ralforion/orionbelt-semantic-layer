@@ -574,12 +574,11 @@ A join through a bridge table works the same way. Grouped by what the bridge's r
 and two directors can share a group. Its measures are aggregated over rows deduplicated on
 the movie's key, so each group counts each movie once: a movie whose two directors share a
 country counts once for that country. Without a `primaryKey` on the movie, the query is
-refused rather than guessed at. So is an anchored measure grouped by the directors'
-country: it also reads its conformed fact, which these rows do not hold, so it cannot be
-counted once per movie (`FANOUT`). Grouped by the director's key, it can, where the
-bridge's primary key is its two join columns (one row per movie and director); by the
-director's name, which two directors can share, it cannot. A measure anchored on a key
-two facts share (per customer) is checked the same way for joins that repeat that key's rows.
+refused rather than guessed at. An anchored measure is deduplicated the same way, on
+its anchor's key (the movie, or the customer for a key two facts share): its other
+facts are joined per key, so it counts each movie once per group too, at every subtotal
+of a rollup or cube as well. Filtered by the directors without grouping by them, no
+group tells a movie's copies apart, and the query is refused (`FANOUT`).
 
 ## Cross-fact measure expressions
 
