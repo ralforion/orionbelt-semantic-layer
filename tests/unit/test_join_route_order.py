@@ -4038,17 +4038,20 @@ def test_a_static_filter_the_query_repeats_moves_no_route_in_the_subquery(
     assert _rows(model, FAR_PROFILE_SETUP, where=where, measures=["Order Refunds"]) == [(110,)]
 
 
-def test_a_static_filter_beyond_an_unnest_counts_no_return_twice() -> None:
-    """The orders and the returns' labels name an owner; the model keeps
-    owner x. The subquery reached Owners by unnesting the labels, a row per
-    label, and summed the return once per label of x (210 for 110). An
-    unnest is no join that keeps a row one each."""
+def _labelled_returns_model(
+    *, far: bool, orders_owner: bool, filters: list[dict[str, Any]]
+) -> SemanticModel:
+    """The returns' labels name an owner, the orders too where
+    *orders_owner*; the returns reach an owner through X and Y as well where
+    *far*, a longer way than the unnest."""
     objects = _objects(
         {
             "Customers": [],
-            "Orders": [_join("Orders", "Customers"), _join("Orders", "Owners")],
-            "Returns": [_join("Returns", "Customers")],
+            "Orders": [_join("Orders", "Customers")]
+            + ([_join("Orders", "Owners")] if orders_owner else []),
+            "Returns": [_join("Returns", "Customers")] + ([_join("Returns", "X")] if far else []),
             "Owners": [],
+            **({"X": [_join("X", "Y")], "Y": [_join("Y", "Owners")]} if far else {}),
         }
     )
     objects["Labels"] = {
@@ -4056,12 +4059,11 @@ def test_a_static_filter_beyond_an_unnest_counts_no_return_twice() -> None:
         "columns": {"Labels Owners ID": {"code": "Owner", "abstractType": "int"}},
         "joins": [_join("Labels", "Owners")],
     }
-    static = {key: value for key, value in _always("Owners", "x").items() if key != "enforce"}
     model = _yaml_model(
         {
             "version": "1.0",
             "dataObjects": objects,
-            "filters": [static],
+            "filters": filters,
             "measures": {
                 "Order Refunds": {
                     "aggregation": "sum",
@@ -4072,15 +4074,52 @@ def test_a_static_filter_beyond_an_unnest_counts_no_return_twice() -> None:
             },
         }
     )
-    setup = """
-    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
-    CREATE TABLE owners AS SELECT * FROM (VALUES (1, 'x')) t(id, name);
-    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
-      t(id, customers_id, owners_id, amount);
-    CREATE TABLE returns (id INT, customers_id INT, amount INT, Labels STRUCT("Owner" INT)[]);
-    INSERT INTO returns VALUES (1, 1, 100, [{'Owner': 1}, {'Owner': 1}]);
-    """
-    assert _rows(model, setup, measures=["Order Refunds"]) == [(110,)]
+    assert SemanticValidator().validate(model) == []
+    return model
+
+
+LABELLED_RETURNS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE owners AS SELECT * FROM (VALUES (1, 'x')) t(id, name);
+CREATE TABLE x AS SELECT * FROM (VALUES (1, 1)) t(id, y_id);
+CREATE TABLE y AS SELECT * FROM (VALUES (1, 1)) t(id, owners_id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+  t(id, customers_id, owners_id, amount);
+CREATE TABLE returns
+  (id INT, customers_id INT, x_id INT, amount INT, Labels STRUCT("Owner" INT)[]);
+INSERT INTO returns VALUES (1, 1, 1, 100, [{'Owner': 1}, {'Owner': 1}]);
+"""
+
+
+@pytest.mark.parametrize("far", [False, True], ids=["unnest-only", "unnest-nearer"])
+def test_a_static_filter_beyond_an_unnest_counts_no_return_twice(far: bool) -> None:
+    """The orders and the returns' labels name an owner; the model keeps
+    owner x. The subquery reached Owners by unnesting the labels, a row per
+    label, and summed the return once per label of x (210 for 110). An
+    unnest is no join that keeps a row one each. The returns may reach their
+    owner through X and Y too: the subquery still takes the nearer unnest, so
+    the route it takes decides, not one it could."""
+    model = _labelled_returns_model(far=far, orders_owner=True, filters=[_relevant("Owners", "x")])
+    assert _rows(model, LABELLED_RETURNS_SETUP, measures=["Order Refunds"]) == [(110,)]
+
+
+def _compiled(model: SemanticModel, where: list[dict[str, Any]], measure: str) -> Any:
+    query = QueryObject.model_validate({"select": {"measures": [measure]}, "where": where})
+    return CompilationPipeline().compile(query, model, "duckdb")
+
+
+@pytest.mark.parametrize("kind", ["relevant", "always", "query"])
+def test_a_filter_only_the_subquery_reads_through_an_unnest_is_refused(kind: str) -> None:
+    """The orders name no owner: a filter on Owners is the returns' alone,
+    applied in their subquery, whose nearest way there unnests the labels.
+    It summed the return once per label of x (210 for 110), as on main. The
+    subquery cannot count each return once there, so it refuses the query
+    (``FANOUT``), as it refuses a join repeating the returns' rows."""
+    filters = {"relevant": [_relevant("Owners", "x")], "always": [_always("Owners", "x")]}
+    model = _labelled_returns_model(far=True, orders_owner=False, filters=filters.get(kind, []))
+    where = [_is("Owners.Owners Name", "x")] if kind == "query" else []
+    with pytest.raises(FanoutError):
+        _compiled(model, where, "Order Refunds")
 
 
 def _tag_label_model() -> SemanticModel:
@@ -4150,3 +4189,89 @@ def test_a_measure_filter_on_a_computed_column_is_applied_before_deduplicating(
         _tag_label_model(), BRIDGED_ORDERS_SETUP, dimensions=["Country"], measures=measures
     )
     assert [row for row in rows if row[0] == "c"] == [expected]
+
+
+def _relevant(obj: str, value: str) -> dict[str, Any]:
+    return {key: item for key, item in _always(obj, value).items() if key != "enforce"}
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("t_first", [False, True])
+def test_a_static_filter_holds_where_another_one_walks_a_one_to_one_backwards(
+    enforced: bool, t_first: bool
+) -> None:
+    """The model keeps S's w1 and T's t1; the orders reach both themselves.
+    The returns reach T through A, B and E, or, nearer, through Profile and S,
+    walking S's one-to-one join backwards: joining T for its static filter,
+    the subquery reads S, so S's filter holds there too. Decided before T's
+    filter was added, S's was left out and the return of w2 counted (310 for
+    110)."""
+    statics = [_always("S", "w1"), _always("T", "t1") if enforced else _relevant("T", "t1")]
+    model = _anchored_model(
+        orders=(_join("Orders", "Profile"), _join("Orders", "T")),
+        returns=[_join("Returns", "Profile"), _join("Returns", "A")],
+        others={
+            "Profile": [],
+            "S": [_join("S", "Profile", "one-to-one"), _join("S", "T")],
+            "T": [],
+            "A": [_join("A", "B")],
+            "B": [_join("B", "E")],
+            "E": [_join("E", "T")],
+        },
+        dimensions={"T": {"dataObject": "T"}},
+        filters=tuple(reversed(statics) if t_first else statics),
+    )
+    assert SemanticValidator().validate(model) == []
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE s AS SELECT * FROM (VALUES (1, 'w1', 1, 1), (2, 'w2', 2, 1))
+      t(id, name, profile_id, t_id);
+    CREATE TABLE t AS SELECT * FROM (VALUES (1, 't1')) t(id, name);
+    CREATE TABLE a AS SELECT * FROM (VALUES (1, 1)) t(id, b_id);
+    CREATE TABLE b AS SELECT * FROM (VALUES (1, 1)) t(id, e_id);
+    CREATE TABLE e AS SELECT * FROM (VALUES (1, 1)) t(id, t_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 10))
+      t(id, customers_id, profile_id, t_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 1, 200))
+      t(id, customers_id, profile_id, a_id, amount);
+    """
+    assert _rows(model, setup, measures=["Order Refunds"]) == [(110,)]
+    assert _rows(model, setup, where=[_is("T", "t1")], measures=["Order Refunds"]) == [(110,)]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize(
+    "where",
+    [
+        [_is("T", "t1")],
+        [_is("T", "t1"), _is("Profile.Profile Name", "p1")],
+        [_is("Profile.Profile Name", "p1"), _is("T", "t1")],
+        [{"logic": "and", "filters": [_is("T", "t1"), _is("Profile.Profile Name", "p1")]}],
+    ],
+    ids=["alone", "repeated", "repeated-first", "grouped"],
+)
+def test_a_static_filter_only_the_conformed_fact_reaches_moves_no_route_when_repeated(
+    where: list[dict[str, Any]], enforced: bool
+) -> None:
+    """As in ``test_a_static_filter_the_query_repeats_moves_no_route_in_the_
+    subquery``, but the orders do not reach Profile: the model's filter is
+    the returns' alone, moved into their subquery with the query's filters.
+    Repeated by the query, it went there as a query filter and moved T's
+    route through S (10 for 110). It goes as the static filter it repeats."""
+    static = _always("Profile", "p1") if enforced else _relevant("Profile", "p1")
+    model = _anchored_model(
+        orders=(),
+        returns=[_join("Returns", "P0"), _join("Returns", "E")],
+        others={
+            "P0": [_join("P0", "Profile")],
+            "Profile": [],
+            "S": [_join("S", "Profile", "one-to-one"), _join("S", "T")],
+            "T": [],
+            "E": [_join("E", "F")],
+            "F": [_join("F", "T")],
+        },
+        dimensions={"T": {"dataObject": "T"}},
+        filters=(static,),
+    )
+    assert _rows(model, FAR_PROFILE_SETUP, where=where, measures=["Order Refunds"]) == [(110,)]

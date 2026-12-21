@@ -75,6 +75,15 @@ class JoinStep:
         against its declared direction, ``from_object``."""
         return self.from_object if self.reversed else self.to_object
 
+    @property
+    def keeps_rows(self) -> bool:
+        """Whether each row the step is walked from meets at most one row: not
+        an unnest (a row per array element), a many-to-many join, or a
+        many-to-one walked backwards."""
+        if self.nested or self.cardinality == Cardinality.MANY_TO_MANY:
+            return False
+        return not (self.reversed and self.cardinality == Cardinality.MANY_TO_ONE)
+
 
 def _join_type_for(edge_data: dict[str, object]) -> ASTJoinType:
     """LEFT unless the join declares the match mandatory.
@@ -1061,17 +1070,21 @@ def _without_paths(
     return ways
 
 
-def joined_beneath(steps: list[JoinStep], root: str) -> set[str]:
+def joined_beneath(steps: list[JoinStep], root: str, *, one_each: bool = False) -> set[str]:
     """*root* and every object the query's join tree reaches through it.
 
     Not every object *root* could reach: a role the query bound elsewhere
     (``Dates`` through the sale date, not the return date) is not beneath it.
+    With *one_each*, only what is reached one row each: a step that repeats
+    rows (``JoinStep.keeps_rows``) leaves out everything behind it.
     """
     beneath = {root}
     grew = True
     while grew:
         grew = False
         for step in steps:
+            if one_each and not step.keeps_rows:
+                continue
             # As the step was walked: a one-to-one joined against its declared
             # direction reaches its ``from_object``.
             origin = step.to_object if step.reversed else step.from_object

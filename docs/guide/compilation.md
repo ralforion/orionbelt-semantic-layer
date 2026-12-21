@@ -715,12 +715,15 @@ restricts the anchor's rows, whatever role or path the query names. A dimension 
 and a filter on it is applied in the subquery too. A static model filter also holds
 inside the subquery wherever its fact reaches the filtered data object without repeating
 rows (the returns' date, through C), and wherever the subquery joins that data object for
-another filter, by a one-to-one join walked backwards too. It is joined after the
-subquery's other filters, also when the query repeats it. An unnested array repeats rows
-(one per element), so a static filter that only an unnest leads to is left to the anchor's
-rows. A filter whose
+another filter, a static one too, by a one-to-one join walked backwards too. It is joined
+after the subquery's other filters, also when the query repeats it. An unnested array
+repeats rows (one per element), so a static filter whose data object the subquery reaches
+through an unnest is left to the anchor's rows, also where a longer route without one
+exists: the route the subquery takes decides. A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
-fact itself:
+fact itself. So is one the subquery reaches by unnesting an array (a row per
+element), a static filter the anchor does not apply too, since the subquery
+cannot count each of its rows once there:
 
 ```sql
 -- Anchored Cross by year, WHERE Reason Category = 'damage'

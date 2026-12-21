@@ -58,7 +58,7 @@ from orionbelt.compiler.expr_rewrite import (
     collect_column_refs,
     map_nodes,
 )
-from orionbelt.compiler.fanout import FanoutError, _step_causes_fanout
+from orionbelt.compiler.fanout import FanoutError
 from orionbelt.compiler.filter_resolution import ambiguous_leg_route
 from orionbelt.compiler.filters import collect_measure_filter_objects
 from orionbelt.compiler.graph import JoinGraph, JoinStep, path_overrides
@@ -143,10 +143,14 @@ class ConformedFanoutError(FanoutError):
     """
 
     def __init__(self, measure_name: str, foreign: str, step: JoinStep) -> None:
+        how = (
+            f"unnesting '{step.to_object}', a row per element of its array in '{step.from_object}',"
+            if step.nested
+            else f"a one-to-many join (from '{step.from_object}' to '{step.to_object}')"
+        )
         super().__init__(
             f"Measure '{measure_name}' would be inflated by a filter on '{foreign}': "
-            f"reaching what it reads requires a one-to-many join (from "
-            f"'{step.from_object}' to '{step.to_object}') that duplicates the rows of "
+            f"reaching what it reads requires {how} which duplicates the rows of "
             f"'{foreign}', so its totals would be overcounted. Filter another way, or "
             f"set allowFanOut: true on the measure if the duplication is intended.",
             context={
@@ -280,7 +284,7 @@ def _conform_one(
             [ambiguous_leg_route(name, routes, foreign) for name, routes in sorted(ties.items())]
         )
     measure = model.effective_measures.get(measure_name)
-    repeating = next((step for step in steps if _step_causes_fanout(step)), None)
+    repeating = next((step for step in steps if not step.keeps_rows), None)
     if repeating is not None and not (measure is not None and measure.allow_fan_out):
         raise ConformedFanoutError(measure_name, foreign, repeating)
     for step in steps:
