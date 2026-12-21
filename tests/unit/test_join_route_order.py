@@ -3943,3 +3943,210 @@ def test_a_static_filter_on_a_computed_column_joins_what_it_reads_in_the_subquer
     assert _rows(model, setup, measures=["Order Refunds"]) == [(110,)]
     rows = _rows(model, setup, where=[_is("C Date", "d1")], measures=["Order Refunds"])
     assert rows == [(110,)]
+
+
+def _profile_model(
+    returns: list[dict[str, Any]],
+    others: dict[str, list[dict[str, Any]]],
+    static: dict[str, Any],
+    dimensions: dict[str, dict[str, Any]] | None = None,
+) -> SemanticModel:
+    """The orders and the returns share Profile, which S joins one-to-one; S
+    has a T. The returns reach T on a way of their own too."""
+    return _anchored_model(
+        orders=(_join("Orders", "Profile"),),
+        returns=returns,
+        others={
+            "Profile": [],
+            "S": [_join("S", "Profile", "one-to-one"), _join("S", "T")],
+            "T": [],
+            **others,
+        },
+        dimensions={"T": {"dataObject": "T"}, **(dimensions or {})},
+        filters=(static,),
+    )
+
+
+def test_a_static_filter_holds_where_the_subquery_walks_a_one_to_one_backwards() -> None:
+    """The model keeps S's w1. The returns reach T through A, B and E, or,
+    nearer, through Profile and S, walking S's one-to-one join backwards: the
+    subquery reads S, so the model's filter holds there. Reached against the
+    joins' direction only, it was left out and the return of w2 counted (310
+    for 110)."""
+    model = _profile_model(
+        returns=[_join("Returns", "Profile"), _join("Returns", "A")],
+        others={"A": [_join("A", "B")], "B": [_join("B", "E")], "E": [_join("E", "T")]},
+        static=_always("S", "w1"),
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE s AS SELECT * FROM (VALUES (1, 'w1', 1, 1), (2, 'w2', 2, 1))
+      t(id, name, profile_id, t_id);
+    CREATE TABLE t AS SELECT * FROM (VALUES (1, 't1')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, profile_id, amount);
+    """
+    assert _rows(model, setup, where=[_is("T", "t1")], measures=["Order Refunds"]) == [(110,)]
+
+
+FAR_PROFILE_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE profile AS SELECT * FROM (VALUES (1, 'p1'), (2, 'p2')) t(id, name);
+CREATE TABLE p0 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, profile_id);
+CREATE TABLE s AS SELECT * FROM (VALUES (1, 1, 2), (2, 2, 1)) t(id, profile_id, t_id);
+CREATE TABLE t AS SELECT * FROM (VALUES (1, 't1'), (2, 't2')) t(id, name);
+CREATE TABLE e AS SELECT * FROM (VALUES (1, 'e1', 1), (2, 'e2', 2)) t(id, name, f_id);
+CREATE TABLE f AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, t_id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+  t(id, customers_id, profile_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+  t(id, customers_id, p0_id, e_id, amount);
+"""
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        [_is("T", "t1")],
+        [_is("T", "t1"), _is("Profile.Profile Name", "p1")],
+        [{"logic": "and", "filters": [_is("T", "t1"), _is("Profile.Profile Name", "p1")]}],
+        [_is("T", "t1"), _is("Profile.Profile Name", "p1"), _is("E", "e1")],
+        [
+            {"logic": "and", "filters": [_is("T", "t1"), _is("E", "e1")]},
+            _is("Profile.Profile Name", "p1"),
+        ],
+    ],
+    ids=["alone", "repeated", "grouped", "three", "three-grouped"],
+)
+def test_a_static_filter_the_query_repeats_moves_no_route_in_the_subquery(
+    where: list[dict[str, Any]],
+) -> None:
+    """The model keeps profile p1. The returns reach T through E and F;
+    through S, from Profile, it is nearer only once Profile is a table the
+    query names. Repeated by the query, the model's filter took the query's
+    place in the subquery and moved T there: the return of t1 was lost (10
+    for 110). It is joined after the rest, as the static filter it is."""
+    model = _profile_model(
+        returns=[_join("Returns", "P0"), _join("Returns", "E")],
+        others={"P0": [_join("P0", "Profile")], "E": [_join("E", "F")], "F": [_join("F", "T")]},
+        static=_always("Profile", "p1"),
+        dimensions={"E": {"dataObject": "E"}},
+    )
+    assert _rows(model, FAR_PROFILE_SETUP, where=where, measures=["Order Refunds"]) == [(110,)]
+
+
+def test_a_static_filter_beyond_an_unnest_counts_no_return_twice() -> None:
+    """The orders and the returns' labels name an owner; the model keeps
+    owner x. The subquery reached Owners by unnesting the labels, a row per
+    label, and summed the return once per label of x (210 for 110). An
+    unnest is no join that keeps a row one each."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Owners")],
+            "Returns": [_join("Returns", "Customers")],
+            "Owners": [],
+        }
+    )
+    objects["Labels"] = {
+        "nestedIn": {"dataObject": "Returns", "column": "Labels"},
+        "columns": {"Labels Owners ID": {"code": "Owner", "abstractType": "int"}},
+        "joins": [_join("Labels", "Owners")],
+    }
+    static = {key: value for key, value in _always("Owners", "x").items() if key != "enforce"}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [static],
+            "measures": {
+                "Order Refunds": {
+                    "aggregation": "sum",
+                    "anchor": "Orders",
+                    "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE owners AS SELECT * FROM (VALUES (1, 'x')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, owners_id, amount);
+    CREATE TABLE returns (id INT, customers_id INT, amount INT, Labels STRUCT("Owner" INT)[]);
+    INSERT INTO returns VALUES (1, 1, 100, [{'Owner': 1}, {'Owner': 1}]);
+    """
+    assert _rows(model, setup, measures=["Order Refunds"]) == [(110,)]
+
+
+def _tag_label_model() -> SemanticModel:
+    """The bridged orders, with a column of Orders computed from its tag's
+    name, and anchored measures filtered on it."""
+    measure = {
+        "aggregation": "sum",
+        "anchor": "Orders",
+        "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+        "resultType": "int",
+    }
+
+    def tagged(*names: str) -> dict[str, Any]:
+        values = [{"dataType": "string", "valueString": name} for name in names]
+        return {
+            "column": {"dataObject": "Orders", "column": "Orders Tag"},
+            "operator": "inlist",
+            "values": values,
+        }
+
+    to_bridge = {
+        "joinType": "many-to-many",
+        "joinTo": "Bridge",
+        "columnsFrom": ["Orders ID"],
+        "columnsTo": ["Bridge Orders ID"],
+    }
+    return _anchored_model(
+        orders=(to_bridge,),
+        returns=[],
+        others={
+            "Bridge": [_join("Bridge", "Tag")],
+            "Tag": [_join("Tag", "Country")],
+            "Country": [],
+        },
+        columns={
+            "Bridge": {"Bridge Orders ID": {"code": "orders_id", "abstractType": "int"}},
+            "Orders": {
+                "Orders Tag": {"expression": "{[Tag].[Tag Name]}", "abstractType": "string"}
+            },
+        },
+        dimensions={"Country": {"dataObject": "Country"}},
+        measures={
+            "T1 Refunds": measure | {"filters": [tagged("t1")]},
+            "T2 Refunds": measure | {"filters": [tagged("t2")]},
+            "Tagged Refunds": measure | {"filters": [tagged("t1", "t2")]},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Tagged Refunds"], ("c", 330)),
+        (["T1 Refunds", "T2 Refunds"], ("c", 330, 330)),
+        (["T1 Refunds", "T2 Refunds", "Refunds"], ("c", 330, 330, None)),
+    ],
+)
+def test_a_measure_filter_on_a_computed_column_is_applied_before_deduplicating(
+    measures: list[str], expected: tuple[Any, ...]
+) -> None:
+    """Order 1 has tags t1 and t2 of one country. The filter reads Orders' own
+    column, computed from the tag's name: it reads Tag, so it is applied to
+    the rows before they are deduplicated, as a filter on Tag is. Applied
+    after, the tag's name kept a row per tag (660 for 330), and in a union of
+    facts the first copy of the order counted for both (NULL for t2)."""
+    rows = _rows(
+        _tag_label_model(), BRIDGED_ORDERS_SETUP, dimensions=["Country"], measures=measures
+    )
+    assert [row for row in rows if row[0] == "c"] == [expected]

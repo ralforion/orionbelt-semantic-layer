@@ -308,12 +308,13 @@ class JoinGraph:
             return set()
         return nx.descendants(self._directed, node)
 
-    def descendants_without_fanout(self, node: str) -> set[str]:
+    def descendants_without_fanout(self, node: str, *, through_unnest: bool = True) -> set[str]:
         """Reachable from *node* along joins that keep its rows one each.
 
         Many-to-one and one-to-one joins: each row of *node* meets at most one
         row of what they reach. A many-to-many join is directed in the graph
-        too, but it multiplies the rows it is walked from.
+        too, but it multiplies the rows it is walked from. So does an unnest,
+        a row per array element: ``through_unnest=False`` leaves it out too.
         """
         if node not in self._directed:
             return set()
@@ -324,8 +325,10 @@ class JoinGraph:
             for successor in self._directed.successors(current):
                 if successor in reached:
                     continue
-                cardinality = self._directed.edges[current, successor].get("cardinality")
-                if cardinality == Cardinality.MANY_TO_MANY:
+                edge = self._directed.edges[current, successor]
+                if edge.get("cardinality") == Cardinality.MANY_TO_MANY:
+                    continue
+                if edge.get("nested") and not through_unnest:
                     continue
                 reached.add(successor)
                 frontier.append(successor)

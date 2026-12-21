@@ -1282,7 +1282,9 @@ def cross_object_gate(
     such a filter is applied to the rows *before* they are deduplicated: a
     measure filter only decides which rows contribute (the gate gives NULL
     otherwise, and every aggregate skips NULL), so dropping those rows first is
-    the same answer. A filter on the object's own columns stays where it is.
+    the same answer. A filter on the object's own columns stays where it is,
+    by the tables it reads as built: a column of the object computed from a
+    tag's name reads the tag.
     An anchored measure's filter on what a conformed fact reaches is applied
     inside that fact's subquery: only the rest gate its anchor's rows.
     """
@@ -1292,16 +1294,15 @@ def cross_object_gate(
     items = list(measure.filters)
     if measure_name in resolved.anchored_measures:
         _, items = split_conformed_filters(model, measure, resolved.use_path_names)
-    objects: set[str] = set()
-    for item in items:
-        collect_measure_filter_objects(item, objects)
-    if not objects - {object_name}:
+    if not items:
         return None
     errors: list[SemanticError] = []
     gate = build_measure_filter_condition(items, model, errors)
     if gate is None:
         raise ResolutionError(errors)
-    return gate
+    tables: set[str] = set()
+    collect_referenced_tables(gate, tables)
+    return gate if tables - {object_name} else None
 
 
 def _ungated(column: Expr, gate: Expr) -> Expr:

@@ -3773,28 +3773,36 @@ class QueryResolver:
         fact's part of a union applies them. A static filter holds for every
         row the query reads, whatever else the subquery joins: one on Dates
         restricts the returns it reaches through C whether or not the query
-        also filters their month. A query filter repeating one is kept in its
-        place.
+        also filters their month. A query filter repeating one is applied here
+        as the static filter it repeats, joined after the rest: written apart
+        or in an AND group, the query takes the same routes. One the subquery
+        already applies for the query is kept in its place.
 
-        Reached one row each (``descendants_without_fanout``), in the roles the
-        query names: otherwise the anchor's rows carry it alone. One reading a
-        table the fact reaches and one it does not (a computed column on Dates
-        reading Policy) cannot be applied there: refused when enforced, else
-        named (``STATIC_FILTER_NOT_APPLIED``).
+        Reached one row each by declared joins (``descendants_without_fanout``,
+        no unnest: an array element per row would count a return once per
+        match), or joined by the subquery for its other filters, a one-to-one
+        walked backwards included, in the roles the query names: otherwise
+        the anchor's rows carry it alone. One reading a table the fact reaches
+        and one it does not (a computed column on Dates reading Policy) cannot
+        be applied there: refused when enforced, else named
+        (``STATIC_FILTER_NOT_APPLIED``).
         """
         statics = [
-            wf
+            (wf, wf if wf.static else replace(wf, static=True))
             for wf in ctx.result.where_filters
             if wf.static or wf.expression in ctx.static_expressions
         ]
         for name in sorted(ctx.conformed_reach):
             for fact in sorted(ctx.conformed_reach[name]):
-                reach = graph.descendants_without_fanout(fact) | {fact}
                 bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
+                reach = graph.descendants_without_fanout(fact, through_unnest=False) | {
+                    fact,
+                    *(step.reached for step in conformed_join_steps(ctx.result, graph, name, fact)),
+                }
                 added: list[ResolvedFilter] = []
-                for wf in statics:
+                for written, wf in statics:
                     tables = filter_tables(wf.expression)
-                    if wf in bucket or not tables & reach:
+                    if written in bucket or wf in bucket or not tables & reach:
                         continue
                     if tables <= reach:
                         added.append(wf)
