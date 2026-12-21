@@ -1225,6 +1225,7 @@ def _join_reads_into_subquery(
     scope: set[str],
     joins: list[Join | Unnest],
     qualify_table: Callable[[DataObject], str],
+    refuse_through_subject: bool = False,
 ) -> None:
     """Join *reads* into the ``EXISTS`` body, all in one plan, each entered as
     *ways* say. Two routes as near are refused, as in the outer query.
@@ -1232,6 +1233,9 @@ def _join_reads_into_subquery(
     Joined one filter at a time, the same filters in another order read an
     object by another route. What this plan cannot join is left to
     :func:`_join_filter_object_into_subquery`, which refuses it by its filter.
+    With *refuse_through_subject*, a read whose nearest way passes the
+    correlation subject is refused here: another way in, which that function
+    would find, reads it in another role than the outer query does.
     """
     from orionbelt.compiler.filter_resolution import ambiguous_filter_object
 
@@ -1243,7 +1247,31 @@ def _join_reads_into_subquery(
         ambiguous_filter_object([name], name, routes, "filters")
         for name, routes in sorted(ties.items())
     ]
-    if any(step.reached == subject_object for step in steps):
+    # The body joins an object by the first step reaching it.
+    origin: dict[str, str] = {}
+    for step in steps:
+        origin.setdefault(step.reached, step.to_object if step.reversed else step.from_object)
+    _refuse_roles_not_followed(origin, ways, errors)
+    if subject_object in origin:
+        if refuse_through_subject:
+            errors += [
+                SemanticError(
+                    code="SUBQUERY_FILTER_OBJECT_NOT_JOINABLE",
+                    message=(
+                        f"A subquery filter is on '{name}', which the subquery reaches nearest "
+                        f"through '{subject_object}', the subject of the correlation, which "
+                        f"cannot be joined inside the subquery. Another way in would read "
+                        f"'{name}' in another role than the outer query does."
+                    ),
+                    path="filters",
+                    hint=(
+                        f"Filter '{name}' in the outer 'where', or name the role you mean with "
+                        f"a dimension's 'via'."
+                    ),
+                )
+                for name in sorted(reads)
+                if subject_object in _way_into(origin, name)
+            ]
         return
     for step in steps:
         obj = step.reached
@@ -1254,6 +1282,43 @@ def _join_reads_into_subquery(
             return
         joins.append(hop)
         scope.add(obj)
+
+
+def _way_into(origin: dict[str, str], name: str) -> list[str]:
+    """The objects the plan passes on its way into *name*, nearest first,
+    each step's origin as *origin* records it."""
+    way: list[str] = []
+    here = name
+    while here in origin and origin[here] not in way and origin[here] != name:
+        here = origin[here]
+        way.append(here)
+    return way
+
+
+def _refuse_roles_not_followed(
+    origin: dict[str, str], ways: dict[str, Waypoint], errors: list[SemanticError]
+) -> None:
+    """Refuse a role the ``EXISTS`` plan could not follow, as the outer query
+    does: its ``via`` is not on the way into its object (``D2 by D1``, where
+    ``D1`` hangs off ``D2``), so the body entered the object another way."""
+    from orionbelt.compiler.graph import Named
+
+    for name, way in sorted(ways.items()):
+        if not isinstance(way, str) or isinstance(way, Named) or name not in origin:
+            continue
+        if way in _way_into(origin, name):
+            continue
+        error = SemanticError(
+            code="UNREACHABLE_REQUIRED_OBJECT",
+            message=(
+                f"A subquery filter reads '{name}' through '{way}', which the subquery "
+                f"reaches only through '{name}' itself, so it cannot enter '{name}' from there."
+            ),
+            path="filters",
+            hint=f"Filter '{name}' in a role the subquery's data object reaches on its own.",
+        )
+        if error not in errors:
+            errors.append(error)
 
 
 def _join_filter_object_into_subquery(
@@ -1713,6 +1778,7 @@ def build_exists_filter_expr(
         scope=scope,
         joins=joins,
         qualify_table=qualify_table,
+        refuse_through_subject=True,
     )
 
     for sub_qf in sub.filter:

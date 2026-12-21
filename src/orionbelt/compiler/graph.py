@@ -619,6 +619,23 @@ class JoinGraph:
         only the model's static filters read, which moves no route of what the
         query names itself.
         """
+        # Which named paths are another fact's is the plan's to say, from where
+        # it starts: the base, not a fact it has joined since, whose path the
+        # base had no way to take.
+        start = {prefer_from} if prefer_from in from_objects else from_objects
+        if foreign := self._paths_apart(start, via_constraints or {}):
+            # Planned as if it were not named: its join is no way in here either.
+            apart = {(entry.source, entry.target) for entry in foreign}
+            return JoinGraph.of(
+                self._model, [p for p in self._use_path_names if p not in foreign]
+            ).find_join_path(
+                from_objects,
+                to_objects,
+                _without_paths(via_constraints or {}, apart) or None,
+                prefer_from,
+                ambiguous,
+                after,
+            )
         if after and (later := after - from_objects):
             first = self.find_join_path(
                 from_objects, to_objects - later, via_constraints, prefer_from, ambiguous
@@ -633,18 +650,6 @@ class JoinGraph:
                 )
                 if step.reached not in joined
             ]
-        if foreign := self._paths_apart(from_objects, via_constraints or {}):
-            # Planned as if it were not named: its join is no way in here either.
-            apart = {(entry.source, entry.target) for entry in foreign}
-            return JoinGraph.of(
-                self._model, [p for p in self._use_path_names if p not in foreign]
-            ).find_join_path(
-                from_objects,
-                to_objects,
-                _without_paths(via_constraints or {}, apart) or None,
-                prefer_from,
-                ambiguous,
-            )
         steps: list[JoinStep] = []
         visited_edges: set[tuple[str, str]] = set()
 

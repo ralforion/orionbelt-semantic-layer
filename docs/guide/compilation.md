@@ -574,7 +574,9 @@ A join through a bridge table works the same way. Grouped by what the bridge's r
 and two directors can share a group. Its measures are aggregated over rows deduplicated on
 the movie's key, so each group counts each movie once: a movie whose two directors share a
 country counts once for that country. Without a `primaryKey` on the movie, the query is
-refused rather than guessed at.
+refused rather than guessed at. So is an anchored measure grouped by the directors'
+country: it also reads its conformed fact, which these rows do not hold, so it cannot be
+counted once per movie (`FANOUT`). Grouped by the director, it can.
 
 ## Cross-fact measure expressions
 
@@ -703,8 +705,10 @@ the subquery, by the route the query names (`via`, `usePathNames`). A filter on 
 dimension whose `via` only the conformed fact reaches is applied there too, even
 where the anchor reaches the same data object in another role. So is a filter on a
 data object a `usePathNames` entry leads to from there. Where the query joins
-the filtered data object itself, to show it, the filter restricts those rows too;
-a static model filter always does, whatever role or path the query names. A filter whose
+the filtered data object itself, to show it, the filter restricts those rows too,
+as well as the conformed fact's rows in the subquery; a static model filter always
+restricts the anchor's rows, whatever role or path the query names. A dimension whose
+`via` only the conformed fact reaches, selected by the query, is shown in that role. A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself:
 

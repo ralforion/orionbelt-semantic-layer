@@ -2230,9 +2230,12 @@ class _ResolutionContext:
         """The waypoint a filter on *name* is read through, if only a conformed
         fact reaches it: its own *via*, else how the query enters *name* (a
         role it names, or a path to it). The filter is then on that fact's
-        side, whether or not the base reaches *name* by a way of its own."""
+        side, whether or not the base reaches *name* by a way of its own. A
+        role the query selects is the base's own: it shows *name* that way."""
         way = via or self.result.via_constraints.get(name)
-        return way if isinstance(way, str) and self.read_by_conforming(way) else None
+        if not isinstance(way, str) or way in self.selected_roles.get(name, {}):
+            return None
+        return way if self.read_by_conforming(way) else None
 
     def base_ways(self) -> dict[str, Waypoint] | None:
         """How the plan from the base enters each object: ``via_constraints``
@@ -2241,7 +2244,7 @@ class _ResolutionContext:
         return {
             name: way
             for name, way in self.result.via_constraints.items()
-            if not (isinstance(way, str) and self.read_by_conforming(way))
+            if not (isinstance(way, str) and self.conformed_role(name, way))
         } or None
 
     def join(self, steps: list[JoinStep]) -> None:
@@ -3656,15 +3659,16 @@ class QueryResolver:
             waypoints = wf.waypoints.union(ways.values())
             # A filter holds for every row the query reads: the base's, where
             # the base joins its tables (to show them, or as its own), and the
-            # subquery's. Only a role or path the query names for the conformed
-            # fact keeps it from the base, and not a static filter's. A union of
-            # facts has no one base: each leg joins what it reaches itself.
+            # subquery's, where a conformed fact reaches them. Only a role or
+            # path the query names for the conformed fact keeps it from the
+            # base, and not a static filter's. A union of facts has no one
+            # base: each leg joins what it reaches itself.
             shown = not ctx.result.requires_cfl and tables <= ctx.joined_objects
             joined = shown or not tables & pushable
             on_base = joined and (wf.static or not apart)
             if on_base:
                 kept.append(wf)
-                if not apart:
+                if not apart and not tables & pushable:
                     continue
             facts: dict[str, list[str]] = {}
             missing: list[str] = []
@@ -3688,11 +3692,13 @@ class QueryResolver:
                     tables | waypoints <= graph.descendants_without_unnest(src) | {src}
                     for src in sources
                 )
-                if not reaches and not on_base:
+                # The base applies it to its own rows, not to a conformed
+                # fact's that it reads.
+                if not reaches and (not on_base or name in reach and tables & pushable):
                     missing.append(name)
             read = ", ".join(sorted((tables & pushable) | apart))
             if not facts:
-                if on_base:
+                if on_base and not missing:
                     continue
                 if not wf.static or wf.enforced:
                     self._refuse_filter_on_conformed_object(ctx, (tables & pushable) | apart)
@@ -4768,7 +4774,7 @@ class QueryResolver:
                 or isinstance(way, Named)
                 or name == base
                 or name not in ctx.joined_objects
-                or ctx.read_by_conforming(way)
+                or ctx.conformed_role(name, way)
             ):
                 continue
             route = query_route(ctx.result.join_steps, base, name) or []

@@ -3236,3 +3236,265 @@ def test_a_first_stage_repeating_rows_is_refused_beside_a_shorter_join_of_the_qu
         "FEDERATION_UNSUPPORTED_METRIC",
         "FEDERATION_UNSUPPORTED_JOIN",
     }
+
+
+@pytest.mark.parametrize("enforced", [False, True])
+def test_a_filter_the_base_applies_holds_in_the_conformed_subquery_too(enforced: bool) -> None:
+    """Customer 1 has a return in the north and one in the south. The query
+    shows the region, so the orders are filtered where they join it, and the
+    returns summed per customer are the north's alone: 100, not 300."""
+    north = {
+        "dataObject": "Region",
+        "column": "Region Name",
+        "operator": "equals",
+        "value": "north",
+        "enforce": "always",
+    }
+    model = _anchored_model(
+        orders=(_join("Orders", "Profile", "one-to-one"),),
+        returns=[_join("Returns", "Profile", "one-to-one"), _join("Returns", "Region")],
+        others={"Profile": [], "Region": []},
+        dimensions={"Region": {"dataObject": "Region"}},
+        filters=(north,) if enforced else (),
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE region AS SELECT * FROM (VALUES (1, 'north'), (2, 'south')) t(id, name);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 0))
+      t(id, customers_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+      t(id, customers_id, profile_id, region_id, amount);
+    """
+    where = () if enforced else (_is("Region", "north"),)
+    rows = _rows(model, setup, dimensions=["Region"], where=where, measures=["Order Refunds"])
+    assert rows == [("north", 100)]
+
+
+def _bridged_orders_model() -> SemanticModel:
+    """Each order has tags, many to many through Bridge, each tag a country."""
+    return _anchored_model(
+        returns=[],
+        others={
+            "Bridge": [_join("Bridge", "Orders", "many-to-many"), _join("Bridge", "Tag")],
+            "Tag": [_join("Tag", "Country")],
+            "Country": [],
+        },
+        dimensions={"Tag": {"dataObject": "Tag"}, "Country": {"dataObject": "Country"}},
+    )
+
+
+BRIDGED_ORDERS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE country AS SELECT * FROM (VALUES (1, 'c')) t(id, name);
+CREATE TABLE tag AS SELECT * FROM (VALUES (1, 't1', 1), (2, 't2', 1)) t(id, name, country_id);
+CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1, 1), (2, 1, 2)) t(id, orders_id, tag_id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 30)) t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 300)) t(id, customers_id, amount);
+"""
+
+
+def test_an_anchored_measure_behind_a_bridge_is_counted_once_per_group_or_refused() -> None:
+    """Order 1 has two tags of one country. Grouped by the tag, each row is
+    the order once: 330. By the country the two tags are one group, which
+    the anchored measure, reading the returns too, cannot count once: 660."""
+    model = _bridged_orders_model()
+    rows = _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Tag"], measures=["Order Refunds"])
+    assert rows == [("t1", 330), ("t2", 330)]
+    assert _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Country"], measures=["Ordered"]) == [
+        ("c", 30)
+    ]
+    with pytest.raises(FanoutError):
+        _rows(model, BRIDGED_ORDERS_SETUP, dimensions=["Country"], measures=["Order Refunds"])
+
+
+@pytest.mark.parametrize("with_date", [False, True])
+def test_a_path_of_another_fact_moves_no_static_filter(with_date: bool) -> None:
+    """The model keeps d1, the date of deal 1, so tag1 with 100. The sales'
+    path is no way to Dates for the facts, which reach the sales only many to
+    many: followed by the static filter, it read the sales' date, d1 for deal
+    2, and showed tag2 with 200."""
+    on_d1 = {
+        "dataObject": "Dates",
+        "column": "Name",
+        "operator": "equals",
+        "value": "d1",
+        "enforce": "always",
+    }
+    model = _model(
+        {
+            "Fact": (["Amount"], [("Deal", "many-to-one")]),
+            "Deal": ([], [("Stage", "many-to-one")]),
+            "Stage": ([], [("Dates", "many-to-one")]),
+            "Tag": (["Name"], []),
+            "Sales": (
+                [],
+                [
+                    ("Deal", "many-to-many"),
+                    ("Tag", "many-to-one"),
+                    ("Dates", "many-to-one", "sale_date"),
+                ],
+            ),
+            "Dates": (["Name"], []),
+        },
+        {"Tag": _dim("Tag", "Name"), "Date": _dim("Dates", "Name")},
+        filters=[on_d1],
+    )
+    setup = """
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE stage AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE deal AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, stage_id);
+    CREATE TABLE tag AS SELECT * FROM (VALUES (1, 'tag1'), (2, 'tag2')) t(id, name);
+    CREATE TABLE sales AS SELECT * FROM (VALUES (1, 1, 1, 2), (2, 2, 2, 1))
+      t(id, deal_id, tag_id, dates_id);
+    CREATE TABLE fact AS SELECT * FROM (VALUES (1, 1, 100), (2, 2, 200)) t(id, deal_id, amount);
+    """
+    dimensions = ["Tag", "Date"] if with_date else ["Tag"]
+    expected = [("tag1", "d1", 100)] if with_date else [("tag1", 100)]
+    path = [{"source": "Sales", "target": "Dates", "pathName": "sale_date"}]
+    for paths in (None, path):
+        assert _rows(model, setup, dimensions=dimensions, paths=paths) == expected, paths
+
+
+def test_a_selected_role_only_the_conformed_fact_reaches_groups_its_rows() -> None:
+    """Grouped by the returns' date, through C, which the orders reach by
+    their profile's return, one to one: 200 on d1, 100 on d2. The orders, both
+    on d1, joined Dates themselves and showed 300 on d1."""
+    model = _anchored_model(
+        orders=(_join("Orders", "Dates"), _join("Orders", "Profile", "one-to-one")),
+        returns=[_join("Returns", "Profile", "one-to-one"), _join("Returns", "C")],
+        others={"Dates": [], "Profile": [], "C": [_join("C", "Dates")]},
+        dimensions={
+            "Order Date": {"dataObject": "Dates", "via": "Orders"},
+            "C Date": {"dataObject": "Dates", "via": "C"},
+        },
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE c AS SELECT * FROM (VALUES (1, 2), (2, 1)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 0), (2, 2, 1, 2, 0))
+      t(id, customers_id, dates_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 2, 2, 2, 200))
+      t(id, customers_id, profile_id, c_id, amount);
+    """
+    rows = _rows(model, setup, dimensions=["C Date"], measures=["Order Refunds"])
+    assert rows == [("d1", 200), ("d2", 100)]
+
+
+def test_a_role_inside_exists_whose_via_hangs_off_its_own_object_is_refused() -> None:
+    """As in the outer query: D1 is reached only through D2, so the subquery
+    cannot enter D2 from D1, and read the target's own D2."""
+    model = _model(
+        {
+            "Head": (["Total"], []),
+            "Target": ([], [("Head", "many-to-one"), ("D2", "many-to-one")]),
+            "D2": (["Name"], [("D4", "one-to-one")]),
+            "D1": ([], [("D2", "many-to-one"), ("D4", "many-to-many")]),
+            "D4": ([], []),
+            "Fact": (["Amount"], []),
+        },
+        {"Head": _dim("Head", "Total"), "D2 by D1": _dim("D2", "Name", "D1")},
+        {"Total": ("Head", "Total")},
+    )
+    exists = {
+        "field": "Head",
+        "op": "exists",
+        "subquery": {"dataObject": "Target", "filter": [_is("D2 by D1", "x")]},
+    }
+    query = QueryObject.model_validate({"select": {"measures": ["Total"]}, "where": [exists]})
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert {e.code for e in raised.value.errors} == {"UNREACHABLE_REQUIRED_OBJECT"}
+
+
+@pytest.mark.parametrize("d3_first", [False, True])
+def test_a_filter_inside_exists_nearest_through_the_subject_is_refused(d3_first: bool) -> None:
+    """D3 is nearest through Head, the subject, which the subquery cannot
+    join. Filtered after D0 it was read through the sales instead, in another
+    role than the outer query reads it, and before D0 it was refused."""
+    model = _model(
+        {
+            "Head": (["Total"], []),
+            "Target": ([], [("Head", "many-to-one"), ("D0", "many-to-one")]),
+            "D0": (["Name"], []),
+            "Sales": ([], [("D0", "one-to-one"), ("D3", "many-to-many")]),
+            "D3": (["Name"], [("Head", "one-to-one")]),
+            "Fact": (["Amount"], []),
+        },
+        {
+            "Head": _dim("Head", "Total"),
+            "D0 Name": _dim("D0", "Name"),
+            "D3 Name": _dim("D3", "Name"),
+        },
+        {"Total": ("Head", "Total")},
+    )
+    filters = [_is("D0 Name", "x"), _is("D3 Name", "y")]
+    exists = {
+        "field": "Head",
+        "op": "exists",
+        "subquery": {"dataObject": "Target", "filter": filters[::-1] if d3_first else filters},
+    }
+    query = QueryObject.model_validate({"select": {"measures": ["Total"]}, "where": [exists]})
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert {e.code for e in raised.value.errors} == {"SUBQUERY_FILTER_OBJECT_NOT_JOINABLE"}
+
+
+def test_a_filter_only_another_facts_path_reaches_is_refused() -> None:
+    """The model's filter on D0 joins it, many to many walked backwards, and
+    the path from D0 is how D2 is reached. The path is another fact's, so
+    the query cannot reach D2 and says so: over two sources the plan
+    crashed on it."""
+    on_d0 = {
+        "dataObject": "D0",
+        "column": "Name",
+        "operator": "equals",
+        "value": "y",
+        "enforce": "always",
+    }
+    raw: dict[str, Any] = {
+        "version": "1.0",
+        "settings": {"defaultDataSource": "shop"},
+        "dataObjects": _objects(
+            {
+                "Sales": [_join("Sales", "D1"), _join("Sales", "D4")],
+                "D0": [_join("D0", "D1", "many-to-many"), _join("D0", "D2", path="d0_d2")],
+                "D1": [],
+                "D2": [],
+                "D4": [],
+            },
+            {"D4": "crm"},
+        ),
+        "filters": [on_d0 | {"column": "D0 Name"}],
+        "dimensions": {
+            label: {"dataObject": obj, "column": f"{obj} Name", "resultType": "string"}
+            for label, obj in (("D2 Name", "D2"), ("D4 Name", "D4"))
+        },
+        "measures": {
+            "Revenue": {
+                "columns": [{"dataObject": "Sales", "column": "Sales Amount"}],
+                "aggregation": "sum",
+                "resultType": "int",
+            }
+        },
+        "metrics": {
+            "Best": {
+                "type": "reaggregate",
+                "measure": "Revenue",
+                "per": ["D4 Name"],
+                "aggregation": "max",
+            }
+        },
+    }
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": ["Best"]},
+            "where": [_is("D2 Name", "x")],
+            "usePathNames": [{"source": "D0", "target": "D2", "pathName": "d0_d2"}],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, _yaml_model(raw), "duckdb")
+    assert "UNREACHABLE_FILTER_OBJECT" in {e.code for e in raised.value.errors}

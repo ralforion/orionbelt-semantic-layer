@@ -149,6 +149,7 @@ def _fanout_resolved_by_group_by(
     multiplied_object: str,
     dim_objects: set[str],
     join_steps: list[JoinStep],
+    deduplicated: bool,
 ) -> str | None:
     """Check if a fanout-causing step is resolved by GROUP BY dimensions.
 
@@ -176,18 +177,25 @@ def _fanout_resolved_by_group_by(
     new_table = step.from_object if step.reversed else step.to_object
 
     # "Other side" = the objects the junction's own rows name by a join (a
-    # movie's director), and what these lead to (the director's country).  Not
-    # an object one row per junction row, as the junction's own columns do not
-    # count either.  Two junction rows of one base row can share a value there,
-    # two directors of one country: ``grain_dedup`` aggregates the base's rows
-    # once per group.
+    # movie's director), and what is one-to-one with those.  Not an object one
+    # row per junction row, as the junction's own columns do not count either.
+    # What these lead to (the director's country) counts for a measure
+    # ``grain_dedup`` aggregates once per group (*deduplicated*): two junction
+    # rows of one base row can share a value there, two directors of one
+    # country.
     named = {
         s.to_object
         for s in join_steps
         if s.from_object == new_table and not s.reversed and s.cardinality != Cardinality.ONE_TO_ONE
     }
-    onward = [s for s in join_steps if not s.reversed or s.cardinality == Cardinality.ONE_TO_ONE]
-    other_sides: set[str] = set().union(*(joined_beneath(onward, name) for name in named))
+    other_sides: set[str]
+    if deduplicated:
+        onward = [
+            s for s in join_steps if not s.reversed or s.cardinality == Cardinality.ONE_TO_ONE
+        ]
+        other_sides = set().union(*(joined_beneath(onward, name) for name in named))
+    else:
+        other_sides = set().union(*(_alike(name, join_steps) for name in named))
     other_sides -= {multiplied_object, new_table}
 
     if other_sides & dim_objects:
@@ -222,6 +230,7 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
 
     # Dimension objects in the query (these become GROUP BY columns)
     dim_objects = {d.object_name for d in resolved.dimensions}
+    joined = {resolved.base_object} | {step.reached for step in resolved.join_steps}
 
     # Direct measures plus metric components, followed through nested derived
     # metrics — those inline into the same expression, so their leaves face the
@@ -254,6 +263,10 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
 
         if not source_objects:
             continue
+        # ``grain_dedup`` counts a row once per group when it reads every
+        # column the measure does, on the query's joins: an anchored measure
+        # reads a conformed fact's beside them.
+        deduplicated = source_objects <= joined
 
         # Check each join step for fanout
         for step in resolved.join_steps:
@@ -267,7 +280,7 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
                 if source_objects & ({multiplied_object} | repeated):
                     # Check if the junction table pattern resolves the fanout
                     junction = _fanout_resolved_by_group_by(
-                        step, multiplied_object, dim_objects, resolved.join_steps
+                        step, multiplied_object, dim_objects, resolved.join_steps, deduplicated
                     )
                     if junction is not None:
                         # Warn for additive aggregations: grand totals may

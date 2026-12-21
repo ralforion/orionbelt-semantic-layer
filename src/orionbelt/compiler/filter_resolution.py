@@ -50,6 +50,7 @@ from orionbelt.models.suggestions import (
 from orionbelt.models.warnings import WarningCode, warning
 
 if TYPE_CHECKING:
+    from orionbelt.compiler.graph import JoinStep
     from orionbelt.compiler.resolution import (
         QueryResolver,
         ResolvedFilter,
@@ -244,6 +245,21 @@ def resolve_filter_object(
     if ctx.graph is None:
         return False
     reachable = any(obj_name in ctx.graph.descendants(j) for j in list(ctx.joined_objects))
+    # By the routes the query names (``via``, ``usePathNames``), as an object
+    # it plans itself: a static filter, joined after the plan, read its table
+    # by the default route instead. A path of another fact, which the plan
+    # does not take, is no way to it either.
+    ties: dict[str, list[list[str]]] = {}
+    new_steps: list[JoinStep] = []
+    if reachable:
+        new_steps = ctx.graph.find_join_path(
+            ctx.joined_objects,
+            {obj_name},
+            via_constraints=ctx.base_ways(),
+            prefer_from=ctx.result.base_object,
+            ambiguous=ties,
+        )
+        reachable = obj_name in {step.reached for step in new_steps}
     if not reachable:
         # The union's legs are rooted at the measures' facts, at a
         # dimension-only query's roots, or in raw mode at the selected fields'
@@ -287,17 +303,6 @@ def resolve_filter_object(
             )
         )
         return False
-    # By the routes the query names (``via``, ``usePathNames``), as an object
-    # it plans itself: a static filter, joined after the plan, read its table
-    # by the default route instead.
-    ties: dict[str, list[list[str]]] = {}
-    new_steps = ctx.graph.find_join_path(
-        ctx.joined_objects,
-        {obj_name},
-        via_constraints=ctx.base_ways(),
-        prefer_from=ctx.result.base_object,
-        ambiguous=ties,
-    )
     if ties:
         tied = obj_name if obj_name in ties else sorted(ties)[0]
         ctx.errors.append(ambiguous_filter_object([_field_label], tied, ties[tied], filter_path))
