@@ -1322,12 +1322,22 @@ def conformed_join_steps(
 ) -> list[JoinStep]:
     """The joins *measure*'s conformed subquery on *fact* makes for its
     filters: by the routes the query names, the model's static filters after
-    the rest (``conformed_filter_reads``)."""
+    the rest (``conformed_filter_reads``). A way the query names through an
+    object *fact* does not reach by its own joins is another fact's role
+    (the returns' date, through Returns): the subquery does not take it, so
+    in the orders' subquery a static filter on Dates reads the orders' date,
+    though the query filters the returns'."""
     named, static = conformed_filter_reads(resolved, measure, fact)
+    own = graph.descendants_without_unnest(fact) | {fact}
+    ways = {
+        name: way
+        for name, way in resolved.via_constraints.items()
+        if not isinstance(way, str) or way in own
+    }
     return graph.find_join_path(
         {fact},
         {fact} | named | static,
-        via_constraints=resolved.via_constraints or None,
+        via_constraints=ways or None,
         ambiguous=ambiguous,
         after=static,
     )
@@ -3736,11 +3746,8 @@ class QueryResolver:
                 if fitting:
                     facts[name] = fitting
                     continue
-                measure = ctx.model.effective_measures.get(name)
-                sources = measure.source_objects if measure is not None else set()
-                reaches = ctx.result.requires_cfl and any(
-                    tables | waypoints <= graph.descendants_without_unnest(src) | {src}
-                    for src in sources
+                reaches = ctx.result.requires_cfl and self._leg_reaches(
+                    ctx, graph, name, tables | waypoints
                 )
                 # The base applies it to its own rows, not to a conformed
                 # fact's that it reads.
@@ -3790,6 +3797,22 @@ class QueryResolver:
                 self._note_static(statics, pushed, frozenset(facts))
         ctx.result.where_filters = kept
         self._static_filters_in_conformed_facts(ctx, graph, statics)
+
+    @staticmethod
+    def _leg_reaches(
+        ctx: _ResolutionContext, graph: JoinGraph, name: str, tables: set[str]
+    ) -> bool:
+        """Whether the union leg of measure *name* reaches *tables* from its
+        own fact: an anchored measure's anchor, not the facts it conforms,
+        which the leg reads only as per-key totals; else the measure's
+        sources."""
+        anchor = ctx.result.anchored_measures.get(name)
+        if anchor is not None:
+            legs = {anchor}
+        else:
+            measure = ctx.model.effective_measures.get(name)
+            legs = measure.source_objects if measure is not None else set()
+        return any(tables <= graph.descendants_without_unnest(leg) | {leg} for leg in legs)
 
     @staticmethod
     def _note_static(

@@ -4850,3 +4850,99 @@ def test_a_union_leg_applies_a_date_its_own_fact_reaches_whichever_role_the_quer
     assert _rows(model, DATED_SETUP, where=where, measures=measures) == [expected]
     codes = [w.code for w in _compiled(model, where, "Ordered", "Shipment Refunds").warnings]
     assert "FILTER_NOT_APPLIED" in codes
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("role", [None, "Return Date", "Order Date"])
+def test_each_conformed_fact_reads_its_own_date_for_a_static_filter_beside_a_role(
+    role: str | None, enforced: bool
+) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer, and the two share a profile, one to one. The order on d1
+    and the return on d1 count: 410. Filtered by the returns' date, the
+    orders' subquery took that way to Dates too, through the shared profile,
+    and kept the order whose profile's return is on d1 (450); by the orders'
+    date, the returns' subquery read the orders' date (210)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Profile": [],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "Dates"),
+                _join("Orders", "Profile", "one-to-one"),
+            ],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "Dates"),
+                _join("Returns", "Profile", "one-to-one"),
+            ],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "dimensions": _DATE_ROLES,
+            "measures": {
+                "Customer Net": {
+                    "aggregation": "sum",
+                    "anchor": "Customers",
+                    "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 10), (2, 1, 2, 2, 50))
+      t(id, customers_id, dates_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 1, 200), (2, 1, 1, 2, 400))
+      t(id, customers_id, dates_id, profile_id, amount);
+    """
+    where = [_is(role, "d1")] if role else []
+    assert _rows(model, setup, where=where, measures=["Customer Net"]) == [(410,)]
+
+
+@pytest.mark.parametrize(
+    "measures",
+    [["Order Refunds"], ["Shipment Refunds"], ["Order Refunds", "Shipment Refunds"]],
+    ids=["orders", "shipments", "both"],
+)
+def test_a_filter_reading_a_conformed_fact_and_the_anchors_side_is_refused_in_a_union(
+    measures: list[str],
+) -> None:
+    """``Returns Amount = 100 OR Customers ID = 999`` reads the returns,
+    which each anchored measure reaches only as per-customer totals, and the
+    customers beside them: it is refused for either measure. Asked together,
+    each leg was taken to read it natively, the returns being among the
+    measure's sources, and it was left out of both: every return counted
+    (310 and 320, with ``FILTER_NOT_APPLIED``). A leg reads its anchor's
+    tables."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Shipment Refunds": _refunds_per("Shipments"),
+            },
+        }
+    )
+    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
+    with pytest.raises(ResolutionError) as raised:
+        _compiled(model, [{"logic": "or", "filters": either}], *measures)
+    assert [e.code for e in raised.value.errors] == ["FILTER_ON_CONFORMED_OBJECT"]

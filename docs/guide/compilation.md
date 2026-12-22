@@ -729,7 +729,8 @@ filters that stay. With two anchored measures in one query, each subquery applie
 static filters its own anchor applies, whatever the other measure's subquery does. A
 static filter takes no role from the query: each conformed fact and each anchor reaching
 its data object applies it to its own rows, whatever role of that object the query
-filters (the returns' date or the orders' date).
+filters (the returns' date or the orders' date). A subquery takes no role the query names
+through an object its own fact does not reach by its own joins: that is another fact's role.
 A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per
