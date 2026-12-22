@@ -1373,6 +1373,13 @@ def conformed_join_steps(
     )
 
 
+def _sources(way: Waypoint | None) -> set[str]:
+    """The objects *way* names: itself, or each of a set."""
+    if way is None:
+        return set()
+    return {way} if isinstance(way, str) else set(way)
+
+
 def measure_filter_unreachable_error(measure: str, fact: str, objects: set[str]) -> SemanticError:
     """A measure's own filter its conformed subquery on *fact* cannot join:
     the fact reaches *objects* only by another fact's way (a role, a named
@@ -2379,7 +2386,7 @@ class _ResolutionContext:
             name in objects for facts in self.conformed_reach.values() for objects in facts.values()
         )
 
-    def conformed_role(self, name: str, via: str | None = None) -> str | None:
+    def conformed_role(self, name: str, via: Waypoint | None = None) -> Waypoint | None:
         """The waypoint a filter on *name* is read through, if only a conformed
         fact reaches it: its own *via*, else how the query enters *name* (a
         role it names, or a path to it). The filter is then on that fact's
@@ -2388,43 +2395,58 @@ class _ResolutionContext:
         if isinstance(way, str):
             return way if self.read_by_conforming(way) else None
         if isinstance(way, frozenset) and not isinstance(way, Roles):
-            return self._conformed_path_source(name, way)
+            return self._conformed_path_sources(name, way)
         return None
 
-    def _conformed_path_source(self, name: str, sources: frozenset[str]) -> str | None:
-        """Of paths named to *name* from several *sources*, the one a filter
-        on it reads as a conformed fact's role, by the routes each conformed
-        subquery takes (``subquery_routes``): neither a source's name nor a
-        path a plan drops decides. One fact taking any of them, and the base
-        none, makes it that fact's role; two that fact takes are its tie,
-        which its plan refuses whichever is returned. With the base's own
-        among them, or several facts taking theirs, each plan reads its own
-        path: no conformed role. An unrelated path changes nothing."""
+    def _conformed_path_sources(self, name: str, sources: frozenset[str]) -> frozenset[str] | None:
+        """Of paths named to *name* from several *sources*, those conformed
+        facts read it through: the ones each conformed subquery's routes keep
+        (``subquery_routes``), so neither a source's name nor a path a plan
+        drops decides. Each fact reads its own; two one fact takes are its
+        tie, which its plan refuses. ``None`` where no conformed fact takes
+        any: an unrelated path changes nothing."""
         graph = JoinGraph.of(self.model, use_path_names=self.result.use_path_names or None)
         facts = {fact for reach in self.conformed_reach.values() for fact in reach}
-        base = self.result.base_object
-        based = graph.descendants(base) | graph.own_reach(base, avoid=facts) if base else set()
-        if sources & based:
-            return None
-        taken: dict[str, set[str]] = {}
+        taken: set[str] = set()
         for fact in sorted(facts):
             way = subquery_routes(self.result, graph, fact).ways.get(name)
-            kept = ({way} if isinstance(way, str) else set(way or ())) & sources
-            if kept:
-                taken[fact] = kept
-        if len(taken) != 1:
-            return None
-        return min(next(iter(taken.values())))
+            taken |= _sources(way) & sources
+        return frozenset(taken) or None
+
+    def _base_path_sources(self, sources: frozenset[str]) -> set[str]:
+        """Of *sources*, those the base reads by its own plan: what it reaches
+        on its own once the paths it does not take are dropped
+        (``JoinGraph.planned_from``), never through a conformed fact."""
+        base = self.result.base_object
+        if not base:
+            return set()
+        graph = JoinGraph.of(self.model, use_path_names=self.result.use_path_names or None)
+        plan, _ = graph.planned_from({base}, self.result.via_constraints)
+        facts = {fact for reach in self.conformed_reach.values() for fact in reach}
+        return set(sources & (plan.descendants(base) | plan.own_reach(base, avoid=facts)))
+
+    def conformed_alone(self, name: str, via: Waypoint | None = None) -> bool:
+        """Whether a filter on *name* (through *via*) is read only in conformed
+        facts' roles (``conformed_role``): with paths named from several
+        objects, the base reads none of them. Then the base does not join
+        *name* for it; otherwise it applies the filter too, in its own."""
+        if self.conformed_role(name, via) is None:
+            return False
+        way = via or self.result.via_constraints.get(name)
+        if isinstance(way, frozenset) and not isinstance(way, Roles):
+            named = frozenset(way | _sources(self.result.via_constraints.get(name)))
+            return not self._base_path_sources(named)
+        return True
 
     def subquerys_role(self, name: str, way: Waypoint | None) -> bool:
-        """Whether *way* into *name* is a conformed fact's alone: only that
-        fact reaches it, and the query does not select *name* that way. A
-        selected role is the base's too: it shows *name* so."""
-        return (
-            isinstance(way, str)
-            and self.conformed_role(name, way) is not None
-            and way not in self.selected_roles.get(name, {})
-        )
+        """Whether *way* into *name* is a conformed fact's alone
+        (``conformed_alone``), and the query does not select *name* that way.
+        A selected role is the base's too: it shows *name* so."""
+        if isinstance(way, str):
+            return self.conformed_alone(name, way) and way not in self.selected_roles.get(name, {})
+        if isinstance(way, frozenset) and not isinstance(way, Roles):
+            return self.conformed_alone(name, way)
+        return False
 
     def base_ways(self) -> dict[str, Waypoint] | None:
         """How the plan from the base enters each object: ``via_constraints``
@@ -3871,7 +3893,6 @@ class QueryResolver:
             # fact's side, whether or not the anchor reaches it too.
             ways = self._conformed_ways(ctx, wf)
             apart = set(ways)
-            waypoints = wf.waypoints.union(ways.values())
             # A filter holds for every row the query reads: the base's, where
             # the base joins its tables (to show them, or as its own), and the
             # subquery's, where a conformed fact reaches them. Only a role or
@@ -3897,18 +3918,26 @@ class QueryResolver:
                 # restricts both, whatever they are called.
                 # And each role's waypoint: a fact that cannot reach it would
                 # read the table in another role.
+                # A role named by paths from several objects: each fact reads
+                # it through the ones it takes.
+                read_through = {
+                    fact: self._fact_waypoints(wf, ways, routes_of(fact).owned)
+                    for fact in reach.get(name, {})
+                }
                 reaching = [
                     fact
                     for fact, objs in reach.get(name, {}).items()
-                    if (tables - apart) | waypoints <= objs and apart <= graph.own_reach(fact)
+                    if (through := read_through[fact]) is not None
+                    and (tables - apart) | through <= objs
+                    and apart <= graph.own_reach(fact)
                 ]
                 # Placed only where the subquery's plan joins what it reads, in
                 # the role it names (``subquery_routes``).
                 fitting = [
                     fact
                     for fact in reaching
-                    if tables | waypoints <= routes_of(fact).reached
-                    and waypoints <= routes_of(fact).owned
+                    if tables | (read_through[fact] or set()) <= routes_of(fact).reached
+                    and wf.waypoints <= routes_of(fact).owned
                 ]
                 # A static filter takes no role: a subquery reaching its
                 # tables applies it, whatever role a query filter repeating it
@@ -3921,8 +3950,16 @@ class QueryResolver:
                 if fitting:
                     facts[name] = fitting
                     continue
-                reaches = ctx.result.requires_cfl and self._leg_reaches(
-                    ctx, graph, name, tables | waypoints
+                reaches = (
+                    ctx.result.requires_cfl
+                    and self._leg_reaches(ctx, graph, name, tables | wf.waypoints)
+                    and all(
+                        any(
+                            self._leg_reaches(ctx, graph, name, {source})
+                            for source in _sources(way)
+                        )
+                        for way in ways.values()
+                    )
                 )
                 # The base applies it to its own rows, not to a conformed
                 # fact's that it reads.
@@ -4004,6 +4041,21 @@ class QueryResolver:
             for item in measure.filters if measure is not None else []:
                 collect_measure_filter_objects(item, legs)
         return any(tables <= graph.own_reach(leg) for leg in legs)
+
+    @staticmethod
+    def _fact_waypoints(
+        wf: ResolvedFilter, ways: dict[str, Waypoint], owned: set[str]
+    ) -> set[str] | None:
+        """The waypoints a conformed fact owning *owned* reads *wf*'s tables
+        through: its own roles' and, of each way the query names, the sources
+        it takes; ``None`` where it takes none of one."""
+        through = set(wf.waypoints)
+        for way in ways.values():
+            mine = _sources(way) & owned
+            if not mine:
+                return None
+            through |= mine
+        return through
 
     @staticmethod
     def _note_static(
@@ -4163,7 +4215,7 @@ class QueryResolver:
         return once is None or all(filter_tables(wf.expression) <= once for wf in statics)
 
     @staticmethod
-    def _conformed_ways(ctx: _ResolutionContext, wf: ResolvedFilter) -> dict[str, str]:
+    def _conformed_ways(ctx: _ResolutionContext, wf: ResolvedFilter) -> dict[str, Waypoint]:
         """The tables *wf* reads in a role only a conformed fact reaches, each
         with the waypoint of it. A static filter reads its tables in whatever
         role the plan joins them, not in one the query names: each conformed
@@ -5310,7 +5362,7 @@ class QueryResolver:
             for name, fields in filter_fields.items()
             if not ctx.read_by_conforming(name)
             and not all(
-                ctx.conformed_role(name, dim.via if dim is not None else None)
+                ctx.conformed_alone(name, dim.via if dim is not None else None)
                 for dim in map(ctx.model.dimensions.get, fields)
             )
         }

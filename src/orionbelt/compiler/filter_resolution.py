@@ -240,7 +240,7 @@ def resolve_filter_object(
     # (``QueryResolver._push_filters_into_conformed_facts``).
     # A static filter restricts the base's rows too, in the role the base
     # reads the object in, so it is joined there as well.
-    if ctx.read_by_conforming(obj_name) or (not static and ctx.conformed_role(obj_name)):
+    if ctx.read_by_conforming(obj_name) or (not static and ctx.conformed_alone(obj_name)):
         return True
     if ctx.graph is None:
         return False
@@ -555,7 +555,7 @@ def resolve_filter(
         # A role only a conformed fact reaches is read in that fact's subquery,
         # which joins what the filter reads: no join from the base, whose own
         # way to the object is another role.
-        if not ctx.conformed_role(obj_name, dim.via) and not (
+        if not ctx.conformed_alone(obj_name, dim.via) and not (
             resolver._resolve_filter_object(ctx, obj_name, filter_path, qf.field)
             and _join_expression_objects(resolver, ctx, obj_name, col_name, filter_path, qf.field)
         ):

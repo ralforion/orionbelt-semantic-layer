@@ -738,9 +738,9 @@ through what it reaches one row each, not through an unnested array, and through
 many-to-many bridge only to what no other fact reaches. A filter is placed in a subquery
 only where that subquery's plan joins what it reads, in the role it names; a measure's own
 filter that plan cannot join is refused (`UNREACHABLE_FILTER_OBJECT`). Paths named to one
-object from several objects are read per fact, by the routes each subquery takes: each fact
-its own, and two of one fact's are a tie (`AMBIGUOUS_JOIN_PATH`), whatever the objects are
-called. Filters and
+object from several objects are read per fact, by the routes each subquery and the base
+take: each applies the filter through its own path, and two of one fact's are a tie
+(`AMBIGUOUS_JOIN_PATH`), whatever the objects are called. Filters and
 static filters through the fact's extension are applied in its subquery, and through the
 anchor's, to the anchor; a fact joined to the anchor one to one stays a fact.
 A filter whose

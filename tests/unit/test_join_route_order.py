@@ -6240,8 +6240,9 @@ def test_a_static_filter_repeated_in_another_facts_role_holds_on_the_facts_own_d
 def test_named_paths_on_both_facts_each_read_their_own(grouped: bool) -> None:
     """The orders and the returns each have a second date, and the query
     names both paths to it. Read as the returns' role alone, the filter left
-    the orders unfiltered (260 for 310); each fact reads its own path, as
-    with one named."""
+    the orders unfiltered (260); taken for neither's, it filtered the orders
+    alone (310). Each fact reads its own path: the order and the return on
+    'ok' count, 110."""
     objects = _objects(
         {
             "Customers": [],
@@ -6279,7 +6280,7 @@ def test_named_paths_on_both_facts_each_read_their_own(grouped: bool) -> None:
         assert rows == [("bad", 350), ("ok", 310)]
     else:
         where = [_is("Date", "ok")]
-        assert _rows(model, setup, where=where, measures=["Net"], paths=paths) == [(310,)]
+        assert _rows(model, setup, where=where, measures=["Net"], paths=paths) == [(110,)]
 
 
 @pytest.mark.parametrize("ship_first", [True, False])
@@ -6408,7 +6409,7 @@ def _outcome(model: SemanticModel, setup: str, query: dict[str, Any]) -> Any:
     ("anchor", "shared", "expected"),
     [
         ("Customers", True, [(110,)]),
-        ("Orders", True, [(310,)]),
+        ("Orders", True, [(110,)]),
         ("Customers", False, ["AMBIGUOUS_JOIN_PATH"]),
         ("Orders", False, ["AMBIGUOUS_JOIN_PATH"]),
     ],
@@ -6419,9 +6420,10 @@ def test_a_lookups_name_decides_no_route(anchor: str, shared: bool, expected: An
     *shared*. Of the two sources, the alphabetically first was taken for the
     returns' role, so renaming the lookup alone, from Fulfillment to
     Shipping, changed the totals (310 or 160 for 110). The routes each
-    subquery takes decide: the orders' lookup is theirs, and the returns read
-    their own path; one only the returns reach is a tie of theirs, refused
-    whatever it is called, as a query on the returns refuses it."""
+    subquery takes decide: the orders read their lookup's path, the returns
+    their own, whatever the anchor; one only the returns reach is a tie of
+    theirs, refused whatever it is called, as a query on the returns refuses
+    it."""
     outcomes = []
     for name in ("Fulfillment", "Shipping"):
         objects = _objects(
@@ -6558,3 +6560,150 @@ def test_a_path_the_plan_drops_decides_nothing_by_its_name(name: str) -> None:
     ]
     where = [_is("Dates.Dates Name", "d1")]
     assert _rows(model, setup, where=where, measures=["Customer Net"], paths=paths) == [(160,)]
+
+
+def _dated_customer_facts() -> dict[str, Any]:
+    """The customers have a date of their own; the orders and the returns
+    each have a second one, by a named path, and share a profile with a date
+    named by a path too; a return's extension, one to one, has one more."""
+    objects = _objects(
+        {
+            "Customers": [_join("Customers", "Dates")],
+            "Dates": [],
+            "Extras": [],
+            "Profile": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Profile")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Profile")],
+            "ReturnExt": [_join("ReturnExt", "Returns", "one-to-one")],
+        }
+    )
+    for source, path, code in (
+        ("Orders", "p_o", "od"),
+        ("Returns", "p_r", "rd"),
+        ("ReturnExt", "p_x", "x_date"),
+        ("Profile", "p_prof", "pdate"),
+        ("Extras", "p_ext", "ext_date"),
+    ):
+        _with_dated_path(objects, source, path, code)
+    return objects
+
+
+DATED_CUSTOMER_FACTS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1, 1)) t(id, dates_id);
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+CREATE TABLE extras AS SELECT * FROM (VALUES (1, 1)) t(id, ext_date);
+CREATE TABLE profile AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, pdate);
+CREATE TABLE returnext AS SELECT * FROM (VALUES (1, 1, 2), (2, 2, 1)) t(id, returns_id, x_date);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 10), (2, 1, 2, 2, 2000))
+  t(id, customers_id, od, profile_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+  t(id, customers_id, rd, profile_id, amount);
+"""
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        (["p_prof"], [(110,)]),
+        (["p_prof", "p_ext"], [(110,)]),
+        (["p_ext", "p_prof"], [(110,)]),
+        (["p_o", "p_r"], [(110,)]),
+        (["p_r", "p_o"], [(110,)]),
+        (["p_o", "p_r", "p_x"], ["AMBIGUOUS_JOIN_PATH"]),
+        (["p_x", "p_o", "p_r"], ["AMBIGUOUS_JOIN_PATH"]),
+    ],
+    ids=lambda case: (
+        "+".join(case)
+        if isinstance(case, list) and isinstance(case[0], str) and case[0].startswith("p_")
+        else None
+    ),
+)
+def test_named_paths_of_several_conformed_facts_each_filter_their_own(
+    paths: list[str], expected: Any
+) -> None:
+    """``Customer Net`` sums the orders and the returns per customer, whose
+    own date the query does not name. With paths named that two conformed
+    facts take (their shared profile's, beside an unrelated one, or each its
+    own), the filter was taken for no fact's role and moved to the customers,
+    leaving both subqueries unfiltered (2310 for 110); with a third, the
+    returns' second, their tie went unnoticed. Each fact reads the paths it
+    takes, and two of one fact's are a tie."""
+    sources = {
+        "p_o": "Orders",
+        "p_r": "Returns",
+        "p_x": "ReturnExt",
+        "p_prof": "Profile",
+        "p_ext": "Extras",
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": _dated_customer_facts(),
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    query = {
+        "select": {"measures": ["Customer Net"]},
+        "where": [_is("Dates.Dates Name", "d1")],
+        "usePathNames": [
+            {"source": sources[path], "target": "Dates", "pathName": path} for path in paths
+        ],
+    }
+    assert _outcome(model, DATED_CUSTOMER_FACTS_SETUP, query) == expected
+
+
+def test_a_path_the_anchors_plan_drops_moves_no_filter_onto_it() -> None:
+    """The query names the returns' ship date, and a date of Eligibility,
+    joined to the orders, the anchor, only by a secondary one-to-one join,
+    which the orders' plan drops: it is reached only through that join's own
+    target. Counted for the orders all the same, it took the filter onto
+    them (110 for 260): the returns are filtered, the orders not."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Eligibility": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    objects["Eligibility"]["columns"]["Eligibility Orders ID"] = {
+        "code": "orders_id",
+        "abstractType": "int",
+    }
+    objects["Eligibility"]["joins"].append(
+        {
+            "joinType": "one-to-one",
+            "joinTo": "Orders",
+            "columnsFrom": ["Eligibility Orders ID"],
+            "columnsTo": ["Orders ID"],
+            "secondary": True,
+            "pathName": "p_e",
+        }
+    )
+    _with_dated_path(objects, "Eligibility", "p_ed", "e_date")
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {"Net": _refunds_anchored_at("Orders")},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE eligibility AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2))
+      t(id, orders_id, e_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 1, 50))
+      t(id, customers_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, ship_id, amount);
+    """
+    paths = [
+        _SHIP_PATH,
+        {"source": "Eligibility", "target": "Orders", "pathName": "p_e"},
+        {"source": "Eligibility", "target": "Dates", "pathName": "p_ed"},
+    ]
+    where = [_is("Dates.Dates Name", "d1")]
+    assert _rows(model, setup, where=where, measures=["Net"], paths=paths) == [(260,)]
