@@ -6234,3 +6234,160 @@ def test_a_static_filter_repeated_in_another_facts_role_holds_on_the_facts_own_d
     con = duckdb.connect()
     con.execute(setup)
     assert con.execute(result.sql).fetchall() == [(110,)]
+
+
+@pytest.mark.parametrize("grouped", [False, True], ids=["filtered", "grouped"])
+def test_named_paths_on_both_facts_each_read_their_own(grouped: bool) -> None:
+    """The orders and the returns each have a second date, and the query
+    names both paths to it. Read as the returns' role alone, the filter left
+    the orders unfiltered (260 for 310); each fact reads its own path, as
+    with one named."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+        }
+    )
+    _with_dated_path(objects, "Orders", "p_o", "od")
+    _with_dated_path(objects, "Returns", "p_r", "rd")
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "dimensions": {
+                "Date": {"dataObject": "Dates", "column": "Dates Name", "resultType": "string"}
+            },
+            "measures": {"Net": _refunds_anchored_at("Orders")},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'ok'), (2, 'bad')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 2, 1, 10), (2, 1, 1, 2, 50))
+      t(id, customers_id, dates_id, od, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 1, 100), (2, 1, 1, 2, 200))
+      t(id, customers_id, dates_id, rd, amount);
+    """
+    paths = [
+        {"source": "Orders", "target": "Dates", "pathName": "p_o"},
+        {"source": "Returns", "target": "Dates", "pathName": "p_r"},
+    ]
+    if grouped:
+        rows = _rows(model, setup, measures=["Net"], dimensions=["Date"], paths=paths)
+        assert rows == [("bad", 350), ("ok", 310)]
+    else:
+        where = [_is("Date", "ok")]
+        assert _rows(model, setup, where=where, measures=["Net"], paths=paths) == [(310,)]
+
+
+@pytest.mark.parametrize("ship_first", [True, False])
+def test_two_named_paths_of_one_conformed_fact_are_a_tie(ship_first: bool) -> None:
+    """The returns reach a second date by their ship path, and a third by
+    their extension's; the orders have a date of their own. Each path named
+    alone gives its answer; named together, the filter fell back to the
+    orders and returned neither (310). Two of the returns' own are a tie."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+            "ReturnExt": [_join("ReturnExt", "Returns", "one-to-one")],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    _with_dated_path(objects, "ReturnExt", "p_rx", "ext_date")
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {"Net": _refunds_anchored_at("Orders")},
+        }
+    )
+    ship = _SHIP_PATH
+    extension = {"source": "ReturnExt", "target": "Dates", "pathName": "p_rx"}
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": ["Net"]},
+            "where": [_is("Dates.Dates Name", "d1")],
+            "usePathNames": [ship, extension] if ship_first else [extension, ship],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["AMBIGUOUS_JOIN_PATH"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "code"),
+    [
+        ("query", "FILTER_ON_CONFORMED_OBJECT"),
+        ("measure", "UNREACHABLE_FILTER_OBJECT"),
+        ("always", "STATIC_FILTER_UNREACHABLE"),
+    ],
+)
+def test_a_filter_through_a_path_its_plan_drops_is_refused_not_written(
+    kind: str, code: str
+) -> None:
+    """Eligibility joins a return one to one only by a secondary join, which
+    the query names. From the returns, it is reached only through that join's
+    own target, so their subquery's plan drops it, as a plan from the returns
+    does; the filter on Eligibility was placed there all the same, and the
+    SQL read a table it never joined (a binder error)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Eligibility": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    objects["Eligibility"]["columns"]["Eligibility Returns ID"] = {
+        "code": "returns_id",
+        "abstractType": "int",
+    }
+    objects["Eligibility"]["joins"].append(
+        {
+            "joinType": "one-to-one",
+            "joinTo": "Returns",
+            "columnsFrom": ["Eligibility Returns ID"],
+            "columnsTo": ["Returns ID"],
+            "secondary": True,
+            "pathName": "p_el",
+        }
+    )
+    on_yes = {
+        "dataObject": "Eligibility",
+        "column": "Eligibility Name",
+        "operator": "equals",
+        "value": "yes",
+    }
+    measure = _refunds_per("Orders")
+    if kind == "measure":
+        measure["filters"] = [
+            {
+                "column": {"dataObject": "Eligibility", "column": "Eligibility Name"},
+                "operator": "equals",
+                "values": [{"dataType": "string", "valueString": "yes"}],
+            }
+        ]
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [{**on_yes, "enforce": "always"}] if kind == "always" else [],
+            "measures": {"Order Refunds": measure},
+        }
+    )
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": ["Order Refunds"]},
+            "where": [_is("Eligibility.Eligibility Name", "yes")] if kind == "query" else [],
+            "usePathNames": [{"source": "Eligibility", "target": "Returns", "pathName": "p_el"}],
+        }
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert [e.code for e in raised.value.errors] == [code]

@@ -1423,7 +1423,6 @@ def subquery_routes(resolved: ResolvedQuery, graph: JoinGraph, fact: str) -> Sub
         *(graph.own_reach(other, avoid=facts - {other}) for other in facts - {fact})
     )
     owned = (graph.own_reach(fact, one_each=True) | (graph.own_reach(fact) - others)) & joinable
-    plan = graph.with_paths_from(owned).within(joinable)
     ways: dict[str, Waypoint] = {}
     for name, way in resolved.via_constraints.items():
         if isinstance(way, str):
@@ -1431,7 +1430,11 @@ def subquery_routes(resolved: ResolvedQuery, graph: JoinGraph, fact: str) -> Sub
                 ways[name] = way
         elif kept := [source for source in way if source in owned]:
             ways[name] = type(way)(kept)
-    return SubqueryRoutes(plan, owned, ways, plan.reached_on_its_own(fact, facts))
+    # As its plan will: without a named path it reaches only through the
+    # path's own target (``JoinGraph.planned_from``), so what a filter is
+    # placed by is what the plan joins.
+    plan, planned_ways = graph.with_paths_from(owned).within(joinable).planned_from({fact}, ways)
+    return SubqueryRoutes(plan, owned, dict(planned_ways), plan.reached_on_its_own(fact, facts))
 
 
 def filter_tables(expression: Expr) -> set[str]:
@@ -2376,12 +2379,38 @@ class _ResolutionContext:
         if isinstance(way, str):
             return way if self.read_by_conforming(way) else None
         if isinstance(way, frozenset) and not isinstance(way, Roles):
-            # Paths named to *name* from several objects: the one only a
-            # conformed fact reaches, as if it were named alone. An unrelated
-            # path beside it changes nothing.
-            conforming = [source for source in way if self.read_by_conforming(source)]
-            return conforming[0] if len(conforming) == 1 else None
+            return self._conformed_path_source(way)
         return None
+
+    def _conformed_path_source(self, sources: frozenset[str]) -> str | None:
+        """Of paths named to one object from several *sources*, the one a
+        filter on it reads as a conformed fact's role: where every source a
+        plan reaches is one conformed fact's (an unrelated path changes
+        nothing). Several of one fact's are its tie, which its plan refuses.
+        With the base's own among them, or several facts', each plan reads
+        its own path: no conformed role."""
+        graph = self.graph or JoinGraph.of(
+            self.model, use_path_names=self.result.use_path_names or None
+        )
+        base = self.result.base_object
+        based = graph.descendants(base) | graph.own_reach(base) if base else set()
+        reached = [
+            source
+            for source in sorted(sources)
+            if source in based or self.read_by_conforming(source)
+        ]
+        if not reached or any(source in based for source in reached):
+            return None
+        owners = [
+            {
+                fact
+                for facts in self.conformed_reach.values()
+                for fact, objects in facts.items()
+                if source in objects
+            }
+            for source in reached
+        ]
+        return reached[0] if set.intersection(*owners) else None
 
     def subquerys_role(self, name: str, way: Waypoint | None) -> bool:
         """Whether *way* into *name* is a conformed fact's alone: only that

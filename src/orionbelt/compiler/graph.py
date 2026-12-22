@@ -658,6 +658,21 @@ class JoinGraph:
             by_entry.setdefault(tuple(candidate[-2:]), candidate)
         return list(by_entry.values()) if len(by_entry) > 1 else tied
 
+    def planned_from(
+        self, starts: set[str], via_constraints: Mapping[str, Waypoint]
+    ) -> tuple[JoinGraph, Mapping[str, Waypoint]]:
+        """The graph and the ways a plan from *starts* takes: without the named
+        paths about another fact than *starts* (``_paths_apart``), as if they
+        were not named, until none is left."""
+        graph, ways = self, via_constraints
+        while foreign := graph._paths_apart(starts, ways):
+            apart = {(entry.source, entry.target) for entry in foreign}
+            graph = graph._kept_within(
+                JoinGraph.of(graph._model, [p for p in graph._use_path_names if p not in foreign])
+            )
+            ways = _without_paths(ways, apart)
+        return graph, ways
+
     def _paths_apart(
         self, starts: set[str], via_constraints: Mapping[str, Waypoint]
     ) -> list[UsePathName]:
@@ -738,18 +753,11 @@ class JoinGraph:
         # it starts: the base, not a fact it has joined since, whose path the
         # base had no way to take.
         start = {prefer_from} if prefer_from in from_objects else from_objects
-        if foreign := self._paths_apart(start, via_constraints or {}):
+        free_of_apart, ways = self.planned_from(start, via_constraints or {})
+        if free_of_apart is not self:
             # Planned as if it were not named: its join is no way in here either.
-            apart = {(entry.source, entry.target) for entry in foreign}
-            return self._kept_within(
-                JoinGraph.of(self._model, [p for p in self._use_path_names if p not in foreign])
-            ).find_join_path(
-                from_objects,
-                to_objects,
-                _without_paths(via_constraints or {}, apart) or None,
-                prefer_from,
-                ambiguous,
-                after,
+            return free_of_apart.find_join_path(
+                from_objects, to_objects, ways or None, prefer_from, ambiguous, after
             )
         if after and (later := after - from_objects):
             first = self.find_join_path(
