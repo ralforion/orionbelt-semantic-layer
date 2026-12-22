@@ -1323,17 +1323,26 @@ def conformed_join_steps(
     """The joins *measure*'s conformed subquery on *fact* makes for its
     filters: by the routes the query names, the model's static filters after
     the rest (``conformed_filter_reads``). A way the query names through an
-    object *fact* does not reach by its own joins is another fact's role
-    (the returns' date, through Returns): the subquery does not take it, so
-    in the orders' subquery a static filter on Dates reads the orders' date,
-    though the query filters the returns'."""
+    object *fact* reaches only by way of another of the query's facts is that
+    fact's role (the returns' date, through Returns): the subquery does not
+    take it, so in the orders' subquery a static filter on Dates reads the
+    orders' date, though the query filters the returns'. Of a path named to
+    one object from several, each source is kept or not on its own."""
     named, static = conformed_filter_reads(resolved, measure, fact)
-    own = graph.descendants_without_unnest(fact) | {fact}
-    ways = {
-        name: way
-        for name, way in resolved.via_constraints.items()
-        if not isinstance(way, str) or way in own
-    }
+    facts = (
+        resolved.conformed_facts
+        | set(resolved.anchored_measures.values())
+        | resolved.measure_source_objects
+        | {resolved.base_object}
+    )
+    own = graph.reached_apart(fact, facts)
+    ways: dict[str, Waypoint] = {}
+    for name, way in resolved.via_constraints.items():
+        if isinstance(way, str):
+            if way in own:
+                ways[name] = way
+        elif kept := [source for source in way if source in own]:
+            ways[name] = type(way)(kept)
     return graph.find_join_path(
         {fact},
         {fact} | named | static,
@@ -2026,6 +2035,11 @@ class ResolvedQuery:
     theirs, where a component's aggregate over the fact tables binds to
     nothing."""
 
+    conformed_facts: set[str] = field(default_factory=set)
+    """Every fact an anchored measure of the query conforms: with the anchors
+    and the measures' own facts, the query's facts, each reading its own
+    roles."""
+
     anchored_measures: dict[str, str] = field(default_factory=dict)
     """Measures whose expression is evaluated at a declared object's grain,
     mapped to that anchor object.
@@ -2457,6 +2471,7 @@ class QueryResolver:
                 ctx.conformed_reach[name] = conformed_reach(
                     model, anchored, ctx.result.use_path_names
                 )
+                ctx.result.conformed_facts.update(ctx.conformed_reach[name])
         self._warn_repeated_conformed_terms(ctx)
 
         # Detect multi-fact: CFL is needed only when measure source objects

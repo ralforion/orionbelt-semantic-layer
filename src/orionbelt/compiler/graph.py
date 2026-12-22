@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -341,6 +341,29 @@ class JoinGraph:
                     continue
                 reached.add(successor)
                 frontier.append(successor)
+        return reached
+
+    def reached_apart(self, node: str, apart: Iterable[str]) -> set[str]:
+        """*node* and what it reaches by joins, each walked any way it may be
+        (a one-to-one backwards too: an extension of *node*), but not by an
+        unnest and not through an object of *apart*: what *node* reaches on
+        its own, not by way of another fact."""
+        stop = set(apart) - {node}
+        reached = {node}
+        frontier = [node]
+        while frontier:
+            current = frontier.pop()
+            if current not in self._traversable:
+                continue
+            for other in self._traversable.successors(current):
+                if other in reached or other in stop:
+                    continue
+                if self._directed.has_edge(current, other) and self._directed.edges[
+                    current, other
+                ].get("nested"):
+                    continue
+                reached.add(other)
+                frontier.append(other)
         return reached
 
     def descendants_without_unnest(self, node: str) -> set[str]:

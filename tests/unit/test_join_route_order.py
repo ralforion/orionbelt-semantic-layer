@@ -4946,3 +4946,142 @@ def test_a_filter_reading_a_conformed_fact_and_the_anchors_side_is_refused_in_a_
     with pytest.raises(ResolutionError) as raised:
         _compiled(model, [{"logic": "or", "filters": either}], *measures)
     assert [e.code for e in raised.value.errors] == ["FILTER_ON_CONFORMED_OBJECT"]
+
+
+def _secondary(source: str, target: str, path: str, column: str) -> dict[str, Any]:
+    """A secondary join from *source* to *target*, named *path*, on *column*."""
+    return {
+        "joinType": "many-to-one",
+        "joinTo": target,
+        "columnsFrom": [column],
+        "columnsTo": [f"{target} ID"],
+        "secondary": True,
+        "pathName": path,
+    }
+
+
+def _with_dated_path(objects: dict[str, Any], source: str, path: str, code: str) -> None:
+    """Give *source* a second date, joined to Dates by the path *path*."""
+    column = f"{source} {path} ID"
+    objects[source]["columns"][column] = {"code": code, "abstractType": "int"}
+    objects[source]["joins"].append(_secondary(source, "Dates", path, column))
+
+
+_SHIP_PATH = {"source": "Returns", "target": "Dates", "pathName": "p_ship"}
+_EXTRA_PATH = {"source": "Extras", "target": "Dates", "pathName": "p_ext"}
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize(
+    "paths",
+    [[_SHIP_PATH], [_SHIP_PATH, _EXTRA_PATH], [_EXTRA_PATH, _SHIP_PATH]],
+    ids=["ship", "ship-extras", "extras-ship"],
+)
+def test_a_path_of_another_fact_moves_no_static_filter_in_a_subquery_with_several_named(
+    paths: list[dict[str, str]], enforced: bool
+) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer, the two sharing a profile one to one, and the query names
+    the returns' ship date. The order on d1 and the return shipped on d1
+    count: 210. With a second path to Dates named, from Extras, the paths
+    were one waypoint of two sources, kept whole: the orders' subquery took
+    the returns' through the profile and kept the order whose profile's
+    return shipped on d1 (250). Each source is kept or not on its own."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Profile": [],
+            "Extras": [],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "Dates"),
+                _join("Orders", "Profile", "one-to-one"),
+            ],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "Dates"),
+                _join("Returns", "Profile", "one-to-one"),
+            ],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    _with_dated_path(objects, "Extras", "p_ext", "ext_date")
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "measures": {
+                "Customer Net": {
+                    "aggregation": "sum",
+                    "anchor": "Customers",
+                    "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE extras AS SELECT * FROM (VALUES (1, 1)) t(id, ext_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 2, 10), (2, 1, 2, 1, 50))
+      t(id, customers_id, dates_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 1, 1, 200), (2, 1, 1, 2, 2, 400))
+      t(id, customers_id, dates_id, ship_id, profile_id, amount);
+    """
+    assert _rows(model, setup, measures=["Customer Net"], paths=paths) == [(210,)]
+
+
+@pytest.mark.parametrize("measure", ["Refunds", "Order Refunds"])
+@pytest.mark.parametrize("with_extras", [False, True], ids=["extension", "extension-extras"])
+def test_a_path_named_from_a_one_to_one_extension_of_the_conformed_fact_is_taken(
+    measure: str, with_extras: bool
+) -> None:
+    """Each return has an extension, one to one, with a date of its own,
+    joined by the path the query names. Filtered to d1 that way, the return
+    of 200 counts, as ``Refunds`` on the returns shows. The anchored measure
+    took the extension for another fact's, walked backwards to, and read the
+    returns' own date (100), unless another path was named too."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Extras": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+            "ReturnExt": [_join("ReturnExt", "Returns", "one-to-one")],
+        }
+    )
+    _with_dated_path(objects, "ReturnExt", "p_rx", "ext_date")
+    _with_dated_path(objects, "Extras", "p_ext", "ext_date")
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {
+                "Refunds": {
+                    "columns": [{"dataObject": "Returns", "column": "Returns Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                },
+                "Order Refunds": _refunds_per("Orders"),
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE extras AS SELECT * FROM (VALUES (1, 1)) t(id, ext_date);
+    CREATE TABLE returnext AS SELECT * FROM (VALUES (1, 1, 2), (2, 2, 1))
+      t(id, returns_id, ext_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 0)) t(id, customers_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, dates_id, amount);
+    """
+    paths = [{"source": "ReturnExt", "target": "Dates", "pathName": "p_rx"}]
+    paths += [_EXTRA_PATH] if with_extras else []
+    where = [_is("Dates.Dates Name", "d1")]
+    assert _rows(model, setup, where=where, measures=[measure], paths=paths) == [(200,)]
