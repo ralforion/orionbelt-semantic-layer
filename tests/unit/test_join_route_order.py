@@ -4106,8 +4106,8 @@ def test_a_static_filter_beyond_an_unnest_counts_no_return_twice(far: bool) -> N
     assert _rows(model, LABELLED_RETURNS_SETUP, measures=["Order Refunds"]) == [(110,)]
 
 
-def _compiled(model: SemanticModel, where: list[dict[str, Any]], measure: str) -> Any:
-    query = QueryObject.model_validate({"select": {"measures": [measure]}, "where": where})
+def _compiled(model: SemanticModel, where: list[dict[str, Any]], *measures: str) -> Any:
+    query = QueryObject.model_validate({"select": {"measures": list(measures)}, "where": where})
     return CompilationPipeline().compile(query, model, "duckdb")
 
 
@@ -4734,3 +4734,119 @@ def test_a_static_filter_holds_on_the_anchors_leg_whatever_role_the_query_filter
     """
     where = [_is("Return Date", "d1")] if by_return_date else []
     assert _rows(model, setup, where=where, measures=measures) == expected
+
+
+_DATE_ROLES = {
+    "Order Date": {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "via": "Orders",
+        "resultType": "string",
+    },
+    "Return Date": {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "via": "Returns",
+        "resultType": "string",
+    },
+}
+
+
+def _dated_objects(*, shipments: bool) -> dict[str, Any]:
+    """The orders and the returns each have a date and a customer; the
+    shipments, where there are any, a customer only."""
+    return _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            **({"Shipments": [_join("Shipments", "Customers")]} if shipments else {}),
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+        }
+    )
+
+
+DATED_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 1, 2, 50))
+  t(id, customers_id, dates_id, amount);
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20)) t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+  t(id, customers_id, dates_id, amount);
+"""
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("role", [None, "Return Date", "Order Date"])
+def test_a_static_filter_holds_in_each_conformed_fact_whichever_role_the_query_filters(
+    role: str | None, enforced: bool
+) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer, both conformed. Filtered by one fact's date, the static
+    filter was read in that role, as that fact's alone, and the other fact's
+    subquery left it out: by the returns' date the order on d2 counted (160
+    for 110), by the orders' the return on d2 (310)."""
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": _dated_objects(shipments=False),
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "dimensions": _DATE_ROLES,
+            "measures": {
+                "Customer Net": {
+                    "aggregation": "sum",
+                    "anchor": "Customers",
+                    "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+    where = [_is(role, "d1")] if role else []
+    assert _rows(model, DATED_SETUP, where=where, measures=["Customer Net"]) == [(110,)]
+
+
+@pytest.mark.parametrize(
+    ("static", "role", "expected"),
+    [
+        ("always", "Return Date", (10, 120)),
+        ("always", "Order Date", (10, 120)),
+        ("relevant", "Return Date", (10, 120)),
+        ("relevant", "Order Date", (10, 120)),
+        (None, "Return Date", (60, 120)),
+        (None, "Order Date", (10, 320)),
+    ],
+)
+def test_a_union_leg_applies_a_date_its_own_fact_reaches_whichever_role_the_query_filters(
+    static: str | None, role: str, expected: tuple[int, int]
+) -> None:
+    """``Ordered`` sums the orders, ``Shipment Refunds`` the shipments and,
+    conformed, the returns: a union of the orders and the shipments. The
+    orders' leg reaches Dates. An enforced static filter on it was refused
+    once the query filtered the returns' date, as if the orders could not
+    reach it; filtered by the orders' date, the query was refused, though the
+    orders' leg applies that filter and the shipments' is computed without it
+    (``FILTER_NOT_APPLIED``)."""
+    filters = {"always": [_always("Dates", "d1")], "relevant": [_relevant("Dates", "d1")]}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": _dated_objects(shipments=True),
+            "filters": filters.get(str(static), []),
+            "dimensions": _DATE_ROLES,
+            "measures": {
+                "Ordered": {
+                    "columns": [{"dataObject": "Orders", "column": "Orders Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                },
+                "Shipment Refunds": _refunds_per("Shipments"),
+            },
+        }
+    )
+    where = [_is(role, "d1")]
+    measures = ["Ordered", "Shipment Refunds"]
+    assert _rows(model, DATED_SETUP, where=where, measures=measures) == [expected]
+    codes = [w.code for w in _compiled(model, where, "Ordered", "Shipment Refunds").warnings]
+    assert "FILTER_NOT_APPLIED" in codes

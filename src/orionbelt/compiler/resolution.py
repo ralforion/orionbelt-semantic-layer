@@ -3722,17 +3722,6 @@ class QueryResolver:
                     continue
             facts: dict[str, list[str]] = {}
             missing: list[str] = []
-            # A static filter reads its tables in whatever role the plan joins
-            # them: in a union of facts, the leg of a measure whose own fact
-            # reaches them applies it to that fact's rows, whatever role the
-            # query names for a conformed fact.
-            on_legs = {
-                name
-                for name in computed
-                if wf.static
-                and ctx.result.requires_cfl
-                and self._leg_reaches(ctx, graph, name, tables)
-            }
             for name in computed:
                 # Every conformed fact reaching it: a dimension both facts join
                 # restricts both, whatever they are called.
@@ -3758,8 +3747,10 @@ class QueryResolver:
                 if not reaches and (not on_base or name in reach and tables & pushable):
                     missing.append(name)
             read = ", ".join(sorted((tables & pushable) | apart))
-            native = len(facts) + len(missing) < len(computed) or bool(on_legs)
-            if not facts:
+            # Kept for a union leg that reads it natively, the filter reaches
+            # the planner, whose legs name what they skip.
+            native = len(facts) + len(missing) < len(computed)
+            if not facts and not native:
                 if on_base and not missing:
                     continue
                 if not wf.static or wf.enforced:
@@ -3778,8 +3769,6 @@ class QueryResolver:
                         )
                     )
                     continue
-                # Kept for a union leg that reads it natively, the filter
-                # reaches the planner, whose legs name what they skip.
                 if not native and wf.static:
                     filter_resolution.report_unapplied_static_filter(
                         [], ctx.result.warnings, None, read, names
@@ -3797,25 +3786,10 @@ class QueryResolver:
                         bucket.append(pushed)
             if not on_base and native:
                 # Measures on a union leg that reaches the filter natively.
-                inside = frozenset(facts) - on_legs
-                kept.append(replace(wf, conformed_for=inside))
-                self._note_static(statics, pushed, inside)
+                kept.append(replace(wf, conformed_for=frozenset(facts)))
+                self._note_static(statics, pushed, frozenset(facts))
         ctx.result.where_filters = kept
         self._static_filters_in_conformed_facts(ctx, graph, statics)
-
-    @staticmethod
-    def _leg_reaches(
-        ctx: _ResolutionContext, graph: JoinGraph, name: str, tables: set[str]
-    ) -> bool:
-        """Whether the union leg of measure *name* reaches *tables* from its
-        own fact: an anchored measure's anchor, else the measure's sources."""
-        anchor = ctx.result.anchored_measures.get(name)
-        if anchor is not None:
-            legs = {anchor}
-        else:
-            measure = ctx.model.effective_measures.get(name)
-            legs = measure.source_objects if measure is not None else set()
-        return any(tables <= graph.descendants_without_unnest(leg) | {leg} for leg in legs)
 
     @staticmethod
     def _note_static(
@@ -3976,7 +3950,11 @@ class QueryResolver:
     @staticmethod
     def _conformed_ways(ctx: _ResolutionContext, wf: ResolvedFilter) -> dict[str, str]:
         """The tables *wf* reads in a role only a conformed fact reaches, each
-        with the waypoint of it."""
+        with the waypoint of it. A static filter reads its tables in whatever
+        role the plan joins them, not in one the query names: each conformed
+        fact reaching them applies it, whichever role the query filters."""
+        if wf.static:
+            return {}
         own = {obj: via for _, roles in wf.role_conditions() for obj, via in roles}
         ways = {
             name: ctx.conformed_role(name, own.get(name)) for name in filter_tables(wf.expression)

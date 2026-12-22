@@ -726,9 +726,10 @@ a filter is left out alone. Another static filter whose own route keeps the rows
 still holds, even where the first one's route would have led it through the unnest too,
 or where filters added together led its route through one: it is tried again against the
 filters that stay. With two anchored measures in one query, each subquery applies the
-static filters its own anchor applies, whatever the other measure's subquery does, and
-each anchor applies them to its own rows, also where the query filters the conformed
-fact's role of the same data object (the returns' date).
+static filters its own anchor applies, whatever the other measure's subquery does. A
+static filter takes no role from the query: each conformed fact and each anchor reaching
+its data object applies it to its own rows, whatever role of that object the query
+filters (the returns' date or the orders' date).
 A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per
