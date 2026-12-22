@@ -729,12 +729,11 @@ filters that stay. With two anchored measures in one query, each subquery applie
 static filters its own anchor applies, whatever the other measure's subquery does. A
 static filter takes no role from the query: each conformed fact and each anchor reaching
 its data object applies it to its own rows, whatever role of that object the query
-filters (the returns' date or the orders' date). A subquery takes no role or path the
-query names through an object its fact reaches only by entering another fact of the query
-backwards, from a table both share: that is the other fact's role, and the subquery does
-not take that fact's named joins either. An extension of the fact, joined to it one to one,
-is the fact's own, and so is any table the fact joins forwards, even one another measure
-counts.
+filters (the returns' date or the orders' date). A subquery joins only what its fact
+reaches on its own: by joins forwards, its one-to-one extensions and what they join. A route
+that walks another join backwards, from a table the fact shares with another fact (a
+profile), ends at that other fact, so the subquery takes no role, named path or nearer way
+through it.
 A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per

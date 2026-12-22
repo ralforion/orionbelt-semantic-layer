@@ -5331,3 +5331,171 @@ def test_a_lookup_a_measures_case_reads_is_no_fact_for_another_measures_path(
         model, ELIGIBLE_RETURNS_SETUP, where=where, measures=measures, paths=_ELIGIBILITY_PATH
     )
     assert rows == [(200, 200)]
+
+
+_CUSTOMER_NET = {
+    "aggregation": "sum",
+    "anchor": "Customers",
+    "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+    "resultType": "int",
+}
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("named", [None, "via", "path"])
+def test_a_static_filter_reads_no_fact_a_mapping_leads_to(
+    named: str | None, enforced: bool
+) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer. The orders have a profile, one to one, and a mapping, one
+    to one onto profiles, names a return. Filtered by the returns' date, or
+    with their ship date named, the orders' subquery walked the mapping
+    backwards from the profile and on to Returns, and read the returns' date
+    for its static filter (250 for 210): only the last step was looked at,
+    and it led forwards. A route that walked a join backwards ends at another
+    fact."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Profile": [],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "Dates"),
+                _join("Orders", "Profile", "one-to-one"),
+            ],
+            "Mapping": [_join("Mapping", "Profile", "one-to-one"), _join("Mapping", "Returns")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+        }
+    )
+    if named == "path":
+        _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    roles = {"Return Date": _DATE_ROLES["Return Date"]} if named == "via" else {}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "dimensions": roles,
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE mapping AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2))
+      t(id, profile_id, returns_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 2, 10), (2, 1, 2, 1, 50))
+      t(id, customers_id, dates_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 200), (2, 1, 2, 2, 400))
+      t(id, customers_id, dates_id, ship_id, amount);
+    """
+    where = [_is("Return Date", "d1")] if named == "via" else []
+    paths = [_SHIP_PATH] if named == "path" else []
+    assert _rows(model, setup, where=where, measures=["Customer Net"], paths=paths) == [(210,)]
+
+
+@pytest.mark.parametrize("enforced", [False, True], ids=["query-filter", "static-filter"])
+@pytest.mark.parametrize("beside", [None, "count", "filter", "case"])
+def test_a_one_to_one_extension_another_measure_counts_stays_the_facts_own(
+    beside: str | None, enforced: bool
+) -> None:
+    """Each return's eligibility joins it one to one and has a date of its
+    own, joined by the path the query names; on d1 that way, the return of
+    200 counts. Counted by ``Eligibility Count``, or read in a ``CASE`` of
+    ``Eligible Refunds``, the eligibility was another fact to the anchored
+    measure's subquery, which dropped the path and read the returns' own date
+    (100 for 200). An extension of the fact is its own."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+            "Eligibility": [_join("Eligibility", "Returns", "one-to-one")],
+        }
+    )
+    _with_dated_path(objects, "Eligibility", "p_el", "elig_date")
+    eligible = {"filter": _ELIGIBLE_BY_FILTER, "case": _ELIGIBLE_BY_CASE}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1")] if enforced else [],
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                **({"Eligible Refunds": eligible[beside]} if beside in eligible else {}),
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE eligibility AS SELECT * FROM (VALUES (1, 'yes', 1, 2), (2, 'yes', 2, 1))
+      t(id, name, returns_id, elig_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 0)) t(id, customers_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, dates_id, amount);
+    """
+    second = {
+        "count": "Eligibility Count",
+        "filter": "Eligible Refunds",
+        "case": "Eligible Refunds",
+    }
+    measures = ["Order Refunds", *([second[beside]] if beside else [])]
+    where = [] if enforced else [_is("Dates.Dates Name", "d1")]
+    rows = _rows(model, setup, where=where, measures=measures, paths=_ELIGIBILITY_PATH)
+    assert rows == [{None: (200,), "count": (200, 1)}.get(beside, (200, 200))]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+def test_a_subquery_takes_no_nearer_way_through_another_fact(enforced: bool) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer, the two sharing a profile one to one. The orders reach
+    their date through O1, O2 and O3; the returns theirs directly. With no
+    role or path named, the way through the profile and Returns was the
+    orders' nearest, and their subquery kept the order whose profile's
+    return is on d1 (250 for 210). It joins only what the orders reach on
+    their own."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Profile": [],
+            "O1": [_join("O1", "O2")],
+            "O2": [_join("O2", "O3")],
+            "O3": [_join("O3", "Dates")],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "O1"),
+                _join("Orders", "Profile", "one-to-one"),
+            ],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "Dates"),
+                _join("Returns", "Profile", "one-to-one"),
+            ],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE o1 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, o2_id);
+    CREATE TABLE o2 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, o3_id);
+    CREATE TABLE o3 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 2, 10), (2, 1, 2, 1, 50))
+      t(id, customers_id, o1_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 200), (2, 1, 2, 2, 400))
+      t(id, customers_id, dates_id, profile_id, amount);
+    """
+    assert _rows(model, setup, measures=["Customer Net"]) == [(210,)]

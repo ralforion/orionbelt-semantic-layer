@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -171,6 +172,8 @@ class JoinGraph:
         self._traversable: nx.DiGraph[str] = nx.DiGraph()
         self._model = model
         self._use_path_names = list(use_path_names or [])
+        #: The objects a plan on this graph may join (``within``); ``None``: all.
+        self._within: frozenset[str] | None = None
         self._build(model, use_path_names)
 
     def _build(
@@ -349,34 +352,56 @@ class JoinGraph:
         kept = [entry for entry in self._use_path_names if entry.source in sources]
         if len(kept) == len(self._use_path_names):
             return self
-        return JoinGraph.of(self._model, kept)
+        return self._kept_within(JoinGraph.of(self._model, kept))
 
-    def reached_apart(self, node: str, apart: Iterable[str]) -> set[str]:
-        """*node* and what it reaches by joins, each walked any way it may be
-        (a one-to-one backwards too: an extension of *node*), but not by an
-        unnest, and not into an object of *apart* by walking a join backwards:
-        what *node* reaches on its own. Another fact entered backwards from a
-        table both share (the returns, from a profile the orders share) is
-        that fact's; one *node* joins forwards, a lookup it names, is its own.
+    def within(self, objects: set[str]) -> JoinGraph:
+        """This graph with only *objects*: a plan on it joins nothing else,
+        whichever way would be nearer."""
+        view = copy.copy(self)
+        view._within = frozenset(objects) & (self._within or frozenset(objects))
+        view._graph = self._graph.subgraph(view._within)
+        view._directed = self._directed.subgraph(view._within)
+        view._traversable = self._traversable.subgraph(view._within)
+        return view
+
+    def _kept_within(self, graph: JoinGraph) -> JoinGraph:
+        """*graph*, rebuilt from this one, held to the same objects."""
+        return graph if self._within is None else graph.within(set(self._within))
+
+    def reached_on_its_own(self, fact: str, facts: Iterable[str]) -> set[str]:
+        """What a plan from *fact* reaches as its own, by joins walked any way
+        they may be, an unnest too. Its one-to-one extensions (an object
+        joining it one to one, walked backwards from it, and theirs) are its
+        own, another measure's fact or not, and so is what they join forwards,
+        another of *facts* too (a return's order). A route that walks any
+        other join backwards (into a table *fact* shares with another fact)
+        ends at each of *facts*: from a profile the orders and the returns
+        share, the returns are theirs, also through a mapping between them.
         """
-        stop = set(apart) - {node}
-        reached = {node}
-        frontier = [node]
+        stop = set(facts) - {fact}
+        # How each object was reached: 0 as the fact or an extension of it,
+        # 1 by joins forwards from there, 2 by a route that walked another
+        # join backwards. A better way in reaches at least what a worse one
+        # does.
+        best = {fact: 0}
+        frontier = [fact]
         while frontier:
-            current = frontier.pop()
-            if current not in self._traversable:
-                continue
-            for other in self._traversable.successors(current):
-                if other in reached:
+            here = frontier.pop()
+            way = best[here]
+            for there in self._traversable.successors(here):
+                if self._directed.has_edge(here, there):
+                    step = 2 if way == 2 else 1
+                elif way == 0 and (
+                    self._directed.edges[there, here].get("cardinality") == Cardinality.ONE_TO_ONE
+                ):
+                    step = 0
+                else:
+                    step = 2
+                if step == 2 and there in stop or best.get(there, 3) <= step:
                     continue
-                forward = self._directed.has_edge(current, other)
-                if forward and self._directed.edges[current, other].get("nested"):
-                    continue
-                if other in stop and not forward:
-                    continue
-                reached.add(other)
-                frontier.append(other)
-        return reached
+                best[there] = step
+                frontier.append(there)
+        return set(best)
 
     def descendants_without_unnest(self, node: str) -> set[str]:
         """Reachable from *node* without crossing a containment edge.
@@ -673,8 +698,8 @@ class JoinGraph:
         if foreign := self._paths_apart(start, via_constraints or {}):
             # Planned as if it were not named: its join is no way in here either.
             apart = {(entry.source, entry.target) for entry in foreign}
-            return JoinGraph.of(
-                self._model, [p for p in self._use_path_names if p not in foreign]
+            return self._kept_within(
+                JoinGraph.of(self._model, [p for p in self._use_path_names if p not in foreign])
             ).find_join_path(
                 from_objects,
                 to_objects,

@@ -1351,15 +1351,17 @@ def conformed_join_steps(
 ) -> list[JoinStep]:
     """The joins *measure*'s conformed subquery on *fact* makes for its
     filters: by the routes the query names, the model's static filters after
-    the rest (``conformed_filter_reads``). A way or a path the query names
-    through an object *fact* reaches only by way of another of the query's
-    facts is that fact's (the returns' date, through Returns): the subquery
-    takes neither, so in the orders' subquery a static filter on Dates reads
-    the orders' date, though the query filters the returns'. Of a path named
-    to one object from several, each source is kept or not on its own."""
+    the rest (``conformed_filter_reads``). The subquery joins only what *fact*
+    reaches on its own (``JoinGraph.reached_on_its_own``), and takes no way
+    or path the query names through anything else: another fact's (the
+    returns' date, through Returns, from a profile they share with the
+    orders). So in the orders' subquery a static filter on Dates reads the
+    orders' date, though the query filters the returns', or the returns' way
+    there is shorter. Of a path named to one object from several, each source
+    is kept or not on its own."""
     named, static = conformed_filter_reads(resolved, measure, fact)
-    own = graph.reached_apart(fact, resolved.fact_objects | {resolved.base_object})
-    graph = graph.with_paths_from(own)
+    own = graph.reached_on_its_own(fact, resolved.fact_objects | {resolved.base_object})
+    graph = graph.with_paths_from(own).within(own)
     ways: dict[str, Waypoint] = {}
     for name, way in resolved.via_constraints.items():
         if isinstance(way, str):
