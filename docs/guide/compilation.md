@@ -731,8 +731,9 @@ static filter takes no role from the query: each conformed fact and each anchor 
 its data object applies it to its own rows, whatever role of that object the query
 filters (the returns' date or the orders' date). A subquery takes no role or path the
 query names through an object its fact reaches only by way of another fact of the query:
-that is the other fact's role. An extension of the fact, joined to it one to one, is the
-fact's own.
+that is the other fact's role, and the subquery does not take that fact's named joins
+either. An extension of the fact, joined to it one to one, is the fact's own, and so is a
+table a measure's filter reads.
 A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per

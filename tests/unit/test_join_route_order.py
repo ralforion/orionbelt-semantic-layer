@@ -5085,3 +5085,136 @@ def test_a_path_named_from_a_one_to_one_extension_of_the_conformed_fact_is_taken
     paths += [_EXTRA_PATH] if with_extras else []
     where = [_is("Dates.Dates Name", "d1")]
     assert _rows(model, setup, where=where, measures=[measure], paths=paths) == [(200,)]
+
+
+@pytest.mark.parametrize("enforced", [False, True], ids=["query-filter", "static-filter"])
+@pytest.mark.parametrize(
+    "beside", [None, "Refunds", "Eligible Refunds"], ids=["alone", "refunds", "eligible"]
+)
+def test_a_table_a_measure_filter_reads_is_no_fact_for_another_measures_named_path(
+    beside: str | None, enforced: bool
+) -> None:
+    """Each return's eligibility has a date of its own, joined by the path
+    the query names; filtered to d1 that way, the return of 200 counts.
+    ``Eligible Refunds`` filters the returns by their eligibility. Asked
+    beside it, the anchored measure took Eligibility, a table only that
+    filter reads, for another fact, dropped the path and read the returns'
+    own date (100 for 200)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Eligibility": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "Dates"),
+                _join("Returns", "Eligibility"),
+            ],
+        }
+    )
+    _with_dated_path(objects, "Eligibility", "p_el", "elig_date")
+    refunds = {
+        "columns": [{"dataObject": "Returns", "column": "Returns Amount"}],
+        "aggregation": "sum",
+        "resultType": "int",
+    }
+    eligible = {
+        "column": {"dataObject": "Eligibility", "column": "Eligibility Name"},
+        "operator": "equals",
+        "values": [{"dataType": "string", "valueString": "yes"}],
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1")] if enforced else [],
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Refunds": refunds,
+                "Eligible Refunds": {**refunds, "filters": [eligible]},
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE eligibility AS SELECT * FROM (VALUES (1, 'yes', 2), (2, 'yes', 1))
+      t(id, name, elig_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 0)) t(id, customers_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+      t(id, customers_id, dates_id, eligibility_id, amount);
+    """
+    measures = ["Order Refunds", *([beside] if beside else [])]
+    paths = [{"source": "Eligibility", "target": "Dates", "pathName": "p_el"}]
+    where = [] if enforced else [_is("Dates.Dates Name", "d1")]
+    rows = _rows(model, setup, where=where, measures=measures, paths=paths)
+    assert rows == [(200,) * len(measures)]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("ship", [False, True], ids=["no-path", "ship-path"])
+def test_another_facts_named_join_is_no_shorter_way_for_a_subquery(
+    ship: bool, enforced: bool
+) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer, the two sharing a profile one to one. The orders reach
+    their date through O1, O2 and O3; the returns through R1 and R2, or,
+    named by the query, by their ship date directly, the same date. That
+    join made the way through the profile and Returns the orders' nearest,
+    and their subquery kept the order whose profile's return is on d1 (250
+    for 210). It is the returns' join, not there for the orders to take."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Profile": [],
+            "O1": [_join("O1", "O2")],
+            "O2": [_join("O2", "O3")],
+            "O3": [_join("O3", "Dates")],
+            "R1": [_join("R1", "R2")],
+            "R2": [_join("R2", "Dates")],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "O1"),
+                _join("Orders", "Profile", "one-to-one"),
+            ],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "R1"),
+                _join("Returns", "Profile", "one-to-one"),
+            ],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "measures": {
+                "Customer Net": {
+                    "aggregation": "sum",
+                    "anchor": "Customers",
+                    "expression": "{[Orders].[Orders Amount]} + {[Returns].[Returns Amount]}",
+                    "resultType": "int",
+                }
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE o1 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, o2_id);
+    CREATE TABLE o2 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, o3_id);
+    CREATE TABLE o3 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE r1 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, r2_id);
+    CREATE TABLE r2 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 2, 10), (2, 1, 2, 1, 50))
+      t(id, customers_id, o1_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 1, 200), (2, 1, 2, 2, 2, 400))
+      t(id, customers_id, r1_id, ship_id, profile_id, amount);
+    """
+    paths = [_SHIP_PATH] if ship else []
+    assert _rows(model, setup, measures=["Customer Net"], paths=paths) == [(210,)]

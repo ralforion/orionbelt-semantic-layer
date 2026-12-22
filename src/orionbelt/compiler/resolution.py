@@ -1313,6 +1313,29 @@ def conformed_reads(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     return reads
 
 
+def aggregated_objects(model: SemanticModel, name: str) -> set[str]:
+    """The data objects measure or metric *name* aggregates: its columns' and
+    its expression's (an anchored measure's anchor and the facts it conforms),
+    not the tables its filters read, which are looked up, not aggregated."""
+    measure = model.effective_measures.get(name)
+    if measure is not None:
+        objects = {ref.view for ref in measure.columns if ref.view}
+        if measure.expression:
+            objects |= {obj for obj, _ in find_qualified_refs(measure.expression)}
+        return objects
+    metric = model.metrics.get(name)
+    if metric is None:
+        return set()
+    if metric.measure and metric.type in (
+        MetricType.CUMULATIVE,
+        MetricType.WINDOW,
+        MetricType.REAGGREGATE,
+    ):
+        return aggregated_objects(model, metric.measure)
+    refs = re.findall(r"\{\[([^\]]+)\]\}", metric.expression or "")
+    return set().union(*(aggregated_objects(model, ref) for ref in refs))
+
+
 def conformed_join_steps(
     resolved: ResolvedQuery,
     graph: JoinGraph,
@@ -1322,20 +1345,15 @@ def conformed_join_steps(
 ) -> list[JoinStep]:
     """The joins *measure*'s conformed subquery on *fact* makes for its
     filters: by the routes the query names, the model's static filters after
-    the rest (``conformed_filter_reads``). A way the query names through an
-    object *fact* reaches only by way of another of the query's facts is that
-    fact's role (the returns' date, through Returns): the subquery does not
-    take it, so in the orders' subquery a static filter on Dates reads the
-    orders' date, though the query filters the returns'. Of a path named to
-    one object from several, each source is kept or not on its own."""
+    the rest (``conformed_filter_reads``). A way or a path the query names
+    through an object *fact* reaches only by way of another of the query's
+    facts is that fact's (the returns' date, through Returns): the subquery
+    takes neither, so in the orders' subquery a static filter on Dates reads
+    the orders' date, though the query filters the returns'. Of a path named
+    to one object from several, each source is kept or not on its own."""
     named, static = conformed_filter_reads(resolved, measure, fact)
-    facts = (
-        resolved.conformed_facts
-        | set(resolved.anchored_measures.values())
-        | resolved.measure_source_objects
-        | {resolved.base_object}
-    )
-    own = graph.reached_apart(fact, facts)
+    own = graph.reached_apart(fact, resolved.fact_objects | {resolved.base_object})
+    graph = graph.with_paths_from(own)
     ways: dict[str, Waypoint] = {}
     for name, way in resolved.via_constraints.items():
         if isinstance(way, str):
@@ -2035,9 +2053,10 @@ class ResolvedQuery:
     theirs, where a component's aggregate over the fact tables binds to
     nothing."""
 
-    conformed_facts: set[str] = field(default_factory=set)
-    """Every fact an anchored measure of the query conforms: with the anchors
-    and the measures' own facts, the query's facts, each reading its own
+    fact_objects: set[str] = field(default_factory=set)
+    """The data objects the query's measures aggregate: each one's columns and
+    expression, an anchored measure's anchor and the facts it conforms
+    among them, not the tables their filters read. Each reads its own
     roles."""
 
     anchored_measures: dict[str, str] = field(default_factory=dict)
@@ -2471,7 +2490,11 @@ class QueryResolver:
                 ctx.conformed_reach[name] = conformed_reach(
                     model, anchored, ctx.result.use_path_names
                 )
-                ctx.result.conformed_facts.update(ctx.conformed_reach[name])
+                ctx.result.fact_objects.update(
+                    ctx.conformed_reach[name], {ctx.result.anchored_measures[name]}
+                )
+        for resolved_measure in ctx.result.measures:
+            ctx.result.fact_objects |= aggregated_objects(model, resolved_measure.name)
         self._warn_repeated_conformed_terms(ctx)
 
         # Detect multi-fact: CFL is needed only when measure source objects

@@ -343,6 +343,14 @@ class JoinGraph:
                 frontier.append(successor)
         return reached
 
+    def with_paths_from(self, sources: set[str]) -> JoinGraph:
+        """This graph with only the named paths whose source is one of
+        *sources*: another's secondary join is not there to take."""
+        kept = [entry for entry in self._use_path_names if entry.source in sources]
+        if len(kept) == len(self._use_path_names):
+            return self
+        return JoinGraph.of(self._model, kept)
+
     def reached_apart(self, node: str, apart: Iterable[str]) -> set[str]:
         """*node* and what it reaches by joins, each walked any way it may be
         (a one-to-one backwards too: an extension of *node*), but not by an
