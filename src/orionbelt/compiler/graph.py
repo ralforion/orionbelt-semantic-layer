@@ -354,8 +354,11 @@ class JoinGraph:
     def reached_apart(self, node: str, apart: Iterable[str]) -> set[str]:
         """*node* and what it reaches by joins, each walked any way it may be
         (a one-to-one backwards too: an extension of *node*), but not by an
-        unnest and not through an object of *apart*: what *node* reaches on
-        its own, not by way of another fact."""
+        unnest, and not into an object of *apart* by walking a join backwards:
+        what *node* reaches on its own. Another fact entered backwards from a
+        table both share (the returns, from a profile the orders share) is
+        that fact's; one *node* joins forwards, a lookup it names, is its own.
+        """
         stop = set(apart) - {node}
         reached = {node}
         frontier = [node]
@@ -364,11 +367,12 @@ class JoinGraph:
             if current not in self._traversable:
                 continue
             for other in self._traversable.successors(current):
-                if other in reached or other in stop:
+                if other in reached:
                     continue
-                if self._directed.has_edge(current, other) and self._directed.edges[
-                    current, other
-                ].get("nested"):
+                forward = self._directed.has_edge(current, other)
+                if forward and self._directed.edges[current, other].get("nested"):
+                    continue
+                if other in stop and not forward:
                     continue
                 reached.add(other)
                 frontier.append(other)

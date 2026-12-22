@@ -1313,16 +1313,22 @@ def conformed_reads(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     return reads
 
 
-def aggregated_objects(model: SemanticModel, name: str) -> set[str]:
-    """The data objects measure or metric *name* aggregates: its columns' and
-    its expression's (an anchored measure's anchor and the facts it conforms),
-    not the tables its filters read, which are looked up, not aggregated."""
+def aggregated_facts(model: SemanticModel, graph: JoinGraph, name: str) -> set[str]:
+    """The facts measure or metric *name* aggregates: of the data objects its
+    columns and expression read, those no other of them joins to. The returns,
+    not a lookup a ``CASE`` reads through them; both the anchor and a fact it
+    conforms, neither joining the other. Never a table only its filters read.
+    """
     measure = model.effective_measures.get(name)
     if measure is not None:
         objects = {ref.view for ref in measure.columns if ref.view}
         if measure.expression:
             objects |= {obj for obj, _ in find_qualified_refs(measure.expression)}
-        return objects
+        return {
+            obj
+            for obj in objects
+            if not any(obj in graph.descendants_without_unnest(other) for other in objects - {obj})
+        }
     metric = model.metrics.get(name)
     if metric is None:
         return set()
@@ -1331,9 +1337,9 @@ def aggregated_objects(model: SemanticModel, name: str) -> set[str]:
         MetricType.WINDOW,
         MetricType.REAGGREGATE,
     ):
-        return aggregated_objects(model, metric.measure)
+        return aggregated_facts(model, graph, metric.measure)
     refs = re.findall(r"\{\[([^\]]+)\]\}", metric.expression or "")
-    return set().union(*(aggregated_objects(model, ref) for ref in refs))
+    return set().union(*(aggregated_facts(model, graph, ref) for ref in refs))
 
 
 def conformed_join_steps(
@@ -2054,10 +2060,10 @@ class ResolvedQuery:
     nothing."""
 
     fact_objects: set[str] = field(default_factory=set)
-    """The data objects the query's measures aggregate: each one's columns and
-    expression, an anchored measure's anchor and the facts it conforms
-    among them, not the tables their filters read. Each reads its own
-    roles."""
+    """The facts the query's measures aggregate (``aggregated_facts``), an
+    anchored measure's anchor and the facts it conforms among them: not a
+    lookup they read through one, nor a table only their filters read. Each
+    reads its own roles."""
 
     anchored_measures: dict[str, str] = field(default_factory=dict)
     """Measures whose expression is evaluated at a declared object's grain,
@@ -2493,8 +2499,9 @@ class QueryResolver:
                 ctx.result.fact_objects.update(
                     ctx.conformed_reach[name], {ctx.result.anchored_measures[name]}
                 )
+        fact_graph = JoinGraph.of(model, use_path_names=ctx.result.use_path_names or None)
         for resolved_measure in ctx.result.measures:
-            ctx.result.fact_objects |= aggregated_objects(model, resolved_measure.name)
+            ctx.result.fact_objects |= aggregated_facts(model, fact_graph, resolved_measure.name)
         self._warn_repeated_conformed_terms(ctx)
 
         # Detect multi-fact: CFL is needed only when measure source objects

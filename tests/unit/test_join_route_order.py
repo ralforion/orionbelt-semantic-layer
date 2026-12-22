@@ -5218,3 +5218,116 @@ def test_another_facts_named_join_is_no_shorter_way_for_a_subquery(
     """
     paths = [_SHIP_PATH] if ship else []
     assert _rows(model, setup, measures=["Customer Net"], paths=paths) == [(210,)]
+
+
+def _eligible_returns_model(
+    *, returns_date: bool, beside: dict[str, Any], enforced: bool
+) -> SemanticModel:
+    """The returns' eligibility has a date of its own, joined by the path
+    ``p_el``; the returns have one too where *returns_date*. ``Order Refunds``
+    conforms the returns; *beside* adds measures."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Eligibility": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Returns": [
+                _join("Returns", "Customers"),
+                *([_join("Returns", "Dates")] if returns_date else []),
+                _join("Returns", "Eligibility"),
+            ],
+        }
+    )
+    _with_dated_path(objects, "Eligibility", "p_el", "elig_date")
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1")] if enforced else [],
+            "measures": {"Order Refunds": _refunds_per("Orders"), **beside},
+        }
+    )
+
+
+ELIGIBLE_RETURNS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+CREATE TABLE eligibility AS SELECT * FROM (VALUES (1, 'yes', 2), (2, 'yes', 1))
+  t(id, name, elig_date);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 0)) t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+  t(id, customers_id, dates_id, eligibility_id, amount);
+"""
+_ELIGIBILITY_PATH = [{"source": "Eligibility", "target": "Dates", "pathName": "p_el"}]
+
+
+@pytest.mark.parametrize("enforced", [False, True], ids=["query-filter", "static-filter"])
+@pytest.mark.parametrize("counted", [False, True], ids=["alone", "eligibility-counted"])
+def test_a_named_route_through_a_table_another_measure_counts_stays_the_subquerys(
+    counted: bool, enforced: bool
+) -> None:
+    """The returns reach Dates only through their eligibility, by the path
+    the query names; on d1 that way, the return of 200 counts. Counted by
+    ``Eligibility Count`` beside, Eligibility was taken for another fact: the
+    subquery dropped the path but kept the filter on Dates, which it no
+    longer joined (a binder error). The returns join it forwards, as a lookup
+    of their own."""
+    model = _eligible_returns_model(returns_date=False, beside={}, enforced=enforced)
+    measures = ["Order Refunds", *(["Eligibility Count"] if counted else [])]
+    where = [] if enforced else [_is("Dates.Dates Name", "d1")]
+    rows = _rows(
+        model, ELIGIBLE_RETURNS_SETUP, where=where, measures=measures, paths=_ELIGIBILITY_PATH
+    )
+    assert rows == [(200, 1) if counted else (200,)]
+
+
+_REFUNDS = {
+    "columns": [{"dataObject": "Returns", "column": "Returns Amount"}],
+    "aggregation": "sum",
+    "resultType": "int",
+}
+_ELIGIBLE_BY_FILTER = {
+    **_REFUNDS,
+    "filters": [
+        {
+            "column": {"dataObject": "Eligibility", "column": "Eligibility Name"},
+            "operator": "equals",
+            "values": [{"dataType": "string", "valueString": "yes"}],
+        }
+    ],
+}
+_ELIGIBLE_BY_CASE = {
+    "expression": (
+        "CASE WHEN {[Eligibility].[Eligibility Name]} = 'yes' "
+        "THEN {[Returns].[Returns Amount]} ELSE 0 END"
+    ),
+    "aggregation": "sum",
+    "resultType": "int",
+}
+
+
+@pytest.mark.parametrize("enforced", [False, True], ids=["query-filter", "static-filter"])
+@pytest.mark.parametrize("first", [True, False], ids=["anchored-first", "eligible-first"])
+@pytest.mark.parametrize(
+    "eligible", [_ELIGIBLE_BY_FILTER, _ELIGIBLE_BY_CASE], ids=["by-filter", "by-case"]
+)
+def test_a_lookup_a_measures_case_reads_is_no_fact_for_another_measures_path(
+    eligible: dict[str, Any], first: bool, enforced: bool
+) -> None:
+    """``Eligible Refunds`` reads the returns' eligibility, in its filters or
+    in a ``CASE``. Read in the ``CASE``, Eligibility was taken for a fact the
+    measure aggregates, and the anchored measure beside dropped the path
+    named from it and read the returns' own date (100 for 200). A measure
+    aggregates the objects none of the others it reads joins to: the
+    returns."""
+    model = _eligible_returns_model(
+        returns_date=True, beside={"Eligible Refunds": eligible}, enforced=enforced
+    )
+    measures = ["Order Refunds", "Eligible Refunds"]
+    measures = measures if first else measures[::-1]
+    where = [] if enforced else [_is("Dates.Dates Name", "d1")]
+    rows = _rows(
+        model, ELIGIBLE_RETURNS_SETUP, where=where, measures=measures, paths=_ELIGIBILITY_PATH
+    )
+    assert rows == [(200, 200)]
