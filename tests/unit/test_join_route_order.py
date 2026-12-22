@@ -6115,3 +6115,122 @@ def test_a_filter_a_subquery_reaches_only_by_another_facts_path_is_not_placed_th
     con = duckdb.connect()
     con.execute(setup)
     assert con.execute(result.sql).fetchall() == [(310,)]
+
+
+def test_a_measure_filter_a_subquery_reaches_only_by_another_facts_path_is_refused() -> None:
+    """``Customer Net`` keeps the dates of d1 by its own filter. The returns
+    reach Dates only through a bridge, an OrderDay and the orders' named path
+    from it. The filter was placed in their subquery, whose plan leaves that
+    path out, and the SQL read a table it never joined (a binder error)."""
+    objects = _bridged_order_days(returns_date=False, order_day_date=False)
+    on_d1 = {
+        "column": {"dataObject": "Dates", "column": "Dates Name"},
+        "operator": "equals",
+        "values": [{"dataType": "string", "valueString": "d1"}],
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {"Customer Net": {**_CUSTOMER_NET, "filters": [on_d1]}},
+        }
+    )
+    query = QueryObject.model_validate(
+        {"select": {"measures": ["Customer Net"]}, "usePathNames": _ORDER_DAY_PATH}
+    )
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(query, model, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["UNREACHABLE_FILTER_OBJECT"]
+
+
+@pytest.mark.parametrize("anchor", ["Customers", "Orders"])
+def test_an_unrelated_named_path_beside_a_facts_own_changes_nothing(anchor: str) -> None:
+    """The query names the returns' ship date, and filters Dates to d1. A
+    second path to Dates, from Extras, which nothing joins, made the
+    waypoint one of two sources, which was taken for no conformed fact's:
+    the filter moved, and the totals changed (110 or 310 for 160 or 260)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Extras": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    _with_dated_path(objects, "Extras", "p_ext", "ext_date")
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {"Net": _refunds_anchored_at(anchor)},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE extras AS SELECT * FROM (VALUES (1, 1)) t(id, ext_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 1, 2, 50))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 1, 100), (2, 1, 1, 2, 200))
+      t(id, customers_id, dates_id, ship_id, amount);
+    """
+    where = [_is("Dates.Dates Name", "d1")]
+    answers = [
+        _rows(model, setup, where=where, measures=["Net"], paths=paths)
+        for paths in ([_SHIP_PATH], [_SHIP_PATH, _EXTRA_PATH], [_EXTRA_PATH, _SHIP_PATH])
+    ]
+    assert answers[1:] == answers[:1] * 2
+    assert answers[0] == ([(160,)] if anchor == "Customers" else [(260,)])
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("named", ["via", "path"])
+def test_a_static_filter_repeated_in_another_facts_role_holds_on_the_facts_own_date(
+    named: str, enforced: bool
+) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer. The query filters the orders' date, through OrderDay, and
+    repeats the model's d1. The returns reach an OrderDay through a bridge,
+    not a role of theirs: the repeated filter, taken in that role, made the
+    static filter look unreachable for them (``STATIC_FILTER_UNREACHABLE``,
+    or a ``STATIC_FILTER_NOT_APPLIED`` warning), though their subquery
+    applies it to their own date."""
+    objects = _bridged_order_days(returns_date=True, order_day_date=True, path=named == "path")
+    order_date = {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "via": "OrderDay",
+        "resultType": "string",
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "dimensions": {"Order Date": order_date} if named == "via" else {},
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orderday AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2)) t(id, dates_id, od_date);
+    CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1)) t(id, orderday_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, orderday_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 1, 200))
+      t(id, customers_id, dates_id, bridge_id, amount);
+    """
+    repeat = [_is("Dates.Dates Name", "d1")]
+    where = [_is("Order Date", "d1"), *repeat] if named == "via" else repeat
+    paths = _ORDER_DAY_PATH if named == "path" else []
+    query = QueryObject.model_validate(
+        {"select": {"measures": ["Customer Net"]}, "where": where, "usePathNames": paths}
+    )
+    result = CompilationPipeline().compile(query, model, "duckdb")
+    assert "STATIC_FILTER_NOT_APPLIED" not in [w.code for w in result.warnings]
+    con = duckdb.connect()
+    con.execute(setup)
+    assert con.execute(result.sql).fetchall() == [(110,)]

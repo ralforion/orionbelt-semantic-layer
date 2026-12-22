@@ -736,7 +736,8 @@ profile), ends at that other fact, its lookups and its extensions, so the subque
 no role, named path or nearer way through them. A role or path counts as the fact's only
 through what it reaches one row each, not through an unnested array, and through a
 many-to-many bridge only to what no other fact reaches. A filter is placed in a subquery
-only where that subquery's plan joins what it reads, in the role it names. Filters and
+only where that subquery's plan joins what it reads, in the role it names; a measure's own
+filter that plan cannot join is refused (`UNREACHABLE_FILTER_OBJECT`). Filters and
 static filters through the fact's extension are applied in its subquery, and through the
 anchor's, to the anchor; a fact joined to the anchor one to one stays a fact.
 A filter whose

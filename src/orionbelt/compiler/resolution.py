@@ -1373,6 +1373,26 @@ def conformed_join_steps(
     )
 
 
+def measure_filter_unreachable_error(measure: str, fact: str, objects: set[str]) -> SemanticError:
+    """A measure's own filter its conformed subquery on *fact* cannot join:
+    the fact reaches *objects* only by another fact's way (a role, a named
+    path or a bridge of that fact's)."""
+    listed = ", ".join(f"'{name}'" for name in sorted(objects))
+    return SemanticError(
+        code="UNREACHABLE_FILTER_OBJECT",
+        message=(
+            f"A filter of measure '{measure}' reads {listed}, which its subquery on "
+            f"'{fact}' reaches only by another fact's way. Computing the measure without "
+            f"it would count rows the filter excludes."
+        ),
+        path=f"measures.{measure}.filters",
+        hint=(
+            f"Declare a join from '{fact}' towards {listed}, or name a path '{fact}' "
+            f"reaches on its own."
+        ),
+    )
+
+
 class SubqueryRoutes(NamedTuple):
     """How a conformed subquery on one fact is planned (``subquery_routes``)."""
 
@@ -2353,7 +2373,15 @@ class _ResolutionContext:
         role it names, or a path to it). The filter is then on that fact's
         side, whether or not the base reaches *name* by a way of its own."""
         way = via or self.result.via_constraints.get(name)
-        return way if isinstance(way, str) and self.read_by_conforming(way) else None
+        if isinstance(way, str):
+            return way if self.read_by_conforming(way) else None
+        if isinstance(way, frozenset) and not isinstance(way, Roles):
+            # Paths named to *name* from several objects: the one only a
+            # conformed fact reaches, as if it were named alone. An unrelated
+            # path beside it changes nothing.
+            conforming = [source for source in way if self.read_by_conforming(source)]
+            return conforming[0] if len(conforming) == 1 else None
+        return None
 
     def subquerys_role(self, name: str, way: Waypoint | None) -> bool:
         """Whether *way* into *name* is a conformed fact's alone: only that
@@ -3791,6 +3819,11 @@ class QueryResolver:
                 routes[fact] = subquery_routes(ctx.result, graph, fact)
             return routes[fact]
 
+        for (name, fact), conditions in ctx.result.conformed_measure_filters.items():
+            measure_reads = set().union(*map(filter_tables, conditions))
+            if unreached := measure_reads - routes_of(fact).reached:
+                ctx.errors.append(measure_filter_unreachable_error(name, fact, unreached))
+
         kept: list[ResolvedFilter] = []
         # The model's static filters the anchors apply, as the model declares
         # them (a query filter repeating one counts as that filter), each
@@ -3844,10 +3877,13 @@ class QueryResolver:
                     if tables | waypoints <= routes_of(fact).reached
                     and waypoints <= routes_of(fact).owned
                 ]
+                # A static filter takes no role: a subquery reaching its
+                # tables applies it, whatever role a query filter repeating it
+                # names.
                 blocked += [
                     f"the subquery of '{name}' on '{fact}'"
-                    for fact in reaching
-                    if fact not in fitting
+                    for fact, objs in reach.get(name, {}).items()
+                    if tables <= objs and not tables <= routes_of(fact).reached
                 ]
                 if fitting:
                     facts[name] = fitting
