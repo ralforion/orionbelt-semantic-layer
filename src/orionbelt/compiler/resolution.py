@@ -3722,6 +3722,17 @@ class QueryResolver:
                     continue
             facts: dict[str, list[str]] = {}
             missing: list[str] = []
+            # A static filter reads its tables in whatever role the plan joins
+            # them: in a union of facts, the leg of a measure whose own fact
+            # reaches them applies it to that fact's rows, whatever role the
+            # query names for a conformed fact.
+            on_legs = {
+                name
+                for name in computed
+                if wf.static
+                and ctx.result.requires_cfl
+                and self._leg_reaches(ctx, graph, name, tables)
+            }
             for name in computed:
                 # Every conformed fact reaching it: a dimension both facts join
                 # restricts both, whatever they are called.
@@ -3747,6 +3758,7 @@ class QueryResolver:
                 if not reaches and (not on_base or name in reach and tables & pushable):
                     missing.append(name)
             read = ", ".join(sorted((tables & pushable) | apart))
+            native = len(facts) + len(missing) < len(computed) or bool(on_legs)
             if not facts:
                 if on_base and not missing:
                     continue
@@ -3768,7 +3780,6 @@ class QueryResolver:
                     continue
                 # Kept for a union leg that reads it natively, the filter
                 # reaches the planner, whose legs name what they skip.
-                native = len(facts) + len(missing) < len(computed)
                 if not native and wf.static:
                     filter_resolution.report_unapplied_static_filter(
                         [], ctx.result.warnings, None, read, names
@@ -3784,12 +3795,27 @@ class QueryResolver:
                     bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
                     if pushed not in bucket:
                         bucket.append(pushed)
-            if not on_base and len(facts) + len(missing) < len(computed):
+            if not on_base and native:
                 # Measures on a union leg that reaches the filter natively.
-                kept.append(replace(wf, conformed_for=frozenset(facts)))
-                self._note_static(statics, pushed, frozenset(facts))
+                inside = frozenset(facts) - on_legs
+                kept.append(replace(wf, conformed_for=inside))
+                self._note_static(statics, pushed, inside)
         ctx.result.where_filters = kept
         self._static_filters_in_conformed_facts(ctx, graph, statics)
+
+    @staticmethod
+    def _leg_reaches(
+        ctx: _ResolutionContext, graph: JoinGraph, name: str, tables: set[str]
+    ) -> bool:
+        """Whether the union leg of measure *name* reaches *tables* from its
+        own fact: an anchored measure's anchor, else the measure's sources."""
+        anchor = ctx.result.anchored_measures.get(name)
+        if anchor is not None:
+            legs = {anchor}
+        else:
+            measure = ctx.model.effective_measures.get(name)
+            legs = measure.source_objects if measure is not None else set()
+        return any(tables <= graph.descendants_without_unnest(leg) | {leg} for leg in legs)
 
     @staticmethod
     def _note_static(
@@ -3836,10 +3862,11 @@ class QueryResolver:
         still reaches every one of their tables one row each, until none
         more is; the rest are left to the anchor's rows, as where the fact
         does not reach their tables. Each is tried again once others are
-        added, and once more against those that stay where the rows of all
+        added, and again against those that stay where the rows of all
         added together repeat: none is left out for a route another filter
-        would have taken. Taken out a second time, it stays out, so two that
-        repeat each other's rows end. A static filter only the subquery
+        would have taken. Only where the same filters are added to the same
+        ones a second time, those whose rows repeat then stay out, so two
+        that repeat each other's rows end. A static filter only the subquery
         applies (one the anchor does not reach) stays whatever its route,
         and the subquery is refused
         (``FANOUT``) there, as a query on the fact is. A plan with two routes
@@ -3857,7 +3884,9 @@ class QueryResolver:
                 declared = graph.descendants_without_fanout(fact, through_unnest=False)
                 reach = declared
                 applied: list[ResolvedFilter] = []
-                taken_out: list[ResolvedFilter] = []
+                # Each set of filters added, with those they were added to.
+                tried: set[tuple[frozenset[int], frozenset[int]]] = set()
+                again = False
                 pending = list(anchors)
                 while True:
                     once = cls._joined_once(ctx, graph, key, own + applied)
@@ -3868,8 +3897,8 @@ class QueryResolver:
                     repeating = [wf for wf in applied if not filter_tables(wf.expression) <= once]
                     if repeating:
                         applied = [wf for wf in applied if wf not in repeating]
-                        pending += [wf for wf in repeating if wf not in taken_out]
-                        taken_out += repeating
+                        if not again:
+                            pending += repeating
                         continue
                     fitting = [
                         wf
@@ -3879,6 +3908,9 @@ class QueryResolver:
                     ]
                     if not fitting:
                         break
+                    state = (cls._positions(anchors, applied), cls._positions(anchors, fitting))
+                    again = state in tried
+                    tried.add(state)
                     applied += fitting
                     pending = [wf for wf in pending if wf not in fitting]
                 kept = [wf for wf in given if wf in own or wf in applied]
@@ -3904,6 +3936,12 @@ class QueryResolver:
                         filter_resolution.report_unapplied_static_filter(
                             [], ctx.result.warnings, None, read, f"'{name}'"
                         )
+
+    @staticmethod
+    def _positions(filters: list[ResolvedFilter], some: list[ResolvedFilter]) -> frozenset[int]:
+        """Where each of *some* is in *filters*: a set of them, whatever their
+        order."""
+        return frozenset(filters.index(wf) for wf in some)
 
     @staticmethod
     def _joined_once(

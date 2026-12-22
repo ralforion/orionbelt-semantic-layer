@@ -22,16 +22,19 @@ the rows DuckDB returns, with data on which the two routes differ.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from itertools import permutations
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import duckdb
 import pytest
 
+from orionbelt.ast.nodes import ColumnRef
 from orionbelt.compiler.fanout import FanoutError
 from orionbelt.compiler.pipeline import CompilationPipeline
-from orionbelt.compiler.resolution import ResolutionError
+from orionbelt.compiler.resolution import QueryResolver, ResolutionError, ResolvedFilter
 from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel
 from orionbelt.parser.loader import TrackedLoader
@@ -4593,3 +4596,141 @@ def test_a_static_filter_taken_out_with_another_ones_route_is_tried_again(
       t(id, customers_id, w_id, p1_id, a_id, amount);
     """
     assert _rows(model, setup, measures=["Order Refunds"]) == [(110,)]
+
+
+def _static_filters_applied(
+    tables: list[str],
+    beneath: Callable[[str, set[str]], bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> set[str]:
+    """The tables of the static filters a conformed subquery applies, one
+    filter per table in *tables*' order, planned by a stand-in: a filter's
+    table is reached one row each unless *beneath* says the other tables
+    joined lead its route through an unnest."""
+
+    def joined_once(
+        ctx: Any, graph: Any, key: tuple[str, str], filters: list[ResolvedFilter]
+    ) -> set[str]:
+        ctx.result.conformed_filters[key] = filters
+        joined = {str(wf.expression.table) for wf in filters}
+        return {key[1]} | {table for table in joined if not beneath(table, joined)}
+
+    monkeypatch.setattr(QueryResolver, "_joined_once", staticmethod(joined_once))
+    ctx = SimpleNamespace(
+        conformed_reach={"Order Refunds": {"Returns": set(tables)}},
+        result=SimpleNamespace(conformed_filters={}, warnings=[]),
+        errors=[],
+    )
+    graph = SimpleNamespace(descendants_without_fanout=lambda fact, through_unnest: set(tables))
+    statics = [
+        (ResolvedFilter(ColumnRef("id", table), static=True, enforced=True), frozenset[str]())
+        for table in tables
+    ]
+    QueryResolver._static_filters_in_conformed_facts(ctx, graph, statics)  # type: ignore[arg-type]
+    assert ctx.errors == []
+    applied = ctx.result.conformed_filters.get(("Order Refunds", "Returns"), [])
+    return {str(wf.expression.table) for wf in applied}
+
+
+def _two_route_changes(table: str, joined: set[str]) -> bool:
+    """K1 pulls C1 through an unnest, and K2 pulls C2; C2 and K2 have a way
+    there without one only from K1. D is reached from C1 or C2 where they
+    are joined, and repeats their rows then."""
+    if table == "C1":
+        return "K1" in joined
+    if table == "C2":
+        return "K1" not in joined or "K2" in joined
+    if table == "K2":
+        return "K1" not in joined
+    if table == "D":
+        return any(
+            source in joined and _two_route_changes(source, joined) for source in ("C1", "C2")
+        )
+    return False
+
+
+@pytest.mark.parametrize("tables", list(permutations(["K1", "C1", "D", "C2", "K2"])), ids=",".join)
+def test_a_static_filter_taken_out_twice_is_tried_again(
+    tables: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each alone, K1, C1 and D hold one row each; added together, K1 pulls
+    C1 and D with it. Against K1, C2 and K2 hold too; added with D, K2 pulls
+    C2 and D with it. D was then taken out a second time and stayed out,
+    though against K1 and K2 it holds: it is tried again as long as the
+    filters added and those they join differ."""
+    assert _static_filters_applied(tables, _two_route_changes, monkeypatch) == {"K1", "K2", "D"}
+
+
+@pytest.mark.parametrize("tables", [["X", "Y"], ["Y", "X"]], ids=",".join)
+def test_two_static_filters_pulling_each_other_are_both_left_out(
+    tables: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each holds alone, and joined together each leads the other's route
+    through an unnest. Added together a second time, both stay out, so the
+    subquery is planned once."""
+    pulled = _static_filters_applied(
+        tables, lambda _table, joined: joined == {"X", "Y"}, monkeypatch
+    )
+    assert pulled == set()
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("by_return_date", [False, True], ids=["unfiltered", "return-date"])
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Order Refunds"], [(110,)]),
+        (["Shipment Refunds"], [(120,)]),
+        (["Order Refunds", "Shipment Refunds"], [(110, 120)]),
+    ],
+    ids=["orders", "shipments", "both"],
+)
+def test_a_static_filter_holds_on_the_anchors_leg_whatever_role_the_query_filters(
+    measures: list[str], expected: list[tuple[int, ...]], by_return_date: bool, enforced: bool
+) -> None:
+    """The model keeps d1; the orders and the returns have a date, the
+    shipments none. Asked together, the anchored measures are a union of the
+    orders and the shipments. Filtered by the returns' date, the static
+    filter was read in that role, as the returns' alone: the orders' leg left
+    it out and counted the order on d2 (360 for 110). It reads its table in
+    whatever role the plan joins it, so the orders' leg applies it to their
+    own date."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "dimensions": {
+                "Return Date": {
+                    "dataObject": "Dates",
+                    "column": "Dates Name",
+                    "via": "Returns",
+                    "resultType": "string",
+                }
+            },
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Shipment Refunds": _refunds_per("Shipments"),
+            },
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 1, 2, 150))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20)) t(id, customers_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, dates_id, amount);
+    """
+    where = [_is("Return Date", "d1")] if by_return_date else []
+    assert _rows(model, setup, where=where, measures=measures) == expected
