@@ -1247,7 +1247,9 @@ def conformed_reach(
     the fact's conformed subquery, before the rows are aggregated to the key
     they share with the anchor: ``Sales.Channel = 'web'`` conforms the web
     sales per date. Objects the anchor reaches itself are left out - a filter
-    on them restricts the anchor's rows in the ordinary WHERE.
+    on them restricts the anchor's rows in the ordinary WHERE. The fact's
+    one-to-one extensions are its own (``JoinGraph.own_reach``), as its
+    subquery joins them.
     """
     conformed = anchored_conformed_objects(model, measure, use_path_names)
     if not conformed:
@@ -1257,10 +1259,7 @@ def conformed_reach(
     )
     graph = JoinGraph.of(model, use_path_names=use_path_names or None)
     anchored = graph.descendants(anchor) | {anchor} if anchor else set()
-    return {
-        fact: (graph.descendants_without_unnest(fact) | {fact}) - anchored
-        for fact in sorted(conformed)
-    }
+    return {fact: graph.own_reach(fact) - anchored for fact in sorted(conformed)}
 
 
 def computed_measures(model: SemanticModel, names: Iterable[str]) -> set[str]:
@@ -1352,16 +1351,17 @@ def conformed_join_steps(
     """The joins *measure*'s conformed subquery on *fact* makes for its
     filters: by the routes the query names, the model's static filters after
     the rest (``conformed_filter_reads``). The subquery joins only what *fact*
-    reaches on its own (``JoinGraph.reached_on_its_own``), and takes no way
-    or path the query names through anything else: another fact's (the
-    returns' date, through Returns, from a profile they share with the
-    orders). So in the orders' subquery a static filter on Dates reads the
-    orders' date, though the query filters the returns', or the returns' way
-    there is shorter. Of a path named to one object from several, each source
-    is kept or not on its own."""
+    reaches on its own (``JoinGraph.reached_on_its_own``), and takes a way or
+    a path the query names only through its ``own_reach``, not through an
+    unnest nor another fact's (the returns' date, through Returns, from a
+    profile they share with the orders). So in the orders' subquery a static
+    filter on Dates reads the orders' date, though the query filters the
+    returns', or the returns' way there is shorter. Of a path named to one
+    object from several, each source is kept or not on its own."""
     named, static = conformed_filter_reads(resolved, measure, fact)
-    own = graph.reached_on_its_own(fact, resolved.fact_objects | {resolved.base_object})
-    graph = graph.with_paths_from(own).within(own)
+    joinable = graph.reached_on_its_own(fact, resolved.fact_objects | {resolved.base_object})
+    own = graph.own_reach(fact) & joinable
+    graph = graph.with_paths_from(own).within(joinable)
     ways: dict[str, Waypoint] = {}
     for name, way in resolved.via_constraints.items():
         if isinstance(way, str):
@@ -3787,8 +3787,7 @@ class QueryResolver:
                 fitting = [
                     fact
                     for fact, objs in reach.get(name, {}).items()
-                    if (tables - apart) | waypoints <= objs
-                    and apart <= graph.descendants_without_unnest(fact)
+                    if (tables - apart) | waypoints <= objs and apart <= graph.own_reach(fact)
                 ]
                 if fitting:
                     facts[name] = fitting
@@ -3850,16 +3849,19 @@ class QueryResolver:
         ctx: _ResolutionContext, graph: JoinGraph, name: str, tables: set[str]
     ) -> bool:
         """Whether the union leg of measure *name* reaches *tables* from its
-        own fact: an anchored measure's anchor, not the facts it conforms,
-        which the leg reads only as per-key totals; else the measure's
-        sources."""
+        own objects (``JoinGraph.own_reach``, its one-to-one extensions too):
+        an anchored measure's anchor, not the facts it conforms, which the leg
+        reads only as per-key totals; else what the measure reads, its
+        filters included, as the leg joins them."""
         anchor = ctx.result.anchored_measures.get(name)
         if anchor is not None:
             legs = {anchor}
         else:
             measure = ctx.model.effective_measures.get(name)
             legs = measure.source_objects if measure is not None else set()
-        return any(tables <= graph.descendants_without_unnest(leg) | {leg} for leg in legs)
+            for item in measure.filters if measure is not None else []:
+                collect_measure_filter_objects(item, legs)
+        return any(tables <= graph.own_reach(leg) for leg in legs)
 
     @staticmethod
     def _note_static(
