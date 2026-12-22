@@ -6707,3 +6707,121 @@ def test_a_path_the_anchors_plan_drops_moves_no_filter_onto_it() -> None:
     ]
     where = [_is("Dates.Dates Name", "d1")]
     assert _rows(model, setup, where=where, measures=["Net"], paths=paths) == [(260,)]
+
+
+def _three_facts_model() -> SemanticModel:
+    """The orders, the shipments and the returns of a customer, each with a
+    second date by a path of its own; the orders and the returns share a
+    profile, whose date is named by a path too."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Profile": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Profile")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Profile")],
+        }
+    )
+    for source, path, code in (
+        ("Orders", "p_o", "od"),
+        ("Returns", "p_r", "rd"),
+        ("Shipments", "p_s", "sd"),
+        ("Profile", "p_prof", "pdate"),
+    ):
+        _with_dated_path(objects, source, path, code)
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Customer Total": _CUSTOMER_NET,
+                "Shipped": {
+                    "columns": [{"dataObject": "Shipments", "column": "Shipments Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                },
+            },
+        }
+    )
+
+
+THREE_FACTS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+CREATE TABLE profile AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, pdate);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 10), (2, 1, 2, 2, 50))
+  t(id, customers_id, od, profile_id, amount);
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 1, 20), (2, 1, 2, 70))
+  t(id, customers_id, sd, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+  t(id, customers_id, rd, profile_id, amount);
+"""
+
+
+def _paths_to_dates(*names: str) -> list[dict[str, str]]:
+    sources = {"p_o": "Orders", "p_r": "Returns", "p_s": "Shipments", "p_prof": "Profile"}
+    return [{"source": sources[name], "target": "Dates", "pathName": name} for name in names]
+
+
+def _three_facts_outcome(measures: list[str], paths: list[dict[str, str]]) -> Any:
+    query = {
+        "select": {"measures": measures},
+        "where": [_is("Dates.Dates Name", "d1")],
+        "usePathNames": paths,
+    }
+    return _outcome(_three_facts_model(), THREE_FACTS_SETUP, query)
+
+
+@pytest.mark.parametrize("named", [("p_o", "p_r"), ("p_o", "p_r", "p_s")], ids="+".join)
+@pytest.mark.parametrize(
+    "measures",
+    [["Order Refunds", "Customer Total"], ["Customer Total", "Order Refunds"]],
+    ids=["refunds-first", "total-first"],
+)
+def test_an_anchored_measure_keeps_its_filter_beside_another(
+    measures: list[str], named: tuple[str, ...]
+) -> None:
+    """The query names each fact's own date path. ``Order Refunds`` and
+    ``Customer Total`` are 110 each alone. Asked together, a union of the
+    orders and the customers, the filter went into the orders' subquery for
+    the returns but not on the orders' own leg, through their path: the
+    order on d2 counted (260 for 110)."""
+    for alone in measures:
+        assert _three_facts_outcome([alone], _paths_to_dates(*named)) == [(110,)]
+    assert _three_facts_outcome(measures, _paths_to_dates(*named)) == [(110, 110)]
+
+
+def test_a_union_legs_own_named_path_holds_beside_an_anchored_measure() -> None:
+    """``Shipped`` sums the shipments, 20 on d1 by their own path. Beside
+    ``Customer Total``, its leg was checked against the paths the conformed
+    facts take only, and computed without the filter (90, with a
+    ``FILTER_NOT_APPLIED`` warning)."""
+    paths = _paths_to_dates("p_o", "p_r", "p_s")
+    assert _three_facts_outcome(["Shipped"], paths) == [(20,)]
+    model = _three_facts_model()
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": ["Shipped", "Customer Total"]},
+            "where": [_is("Dates.Dates Name", "d1")],
+            "usePathNames": paths,
+        }
+    )
+    result = CompilationPipeline().compile(query, model, "duckdb")
+    assert "FILTER_NOT_APPLIED" not in [w.code for w in result.warnings]
+    con = duckdb.connect()
+    con.execute(THREE_FACTS_SETUP)
+    assert con.execute(result.sql).fetchall() == [(20, 110)]
+
+
+@pytest.mark.parametrize("named", [("p_r", "p_prof"), ("p_prof", "p_r")], ids="+".join)
+@pytest.mark.parametrize("measure", ["Order Refunds", "Customer Total"])
+def test_a_shared_lookups_path_beside_a_facts_own_is_a_tie(
+    measure: str, named: tuple[str, ...]
+) -> None:
+    """The query names the returns' own date path and their profile's, which
+    the orders share. Both are ways the returns' subquery takes: a tie. With
+    the orders as the anchor, the shared profile was taken for no way of the
+    returns', and they were left unfiltered (310)."""
+    assert _three_facts_outcome([measure], _paths_to_dates(*named)) == ["AMBIGUOUS_JOIN_PATH"]

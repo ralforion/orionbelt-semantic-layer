@@ -3911,6 +3911,8 @@ class QueryResolver:
                     continue
             facts: dict[str, list[str]] = {}
             missing: list[str] = []
+            # Measures whose union leg applies it as well as their subquery.
+            on_legs: set[str] = set()
             # Subqueries reaching what it reads only by another fact's way.
             blocked: list[str] = []
             for name in computed:
@@ -3924,11 +3926,13 @@ class QueryResolver:
                     fact: self._fact_waypoints(wf, ways, routes_of(fact).owned)
                     for fact in reach.get(name, {})
                 }
+                # Its waypoints are the fact's own (``_fact_waypoints``), a
+                # lookup the anchor shares too.
                 reaching = [
                     fact
                     for fact, objs in reach.get(name, {}).items()
-                    if (through := read_through[fact]) is not None
-                    and (tables - apart) | through <= objs
+                    if read_through[fact] is not None
+                    and tables - apart <= objs
                     and apart <= graph.own_reach(fact)
                 ]
                 # Placed only where the subquery's plan joins what it reads, in
@@ -3947,20 +3951,17 @@ class QueryResolver:
                     for fact, objs in reach.get(name, {}).items()
                     if tables <= objs and not tables <= routes_of(fact).reached
                 ]
+                # In a union of facts, the measure's own leg (its anchor)
+                # reads it too where it reaches it in a role the query names,
+                # one of its own paths among several.
+                reaches = ctx.result.requires_cfl and self._leg_reads(
+                    ctx, graph, name, tables | wf.waypoints, ways
+                )
                 if fitting:
                     facts[name] = fitting
+                    if reaches:
+                        on_legs.add(name)
                     continue
-                reaches = (
-                    ctx.result.requires_cfl
-                    and self._leg_reaches(ctx, graph, name, tables | wf.waypoints)
-                    and all(
-                        any(
-                            self._leg_reaches(ctx, graph, name, {source})
-                            for source in _sources(way)
-                        )
-                        for way in ways.values()
-                    )
-                )
                 # The base applies it to its own rows, not to a conformed
                 # fact's that it reads.
                 if not reaches and (not on_base or name in reach and tables & pushable):
@@ -3981,7 +3982,7 @@ class QueryResolver:
                 )
             # Kept for a union leg that reads it natively, the filter reaches
             # the planner, whose legs name what they skip.
-            native = len(facts) + len(missing) < len(computed)
+            native = len(facts) + len(missing) < len(computed) or bool(on_legs)
             if not facts and not native:
                 if on_base and not missing:
                     continue
@@ -4018,8 +4019,9 @@ class QueryResolver:
                         bucket.append(pushed)
             if not on_base and native:
                 # Measures on a union leg that reaches the filter natively.
-                kept.append(replace(wf, conformed_for=frozenset(facts)))
-                self._note_static(statics, pushed, frozenset(facts))
+                inside = frozenset(facts) - on_legs
+                kept.append(replace(wf, conformed_for=inside))
+                self._note_static(statics, pushed, inside)
         ctx.result.where_filters = kept
         self._static_filters_in_conformed_facts(ctx, graph, statics)
 
@@ -4041,6 +4043,26 @@ class QueryResolver:
             for item in measure.filters if measure is not None else []:
                 collect_measure_filter_objects(item, legs)
         return any(tables <= graph.own_reach(leg) for leg in legs)
+
+    @classmethod
+    def _leg_reads(
+        cls,
+        ctx: _ResolutionContext,
+        graph: JoinGraph,
+        name: str,
+        tables: set[str],
+        ways: dict[str, Waypoint],
+    ) -> bool:
+        """Whether the union leg of measure *name* reaches *tables*, and each
+        role in *ways* through one of the objects the query names for it,
+        its own path among paths several facts take."""
+        return cls._leg_reaches(ctx, graph, name, tables) and all(
+            any(
+                cls._leg_reaches(ctx, graph, name, {source})
+                for source in _sources(way) | _sources(ctx.result.via_constraints.get(table))
+            )
+            for table, way in ways.items()
+        )
 
     @staticmethod
     def _fact_waypoints(
