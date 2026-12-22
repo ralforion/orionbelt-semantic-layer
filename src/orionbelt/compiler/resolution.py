@@ -1432,9 +1432,18 @@ def subquery_routes(resolved: ResolvedQuery, graph: JoinGraph, fact: str) -> Sub
             ways[name] = type(way)(kept)
     # As its plan will: without a named path it reaches only through the
     # path's own target (``JoinGraph.planned_from``), so what a filter is
-    # placed by is what the plan joins.
+    # placed by is what the plan joins, and a source that path led to is no
+    # way of its own any more.
     plan, planned_ways = graph.with_paths_from(owned).within(joinable).planned_from({fact}, ways)
-    return SubqueryRoutes(plan, owned, dict(planned_ways), plan.reached_on_its_own(fact, facts))
+    reached = plan.reached_on_its_own(fact, facts)
+    kept_ways: dict[str, Waypoint] = {}
+    for name, way in planned_ways.items():
+        if isinstance(way, str):
+            if way in reached:
+                kept_ways[name] = way
+        elif kept := [source for source in way if source in reached]:
+            kept_ways[name] = type(way)(kept)
+    return SubqueryRoutes(plan, owned & reached, kept_ways, reached)
 
 
 def filter_tables(expression: Expr) -> set[str]:
@@ -2379,38 +2388,33 @@ class _ResolutionContext:
         if isinstance(way, str):
             return way if self.read_by_conforming(way) else None
         if isinstance(way, frozenset) and not isinstance(way, Roles):
-            return self._conformed_path_source(way)
+            return self._conformed_path_source(name, way)
         return None
 
-    def _conformed_path_source(self, sources: frozenset[str]) -> str | None:
-        """Of paths named to one object from several *sources*, the one a
-        filter on it reads as a conformed fact's role: where every source a
-        plan reaches is one conformed fact's (an unrelated path changes
-        nothing). Several of one fact's are its tie, which its plan refuses.
-        With the base's own among them, or several facts', each plan reads
-        its own path: no conformed role."""
-        graph = self.graph or JoinGraph.of(
-            self.model, use_path_names=self.result.use_path_names or None
-        )
+    def _conformed_path_source(self, name: str, sources: frozenset[str]) -> str | None:
+        """Of paths named to *name* from several *sources*, the one a filter
+        on it reads as a conformed fact's role, by the routes each conformed
+        subquery takes (``subquery_routes``): neither a source's name nor a
+        path a plan drops decides. One fact taking any of them, and the base
+        none, makes it that fact's role; two that fact takes are its tie,
+        which its plan refuses whichever is returned. With the base's own
+        among them, or several facts taking theirs, each plan reads its own
+        path: no conformed role. An unrelated path changes nothing."""
+        graph = JoinGraph.of(self.model, use_path_names=self.result.use_path_names or None)
+        facts = {fact for reach in self.conformed_reach.values() for fact in reach}
         base = self.result.base_object
-        based = graph.descendants(base) | graph.own_reach(base) if base else set()
-        reached = [
-            source
-            for source in sorted(sources)
-            if source in based or self.read_by_conforming(source)
-        ]
-        if not reached or any(source in based for source in reached):
+        based = graph.descendants(base) | graph.own_reach(base, avoid=facts) if base else set()
+        if sources & based:
             return None
-        owners = [
-            {
-                fact
-                for facts in self.conformed_reach.values()
-                for fact, objects in facts.items()
-                if source in objects
-            }
-            for source in reached
-        ]
-        return reached[0] if set.intersection(*owners) else None
+        taken: dict[str, set[str]] = {}
+        for fact in sorted(facts):
+            way = subquery_routes(self.result, graph, fact).ways.get(name)
+            kept = ({way} if isinstance(way, str) else set(way or ())) & sources
+            if kept:
+                taken[fact] = kept
+        if len(taken) != 1:
+            return None
+        return min(next(iter(taken.values())))
 
     def subquerys_role(self, name: str, way: Waypoint | None) -> bool:
         """Whether *way* into *name* is a conformed fact's alone: only that

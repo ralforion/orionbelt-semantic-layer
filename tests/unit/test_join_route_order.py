@@ -6391,3 +6391,170 @@ def test_a_filter_through_a_path_its_plan_drops_is_refused_not_written(
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(query, model, "duckdb")
     assert [e.code for e in raised.value.errors] == [code]
+
+
+def _outcome(model: SemanticModel, setup: str, query: dict[str, Any]) -> Any:
+    """The rows a query returns, or the codes it is refused with."""
+    try:
+        result = CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
+    except ResolutionError as refused:
+        return [e.code for e in refused.errors]
+    con = duckdb.connect()
+    con.execute(setup)
+    return con.execute(result.sql).fetchall()
+
+
+@pytest.mark.parametrize(
+    ("anchor", "shared", "expected"),
+    [
+        ("Customers", True, [(110,)]),
+        ("Orders", True, [(310,)]),
+        ("Customers", False, ["AMBIGUOUS_JOIN_PATH"]),
+        ("Orders", False, ["AMBIGUOUS_JOIN_PATH"]),
+    ],
+)
+def test_a_lookups_name_decides_no_route(anchor: str, shared: bool, expected: Any) -> None:
+    """The returns name their ship path to Dates; a lookup they reach through
+    a many-to-many bridge names one too, and the orders reach it as well where
+    *shared*. Of the two sources, the alphabetically first was taken for the
+    returns' role, so renaming the lookup alone, from Fulfillment to
+    Shipping, changed the totals (310 or 160 for 110). The routes each
+    subquery takes decide: the orders' lookup is theirs, and the returns read
+    their own path; one only the returns reach is a tie of theirs, refused
+    whatever it is called, as a query on the returns refuses it."""
+    outcomes = []
+    for name in ("Fulfillment", "Shipping"):
+        objects = _objects(
+            {
+                "Customers": [],
+                "Dates": [],
+                name: [],
+                "Bridge": [_join("Bridge", name)],
+                "Orders": [
+                    _join("Orders", "Customers"),
+                    _join("Orders", "Dates"),
+                    *([_join("Orders", name)] if shared else []),
+                ],
+                "Returns": [
+                    _join("Returns", "Customers"),
+                    _join("Returns", "Dates"),
+                    _join("Returns", "Bridge", "many-to-many"),
+                ],
+            }
+        )
+        _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+        _with_dated_path(objects, name, "p_l", "l_date")
+        model = _yaml_model(
+            {
+                "version": "1.0",
+                "dataObjects": objects,
+                "measures": {"Net": _refunds_anchored_at(anchor)},
+            }
+        )
+        low = name.lower()
+        orders = (
+            "(VALUES (1, 1, 1, 1, 10), (2, 1, 2, 2, 50))"
+            f" t(id, customers_id, dates_id, {low}_id, amount)"
+            if shared
+            else "(VALUES (1, 1, 1, 10), (2, 1, 2, 50)) t(id, customers_id, dates_id, amount)"
+        )
+        setup = f"""
+        CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+        CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+        CREATE TABLE {low} AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, l_date);
+        CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1)) t(id, {low}_id);
+        CREATE TABLE orders AS SELECT * FROM {orders};
+        CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 1, 100), (2, 1, 2, 2, 1, 200))
+          t(id, customers_id, dates_id, ship_id, bridge_id, amount);
+        """
+        query = {
+            "select": {"measures": ["Net"]},
+            "where": [_is("Dates.Dates Name", "d1")],
+            "usePathNames": [_SHIP_PATH, {"source": name, "target": "Dates", "pathName": "p_l"}],
+        }
+        outcomes.append(_outcome(model, setup, query))
+    assert outcomes == [expected] * 2
+
+
+def test_an_unrelated_path_beside_a_fact_joined_one_to_one_to_the_anchor_changes_nothing() -> None:
+    """``Customer Net`` sums the orders and the returns per customer, each
+    customer one return, one to one. The query names the returns' ship date.
+    A second path to Dates from Extras, which nothing joins, took the returns
+    for the customers' own extension and moved the filter (110 for 160)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Extras": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers", "one-to-one"), _join("Returns", "Dates")],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    _with_dated_path(objects, "Extras", "p_ext", "ext_date")
+    model = _yaml_model(
+        {"version": "1.0", "dataObjects": objects, "measures": {"Customer Net": _CUSTOMER_NET}}
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE extras AS SELECT * FROM (VALUES (1, 1)) t(id, ext_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 2, 2, 50))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 1, 100), (2, 2, 1, 2, 200))
+      t(id, customers_id, dates_id, ship_id, amount);
+    """
+    where = [_is("Dates.Dates Name", "d1")]
+    for paths in ([_SHIP_PATH], [_SHIP_PATH, _EXTRA_PATH], [_EXTRA_PATH, _SHIP_PATH]):
+        rows = _rows(model, setup, where=where, measures=["Customer Net"], paths=paths)
+        assert rows == [(160,)], paths
+
+
+@pytest.mark.parametrize("name", ["Eligibility", "ZEligibility"])
+def test_a_path_the_plan_drops_decides_nothing_by_its_name(name: str) -> None:
+    """The query names the returns' ship date, and a date of an extension of
+    theirs joined only by a secondary join, which their plan drops: it is
+    reached only through that join's own target. The dropped source still
+    counted, and its name decided whether the filter was refused or placed
+    (``FILTER_ON_CONFORMED_OBJECT`` for 160)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            name: [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Dates")],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    objects[name]["columns"][f"{name} Returns ID"] = {"code": "returns_id", "abstractType": "int"}
+    objects[name]["joins"].append(
+        {
+            "joinType": "one-to-one",
+            "joinTo": "Returns",
+            "columnsFrom": [f"{name} Returns ID"],
+            "columnsTo": ["Returns ID"],
+            "secondary": True,
+            "pathName": "p_x",
+        }
+    )
+    _with_dated_path(objects, name, "p_xd", "x_date")
+    model = _yaml_model(
+        {"version": "1.0", "dataObjects": objects, "measures": {"Customer Net": _CUSTOMER_NET}}
+    )
+    setup = f"""
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE {name.lower()} AS SELECT * FROM (VALUES (1, 1, 1)) t(id, returns_id, x_date);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 2, 2, 50))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 1, 100), (2, 2, 1, 2, 200))
+      t(id, customers_id, dates_id, ship_id, amount);
+    """
+    paths = [
+        _SHIP_PATH,
+        {"source": name, "target": "Returns", "pathName": "p_x"},
+        {"source": name, "target": "Dates", "pathName": "p_xd"},
+    ]
+    where = [_is("Dates.Dates Name", "d1")]
+    assert _rows(model, setup, where=where, measures=["Customer Net"], paths=paths) == [(160,)]
