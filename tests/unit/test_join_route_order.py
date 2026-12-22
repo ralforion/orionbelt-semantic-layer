@@ -5908,3 +5908,210 @@ def test_another_facts_extension_is_no_nearer_way_for_a_subquery(
     """
     measures = ["Customer Net", *(["Details Count"] if counted else [])]
     assert _rows(model, setup, measures=measures) == [(210, 1) if counted else (210,)]
+
+
+@pytest.mark.parametrize("kind", ["query", "measure", "always", "relevant"])
+def test_a_filter_on_a_fact_joined_one_to_one_to_the_anchor_holds_in_its_subquery(
+    kind: str,
+) -> None:
+    """``Customer Net`` sums the orders and the returns per customer; each
+    customer has one order, one to one. Filtered to order o1, the orders'
+    subquery keeps it, and both customers' returns count: 310. The orders
+    were taken for an extension of the anchor, the filter was applied to the
+    customers, and customer 2's return dropped out (110)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [_join("Orders", "Customers", "one-to-one")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    on_o1 = {"dataObject": "Orders", "column": "Orders Name", "operator": "equals", "value": "o1"}
+    measure = dict(_CUSTOMER_NET)
+    if kind == "measure":
+        measure["filters"] = [
+            {
+                "column": {"dataObject": "Orders", "column": "Orders Name"},
+                "operator": "equals",
+                "values": [{"dataType": "string", "valueString": "o1"}],
+            }
+        ]
+    statics = {"always": [{**on_o1, "enforce": "always"}], "relevant": [on_o1]}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": statics.get(kind, []),
+            "measures": {"Customer Net": measure},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 'o1', 10), (2, 2, 'o2', 0))
+      t(id, customers_id, name, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 100), (2, 2, 200))
+      t(id, customers_id, amount);
+    """
+    where = [_is("Orders.Orders Name", "o1")] if kind == "query" else []
+    assert _rows(model, setup, where=where, measures=["Customer Net"]) == [(310,)]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+def test_a_static_filter_reaches_subqueries_of_facts_joined_one_to_one_to_the_anchor(
+    enforced: bool,
+) -> None:
+    """The model keeps d1; each customer has one order and one return, both
+    one to one, the return on d2. With nothing only a conformed fact reaches,
+    the static filters were not taken into the subqueries, and the return
+    counted (110 for 10)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers", "one-to-one"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers", "one-to-one"), _join("Returns", "Dates")],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 100))
+      t(id, customers_id, dates_id, amount);
+    """
+    assert _rows(model, setup, measures=["Customer Net"]) == [(10,)]
+
+
+def _bridged_order_days(
+    *, returns_date: bool, order_day_date: bool, path: bool = True
+) -> dict[str, Any]:
+    """The orders reach their date through OrderDay, by a join or only by the
+    path ``p_od`` (declared where *path*); the returns reach an OrderDay
+    through a many-to-many bridge, and have a date of their own where
+    *returns_date*."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "OrderDay": [_join("OrderDay", "Dates")] if order_day_date else [],
+            "Bridge": [_join("Bridge", "OrderDay")],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "OrderDay"),
+                *([] if order_day_date else [_join("Orders", "Dates")]),
+            ],
+            "Returns": [
+                _join("Returns", "Customers"),
+                *([_join("Returns", "Dates")] if returns_date else []),
+                _join("Returns", "Bridge", "many-to-many"),
+            ],
+        }
+    )
+    if path:
+        _with_dated_path(objects, "OrderDay", "p_od", "od_date")
+    return objects
+
+
+_ORDER_DAY_PATH = [{"source": "OrderDay", "target": "Dates", "pathName": "p_od"}]
+
+
+@pytest.mark.parametrize("named", ["via", "path"])
+def test_an_order_date_filter_through_a_bridge_stays_out_of_the_returns_subquery(
+    named: str,
+) -> None:
+    """``Customer Net`` sums the orders and the returns per customer. Filtered
+    by the orders' date, through OrderDay, the order on d1 and every return
+    count: 310. The returns reach an OrderDay too, through a bridge: the
+    filter was placed in their subquery, whose plan does not take that way,
+    and it read their own date there (110)."""
+    objects = _bridged_order_days(returns_date=True, order_day_date=True, path=named == "path")
+    order_date = {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "via": "OrderDay",
+        "resultType": "string",
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "dimensions": {"Order Date": order_date} if named == "via" else {},
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orderday AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2)) t(id, dates_id, od_date);
+    CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1)) t(id, orderday_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, orderday_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 1, 200))
+      t(id, customers_id, dates_id, bridge_id, amount);
+    """
+    if named == "via":
+        where, paths = [_is("Order Date", "d1")], []
+    else:
+        where, paths = [_is("Dates.Dates Name", "d1")], _ORDER_DAY_PATH
+    assert _rows(model, setup, where=where, measures=["Customer Net"], paths=paths) == [(310,)]
+
+
+@pytest.mark.parametrize("kind", ["query", "always", "relevant"])
+def test_a_filter_a_subquery_reaches_only_by_another_facts_path_is_not_placed_there(
+    kind: str,
+) -> None:
+    """``Customer Net`` sums the orders and the returns per customer. The
+    returns reach Dates only through a bridge, an OrderDay and the orders'
+    named path from it. A filter on Dates was placed in their subquery, whose
+    plan leaves that path out, and the SQL read a table it never joined (a
+    binder error). It is placed where the plan joins its table: the orders'
+    subquery. A static filter the returns cannot apply is refused where
+    enforced, else named (``STATIC_FILTER_NOT_APPLIED``)."""
+    objects = _bridged_order_days(returns_date=False, order_day_date=False)
+    statics = {"always": [_always("Dates", "d1")], "relevant": [_relevant("Dates", "d1")]}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": statics.get(kind, []),
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orderday AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, od_date);
+    CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1)) t(id, orderday_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 1, 10))
+      t(id, customers_id, orderday_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 1, 200))
+      t(id, customers_id, bridge_id, amount);
+    """
+    where = [_is("Dates.Dates Name", "d1")] if kind == "query" else []
+    query = QueryObject.model_validate(
+        {
+            "select": {"measures": ["Customer Net"]},
+            "where": where,
+            "usePathNames": _ORDER_DAY_PATH,
+        }
+    )
+    if kind == "always":
+        with pytest.raises(ResolutionError) as raised:
+            CompilationPipeline().compile(query, model, "duckdb")
+        assert [e.code for e in raised.value.errors] == ["STATIC_FILTER_UNREACHABLE"]
+        return
+    result = CompilationPipeline().compile(query, model, "duckdb")
+    if kind == "relevant":
+        assert "STATIC_FILTER_NOT_APPLIED" in [w.code for w in result.warnings]
+    con = duckdb.connect()
+    con.execute(setup)
+    assert con.execute(result.sql).fetchall() == [(310,)]

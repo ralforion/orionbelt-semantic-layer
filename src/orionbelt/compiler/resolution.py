@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from orionbelt.ast.nodes import (
     BinaryOp,
@@ -1249,7 +1249,8 @@ def conformed_reach(
     sales per date. Objects the anchor reaches itself are left out - a filter
     on them restricts the anchor's rows in the ordinary WHERE. The fact's
     one-to-one extensions are its own (``JoinGraph.own_reach``), as its
-    subquery joins them, and the anchor's are the anchor's.
+    subquery joins them, and the anchor's are the anchor's, but for a
+    conformed fact joined to the anchor one to one, which stays a fact.
     """
     conformed = anchored_conformed_objects(model, measure, use_path_names)
     if not conformed:
@@ -1258,7 +1259,9 @@ def conformed_reach(
         model, measure, use_path_names
     )
     graph = JoinGraph.of(model, use_path_names=use_path_names or None)
-    anchored = graph.descendants(anchor) | graph.own_reach(anchor) if anchor else set()
+    anchored = (
+        graph.descendants(anchor) | graph.own_reach(anchor, avoid=conformed) if anchor else set()
+    )
     return {fact: graph.own_reach(fact) - anchored for fact in sorted(conformed)}
 
 
@@ -1360,28 +1363,55 @@ def conformed_join_steps(
     returns', or the returns' way there is shorter. Of a path named to one
     object from several, each source is kept or not on its own."""
     named, static = conformed_filter_reads(resolved, measure, fact)
-    facts = resolved.fact_objects | {resolved.base_object}
-    joinable = graph.reached_on_its_own(fact, facts)
-    # Through a bridge, a waypoint is the fact's only where no other fact
-    # reaches it as its own: the returns' bridged path is, the orders' date
-    # through a bridge is not.
-    others = set().union(*(graph.own_reach(other) for other in facts - {fact}))
-    own = (graph.own_reach(fact, one_each=True) | (graph.own_reach(fact) - others)) & joinable
-    graph = graph.with_paths_from(own).within(joinable)
-    ways: dict[str, Waypoint] = {}
-    for name, way in resolved.via_constraints.items():
-        if isinstance(way, str):
-            if way in own:
-                ways[name] = way
-        elif kept := [source for source in way if source in own]:
-            ways[name] = type(way)(kept)
-    return graph.find_join_path(
+    routes = subquery_routes(resolved, graph, fact)
+    return routes.graph.find_join_path(
         {fact},
         {fact} | named | static,
-        via_constraints=ways or None,
+        via_constraints=routes.ways or None,
         ambiguous=ambiguous,
         after=static,
     )
+
+
+class SubqueryRoutes(NamedTuple):
+    """How a conformed subquery on one fact is planned (``subquery_routes``)."""
+
+    #: The graph it plans on: what its fact reaches on its own, with only the
+    #: named paths from what it owns.
+    graph: JoinGraph
+    #: What a role or a path named through is the fact's.
+    owned: set[str]
+    #: The query's ways it takes: those through what it owns.
+    ways: dict[str, Waypoint]
+    #: What its plan can join: a filter placed in it reads only these.
+    reached: set[str]
+
+
+def subquery_routes(resolved: ResolvedQuery, graph: JoinGraph, fact: str) -> SubqueryRoutes:
+    """The routes of a conformed subquery on *fact*, for its join plan and for
+    placing filters in it alike, so a filter is placed only where the plan
+    joins what it reads, in the role it names.
+
+    It joins what *fact* reaches on its own (``JoinGraph.reached_on_its_own``),
+    and owns a role or a path named through what it reaches one row each
+    (``JoinGraph.own_reach``), or through a bridge to what no other fact
+    reaches: the returns' bridged path is theirs, the orders' date through a
+    bridge is not. Another fact's named paths are not in its graph."""
+    facts = resolved.fact_objects | {resolved.base_object}
+    joinable = graph.reached_on_its_own(fact, facts)
+    others = set().union(
+        *(graph.own_reach(other, avoid=facts - {other}) for other in facts - {fact})
+    )
+    owned = (graph.own_reach(fact, one_each=True) | (graph.own_reach(fact) - others)) & joinable
+    plan = graph.with_paths_from(owned).within(joinable)
+    ways: dict[str, Waypoint] = {}
+    for name, way in resolved.via_constraints.items():
+        if isinstance(way, str):
+            if way in owned:
+                ways[name] = way
+        elif kept := [source for source in way if source in owned]:
+            ways[name] = type(way)(kept)
+    return SubqueryRoutes(plan, owned, ways, plan.reached_on_its_own(fact, facts))
 
 
 def filter_tables(expression: Expr) -> set[str]:
@@ -3747,11 +3777,20 @@ class QueryResolver:
         single place to be applied and is refused (``FILTER_ON_CONFORMED_OBJECT``).
         """
         reach = ctx.conformed_reach
-        pushable = {name for facts in reach.values() for objs in facts.values() for name in objs}
-        if not pushable:
+        if not reach:
             return
+        # With nothing only a conformed fact reaches (each joins its anchor one
+        # to one), the static filters still go into the subqueries below.
+        pushable = {name for facts in reach.values() for objs in facts.values() for name in objs}
         computed = self._computed_measure_names(ctx)
         graph = JoinGraph.of(ctx.model, use_path_names=ctx.result.use_path_names or None)
+        routes: dict[str, SubqueryRoutes] = {}
+
+        def routes_of(fact: str) -> SubqueryRoutes:
+            if fact not in routes:
+                routes[fact] = subquery_routes(ctx.result, graph, fact)
+            return routes[fact]
+
         kept: list[ResolvedFilter] = []
         # The model's static filters the anchors apply, as the model declares
         # them (a query filter repeating one counts as that filter), each
@@ -3785,15 +3824,30 @@ class QueryResolver:
                     continue
             facts: dict[str, list[str]] = {}
             missing: list[str] = []
+            # Subqueries reaching what it reads only by another fact's way.
+            blocked: list[str] = []
             for name in computed:
                 # Every conformed fact reaching it: a dimension both facts join
                 # restricts both, whatever they are called.
                 # And each role's waypoint: a fact that cannot reach it would
                 # read the table in another role.
-                fitting = [
+                reaching = [
                     fact
                     for fact, objs in reach.get(name, {}).items()
                     if (tables - apart) | waypoints <= objs and apart <= graph.own_reach(fact)
+                ]
+                # Placed only where the subquery's plan joins what it reads, in
+                # the role it names (``subquery_routes``).
+                fitting = [
+                    fact
+                    for fact in reaching
+                    if tables | waypoints <= routes_of(fact).reached
+                    and waypoints <= routes_of(fact).owned
+                ]
+                blocked += [
+                    f"the subquery of '{name}' on '{fact}'"
+                    for fact in reaching
+                    if fact not in fitting
                 ]
                 if fitting:
                     facts[name] = fitting
@@ -3806,6 +3860,19 @@ class QueryResolver:
                 if not reaches and (not on_base or name in reach and tables & pushable):
                     missing.append(name)
             read = ", ".join(sorted((tables & pushable) | apart))
+            # A static filter the anchor does not apply holds in each
+            # subquery reading its table: one that reaches it only by another
+            # fact's way cannot apply it.
+            if blocked and pushed.static and not on_base:
+                where = ", ".join(blocked)
+                if pushed.enforced:
+                    ctx.errors.append(
+                        static_filter_unreachable_error(f"static filter on '{read}'", read, where)
+                    )
+                    continue
+                filter_resolution.report_unapplied_static_filter(
+                    [], ctx.result.warnings, None, read, where
+                )
             # Kept for a union leg that reads it natively, the filter reaches
             # the planner, whose legs name what they skip.
             native = len(facts) + len(missing) < len(computed)

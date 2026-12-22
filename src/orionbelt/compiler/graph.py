@@ -368,14 +368,22 @@ class JoinGraph:
         """*graph*, rebuilt from this one, held to the same objects."""
         return graph if self._within is None else graph.within(set(self._within))
 
-    def own_reach(self, fact: str, *, one_each: bool = False) -> set[str]:
+    def own_reach(
+        self, fact: str, *, one_each: bool = False, avoid: Iterable[str] = ()
+    ) -> set[str]:
         """*fact*, its one-to-one extensions (an object joining it one to one,
         walked backwards from it, and theirs) and what these join forwards,
         not through an unnest: what *fact*'s own rows read. With *one_each*,
         not through a many-to-many join either, which repeats them: a role or
-        a path named through one of these is *fact*'s."""
+        a path named through one of these is *fact*'s. Never into *avoid*:
+        another fact, also one joined to *fact* one to one."""
         return self._reached(
-            fact, frozenset(), through_unnest=False, through_bridges=not one_each, detours=False
+            fact,
+            frozenset(avoid) - {fact},
+            through_unnest=False,
+            through_bridges=not one_each,
+            detours=False,
+            avoid=True,
         )
 
     def reached_on_its_own(self, fact: str, facts: Iterable[str]) -> set[str]:
@@ -386,7 +394,9 @@ class JoinGraph:
         orders share with the returns, neither the returns, nor a lookup or an
         extension of theirs, nor a fact a mapping leads to are the orders'."""
         others = set(facts) - {fact}
-        stop = others.union(*(self.own_reach(other) for other in others))
+        stop = others.union(
+            *(self.own_reach(other, avoid=set(facts) - {other}) for other in others)
+        )
         return self._reached(
             fact, frozenset(stop), through_unnest=True, through_bridges=True, detours=True
         )
@@ -399,16 +409,18 @@ class JoinGraph:
         through_unnest: bool,
         through_bridges: bool,
         detours: bool,
+        avoid: bool = False,
     ) -> set[str]:
         """The walk behind ``own_reach`` and ``reached_on_its_own``.
 
         Each object is reached at best 0 as *fact* or an extension of it, 1 by
         joins forwards from there, or 2 by a route that walked another join
-        backwards, which *detours* allows short of *stop*. A better way in
-        reaches at least what a worse one does.
+        backwards, which *detours* allows short of *stop*; with *avoid*, no
+        way enters *stop*. A better way in reaches at least what a worse one
+        does.
         """
         best = {fact: 0}
-        frontier = [fact]
+        frontier = [fact] if fact in self._traversable else []
         while frontier:
             here = frontier.pop()
             way = best[here]
@@ -426,7 +438,7 @@ class JoinGraph:
                     step = 0
                 else:
                     step = 2
-                if step == 2 and (not detours or there in stop):
+                if step == 2 and (not detours or there in stop) or avoid and there in stop:
                     continue
                 if best.get(there, 3) <= step:
                     continue

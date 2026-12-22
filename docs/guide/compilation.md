@@ -735,8 +735,10 @@ that walks another join backwards, from a table the fact shares with another fac
 profile), ends at that other fact, its lookups and its extensions, so the subquery takes
 no role, named path or nearer way through them. A role or path counts as the fact's only
 through what it reaches one row each, not through an unnested array, and through a
-many-to-many bridge only to what no other fact reaches. Filters and static filters through
-the fact's extension are applied in its subquery, and through the anchor's, to the anchor.
+many-to-many bridge only to what no other fact reaches. A filter is placed in a subquery
+only where that subquery's plan joins what it reads, in the role it names. Filters and
+static filters through the fact's extension are applied in its subquery, and through the
+anchor's, to the anchor; a fact joined to the anchor one to one stays a fact.
 A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per
