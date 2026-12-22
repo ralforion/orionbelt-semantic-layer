@@ -4621,7 +4621,7 @@ def _static_filters_applied(
         result=SimpleNamespace(conformed_filters={}, warnings=[]),
         errors=[],
     )
-    graph = SimpleNamespace(descendants_without_fanout=lambda fact, through_unnest: set(tables))
+    graph = SimpleNamespace(own_reach=lambda fact, one_each=False: set(tables))
     statics = [
         (ResolvedFilter(ColumnRef("id", table), static=True, enforced=True), frozenset[str]())
         for table in tables
@@ -5689,3 +5689,222 @@ def test_a_filter_through_the_conformed_facts_extension_is_placed_in_its_subquer
         where = [_is("Dates.Dates Name", "d1")]
         paths = [{"source": "ReturnExt", "target": "Dates", "pathName": "p_rx"}]
     assert _rows(model, setup, where=where, measures=[measure], paths=paths) == [(200,)]
+
+
+@pytest.mark.parametrize("kind", ["query", "always", "relevant"])
+@pytest.mark.parametrize("by_date", [False, True], ids=["total", "by-date"])
+def test_a_date_both_facts_reach_through_extensions_filters_the_anchor_too(
+    by_date: bool, kind: str
+) -> None:
+    """The orders and the returns each reach their date through an extension,
+    one to one. Filtered to d1, the order on d1 and its customer's return on
+    d1 count: 110. The anchor's extension was not counted as the anchor's, so
+    Dates looked like the returns' alone and the filter left the orders
+    unfiltered (160); grouped by the date, it held."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers")],
+            "OrderExt": [_join("OrderExt", "Orders", "one-to-one"), _join("OrderExt", "Dates")],
+            "Returns": [_join("Returns", "Customers")],
+            "ReturnExt": [
+                _join("ReturnExt", "Returns", "one-to-one"),
+                _join("ReturnExt", "Dates"),
+            ],
+        }
+    )
+    statics = {"always": [_always("Dates", "d1")], "relevant": [_relevant("Dates", "d1")]}
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": statics.get(kind, []),
+            "dimensions": {
+                "Date": {"dataObject": "Dates", "column": "Dates Name", "resultType": "string"}
+            },
+            "measures": {"Order Refunds": _refunds_per("Orders")},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 2, 50))
+      t(id, customers_id, amount);
+    CREATE TABLE orderext AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2))
+      t(id, orders_id, dates_id);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 100), (2, 2, 200))
+      t(id, customers_id, amount);
+    CREATE TABLE returnext AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2))
+      t(id, returns_id, dates_id);
+    """
+    where = [_is("Dates.Dates Name", "d1")] if kind == "query" else []
+    dims = ["Date"] if by_date else []
+    rows = _rows(model, setup, where=where, measures=["Order Refunds"], dimensions=dims)
+    assert rows == ([("d1", 110)] if by_date else [(110,)])
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("named", [None, "via", "path"])
+def test_another_facts_role_through_a_bridge_is_not_the_subquerys(
+    named: str | None, enforced: bool
+) -> None:
+    """The model keeps d1. The orders reach their date through OrderDay; the
+    returns have one of their own, and reach an OrderDay too, through a
+    many-to-many bridge. Filtered by the orders' date, or with its path
+    named, the returns' subquery took that role through the bridge, which
+    repeats their rows, and its static filter was left to the anchor's rows
+    (310 for 110)."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "OrderDay": [_join("OrderDay", "Dates")],
+            "Bridge": [_join("Bridge", "OrderDay")],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "OrderDay")],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "Dates"),
+                _join("Returns", "Bridge", "many-to-many"),
+            ],
+        }
+    )
+    if named == "path":
+        _with_dated_path(objects, "OrderDay", "p_od", "od_date")
+    order_date = {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "via": "OrderDay",
+        "resultType": "string",
+    }
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "dimensions": {"Order Date": order_date} if named == "via" else {},
+            "measures": {"Order Refunds": _refunds_per("Orders")},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orderday AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2)) t(id, dates_id, od_date);
+    CREATE TABLE bridge AS SELECT * FROM (VALUES (1, 1), (1, 1)) t(id, orderday_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, orderday_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 1, 200))
+      t(id, customers_id, dates_id, bridge_id, amount);
+    """
+    where = [_is("Order Date", "d1")] if named == "via" else []
+    paths = [{"source": "OrderDay", "target": "Dates", "pathName": "p_od"}]
+    rows = _rows(
+        model,
+        setup,
+        where=where,
+        measures=["Order Refunds"],
+        paths=paths if named == "path" else [],
+    )
+    assert rows == [(110,)]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("anchor", ["Orders", "Customers"])
+def test_a_static_filter_holds_on_the_date_of_the_conformed_facts_extension(
+    anchor: str, enforced: bool
+) -> None:
+    """The model keeps d1. The orders have a date; the returns' date is their
+    extension's, one to one. Anchored at the orders, the returns' subquery
+    looked for the static filter's table by forward joins only, found none
+    and summed every return (310 for 110), where anchored at the customers it
+    held."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers")],
+            "ReturnExt": [
+                _join("ReturnExt", "Returns", "one-to-one"),
+                _join("ReturnExt", "Dates"),
+            ],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "measures": {"Net": _refunds_anchored_at(anchor)},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 100), (2, 1, 200))
+      t(id, customers_id, amount);
+    CREATE TABLE returnext AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2))
+      t(id, returns_id, dates_id);
+    """
+    assert _rows(model, setup, measures=["Net"]) == [(110,)]
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("counted", [False, True], ids=["alone", "details-counted"])
+def test_another_facts_extension_is_no_nearer_way_for_a_subquery(
+    counted: bool, enforced: bool
+) -> None:
+    """The model keeps d1; ``Customer Net`` sums the orders and the returns
+    per customer. The orders reach their date through O1, O2 and O3, and have
+    a profile, one to one; the returns' details, one to one onto both the
+    returns and the profiles, hold the returns' date. The way through the
+    profile and the details was the orders' nearest, and their subquery kept
+    the order whose profile's return is on d1 (250 for 210), unless
+    ``Details Count`` made the details a fact."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Profile": [],
+            "O1": [_join("O1", "O2")],
+            "O2": [_join("O2", "O3")],
+            "O3": [_join("O3", "Dates")],
+            "Orders": [
+                _join("Orders", "Customers"),
+                _join("Orders", "O1"),
+                _join("Orders", "Profile", "one-to-one"),
+            ],
+            "Details": [
+                _join("Details", "Profile", "one-to-one"),
+                _join("Details", "Returns", "one-to-one"),
+                _join("Details", "Dates"),
+            ],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_always("Dates", "d1") if enforced else _relevant("Dates", "d1")],
+            "measures": {"Customer Net": _CUSTOMER_NET},
+        }
+    )
+    setup = """
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE o1 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, o2_id);
+    CREATE TABLE o2 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, o3_id);
+    CREATE TABLE o3 AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, dates_id);
+    CREATE TABLE details AS SELECT * FROM (VALUES (1, 1, 1, 1), (2, 2, 2, 2))
+      t(id, profile_id, returns_id, dates_id);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 2, 10), (2, 1, 2, 1, 50))
+      t(id, customers_id, o1_id, profile_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 200), (2, 1, 400))
+      t(id, customers_id, amount);
+    """
+    measures = ["Customer Net", *(["Details Count"] if counted else [])]
+    assert _rows(model, setup, measures=measures) == [(210, 1) if counted else (210,)]

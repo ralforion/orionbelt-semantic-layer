@@ -1249,7 +1249,7 @@ def conformed_reach(
     sales per date. Objects the anchor reaches itself are left out - a filter
     on them restricts the anchor's rows in the ordinary WHERE. The fact's
     one-to-one extensions are its own (``JoinGraph.own_reach``), as its
-    subquery joins them.
+    subquery joins them, and the anchor's are the anchor's.
     """
     conformed = anchored_conformed_objects(model, measure, use_path_names)
     if not conformed:
@@ -1258,7 +1258,7 @@ def conformed_reach(
         model, measure, use_path_names
     )
     graph = JoinGraph.of(model, use_path_names=use_path_names or None)
-    anchored = graph.descendants(anchor) | {anchor} if anchor else set()
+    anchored = graph.descendants(anchor) | graph.own_reach(anchor) if anchor else set()
     return {fact: graph.own_reach(fact) - anchored for fact in sorted(conformed)}
 
 
@@ -1352,15 +1352,21 @@ def conformed_join_steps(
     filters: by the routes the query names, the model's static filters after
     the rest (``conformed_filter_reads``). The subquery joins only what *fact*
     reaches on its own (``JoinGraph.reached_on_its_own``), and takes a way or
-    a path the query names only through its ``own_reach``, not through an
-    unnest nor another fact's (the returns' date, through Returns, from a
+    a path the query names only through what it reaches one row each
+    (``JoinGraph.own_reach``) or through a bridge to what no other fact
+    reaches, not through an unnest nor another fact's (the returns' date, through Returns, from a
     profile they share with the orders). So in the orders' subquery a static
     filter on Dates reads the orders' date, though the query filters the
     returns', or the returns' way there is shorter. Of a path named to one
     object from several, each source is kept or not on its own."""
     named, static = conformed_filter_reads(resolved, measure, fact)
-    joinable = graph.reached_on_its_own(fact, resolved.fact_objects | {resolved.base_object})
-    own = graph.own_reach(fact) & joinable
+    facts = resolved.fact_objects | {resolved.base_object}
+    joinable = graph.reached_on_its_own(fact, facts)
+    # Through a bridge, a waypoint is the fact's only where no other fact
+    # reaches it as its own: the returns' bridged path is, the orders' date
+    # through a bridge is not.
+    others = set().union(*(graph.own_reach(other) for other in facts - {fact}))
+    own = (graph.own_reach(fact, one_each=True) | (graph.own_reach(fact) - others)) & joinable
     graph = graph.with_paths_from(own).within(joinable)
     ways: dict[str, Waypoint] = {}
     for name, way in resolved.via_constraints.items():
@@ -3899,9 +3905,10 @@ class QueryResolver:
         written or not, apart or in an AND group, the query takes the same
         routes.
 
-        Reached one row each, by declared joins (``descendants_without_fanout``,
-        no unnest) or by the joins the subquery makes, a one-to-one walked
-        backwards included, for its other filters, static ones too. Then the
+        Reached one row each, by the fact's own joins (``JoinGraph.own_reach``:
+        forwards and its one-to-one extensions, no unnest, no bridge) or by
+        the joins the subquery makes, a one-to-one walked backwards included,
+        for its other filters, static ones too. Then the
         route the subquery takes decides: one through an unnest or a join
         that repeats rows would count a return once per match. So each filter
         is added where the subquery, applying it with those added so far,
@@ -3927,7 +3934,7 @@ class QueryResolver:
                 key = (name, fact)
                 given = ctx.result.conformed_filters.get(key, [])
                 own = [wf for wf in given if wf not in anchors]
-                declared = graph.descendants_without_fanout(fact, through_unnest=False)
+                declared = graph.own_reach(fact, one_each=True)
                 reach = declared
                 applied: list[ResolvedFilter] = []
                 # Each set of filters added, with those they were added to.

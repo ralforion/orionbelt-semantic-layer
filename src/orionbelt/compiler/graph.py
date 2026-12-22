@@ -368,26 +368,37 @@ class JoinGraph:
         """*graph*, rebuilt from this one, held to the same objects."""
         return graph if self._within is None else graph.within(set(self._within))
 
-    def own_reach(self, fact: str) -> set[str]:
+    def own_reach(self, fact: str, *, one_each: bool = False) -> set[str]:
         """*fact*, its one-to-one extensions (an object joining it one to one,
         walked backwards from it, and theirs) and what these join forwards,
-        not through an unnest: what *fact*'s own rows read, one each. A role
-        or a path named through one of these is *fact*'s."""
-        return self._reached(fact, frozenset(), through_unnest=False, detours=False)
+        not through an unnest: what *fact*'s own rows read. With *one_each*,
+        not through a many-to-many join either, which repeats them: a role or
+        a path named through one of these is *fact*'s."""
+        return self._reached(
+            fact, frozenset(), through_unnest=False, through_bridges=not one_each, detours=False
+        )
 
     def reached_on_its_own(self, fact: str, facts: Iterable[str]) -> set[str]:
         """What a plan from *fact* may join: its ``own_reach``, what an unnest
         leads to from there, and what a route walking another join backwards
         (from a table *fact* shares with others) reaches, short of each other
         of *facts* and what one of them joins forwards: from a profile the
-        orders share with the returns, neither the returns, nor a lookup of
-        theirs, nor a fact a mapping leads to are the orders'."""
+        orders share with the returns, neither the returns, nor a lookup or an
+        extension of theirs, nor a fact a mapping leads to are the orders'."""
         others = set(facts) - {fact}
-        stop = others.union(*(self.descendants_without_unnest(other) for other in others))
-        return self._reached(fact, frozenset(stop), through_unnest=True, detours=True)
+        stop = others.union(*(self.own_reach(other) for other in others))
+        return self._reached(
+            fact, frozenset(stop), through_unnest=True, through_bridges=True, detours=True
+        )
 
     def _reached(
-        self, fact: str, stop: frozenset[str], *, through_unnest: bool, detours: bool
+        self,
+        fact: str,
+        stop: frozenset[str],
+        *,
+        through_unnest: bool,
+        through_bridges: bool,
+        detours: bool,
     ) -> set[str]:
         """The walk behind ``own_reach`` and ``reached_on_its_own``.
 
@@ -403,7 +414,10 @@ class JoinGraph:
             way = best[here]
             for there in self._traversable.successors(here):
                 if self._directed.has_edge(here, there):
-                    if not through_unnest and self._directed.edges[here, there].get("nested"):
+                    edge = self._directed.edges[here, there]
+                    if not through_unnest and edge.get("nested"):
+                        continue
+                    if not through_bridges and edge["cardinality"] == Cardinality.MANY_TO_MANY:
                         continue
                     step = 2 if way == 2 else 1
                 elif way == 0 and (

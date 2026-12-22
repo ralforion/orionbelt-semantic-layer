@@ -732,10 +732,11 @@ its data object applies it to its own rows, whatever role of that object the que
 filters (the returns' date or the orders' date). A subquery joins only what its fact
 reaches on its own: by joins forwards, its one-to-one extensions and what they join. A route
 that walks another join backwards, from a table the fact shares with another fact (a
-profile), ends at that other fact and at its lookups, so the subquery takes no role, named
-path or nearer way through them. A role or path counts as the fact's only through what it
-reaches one row each, not through an unnested array, and a filter through the fact's
-extension is applied in its subquery.
+profile), ends at that other fact, its lookups and its extensions, so the subquery takes
+no role, named path or nearer way through them. A role or path counts as the fact's only
+through what it reaches one row each, not through an unnested array, and through a
+many-to-many bridge only to what no other fact reaches. Filters and static filters through
+the fact's extension are applied in its subquery, and through the anchor's, to the anchor.
 A filter whose
 joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
 fact itself. So is one the subquery reaches by unnesting an array (a row per
