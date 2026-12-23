@@ -55,6 +55,7 @@ from orionbelt.compiler.resolution import (
     ResolvedQuery,
     computed_measures,
     dimension_value_type,
+    filter_on_conformed_object_error,
     make_column_expr,
     make_dimension_expr,
     union_integer_type,
@@ -496,7 +497,8 @@ class CFLPlanner:
             return
         tables: set[str] = set()
         self._collect_table_refs(wf.expression, tables)
-        if wf.static:
+        # A query repeating an enforced static filter keeps it enforced.
+        if wf.static or wf.enforced:
             self._skip_static_filter_outside_leg(wf, tables, unapplied, resolved)
         else:
             self._skip_filter_outside_leg(tables, unapplied, resolved)
@@ -739,6 +741,8 @@ class CFLPlanner:
         # and the measure's source object with minimal hops.
         union_legs: list[Select] = []
         leg_infos: list[CflLegInfo] = []
+        # The filters some leg applies whole.
+        applied: list[ResolvedFilter] = []
         # Measures a leg's own joins replicate the object of, with the leg and
         # the leg's view of the query (its joins) that found them.
         leg_dedup: dict[str, tuple[str, int, ResolvedQuery]] = {}
@@ -1118,6 +1122,7 @@ class CFLPlanner:
                     else:
                         missing |= condition_objects - leg_objects
                 if not missing:
+                    applied.append(wf)
                     continue
                 # Enforcement first: a query repeating an enforced static
                 # filter makes it the query's, and it stays enforced.
@@ -1141,6 +1146,12 @@ class CFLPlanner:
                     self._skip_filter_outside_leg(missing, unfiltered, resolved)
 
             union_legs.append(leg_builder.build())
+
+        # A filter no conformed subquery applies, kept for the parts whose own
+        # plans decide: one of them has to apply it.
+        for wf, _reads in filter_reads:
+            if wf.unplaced_reads and not any(wf is done for done in applied):
+                raise ResolutionError([filter_on_conformed_object_error(wf.unplaced_reads)])
 
         self._reject_unprojected_via_dimensions(resolved, projected, measures_by_object)
 

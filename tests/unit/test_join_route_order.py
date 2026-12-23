@@ -7395,3 +7395,92 @@ def test_a_union_part_reads_paths_named_from_several_objects_by_its_own_plan(
     totals = {"Order Refunds": 110, "Shipment Refunds": 290}
     expected = [tuple(totals[m] for m in measures)]
     assert _outcome(_two_dated_anchors(shipments), _TWO_DATED_ANCHORS_SETUP, query) == expected
+
+
+@pytest.mark.parametrize("repeated", [False, True], ids=["model", "repeated"])
+@pytest.mark.parametrize(
+    ("customers_dated", "expected"),
+    [(False, ["STATIC_FILTER_UNREACHABLE"]), (True, [(10, 1, 200)])],
+    ids=["undated", "customers-dated"],
+)
+def test_an_enforced_filter_the_query_repeats_stays_enforced_in_a_union(
+    customers_dated: bool, expected: Any, repeated: bool
+) -> None:
+    """The model keeps d1, enforced. ``Customer Total`` reads it inside its
+    subqueries, beside ``Customers Count`` on the same union part, which
+    therefore skips it: the count cannot apply it, and the query is refused.
+    Repeated in the query, the filter was the query's and the count was
+    computed without it, with a warning (2). Where the customers have a date
+    of their own, their part applies it."""
+    model = _returns_one_to_one(customers_dated=customers_dated, enforced=True)
+    query: dict[str, Any] = {
+        "select": {"measures": ["Customer Total", "Customers Count", "Refunds"]}
+    }
+    if repeated:
+        query["where"] = [_is("Dates.Dates Name", "d1")]
+    setup = _returns_one_to_one_setup(customers_dated=customers_dated)
+    assert _outcome(model, setup, query) == expected
+
+
+def _either_model() -> SemanticModel:
+    """The orders, the shipments and the returns of a customer, with the
+    anchored measures of the orders and of the shipments and the plain sums
+    of the shipments and of the returns."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Shipment Refunds": _refunds_per("Shipments"),
+                "Shipped": {
+                    "columns": [{"dataObject": "Shipments", "column": "Shipments Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                },
+                "Refunds": _REFUNDS,
+            },
+        }
+    )
+
+
+_EITHER_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 1, 50)) t(id, customers_id, amount);
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 1, 70))
+  t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 100), (2, 1, 200)) t(id, customers_id, amount);
+"""
+
+
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Order Refunds"], ["FILTER_ON_CONFORMED_OBJECT"]),
+        (["Order Refunds", "Shipped"], ["FILTER_ON_CONFORMED_OBJECT"]),
+        (["Shipped", "Order Refunds"], ["FILTER_ON_CONFORMED_OBJECT"]),
+        (["Order Refunds", "Shipment Refunds"], ["FILTER_ON_CONFORMED_OBJECT"]),
+        (["Order Refunds", "Refunds"], [(660, 100)]),
+    ],
+)
+def test_a_filter_no_part_of_a_union_applies_is_refused_whatever_is_added(
+    measures: list[str], expected: Any
+) -> None:
+    """``Returns Amount = 100 OR Customers ID = 999`` reads the returns,
+    which ``Order Refunds`` reads only as per-customer totals, and the
+    customers beside them: it is refused. Beside ``Shipped``, whose part
+    cannot join the returns either, it was left to that part and applied
+    nowhere (660 and 90, no WHERE). Beside ``Refunds``, whose part reads it,
+    it is applied there, and ``Order Refunds`` is named
+    (``FILTER_NOT_APPLIED``)."""
+    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
+    query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
+    assert _outcome(_either_model(), _EITHER_SETUP, query) == expected

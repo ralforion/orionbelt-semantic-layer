@@ -754,6 +754,9 @@ and named in a `FILTER_NOT_APPLIED` warning. A part whose measures conform no fa
 filter wherever its own plan joins what the filter reads, as the measure alone does: the
 shipments' own date, beside paths named for the orders and the returns. Each part decides by its
 own plan, not by the object the query is based on, so renaming a data object changes no total.
+A filter that no subquery and no part can apply is refused (`FILTER_ON_CONFORMED_OBJECT`),
+whatever measures are added beside it. A part that cannot apply an enforced filter refuses the
+query (`STATIC_FILTER_UNREACHABLE`), also where the query repeats that filter.
 Adding a measure to a query changes no other measure's filtered total, except that a measure
 sharing a part with such an anchored measure loses the filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the

@@ -1384,6 +1384,26 @@ def _sources(way: Waypoint | None) -> set[str]:
     return {way} if isinstance(way, str) else set(way)
 
 
+def filter_on_conformed_object_error(objects: Iterable[str]) -> SemanticError:
+    """A filter reading *objects*, which an anchored measure reaches only as
+    per-key totals, beside objects outside them: no subquery or plan can
+    apply it."""
+    listed = ", ".join(f"'{name}'" for name in sorted(objects))
+    return SemanticError(
+        code="FILTER_ON_CONFORMED_OBJECT",
+        message=(
+            f"A filter reads {listed}, which an anchored measure reaches only "
+            f"by aggregating it to a shared key, together with data objects "
+            f"outside it. Such a filter is applied before the aggregation, "
+            f"inside the conformed subquery, so it can read only what that "
+            f"subquery reads. This covers the query's own filters and the "
+            f"model's static ones alike."
+        ),
+        path="where",
+        hint=(f"Split the condition: one on {listed} alone, and one on the anchor's side."),
+    )
+
+
 def measure_filter_unreachable_error(measure: str, fact: str, objects: set[str]) -> SemanticError:
     """A measure's own filter its conformed subquery on *fact* cannot join:
     the fact reaches *objects* only by another fact's way (a role, a named
@@ -1954,6 +1974,11 @@ class ResolvedFilter:
     #: union leg holding one of these or of ``conformed_for`` skips it and names
     #: its other measures (``FILTER_NOT_APPLIED``).
     unapplied_for: frozenset[str] = frozenset()
+    #: What this filter reads on a conformed fact's side, where no conformed
+    #: subquery applies it and no anchor's union part reads it: kept for the
+    #: parts whose measures conform no fact, it is refused
+    #: (``FILTER_ON_CONFORMED_OBJECT``) unless one of their plans applies it.
+    unplaced_reads: frozenset[str] = frozenset()
     #: The roles each condition tests, as ``(data object, via)``, one entry
     #: per condition of :func:`~orionbelt.compiler.filter_resolution.conjuncts`,
     #: in that order; empty when the filter tests no role. Recorded as the
@@ -3936,6 +3961,9 @@ class QueryResolver:
             missing: list[str] = []
             # Measures whose union leg applies it as well as their subquery.
             on_legs: set[str] = set()
+            # Measures conforming no fact, in a union, whose own part's plan
+            # decides whether it reads the filter.
+            deferred: list[str] = []
             # Subqueries reaching what it reads only by another fact's way.
             blocked: list[str] = []
             for name in computed:
@@ -3991,12 +4019,8 @@ class QueryResolver:
                 # fact's that it reads. In a union, a measure conforming no fact
                 # has a part of its own, which applies it where its plan joins
                 # what it reads, or names the measure.
-                if (
-                    not reaches
-                    and (not on_base or name in reach and tables & pushable)
-                    and (reach.get(name) or not in_union)
-                ):
-                    missing.append(name)
+                if not reaches and (not on_base or name in reach and tables & pushable):
+                    (missing if reach.get(name) or not in_union else deferred).append(name)
             read = ", ".join(sorted((tables & pushable) | apart))
             # A static filter the anchor does not apply holds in each
             # subquery reading its table: one that reaches it only by another
@@ -4013,8 +4037,12 @@ class QueryResolver:
                 )
             # Kept for a union leg that reads it natively, the filter reaches
             # the planner, whose legs name what they skip.
-            native = len(facts) + len(missing) < len(computed) or bool(on_legs)
-            if not facts and not native:
+            native = len(facts) + len(missing) + len(deferred) < len(computed) or bool(on_legs)
+            # Else it is kept for the parts whose own plans decide, and refused
+            # unless one of them applies it.
+            unplaced = not facts and not native and (not wf.static or wf.enforced)
+            legs_decide = native or bool(deferred)
+            if not facts and not legs_decide:
                 if on_base and not missing:
                     continue
                 if not wf.static or wf.enforced:
@@ -4033,11 +4061,11 @@ class QueryResolver:
                         )
                     )
                     continue
-                if not native and wf.static:
+                if not legs_decide and wf.static:
                     filter_resolution.report_unapplied_static_filter(
                         [], ctx.result.warnings, None, read, names
                     )
-                elif not native:
+                elif not legs_decide:
                     filter_resolution.report_unapplied_query_filter(
                         ctx.result.warnings, read, names
                     )
@@ -4048,10 +4076,17 @@ class QueryResolver:
                     bucket = ctx.result.conformed_filters.setdefault((name, fact), [])
                     if pushed not in bucket:
                         bucket.append(pushed)
-            if not on_base and native:
+            if not on_base and legs_decide:
                 # Measures on a union leg that reaches the filter natively.
                 inside = frozenset(facts) - on_legs
-                kept.append(replace(wf, conformed_for=inside, unapplied_for=frozenset(missing)))
+                kept.append(
+                    replace(
+                        wf,
+                        conformed_for=inside,
+                        unapplied_for=frozenset(missing),
+                        unplaced_reads=frozenset((tables & pushable) | apart if unplaced else ()),
+                    )
+                )
                 self._note_static(statics, pushed, inside)
         ctx.result.where_filters = kept
         self._static_filters_in_conformed_facts(ctx, graph, statics)
@@ -4346,22 +4381,7 @@ class QueryResolver:
 
     @staticmethod
     def _refuse_filter_on_conformed_object(ctx: _ResolutionContext, objects: set[str]) -> None:
-        listed = ", ".join(f"'{name}'" for name in sorted(objects))
-        ctx.errors.append(
-            SemanticError(
-                code="FILTER_ON_CONFORMED_OBJECT",
-                message=(
-                    f"A filter reads {listed}, which an anchored measure reaches only "
-                    f"by aggregating it to a shared key, together with data objects "
-                    f"outside it. Such a filter is applied before the aggregation, "
-                    f"inside the conformed subquery, so it can read only what that "
-                    f"subquery reads. This covers the query's own filters and the "
-                    f"model's static ones alike."
-                ),
-                path="where",
-                hint=(f"Split the condition: one on {listed} alone, and one on the anchor's side."),
-            )
-        )
+        ctx.errors.append(filter_on_conformed_object_error(objects))
 
     @staticmethod
     def _check_fill(ctx: _ResolutionContext, query: QueryObject) -> None:
