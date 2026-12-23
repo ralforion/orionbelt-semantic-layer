@@ -478,6 +478,29 @@ class CFLPlanner:
             raise ResolutionError([static_filter_unreachable_error(label, unreachable, where)])
         report_unapplied_static_filter([], resolved.warnings, None, unreachable, names)
 
+    def _skip_unapplied_filter(
+        self,
+        wf: ResolvedFilter,
+        measures: list[ResolvedMeasure],
+        model: SemanticModel,
+        resolved: ResolvedQuery,
+    ) -> None:
+        """Name the measures of a leg computed without *wf*
+        (``unapplied_for``), which the leg skips."""
+        unapplied = [
+            m
+            for m in measures
+            if computed_measures(model, m.component_measures or [m.name]) & wf.unapplied_for
+        ]
+        if not unapplied:
+            return
+        tables: set[str] = set()
+        self._collect_table_refs(wf.expression, tables)
+        if wf.static:
+            self._skip_static_filter_outside_leg(wf, tables, unapplied, resolved)
+        else:
+            self._skip_filter_outside_leg(tables, unapplied, resolved)
+
     @staticmethod
     def _skip_filter_outside_leg(
         missing: set[str], measures: list[ResolvedMeasure], resolved: ResolvedQuery
@@ -732,11 +755,13 @@ class CFLPlanner:
             leg_bases = computed_measures(
                 model, (name for m in measures for name in (m.component_measures or [m.name]))
             )
-            leg_filters = [
-                (wf, reads)
-                for wf, reads in filter_reads
-                if not (leg_bases and leg_bases <= wf.conformed_for)
-            ]
+            # Nor one its measures are computed without, which it names.
+            leg_filters: list[tuple[ResolvedFilter, set[str]]] = []
+            for wf, reads in filter_reads:
+                if leg_bases and leg_bases <= wf.conformed_for | wf.unapplied_for:
+                    self._skip_unapplied_filter(wf, measures, model, resolved)
+                else:
+                    leg_filters.append((wf, reads))
             filter_objects: set[str] = set().union(*(reads for _, reads in leg_filters))
 
             # Compute reachability from this leg's fact object upfront.

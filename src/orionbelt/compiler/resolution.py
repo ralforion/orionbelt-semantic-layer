@@ -1259,9 +1259,13 @@ def conformed_reach(
         model, measure, use_path_names
     )
     graph = JoinGraph.of(model, use_path_names=use_path_names or None)
-    anchored = (
-        graph.descendants(anchor) | graph.own_reach(anchor, avoid=conformed) if anchor else set()
-    )
+    anchored: set[str] = set()
+    if anchor:
+        # By the anchor's own plan: not through a path that plan drops
+        # (``JoinGraph.planned_from``), such as a secondary join walked back
+        # into the anchor itself.
+        plan, _ = graph.planned_from({anchor}, {})
+        anchored = plan.descendants(anchor) | plan.own_reach(anchor, avoid=conformed)
     return {fact: graph.own_reach(fact) - anchored for fact in sorted(conformed)}
 
 
@@ -1945,6 +1949,10 @@ class ResolvedFilter:
     #: The anchored measures that read this filter inside a conformed fact's
     #: subquery (``conformed_filters``) rather than in the leg's WHERE.
     conformed_for: frozenset[str] = frozenset()
+    #: The measures computed without this filter: their union leg does not
+    #: read it in the role the query names. A leg whose measures are all these
+    #: or ``conformed_for`` skips it and names these (``FILTER_NOT_APPLIED``).
+    unapplied_for: frozenset[str] = frozenset()
     #: The roles each condition tests, as ``(data object, via)``, one entry
     #: per condition of :func:`~orionbelt.compiler.filter_resolution.conjuncts`,
     #: in that order; empty when the filter tests no role. Recorded as the
@@ -4029,7 +4037,7 @@ class QueryResolver:
             if not on_base and native:
                 # Measures on a union leg that reaches the filter natively.
                 inside = frozenset(facts) - on_legs
-                kept.append(replace(wf, conformed_for=inside))
+                kept.append(replace(wf, conformed_for=inside, unapplied_for=frozenset(missing)))
                 self._note_static(statics, pushed, inside)
         ctx.result.where_filters = kept
         self._static_filters_in_conformed_facts(ctx, graph, statics)
@@ -4039,10 +4047,11 @@ class QueryResolver:
         """What the union leg of measure *name* reaches from each of its own
         objects (``JoinGraph.own_reach``, its one-to-one extensions too), by
         the plan it takes (``JoinGraph.planned_from``: not by a path that plan
-        drops): an anchored measure's anchor, never through a fact it
-        conforms, which the leg reads only as per-key totals, even one joined
-        to the anchor one to one; else what the measure reads, its filters
-        included, as the leg joins them."""
+        drops): an anchored measure's anchor, else what the measure reads, its
+        filters included, as the leg joins them. Never through a fact an
+        anchored measure on that object conforms, even one joined to it one to
+        one: the leg reads it only as per-key totals, and every measure on the
+        object shares the leg's rows, so they read a filter there alike."""
         anchor = ctx.result.anchored_measures.get(name)
         measure = ctx.model.effective_measures.get(name)
         if anchor is not None:
@@ -4051,9 +4060,14 @@ class QueryResolver:
             starts = measure.source_objects if measure is not None else set()
             for item in measure.filters if measure is not None else []:
                 collect_measure_filter_objects(item, starts)
-        conformed = set(ctx.conformed_reach.get(name, {}))
         reached = []
         for start in sorted(starts):
+            conformed = {
+                fact
+                for measure, at in ctx.result.anchored_measures.items()
+                if at == start
+                for fact in ctx.conformed_reach.get(measure, {})
+            }
             plan, _ = graph.planned_from({start}, ctx.result.via_constraints)
             reached.append(plan.own_reach(start, avoid=conformed))
         return reached

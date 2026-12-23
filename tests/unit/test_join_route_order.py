@@ -6998,3 +6998,153 @@ def test_an_enforced_filter_holds_beside_a_fact_joined_one_to_one(measures: list
     query = {"select": {"measures": measures}}
     expected = [tuple(totals[m] for m in measures)]
     assert _outcome(model, _returns_one_to_one_setup(), query) == expected
+
+
+def _returns_profile(*, eligibility: bool, orders_dated: bool) -> SemanticModel:
+    """``Order Refunds`` sums the orders and the returns per customer; the
+    returns have a profile, with a date by the path p_prof. Where
+    *eligibility*, an Eligibility joins the profile and, by the secondary
+    one-to-one join p_e, the orders; where *orders_dated*, the orders have a
+    date of their own."""
+    joins: dict[str, list[dict[str, Any]]] = {
+        "Customers": [],
+        "Dates": [],
+        "Profile": [],
+        "Orders": [
+            _join("Orders", "Customers"),
+            *([_join("Orders", "Dates")] if orders_dated else []),
+        ],
+        "Returns": [_join("Returns", "Customers"), _join("Returns", "Profile")],
+    }
+    if eligibility:
+        joins["Eligibility"] = [_join("Eligibility", "Profile")]
+    objects = _objects(joins)
+    _with_dated_path(objects, "Profile", "p_prof", "pdate")
+    if eligibility:
+        objects["Eligibility"]["columns"]["Eligibility Orders ID"] = {
+            "code": "orders_id",
+            "abstractType": "int",
+        }
+        objects["Eligibility"]["joins"].append(
+            {
+                "joinType": "one-to-one",
+                "joinTo": "Orders",
+                "columnsFrom": ["Eligibility Orders ID"],
+                "columnsTo": ["Orders ID"],
+                "secondary": True,
+                "pathName": "p_e",
+            }
+        )
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {"Order Refunds": _refunds_per("Orders"), "Refunds": _REFUNDS},
+        }
+    )
+
+
+def _returns_profile_setup(*, orders_dated: bool) -> str:
+    orders = (
+        "(VALUES (1, 1, 1, 10), (2, 1, 2, 50)) t(id, customers_id, dates_id, amount)"
+        if orders_dated
+        else "(VALUES (1, 1, 10), (2, 1, 50)) t(id, customers_id, amount)"
+    )
+    return f"""
+    CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE profile AS SELECT * FROM (VALUES (1, 1), (2, 2)) t(id, pdate);
+    CREATE TABLE eligibility AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2))
+      t(id, orders_id, profile_id);
+    CREATE TABLE orders AS SELECT * FROM {orders};
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+      t(id, customers_id, profile_id, amount);
+    """
+
+
+@pytest.mark.parametrize("orders_dated", [False, True], ids=["undated", "orders-dated"])
+@pytest.mark.parametrize(
+    "measures", [["Order Refunds"], ["Order Refunds", "Refunds"], ["Refunds", "Order Refunds"]]
+)
+def test_a_path_back_into_the_anchor_shares_no_lookup(
+    measures: list[str], orders_dated: bool
+) -> None:
+    """The query names the date path of the returns' profile: the returns are
+    filtered, the orders, which reach no profile, not (260). Eligibility
+    joins the profile and the orders, by a secondary join the orders' plan
+    drops: it leads back into the orders. Named too, it still counted as the
+    orders' way to the profile, which became a lookup they share: the returns
+    went unfiltered (310), or the filter was refused
+    (``UNREACHABLE_FILTER_OBJECT``) where the orders have no date."""
+    totals = {"Order Refunds": 260, "Refunds": 100}
+    expected = [tuple(totals[m] for m in measures)]
+    profile = {"source": "Profile", "target": "Dates", "pathName": "p_prof"}
+    back = {"source": "Eligibility", "target": "Orders", "pathName": "p_e"}
+    setup = _returns_profile_setup(orders_dated=orders_dated)
+    for eligibility, paths in ((False, [profile]), (True, [profile]), (True, [profile, back])):
+        model = _returns_profile(eligibility=eligibility, orders_dated=orders_dated)
+        query = {
+            "select": {"measures": measures},
+            "where": [_is("Dates.Dates Name", "d1")],
+            "usePathNames": paths,
+        }
+        assert _outcome(model, setup, query) == expected, (eligibility, paths)
+
+
+def _unapplied_rows(model: SemanticModel, setup: str, query: dict[str, Any]) -> Any:
+    """The rows a query returns, with the measures it names as computed
+    without a filter (``FILTER_NOT_APPLIED``)."""
+    result = CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
+    con = duckdb.connect()
+    con.execute(setup)
+    named = {
+        measure
+        for w in result.warnings
+        if w.code == "FILTER_NOT_APPLIED"
+        for measure in query["select"]["measures"]
+        if f"'{measure}'" in w.message
+    }
+    return con.execute(result.sql).fetchall(), named
+
+
+@pytest.mark.parametrize("dated", [False, True], ids=["undated", "anchor-dated"])
+@pytest.mark.parametrize(
+    ("fixture", "measures", "expected"),
+    [
+        ("eligible", ["Order Refunds", "Orders Count"], (260, 2)),
+        ("eligible", ["Orders Count", "Order Refunds", "Refunds"], (2, 260, 100)),
+        ("eligible", ["Order Refunds", "Refunds", "Orders Count"], (260, 100, 2)),
+        ("one-to-one", ["Customer Total", "Customers Count"], (160, 2)),
+        ("one-to-one", ["Customers Count", "Customer Total", "Refunds"], (2, 160, 100)),
+        ("one-to-one", ["Customer Total", "Refunds", "Customers Count"], (160, 100, 2)),
+        ("one-to-one", ["Customer Total", "Customers Count", "Returns Count"], (160, 2, 1)),
+    ],
+)
+def test_a_count_on_an_anchored_measures_leg_changes_no_total(
+    fixture: str, measures: list[str], expected: tuple[int, ...], dated: bool
+) -> None:
+    """``Order Refunds`` is 260 and ``Customer Total`` 160, their subqueries
+    alone filtered (``test_a_union_leg_takes_no_path_its_plan_drops``,
+    ``test_a_union_leg_reads_no_filter_through_a_fact_joined_one_to_one``).
+    A count of their anchor shares their union leg. The leg applied the
+    filter for the count, on the anchor's own date, and so to the anchored
+    measure too (110), whenever another fact's leg read it. A leg reads a
+    filter only where every measure on it does: the count is computed
+    without it, and named (``FILTER_NOT_APPLIED``)."""
+    if fixture == "eligible":
+        model = _eligible_orders(
+            orders_dated=dated, **{"Order Refunds": _refunds_per("Orders"), "Refunds": _REFUNDS}
+        )
+        setup = _eligible_orders_setup(orders_dated=dated)
+        paths = _ELIGIBLE_ORDERS_PATHS
+    else:
+        model = _returns_one_to_one(customers_dated=dated)
+        setup = _returns_one_to_one_setup(customers_dated=dated)
+        paths = [_SHIP_PATH]
+    query = {
+        "select": {"measures": measures},
+        "where": [_is("Dates.Dates Name", "d1")],
+        "usePathNames": paths,
+    }
+    counts = {m for m in measures if m.endswith(" Count") and m != "Returns Count"}
+    assert _unapplied_rows(model, setup, query) == ([expected], counts)

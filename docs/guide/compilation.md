@@ -743,10 +743,16 @@ take: each applies the filter through its own path, in a union of facts each par
 two of one fact's are a tie (`AMBIGUOUS_JOIN_PATH`), whatever the objects are called. A path
 from a data object the anchor shares with the conformed fact (their profile's date) is the
 anchor's, as a filter on that data object is: it restricts the anchor's rows, not the fact's.
-Beside a path of the fact's own, the two are the fact's tie. Each part of a union reads a filter
-only through what its own plan joins: not through a path that plan drops, nor through a fact its
-measure conforms, even one joined to the anchor one to one. Adding a measure to a query changes
-no other measure's filtered total. Filters and
+Beside a path of the fact's own, the two are the fact's tie. The anchor shares only what its own
+plan joins: a data object it reaches only by a path that plan drops (a secondary join back into
+the anchor) is not shared. Each part of a union reads a filter only through what its own plan
+joins: not through a path that plan drops, nor through a fact an anchored measure in that part
+conforms, even one joined to the anchor one to one. One part holds every measure on its fact and
+filters their rows alike. Where an anchored measure in it reads a filter only inside its subquery,
+the part does not apply it, and its other measures (a count of the anchor) are computed without it
+and named in a `FILTER_NOT_APPLIED` warning. Adding a measure to a query changes no other measure's
+filtered total, except that a measure sharing a part with such an anchored measure loses the
+filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the
 anchor's, to the anchor; a fact joined to the anchor one to one stays a fact.
 A filter whose
