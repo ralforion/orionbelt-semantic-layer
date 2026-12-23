@@ -6652,18 +6652,20 @@ def test_named_paths_of_several_conformed_facts_each_filter_their_own(
     assert _outcome(model, DATED_CUSTOMER_FACTS_SETUP, query) == expected
 
 
-def test_a_path_the_anchors_plan_drops_moves_no_filter_onto_it() -> None:
-    """The query names the returns' ship date, and a date of Eligibility,
-    joined to the orders, the anchor, only by a secondary one-to-one join,
-    which the orders' plan drops: it is reached only through that join's own
-    target. Counted for the orders all the same, it took the filter onto
-    them (110 for 260): the returns are filtered, the orders not."""
+def _eligible_orders(*, orders_dated: bool = False, **measures: Any) -> SemanticModel:
+    """The orders and the returns of a customer, the returns with a ship date
+    by the path p_ship; Eligibility, joined to the orders only by the
+    secondary one-to-one join p_e, has a date by the path p_ed. Where
+    *orders_dated*, the orders have a date of their own."""
     objects = _objects(
         {
             "Customers": [],
             "Dates": [],
             "Eligibility": [],
-            "Orders": [_join("Orders", "Customers")],
+            "Orders": [
+                _join("Orders", "Customers"),
+                *([_join("Orders", "Dates")] if orders_dated else []),
+            ],
             "Returns": [_join("Returns", "Customers")],
         }
     )
@@ -6683,30 +6685,49 @@ def test_a_path_the_anchors_plan_drops_moves_no_filter_onto_it() -> None:
         }
     )
     _with_dated_path(objects, "Eligibility", "p_ed", "e_date")
-    model = _yaml_model(
-        {
-            "version": "1.0",
-            "dataObjects": objects,
-            "measures": {"Net": _refunds_anchored_at("Orders")},
-        }
+    return _yaml_model({"version": "1.0", "dataObjects": objects, "measures": measures})
+
+
+def _eligible_orders_setup(*, orders_dated: bool = False) -> str:
+    orders = (
+        "(VALUES (1, 1, 1, 10), (2, 1, 2, 50)) t(id, customers_id, dates_id, amount)"
+        if orders_dated
+        else "(VALUES (1, 1, 10), (2, 1, 50)) t(id, customers_id, amount)"
     )
-    setup = """
+    return f"""
     CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
     CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
     CREATE TABLE eligibility AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2))
       t(id, orders_id, e_date);
-    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 1, 50))
-      t(id, customers_id, amount);
+    CREATE TABLE orders AS SELECT * FROM {orders};
     CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
       t(id, customers_id, ship_id, amount);
     """
-    paths = [
-        _SHIP_PATH,
-        {"source": "Eligibility", "target": "Orders", "pathName": "p_e"},
-        {"source": "Eligibility", "target": "Dates", "pathName": "p_ed"},
-    ]
+
+
+_ELIGIBLE_ORDERS_PATHS = [
+    _SHIP_PATH,
+    {"source": "Eligibility", "target": "Orders", "pathName": "p_e"},
+    {"source": "Eligibility", "target": "Dates", "pathName": "p_ed"},
+]
+
+
+def test_a_path_the_anchors_plan_drops_moves_no_filter_onto_it() -> None:
+    """The query names the returns' ship date, and a date of Eligibility,
+    joined to the orders, the anchor, only by a secondary one-to-one join,
+    which the orders' plan drops: it is reached only through that join's own
+    target. Counted for the orders all the same, it took the filter onto
+    them (110 for 260): the returns are filtered, the orders not."""
+    model = _eligible_orders(Net=_refunds_anchored_at("Orders"))
     where = [_is("Dates.Dates Name", "d1")]
-    assert _rows(model, setup, where=where, measures=["Net"], paths=paths) == [(260,)]
+    rows = _rows(
+        model,
+        _eligible_orders_setup(),
+        where=where,
+        measures=["Net"],
+        paths=_ELIGIBLE_ORDERS_PATHS,
+    )
+    assert rows == [(260,)]
 
 
 def _three_facts_model() -> SemanticModel:
@@ -6825,3 +6846,155 @@ def test_a_shared_lookups_path_beside_a_facts_own_is_a_tie(
     the orders as the anchor, the shared profile was taken for no way of the
     returns', and they were left unfiltered (310)."""
     assert _three_facts_outcome([measure], _paths_to_dates(*named)) == ["AMBIGUOUS_JOIN_PATH"]
+
+
+@pytest.mark.parametrize("named", [("p_prof",), ("p_prof", "p_s"), ("p_s", "p_prof")], ids="+".join)
+def test_a_shared_lookups_path_alone_is_the_anchors(named: tuple[str, ...]) -> None:
+    """The query names the date path of the profile the orders, the anchor of
+    ``Order Refunds``, share with the returns. It is the anchor's role, as a
+    filter on the profile itself is: the orders are filtered, the returns'
+    per-customer total not (310). An unused shipment path beside it, or
+    ``Customer Total`` beside it, whose anchor reaches no profile, took the
+    profile's path for the returns' own (110)."""
+    profile_named = [_is("Profile.Profile Name", "d1")]
+    setup = THREE_FACTS_SETUP.replace(
+        "(VALUES (1, 1), (2, 2)) t(id, pdate)",
+        "(VALUES (1, 1, 'd1'), (2, 2, 'd2')) t(id, pdate, name)",
+    )
+    query = {"select": {"measures": ["Order Refunds"]}, "where": profile_named}
+    assert _outcome(_three_facts_model(), setup, query) == [(310,)]
+    paths = _paths_to_dates(*named)
+    assert _three_facts_outcome(["Order Refunds"], paths) == [(310,)]
+    assert _three_facts_outcome(["Customer Total"], paths) == [(110,)]
+    assert _three_facts_outcome(["Order Refunds", "Customer Total"], paths) == [(310, 110)]
+    assert _three_facts_outcome(["Customer Total", "Order Refunds"], paths) == [(110, 310)]
+
+
+_REFUNDS = {
+    "columns": [{"dataObject": "Returns", "column": "Returns Amount"}],
+    "aggregation": "sum",
+    "resultType": "int",
+}
+
+
+def _warned_rows(model: SemanticModel, setup: str, query: dict[str, Any]) -> Any:
+    """The rows a query returns, with the codes of the filters it warns of."""
+    result = CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
+    con = duckdb.connect()
+    con.execute(setup)
+    warned = sorted({w.code for w in result.warnings} & {"FILTER_NOT_APPLIED"})
+    return con.execute(result.sql).fetchall(), warned
+
+
+@pytest.mark.parametrize("orders_dated", [False, True], ids=["undated", "orders-dated"])
+@pytest.mark.parametrize(
+    "measures", [["Order Refunds", "Refunds"], ["Refunds", "Order Refunds"]], ids=["first", "last"]
+)
+def test_a_union_leg_takes_no_path_its_plan_drops(measures: list[str], orders_dated: bool) -> None:
+    """The query names the returns' ship date and Eligibility's date, which
+    the orders' plan drops (``test_a_path_the_anchors_plan_drops_moves_no_filter_onto_it``):
+    ``Order Refunds`` is 260 alone, its orders unfiltered. Beside ``Refunds``,
+    a union, the orders' leg counted the dropped path as its own and read the
+    filter itself: on the orders' own date where they have one (110), else
+    with a false ``FILTER_NOT_APPLIED`` warning."""
+    model = _eligible_orders(
+        orders_dated=orders_dated, **{"Order Refunds": _refunds_per("Orders"), "Refunds": _REFUNDS}
+    )
+    setup = _eligible_orders_setup(orders_dated=orders_dated)
+    query = {
+        "select": {"measures": ["Order Refunds"]},
+        "where": [_is("Dates.Dates Name", "d1")],
+        "usePathNames": _ELIGIBLE_ORDERS_PATHS,
+    }
+    assert _warned_rows(model, setup, query) == ([(260,)], [])
+    totals = {"Order Refunds": 260, "Refunds": 100}
+    query["select"] = {"measures": measures}
+    assert _warned_rows(model, setup, query) == ([tuple(totals[m] for m in measures)], [])
+
+
+def _returns_one_to_one(*, customers_dated: bool = False, enforced: bool = False) -> SemanticModel:
+    """``Customer Total`` sums the orders and the returns per customer, each
+    customer one return, one to one; the returns have a ship date by the path
+    p_ship. Where *customers_dated*, the customers have a date of their own;
+    where *enforced*, the model keeps d1."""
+    objects = _objects(
+        {
+            "Customers": [_join("Customers", "Dates")] if customers_dated else [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            "Returns": [_join("Returns", "Customers", "one-to-one"), _join("Returns", "Dates")],
+        }
+    )
+    _with_dated_path(objects, "Returns", "p_ship", "ship_id")
+    keep_d1 = {
+        "dataObject": "Dates",
+        "column": "Dates Name",
+        "operator": "equals",
+        "value": "d1",
+        "enforce": "always",
+    }
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [keep_d1] if enforced else [],
+            "measures": {"Customer Total": _CUSTOMER_NET, "Refunds": _REFUNDS},
+        }
+    )
+
+
+def _returns_one_to_one_setup(*, customers_dated: bool = False) -> str:
+    customers = (
+        "(VALUES (1, 1), (2, 2)) t(id, dates_id)" if customers_dated else "(VALUES (1), (2)) t(id)"
+    )
+    return f"""
+    CREATE TABLE customers AS SELECT * FROM {customers};
+    CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+    CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 2, 2, 50))
+      t(id, customers_id, dates_id, amount);
+    CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 2, 1, 100), (2, 2, 1, 2, 200))
+      t(id, customers_id, dates_id, ship_id, amount);
+    """
+
+
+@pytest.mark.parametrize("customers_dated", [False, True], ids=["undated", "customers-dated"])
+@pytest.mark.parametrize(
+    "measures",
+    [["Customer Total", "Refunds"], ["Refunds", "Customer Total"]],
+    ids=["first", "last"],
+)
+def test_a_union_leg_reads_no_filter_through_a_fact_joined_one_to_one(
+    measures: list[str], customers_dated: bool
+) -> None:
+    """The query names the returns' ship date. ``Customer Total`` is 160
+    alone: its subquery on the returns, joined to the customers one to one,
+    applies the filter, the orders' does not. Beside ``Refunds``, the
+    customers' leg counted the returns as its own extension and read the
+    filter itself: on the customers' own date where they have one (110),
+    else with a false ``FILTER_NOT_APPLIED`` warning."""
+    model = _returns_one_to_one(customers_dated=customers_dated)
+    setup = _returns_one_to_one_setup(customers_dated=customers_dated)
+    query = {
+        "select": {"measures": ["Customer Total"]},
+        "where": [_is("Dates.Dates Name", "d1")],
+        "usePathNames": [_SHIP_PATH],
+    }
+    assert _warned_rows(model, setup, query) == ([(160,)], [])
+    totals = {"Customer Total": 160, "Refunds": 100}
+    query["select"] = {"measures": measures}
+    assert _warned_rows(model, setup, query) == ([tuple(totals[m] for m in measures)], [])
+
+
+@pytest.mark.parametrize(
+    "measures", [["Customer Total"], ["Customer Total", "Refunds"], ["Refunds", "Customer Total"]]
+)
+def test_an_enforced_filter_holds_beside_a_fact_joined_one_to_one(measures: list[str]) -> None:
+    """The model keeps d1; no path is named. ``Customer Total`` is 210: the
+    order and the return on d1. Beside ``Refunds``, the customers' leg
+    counted the returns, joined one to one, as its own, and was refused for
+    a date it cannot join (``STATIC_FILTER_UNREACHABLE``)."""
+    model = _returns_one_to_one(enforced=True)
+    totals = {"Customer Total": 210, "Refunds": 200}
+    query = {"select": {"measures": measures}}
+    expected = [tuple(totals[m] for m in measures)]
+    assert _outcome(model, _returns_one_to_one_setup(), query) == expected

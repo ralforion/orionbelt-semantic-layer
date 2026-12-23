@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -3874,6 +3874,13 @@ class QueryResolver:
                 routes[fact] = subquery_routes(ctx.result, graph, fact)
             return routes[fact]
 
+        legs: dict[str, list[set[str]]] = {}
+
+        def legs_of(name: str) -> list[set[str]]:
+            if name not in legs:
+                legs[name] = self._legs_reach(ctx, graph, name)
+            return legs[name]
+
         for (name, fact), conditions in ctx.result.conformed_measure_filters.items():
             measure_reads = set().union(*map(filter_tables, conditions))
             if unreached := measure_reads - routes_of(fact).reached:
@@ -3922,12 +3929,14 @@ class QueryResolver:
                 # read the table in another role.
                 # A role named by paths from several objects: each fact reads
                 # it through the ones it takes.
-                read_through = {
-                    fact: self._fact_waypoints(wf, ways, routes_of(fact).owned)
-                    for fact in reach.get(name, {})
-                }
                 # Its waypoints are the fact's own (``_fact_waypoints``), a
-                # lookup the anchor shares too.
+                # lookup the anchor shares too, beside one only the fact
+                # reaches: a path the query names from a lookup the anchor
+                # shares, alone, is the anchor's, as a filter on that lookup is.
+                read_through = {
+                    fact: self._fact_waypoints(wf, ways, routes_of(fact).owned, objs)
+                    for fact, objs in reach.get(name, {}).items()
+                }
                 reaching = [
                     fact
                     for fact, objs in reach.get(name, {}).items()
@@ -3955,7 +3964,7 @@ class QueryResolver:
                 # reads it too where it reaches it in a role the query names,
                 # one of its own paths among several.
                 reaches = ctx.result.requires_cfl and self._leg_reads(
-                    ctx, graph, name, tables | wf.waypoints, ways
+                    legs_of(name), tables | wf.waypoints, ways, ctx.result.via_constraints
                 )
                 if fitting:
                     facts[name] = fitting
@@ -4026,55 +4035,63 @@ class QueryResolver:
         self._static_filters_in_conformed_facts(ctx, graph, statics)
 
     @staticmethod
-    def _leg_reaches(
-        ctx: _ResolutionContext, graph: JoinGraph, name: str, tables: set[str]
-    ) -> bool:
-        """Whether the union leg of measure *name* reaches *tables* from its
-        own objects (``JoinGraph.own_reach``, its one-to-one extensions too):
-        an anchored measure's anchor, not the facts it conforms, which the leg
-        reads only as per-key totals; else what the measure reads, its
-        filters included, as the leg joins them."""
+    def _legs_reach(ctx: _ResolutionContext, graph: JoinGraph, name: str) -> list[set[str]]:
+        """What the union leg of measure *name* reaches from each of its own
+        objects (``JoinGraph.own_reach``, its one-to-one extensions too), by
+        the plan it takes (``JoinGraph.planned_from``: not by a path that plan
+        drops): an anchored measure's anchor, never through a fact it
+        conforms, which the leg reads only as per-key totals, even one joined
+        to the anchor one to one; else what the measure reads, its filters
+        included, as the leg joins them."""
         anchor = ctx.result.anchored_measures.get(name)
+        measure = ctx.model.effective_measures.get(name)
         if anchor is not None:
-            legs = {anchor}
+            starts = {anchor}
         else:
-            measure = ctx.model.effective_measures.get(name)
-            legs = measure.source_objects if measure is not None else set()
+            starts = measure.source_objects if measure is not None else set()
             for item in measure.filters if measure is not None else []:
-                collect_measure_filter_objects(item, legs)
-        return any(tables <= graph.own_reach(leg) for leg in legs)
+                collect_measure_filter_objects(item, starts)
+        conformed = set(ctx.conformed_reach.get(name, {}))
+        reached = []
+        for start in sorted(starts):
+            plan, _ = graph.planned_from({start}, ctx.result.via_constraints)
+            reached.append(plan.own_reach(start, avoid=conformed))
+        return reached
 
-    @classmethod
+    @staticmethod
     def _leg_reads(
-        cls,
-        ctx: _ResolutionContext,
-        graph: JoinGraph,
-        name: str,
+        legs: list[set[str]],
         tables: set[str],
         ways: dict[str, Waypoint],
+        via_constraints: Mapping[str, Waypoint],
     ) -> bool:
-        """Whether the union leg of measure *name* reaches *tables*, and each
-        role in *ways* through one of the objects the query names for it,
-        its own path among paths several facts take."""
-        return cls._leg_reaches(ctx, graph, name, tables) and all(
+        """Whether a union leg reaching *legs* (``_legs_reach``) reaches
+        *tables*, and each role in *ways* through one of the objects the query
+        names for it, its own path among paths several facts take."""
+
+        def reaches(objects: set[str]) -> bool:
+            return any(objects <= leg for leg in legs)
+
+        return reaches(tables) and all(
             any(
-                cls._leg_reaches(ctx, graph, name, {source})
-                for source in _sources(way) | _sources(ctx.result.via_constraints.get(table))
+                reaches({source}) for source in _sources(way) | _sources(via_constraints.get(table))
             )
             for table, way in ways.items()
         )
 
     @staticmethod
     def _fact_waypoints(
-        wf: ResolvedFilter, ways: dict[str, Waypoint], owned: set[str]
+        wf: ResolvedFilter, ways: dict[str, Waypoint], owned: set[str], alone: set[str]
     ) -> set[str] | None:
         """The waypoints a conformed fact owning *owned* reads *wf*'s tables
         through: its own roles' and, of each way the query names, the sources
-        it takes; ``None`` where it takes none of one."""
+        it takes; ``None`` where it takes none of one that only it reaches
+        (*alone*, its ``conformed_reach``): through a lookup the anchor shares,
+        alone, it is the anchor's role."""
         through = set(wf.waypoints)
         for way in ways.values():
             mine = _sources(way) & owned
-            if not mine:
+            if not mine & alone:
                 return None
             through |= mine
         return through

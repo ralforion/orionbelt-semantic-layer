@@ -740,8 +740,13 @@ only where that subquery's plan joins what it reads, in the role it names; a mea
 filter that plan cannot join is refused (`UNREACHABLE_FILTER_OBJECT`). Paths named to one
 object from several objects are read per fact, by the routes each subquery and the base
 take: each applies the filter through its own path, in a union of facts each part too, and
-two of one fact's are a tie (`AMBIGUOUS_JOIN_PATH`), whatever the objects are called. Adding
-a measure to a query changes no other measure's filtered total. Filters and
+two of one fact's are a tie (`AMBIGUOUS_JOIN_PATH`), whatever the objects are called. A path
+from a data object the anchor shares with the conformed fact (their profile's date) is the
+anchor's, as a filter on that data object is: it restricts the anchor's rows, not the fact's.
+Beside a path of the fact's own, the two are the fact's tie. Each part of a union reads a filter
+only through what its own plan joins: not through a path that plan drops, nor through a fact its
+measure conforms, even one joined to the anchor one to one. Adding a measure to a query changes
+no other measure's filtered total. Filters and
 static filters through the fact's extension are applied in its subquery, and through the
 anchor's, to the anchor; a fact joined to the anchor one to one stays a fact.
 A filter whose
