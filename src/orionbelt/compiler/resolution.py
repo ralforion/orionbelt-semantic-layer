@@ -1949,9 +1949,10 @@ class ResolvedFilter:
     #: The anchored measures that read this filter inside a conformed fact's
     #: subquery (``conformed_filters``) rather than in the leg's WHERE.
     conformed_for: frozenset[str] = frozenset()
-    #: The measures computed without this filter: their union leg does not
-    #: read it in the role the query names. A leg whose measures are all these
-    #: or ``conformed_for`` skips it and names these (``FILTER_NOT_APPLIED``).
+    #: The anchored measures computed without this filter: their anchor does
+    #: not read it in the role the query names, nor their conformed facts. A
+    #: union leg holding one of these or of ``conformed_for`` skips it and names
+    #: its other measures (``FILTER_NOT_APPLIED``).
     unapplied_for: frozenset[str] = frozenset()
     #: The roles each condition tests, as ``(data object, via)``, one entry
     #: per condition of :func:`~orionbelt.compiler.filter_resolution.conjuncts`,
@@ -3917,7 +3918,14 @@ class QueryResolver:
             # joins what it reaches itself.
             shown = not ctx.result.requires_cfl and tables <= ctx.joined_objects
             joined = shown or not tables & pushable
-            followed = not any(ctx.subquerys_role(name, way) for name, way in ways.items())
+            # Paths named from several objects are read per fact; in a union of
+            # facts, by each part's own plan (``_leg_reads``), not by whichever
+            # object the query is based on.
+            in_union = ctx.result.requires_cfl
+            followed = not any(
+                (in_union and isinstance(way, frozenset)) or ctx.subquerys_role(name, way)
+                for name, way in ways.items()
+            )
             on_base = joined and (wf.static or followed)
             if on_base:
                 kept.append(wf)
@@ -3980,8 +3988,14 @@ class QueryResolver:
                         on_legs.add(name)
                     continue
                 # The base applies it to its own rows, not to a conformed
-                # fact's that it reads.
-                if not reaches and (not on_base or name in reach and tables & pushable):
+                # fact's that it reads. In a union, a measure conforming no fact
+                # has a part of its own, which applies it where its plan joins
+                # what it reads, or names the measure.
+                if (
+                    not reaches
+                    and (not on_base or name in reach and tables & pushable)
+                    and (reach.get(name) or not in_union)
+                ):
                     missing.append(name)
             read = ", ".join(sorted((tables & pushable) | apart))
             # A static filter the anchor does not apply holds in each

@@ -7148,3 +7148,250 @@ def test_a_count_on_an_anchored_measures_leg_changes_no_total(
     }
     counts = {m for m in measures if m.endswith(" Count") and m != "Returns Count"}
     assert _unapplied_rows(model, setup, query) == ([expected], counts)
+
+
+def _profile_count_model(*, static: bool = False) -> SemanticModel:
+    """``Customer Total`` sums the orders and the returns per customer; each
+    return has a profile and a status. ``Profile Count``
+    is the profiles' synthesized count. Where *static*, the model keeps the
+    status ok where relevant."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Profile": [],
+            "Statuses": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Returns": [
+                _join("Returns", "Customers"),
+                _join("Returns", "Profile"),
+                _join("Returns", "Statuses"),
+            ],
+        }
+    )
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "filters": [_relevant("Statuses", "ok")] if static else [],
+            "dimensions": {
+                "Status": {
+                    "dataObject": "Statuses",
+                    "column": "Statuses Name",
+                    "resultType": "string",
+                }
+            },
+            "measures": {"Customer Total": _CUSTOMER_NET, "Refunds": _REFUNDS},
+        }
+    )
+
+
+_PROFILE_COUNT_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE statuses AS SELECT * FROM (VALUES (1, 'ok'), (2, 'bad')) t(id, name);
+CREATE TABLE profile AS SELECT * FROM (VALUES (1), (2)) t(id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 1, 50)) t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 1, 100), (2, 1, 2, 2, 200))
+  t(id, customers_id, profile_id, statuses_id, amount);
+"""
+
+
+@pytest.mark.parametrize("static", [False, True], ids=["query", "static"])
+@pytest.mark.parametrize(
+    "measures",
+    [
+        ["Profile Count", "Refunds"],
+        ["Profile Count", "Refunds", "Customer Total"],
+        ["Customer Total", "Profile Count"],
+    ],
+)
+def test_a_count_whose_union_part_joins_the_filter_keeps_it(
+    measures: list[str], static: bool
+) -> None:
+    """Filtered to the status ok, the profiles' count is 1: its part of the
+    union is rooted at the returns, which join the profile and the status.
+    Beside ``Customer Total``, the count was taken for computed without the
+    filter, by what the profile alone reaches, and its part skipped it (2,
+    with ``FILTER_NOT_APPLIED``); grouped by status, a bad row came back."""
+    totals = {"Profile Count": 1, "Refunds": 100, "Customer Total": 160}
+    query: dict[str, Any] = {"select": {"measures": measures}}
+    if not static:
+        query["where"] = [_is("Status", "ok")]
+    model = _profile_count_model(static=static)
+    expected = [tuple(totals[m] for m in measures)]
+    assert _unapplied_rows(model, _PROFILE_COUNT_SETUP, query) == (expected, set())
+
+
+def test_a_count_whose_union_part_joins_the_filter_shows_no_other_group() -> None:
+    """Grouped by status, filtered to ok, beside ``Customer Total``, which
+    reaches no status (a padded row): no bad row."""
+    query = {
+        "select": {
+            "dimensions": ["Status"],
+            "measures": ["Profile Count", "Refunds", "Customer Total"],
+        },
+        "where": [_is("Status", "ok")],
+    }
+    rows = _outcome(_profile_count_model(), _PROFILE_COUNT_SETUP, query)
+    assert sorted(rows, key=str) == [("ok", 1, 100, None), (None, 0, None, 160)]
+
+
+def _shipped_beside_customer_total() -> SemanticModel:
+    """The orders and the returns each have a date by a path of their own;
+    the shipments join Dates directly. ``Shipped`` and ``Ordered`` sum the
+    shipments and the orders, ``Customer Total`` the orders and the returns
+    per customer."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Shipments": [_join("Shipments", "Customers"), _join("Shipments", "Dates")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    _with_dated_path(objects, "Orders", "p_o", "od")
+    _with_dated_path(objects, "Returns", "p_r", "rd")
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {
+                "Customer Total": _CUSTOMER_NET,
+                "Shipped": {
+                    "columns": [{"dataObject": "Shipments", "column": "Shipments Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                },
+                "Ordered": {
+                    "columns": [{"dataObject": "Orders", "column": "Orders Amount"}],
+                    "aggregation": "sum",
+                    "resultType": "int",
+                },
+            },
+        }
+    )
+
+
+_SHIPPED_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 1, 10), (2, 1, 2, 50))
+  t(id, customers_id, od, amount);
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 1, 20), (2, 1, 2, 70))
+  t(id, customers_id, dates_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+  t(id, customers_id, rd, amount);
+"""
+
+
+@pytest.mark.parametrize(
+    ("named", "totals"),
+    [
+        (("p_o", "p_r"), {"Ordered": 10, "Customer Total": 110}),
+        (("p_o",), {"Ordered": 10, "Customer Total": 310}),
+    ],
+    ids=lambda case: "+".join(case) if isinstance(case, tuple) else None,
+)
+@pytest.mark.parametrize(
+    "measures",
+    [["Shipped", "Ordered", "Customer Total"], ["Shipped", "Customer Total"]],
+    ids=["three", "two"],
+)
+def test_a_fact_joining_the_date_itself_keeps_its_filter_beside_an_anchored_measure(
+    measures: list[str], named: tuple[str, ...], totals: dict[str, int]
+) -> None:
+    """The query names the orders' and the returns' date paths; the
+    shipments reach Dates by their own join, as ``Shipped`` alone does (20).
+    Beside ``Customer Total``, the shipments were taken for computed without
+    the filter, the paths named being others', and their part skipped it
+    (90, with ``FILTER_NOT_APPLIED``)."""
+    paths = [
+        {"source": {"p_o": "Orders", "p_r": "Returns"}[n], "target": "Dates", "pathName": n}
+        for n in named
+    ]
+    query = {
+        "select": {"measures": measures},
+        "where": [_is("Dates.Dates Name", "d1")],
+        "usePathNames": paths,
+    }
+    expected = [tuple({"Shipped": 20, **totals}[m] for m in measures)]
+    assert _unapplied_rows(_shipped_beside_customer_total(), _SHIPPED_SETUP, query) == (
+        expected,
+        set(),
+    )
+
+
+def _two_dated_anchors(shipments: str) -> SemanticModel:
+    """``Order Refunds`` and ``Shipment Refunds`` sum the orders, or the
+    shipments, with the returns per customer. The orders and the shipments
+    join Dates and have a second date by a path; the returns have one by a
+    path. The shipments are called *shipments*: their table, columns and
+    joins stay the same."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Dates": [],
+            "Orders": [_join("Orders", "Customers"), _join("Orders", "Dates")],
+            shipments: [_join(shipments, "Customers"), _join(shipments, "Dates")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    objects[shipments]["code"] = "shipments"
+    _with_dated_path(objects, "Orders", "p_o", "od")
+    _with_dated_path(objects, shipments, "p_s", "sd")
+    _with_dated_path(objects, "Returns", "p_r", "rd")
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Shipment Refunds": _refunds_per(shipments),
+            },
+        }
+    )
+
+
+_TWO_DATED_ANCHORS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1)) t(id);
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, 'd1'), (2, 'd2')) t(id, name);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 2, 1, 10), (2, 1, 1, 2, 50))
+  t(id, customers_id, dates_id, od, amount);
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 1, 2, 20), (2, 1, 2, 1, 70))
+  t(id, customers_id, dates_id, sd, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 1, 2, 200))
+  t(id, customers_id, rd, amount);
+"""
+
+
+@pytest.mark.parametrize("shipments", ["Shipments", "Deliveries"])
+@pytest.mark.parametrize(
+    "measures",
+    [
+        ["Order Refunds"],
+        ["Shipment Refunds"],
+        ["Order Refunds", "Shipment Refunds"],
+        ["Shipment Refunds", "Order Refunds"],
+    ],
+)
+def test_a_union_part_reads_paths_named_from_several_objects_by_its_own_plan(
+    measures: list[str], shipments: str
+) -> None:
+    """The query names the orders' and the returns' date paths. The orders
+    read theirs (110); the shipments read neither, so only their returns are
+    filtered (290), as ``Shipment Refunds`` alone is. Together, the query's
+    one base decided for both parts: the orders, which take a named path,
+    filtered the shipments on their own date (120); renamed Deliveries, first
+    by name, the base took none (290)."""
+    paths = [
+        {"source": "Orders", "target": "Dates", "pathName": "p_o"},
+        {"source": "Returns", "target": "Dates", "pathName": "p_r"},
+    ]
+    query = {
+        "select": {"measures": measures},
+        "where": [_is("Dates.Dates Name", "d1")],
+        "usePathNames": paths,
+    }
+    totals = {"Order Refunds": 110, "Shipment Refunds": 290}
+    expected = [tuple(totals[m] for m in measures)]
+    assert _outcome(_two_dated_anchors(shipments), _TWO_DATED_ANCHORS_SETUP, query) == expected

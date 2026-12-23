@@ -485,12 +485,12 @@ class CFLPlanner:
         model: SemanticModel,
         resolved: ResolvedQuery,
     ) -> None:
-        """Name the measures of a leg computed without *wf*
-        (``unapplied_for``), which the leg skips."""
+        """Name the measures of a leg that skips *wf*: all but those reading it
+        inside their conformed subqueries (``conformed_for``)."""
         unapplied = [
             m
             for m in measures
-            if computed_measures(model, m.component_measures or [m.name]) & wf.unapplied_for
+            if not computed_measures(model, m.component_measures or [m.name]) <= wf.conformed_for
         ]
         if not unapplied:
             return
@@ -755,10 +755,13 @@ class CFLPlanner:
             leg_bases = computed_measures(
                 model, (name for m in measures for name in (m.component_measures or [m.name]))
             )
-            # Nor one its measures are computed without, which it names.
+            # The leg is one SELECT for every measure on it, so it filters
+            # their rows alike: where one of them reads a filter only inside its
+            # subquery, or is computed without it, the leg skips it, and names
+            # the others (``_skip_unapplied_filter``).
             leg_filters: list[tuple[ResolvedFilter, set[str]]] = []
             for wf, reads in filter_reads:
-                if leg_bases and leg_bases <= wf.conformed_for | wf.unapplied_for:
+                if leg_bases & (wf.conformed_for | wf.unapplied_for):
                     self._skip_unapplied_filter(wf, measures, model, resolved)
                 else:
                     leg_filters.append((wf, reads))

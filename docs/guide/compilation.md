@@ -750,9 +750,12 @@ joins: not through a path that plan drops, nor through a fact an anchored measur
 conforms, even one joined to the anchor one to one. One part holds every measure on its fact and
 filters their rows alike. Where an anchored measure in it reads a filter only inside its subquery,
 the part does not apply it, and its other measures (a count of the anchor) are computed without it
-and named in a `FILTER_NOT_APPLIED` warning. Adding a measure to a query changes no other measure's
-filtered total, except that a measure sharing a part with such an anchored measure loses the
-filter, and is named. Filters and
+and named in a `FILTER_NOT_APPLIED` warning. A part whose measures conform no fact applies a
+filter wherever its own plan joins what the filter reads, as the measure alone does: the
+shipments' own date, beside paths named for the orders and the returns. Each part decides by its
+own plan, not by the object the query is based on, so renaming a data object changes no total.
+Adding a measure to a query changes no other measure's filtered total, except that a measure
+sharing a part with such an anchored measure loses the filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the
 anchor's, to the anchor; a fact joined to the anchor one to one stays a fact.
 A filter whose
