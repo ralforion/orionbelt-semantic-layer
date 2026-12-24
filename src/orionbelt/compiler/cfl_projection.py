@@ -895,19 +895,22 @@ def _dimension_carrying_leg(
     reaches both. Returns ``None`` when no root reaches a dimension - the leg
     would carry nothing and must not be created.
 
-    One object's leg stays on its own rows where it reaches the dimensions
-    there (``fact_reach``), or where the common root is one of its one-to-one
-    extensions, as a measure's own leg does: rooted at the returns, the leg
-    carrying the shipments' groups lost a shipment without a return.
+    The leg on the object *sources* are read from (their common root, as for
+    a measure's own leg: the shipments, for their amount times a customer's
+    rate) stays on its rows where it reaches the dimensions there
+    (``fact_reach``), or where the common root of everything is one of its
+    one-to-one extensions, as a measure's own leg does: rooted at the
+    returns, the leg carrying the shipments' groups lost a shipment without
+    a return.
     """
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
     dim_objects = {dim.object_name for dim in resolved.dimensions}
     root = graph.find_common_root(sources | dim_objects) if dim_objects else None
-    if dim_objects and len(sources) == 1:
-        (source,) = sources
-        own = fact_reach(graph, source, resolved)
-        if dim_objects <= own or (root and root in own - graph.descendants(source)):
-            return source if dim_objects & own else None
+    owner = next(iter(sources)) if len(sources) == 1 else graph.find_common_root(sources)
+    if dim_objects and owner and sources <= graph.descendants_without_unnest(owner) | {owner}:
+        own = fact_reach(graph, owner, resolved)
+        if dim_objects <= own or (root and root in own - graph.descendants(owner)):
+            return owner if dim_objects & own else None
     if not root:
         return None
     reachable = graph.descendants_without_unnest(root) | {root}
@@ -934,14 +937,18 @@ def _measure_objects(
 
     A reaggregate metric reads its measure's objects: its placeholder reads no
     column, and its leg is the one that carries the groups that measure's fact
-    has.
+    has. A model measure reads what its value is computed from, whether
+    declared by ``columns:`` or by ``expression:``: its own ``filters:`` gate
+    its rows and are joined by its leg, not what decides the leg. Read from
+    the resolved expression, which holds them, the same shipments' sum
+    without a return went to the returns' leg when written as an expression.
     """
     if measure.reaggregate_measure:
         base = model.reaggregated_measure(measure.reaggregate_measure)
         return set(base[1].source_objects) if base else set()
     model_measure = model.effective_measures.get(measure.name)
-    if model_measure and model_measure.columns:
-        return {f.view for f in model_measure.columns if f.view}
+    if model_measure and (model_measure.columns or model_measure.expression):
+        return set(model_measure.source_objects)
     objects: set[str] = set()
     planner._collect_table_refs(measure.expression, objects)
     return objects

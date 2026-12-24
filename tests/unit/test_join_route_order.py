@@ -7545,6 +7545,9 @@ _RETURN_OVER_150 = {
 }
 
 
+_NO_RETURN_ROW = {"column": {"dataObject": "Returns", "column": "Returns ID"}, "operator": "notset"}
+
+
 def _customer_facts_model(
     *, return_shipments: bool = False, orders_source: str | None = None
 ) -> SemanticModel:
@@ -7594,11 +7597,36 @@ def _customer_facts_model(
                     "measure": "Shipped",
                     "per": ["Shipment ID"],
                     "aggregation": "max",
-                }
+                },
+                "Most Shipped To A Buyer": {
+                    "type": "reaggregate",
+                    "measure": "Shipped",
+                    "per": ["Customer"],
+                    "aggregation": "max",
+                    "having": [{"field": "Ordered", "op": "gt", "value": 0}],
+                },
             },
             "measures": {
                 "Refunds": _summed("Returns"),
                 "Shipped Relative": _summed("Shipments", "RELATIVE"),
+                "Shipped Unreturned": {**_summed("Shipments"), "filters": [_NO_RETURN_ROW]},
+                "Shipped Unreturned Expression": {
+                    "expression": "{[Shipments].[Shipments Amount]}",
+                    "aggregation": "sum",
+                    "resultType": "int",
+                    "filters": [_NO_RETURN_ROW],
+                },
+                **{
+                    f"Shipped Weighted {mode.title()}": {
+                        "expression": (
+                            "{[Shipments].[Shipments Amount]} * {[Customers].[Customers Amount]}"
+                        ),
+                        "aggregation": "sum",
+                        "resultType": "int",
+                        "filterContext": {"mode": mode},
+                    }
+                    for mode in ("FIXED", "RELATIVE")
+                },
                 "Order Refunds": _refunds_per("Orders"),
                 "Order Refunds Fixed": order_refunds_fixed,
                 "Ordered": _summed("Orders"),
@@ -7622,7 +7650,7 @@ def _customer_facts_model(
 
 
 _CUSTOMER_FACTS_SETUP = """
-CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2), (3), (4)) t(id);
+CREATE TABLE customers AS SELECT * FROM (VALUES (1, 2), (2, 2), (3, 2), (4, 2)) t(id, amount);
 CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 2, 50)) t(id, customers_id, amount);
 CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 4, 70), (3, 1, 5))
   t(id, customers_id, amount);
@@ -8053,3 +8081,63 @@ def test_a_reaggregate_metric_is_of_its_measures_fact(with_shipped: bool) -> Non
     }
     rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
     assert rows == ([(1, 5, None, 5)] if with_shipped else [(1, 5, None)])
+
+
+@pytest.mark.parametrize(
+    "measures",
+    [
+        ["Shipped Unreturned", "Shipped Unreturned Expression", "Refunds Fixed"],
+        ["Shipped Unreturned Expression", "Refunds"],
+    ],
+)
+def test_a_measure_written_as_an_expression_is_of_the_fact_its_value_reads(
+    measures: list[str],
+) -> None:
+    """The shipments' sum without a return, declared by ``columns:`` and by
+    ``expression:``, each with its own filter on the returns. Beside a
+    returns' measure, the expression's part of the union was decided by
+    what its resolved expression reads, its filter included, and rooted at
+    the returns: NULL for the 5 of the shipment without a return."""
+    query = {"select": {"measures": measures}}
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert rows == [(5, 5, 600) if len(measures) == 3 else (5, 600)]
+
+
+@pytest.mark.parametrize(
+    ("where", "expected"),
+    [
+        (None, [(1, 40, 100), (2, None, 400), (3, 140, 100), (None, 10, None)]),
+        (_NO_RETURN, [(None, 10, None)]),
+    ],
+    ids=["unfiltered", "no-return"],
+)
+@pytest.mark.parametrize("mode", ["Fixed", "Relative"])
+def test_a_measure_computed_apart_reading_a_lookup_keeps_its_facts_rows(
+    mode: str, where: dict[str, Any] | None, expected: list[tuple[Any, ...]]
+) -> None:
+    """Each shipment's amount times its customer's rate, in a filter context
+    of its own, grouped by the return beside ``Refunds``: it reads two
+    objects, so the part carrying its groups was still rooted at the
+    returns, and shipment 3, without a return, was lost."""
+    measures = [f"Shipped Weighted {mode}", "Refunds"]
+    query: dict[str, Any] = {"select": {"dimensions": ["Return ID"], "measures": measures}}
+    if where:
+        query["where"] = [where]
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert sorted(rows, key=str) == sorted(expected, key=str)
+
+
+@pytest.mark.parametrize(("amount", "customer", "expected"), [(999, 1, 25), (400, 999, None)])
+def test_a_reaggregate_metrics_having_brings_no_fact_into_the_query(
+    amount: int, customer: int, expected: int | None
+) -> None:
+    """The most shipped to one customer, among those who ordered (``having
+    Ordered > 0``), under ``Returns Amount = a OR Customers ID = c``. The
+    orders its first stage reads were counted among the query's facts, and
+    the query was refused (``FILTER_ADMITS_ROWS_WITHOUT``)."""
+    query = {
+        "select": {"measures": ["Most Shipped To A Buyer"]},
+        "where": [_shipped_or(amount, customer)],
+    }
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert rows == [(expected,)]

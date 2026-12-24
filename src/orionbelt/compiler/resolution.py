@@ -4877,13 +4877,17 @@ class QueryResolver:
 
     @staticmethod
     def _value_sources(ctx: _ResolutionContext) -> set[str]:
-        """The objects the measures' values come from, a metric's through the
-        measures it aggregates (a reaggregate metric's included): one only a
-        measure filter reads is no source of a row."""
+        """The objects the measures' values come from: one only a measure
+        filter reads is no source of a row. A reaggregate metric's are its
+        measure's, at the bottom of its stages; the measures of its
+        ``having`` are its first stage's, a query of its own, not the
+        query's."""
         names = [m.name for m in ctx.result.measures] + list(ctx.result.metric_components)
         sources: set[str] = set()
-        for name in computed_measures(ctx.model, names):
+        for name in names:
             measure = ctx.model.effective_measures.get(name)
+            if measure is None and (reaggregated := ctx.model.reaggregated_measure(name)):
+                measure = reaggregated[1]
             if measure is not None:
                 sources |= measure.source_objects
         return sources
