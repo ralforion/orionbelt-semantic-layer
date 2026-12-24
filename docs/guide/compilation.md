@@ -761,6 +761,8 @@ query (`STATIC_FILTER_UNREACHABLE`), also where the query repeats that filter. A
 filters nor is named for them, and in a `RELATIVE` context it applies them in its own scan. The
 groups the query shows still follow the filters, as when the measure is asked alone: an anchored
 measure's groups are its anchor's rows, which a filter on a fact it conforms does not restrict.
+Where every measure but one fact's is computed apart, that fact's rows are counted on their own,
+whatever the query's other facts.
 Adding a measure to a query changes no other measure's filtered total, except that a measure
 sharing a part with such an anchored measure loses the filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the

@@ -7600,7 +7600,7 @@ def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
 _CUSTOMER_FACTS_SETUP = """
 CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2), (3), (4)) t(id);
 CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 2, 50)) t(id, customers_id, amount);
-CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 4, 70))
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 4, 70), (3, 1, 5))
   t(id, customers_id, amount);
 CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 3, NULL, 400), (3, 4, 2, 100))
   t(id, customers_id, shipments_id, amount);
@@ -7668,18 +7668,26 @@ def test_anchored_measures_computed_apart_show_their_anchors_groups() -> None:
     assert by_customer(measures) == together
 
 
-def test_a_filter_a_union_part_cannot_walk_to_is_refused() -> None:
+def test_a_filter_read_through_a_join_walked_backwards_is_applied_by_that_part() -> None:
     """Each return belongs to a shipment, one to one: the shipments reach
-    the returns only by walking that join backwards, which a part of the
-    union does not. ``Returns Amount = 100 OR Customers ID = 999`` was taken
-    for one the shipments' part applies, and applied nowhere."""
-    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
-    query = {
-        "select": {"measures": ["Order Refunds Fixed", "Shipped"]},
-        "where": [{"logic": "or", "filters": either}],
-    }
+    the returns only by walking that join backwards. ``Returns Amount = 400
+    OR Customers ID = 999`` was taken for one the shipments' part applies,
+    and applied nowhere; then the one part left was planned as a star on the
+    orders, the FIXED measure's anchor. The shipments' part is planned at
+    its own rows, rooted at the returns as ``Shipped`` alone is, and applies
+    it there; ``Order Refunds Fixed`` leaves it out."""
+    either = [_is("Returns.Returns Amount", 400), _is("Customers.Customers ID", 999)]
     model = _customer_facts_model(return_shipments=True)
-    assert _outcome(model, _CUSTOMER_FACTS_SETUP, query) == ["FILTER_ON_CONFORMED_OBJECT"]
+
+    def asked(measures: list[str], where: list[dict[str, Any]]) -> Any:
+        query = {"select": {"measures": measures}, "where": where}
+        return _unapplied_rows(model, _CUSTOMER_FACTS_SETUP, query)
+
+    where = [{"logic": "or", "filters": either}]
+    [(shipped,)], _ = asked(["Shipped"], where)
+    [(fixed,)], _ = asked(["Order Refunds Fixed"], [])
+    assert shipped != asked(["Shipped"], [])[0][0][0]
+    assert asked(["Order Refunds Fixed", "Shipped"], where) == ([(fixed, shipped)], set())
 
 
 @pytest.mark.parametrize(
@@ -7702,3 +7710,41 @@ def test_one_star_skips_a_filter_it_does_not_join(measures: list[str]) -> None:
         expected,
         {"Ordered"},
     )
+
+
+@pytest.mark.parametrize("grouped", [False, True], ids=["apart", "and-group"])
+def test_one_star_applies_each_condition_it_joins(grouped: bool) -> None:
+    """``Returns Amount = 100`` and ``Customers ID = 1``: ``Refunds
+    Relative`` applies both in its own scan (100); the star left for
+    ``Ordered`` joins the customers but not the returns, so it applies the
+    customer's condition (10) and names ``Ordered`` for the other. Written
+    as one AND group, the star skipped both (60)."""
+    conditions = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 1)]
+    where = [{"logic": "and", "filters": conditions}] if grouped else conditions
+    query = {"select": {"measures": ["Ordered", "Refunds Relative"]}, "where": where}
+    rows = _unapplied_rows(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query)
+    assert rows == ([(10, 100)], {"Ordered"})
+
+
+@pytest.mark.parametrize(
+    ("measures", "where", "expected"),
+    [
+        (["Order Refunds Fixed", "Shipments Count", "Refunds Relative"], "either", (160, 3, 200)),
+        (["Order Refunds Fixed", "Shipped", "Refunds Relative"], "either", (160, 95, 200)),
+        (["Refunds Fixed", "Shipments Count"], None, (600, 3)),
+        (["Refunds Fixed", "Shipped"], None, (600, 95)),
+    ],
+)
+def test_the_one_part_left_is_planned_on_its_own_fact(
+    measures: list[str], where: str | None, expected: tuple[int, ...]
+) -> None:
+    """Every measure but the shipments' is computed apart, in a filter
+    context of its own: one part of the union is left. It was planned as a
+    star on the query's base, the orders or the returns, which counted
+    their rows for the shipments (2 or 3 for 3) or named a table it never
+    joined (a binder error). It is planned at the shipments' rows."""
+    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
+    query: dict[str, Any] = {"select": {"measures": measures}}
+    if where:
+        query["where"] = [{"logic": "or", "filters": either}]
+    assert _outcome(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query) == [expected]

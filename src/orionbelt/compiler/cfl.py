@@ -222,11 +222,18 @@ class CFLPlanner:
         # star joined the other anchor's conformed facts on a table it never had.
         # With no leg left, every measure is computed apart and the main query
         # is the one the filterContext wrapper drops, so the star stands in.
+        # The one leg left is a star only on the base: another fact's (the
+        # shipments', beside a measure computed apart on the orders) is
+        # planned by the union at its own rows, where the star counted the
+        # base's.
         anchors = set(resolved.anchored_measures.values())
         if (
             len(measures_by_object) <= 1
             and not cross_fact
-            and (not measures_by_object or anchors <= {resolved.base_object})
+            and (
+                not measures_by_object
+                or anchors | set(measures_by_object) <= {resolved.base_object}
+            )
         ):
             # Single fact — delegate to star schema. Resolution let this query
             # past the reachability check because it looked multi-fact, and a
@@ -518,13 +525,26 @@ class CFLPlanner:
             if skipped:
                 self._skip_unapplied_filter(wf, measures, model, resolved)
                 continue
-            reads: set[str] = set(wf.waypoints)
-            self._collect_table_refs(wf.expression, reads)
-            cfl_projection.collect_correlated_tables(wf.expression, reads)
-            if not reads <= star_objects:
-                self._skip_filter_out_of_reach(wf, reads - star_objects, measures, model, resolved)
-                continue
-            applied.append(wf)
+            # Each condition on its own, as a leg applies them: the star joins
+            # the tables of some, and an AND group is no different from its
+            # conditions written apart.
+            missing: set[str] = set()
+            for condition, roles in wf.role_conditions():
+                reads = {via for _, via in roles}
+                self._collect_table_refs(condition, reads)
+                cfl_projection.collect_correlated_tables(condition, reads)
+                if reads <= star_objects:
+                    applied.append(
+                        replace(
+                            wf,
+                            expression=condition,
+                            conjunct_roles=(frozenset(roles),) if wf.conjunct_roles else (),
+                        )
+                    )
+                else:
+                    missing |= reads - star_objects
+            if missing:
+                self._skip_filter_out_of_reach(wf, missing, measures, model, resolved)
         return applied
 
     def _skip_filter_out_of_reach(
