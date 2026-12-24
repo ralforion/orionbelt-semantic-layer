@@ -7545,11 +7545,14 @@ _RETURN_OVER_150 = {
 }
 
 
-def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
+def _customer_facts_model(
+    *, return_shipments: bool = False, orders_source: str | None = None
+) -> SemanticModel:
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
     the anchored ``Order Refunds``. Where *return_shipments*, each return
-    belongs to a shipment, one to one."""
+    belongs to a shipment, one to one; with *orders_source*, the orders are
+    on that data source and the rest on ``shop``."""
     returns = [_join("Returns", "Customers")]
     if return_shipments:
         returns.append(_join("Returns", "Shipments", "one-to-one"))
@@ -7559,7 +7562,8 @@ def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
             "Orders": [_join("Orders", "Customers")],
             "Shipments": [_join("Shipments", "Customers")],
             "Returns": returns,
-        }
+        },
+        {"Orders": orders_source} if orders_source else None,
     )
     order_refunds_fixed = {**_refunds_per("Orders"), "filterContext": {"mode": "FIXED"}}
     refunds_excluding = {
@@ -7569,6 +7573,7 @@ def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
     return _yaml_model(
         {
             "version": "1.0",
+            **({"settings": {"defaultDataSource": "shop"}} if orders_source else {}),
             "dataObjects": objects,
             "dimensions": {
                 "Customer": {
@@ -7578,6 +7583,7 @@ def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
                 }
             },
             "measures": {
+                "Refunds": _summed("Returns"),
                 "Order Refunds": _refunds_per("Orders"),
                 "Order Refunds Fixed": order_refunds_fixed,
                 "Ordered": _summed("Orders"),
@@ -7876,3 +7882,114 @@ def test_a_filter_the_shipments_cannot_join_leaves_their_measure_its_returns(
     }
     rows = _unapplied_rows(_shipment_returns_model(), _SHIPMENT_RETURNS_SETUP, query)
     assert rows == ([(360, 70)], {"Shipped Big Returns"})
+
+
+def _shipped_or(amount: int, customer: int) -> dict[str, Any]:
+    """``Returns Amount = amount OR Customers ID = customer``."""
+    either = [_is("Returns.Returns Amount", amount), _is("Customers.Customers ID", customer)]
+    return {"logic": "or", "filters": either}
+
+
+@pytest.mark.parametrize(
+    ("amount", "customer", "shipped", "count"), [(400, 999, None, 0), (999, 1, 25, 2)]
+)
+@pytest.mark.parametrize("big", [False, True], ids=["plain", "with-condition"])
+def test_a_query_on_one_fact_reads_its_extension_at_its_grain(
+    big: bool, amount: int, customer: int, shipped: int | None, count: int
+) -> None:
+    """Each return belongs to a shipment, one to one. ``Shipped`` and
+    ``Shipments Count`` under ``Returns Amount = a OR Customers ID = c`` were
+    rooted at the returns: a return without a shipment was counted and a
+    shipment without a return lost (NULL / 1 for NULL / 0, 20 / 1 for
+    25 / 2), as also where a measure's own condition reads the returns. They
+    are rooted at the shipments, as the shipments' part of a union is."""
+    measures = ["Shipped", "Shipments Count"] + (["Shipped Big Returns"] if big else [])
+    query = {"select": {"measures": measures}, "where": [_shipped_or(amount, customer)]}
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert [row[:2] for row in rows] == [(shipped, count)]
+
+
+def test_a_shipments_measure_reading_its_return_is_not_refused() -> None:
+    """``Shipped Big Returns`` reads the returns in its own condition: beside
+    ``Shipped``, the query was rooted at the returns and refused, with no
+    filter at all (``FILTER_ADMITS_ROWS_WITHOUT``)."""
+    query = {"select": {"measures": ["Shipped", "Shipments Count", "Shipped Big Returns"]}}
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert rows == [(95, 3, None)]
+
+
+@pytest.mark.parametrize(
+    ("amount", "customer", "shipped", "count"), [(400, 999, None, 0), (999, 1, 25, 2)]
+)
+@pytest.mark.parametrize("orders_condition", [True, False], ids=["orders-amount", "alone"])
+@pytest.mark.parametrize("big", [False, True], ids=["plain", "with-condition"])
+def test_a_union_part_over_two_sources_reads_its_facts_extension_as_on_one(
+    big: bool,
+    orders_condition: bool,
+    amount: int,
+    customer: int,
+    shipped: int | None,
+    count: int,
+) -> None:
+    """The orders on another data source: the shipments' part, planned as a
+    query on the shipments alone, was rooted at the returns (NULL / 1 for
+    NULL / 0, 20 / 1 for 25 / 2), or the query refused for a lead one
+    database no longer takes (``FEDERATION_UNSUPPORTED_QUERY``). Without
+    a measure reading the returns, it was refused on one source too
+    (``UNREACHABLE_FILTER_OBJECT``). Both return what one source does."""
+    measures = ["Ordered", "Shipped", "Shipments Count"] + (["Shipped Big Returns"] if big else [])
+    where: list[dict[str, Any]] = [_shipped_or(amount, customer)]
+    if orders_condition:
+        where.append({"field": "Orders.Orders Amount", "op": "gt", "value": 0})
+    query = {"select": {"measures": measures}, "where": where}
+    expected = [(60, shipped, count, None)] if big else [(60, shipped, count)]
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
+
+
+@pytest.mark.parametrize(
+    ("where", "expected"),
+    [
+        (None, (95, 3, 600)),
+        (_is("Returns.Returns Amount", 400), (None, 0, 400)),
+        (_shipped_or(400, 999), (None, 0, 400)),
+        (_shipped_or(999, 1), (25, 2, 100)),
+    ],
+    ids=["unfiltered", "return-400", "either-400", "either-customer-1"],
+)
+@pytest.mark.parametrize("refunds", ["Refunds", "Refunds Relative"])
+def test_measures_of_a_fact_and_its_extension_count_their_own_rows(
+    refunds: str, where: dict[str, Any] | None, expected: tuple[Any, ...]
+) -> None:
+    """The shipments' and the returns' measures: one star on the returns
+    counted a return without a shipment as a shipment (1 for 0) and lost a
+    shipment without a return, or refused the query unfiltered
+    (``FILTER_ADMITS_ROWS_WITHOUT``); beside ``Ordered``, the union counted
+    each on its own rows. Each is a part of a union, with or without it."""
+    measures = ["Shipped", "Shipments Count", refunds]
+    model = _customer_facts_model(return_shipments=True)
+    for selected, row in ((measures, expected), (["Ordered", *measures], (60, *expected))):
+        query: dict[str, Any] = {"select": {"measures": selected}}
+        if where:
+            query["where"] = [where]
+        assert _outcome(model, _CUSTOMER_FACTS_SETUP, query) == [row]
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_every_part_groups_by_what_a_one_to_one_reached_backwards_reaches(
+    filtered: bool,
+) -> None:
+    """The record of each profile, reached by walking its one-to-one join
+    backwards: Revenue and Refunds each grouped by it, and both filtered by
+    it, were answered; both grouped by it were refused
+    (``UNREACHABLE_REQUIRED_OBJECT``)."""
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Record Name"], "measures": ["Revenue", "Refunds"]}
+    }
+    if filtered:
+        query["where"] = [_is("Record Name", "r")]
+    rows = sorted(_outcome(_record_model(), RECORD_SETUP, query))
+    assert rows == ([("r", 100, 10)] if filtered else [("r", 100, 10), ("s", 200, 20)])

@@ -354,7 +354,7 @@ A query joins each data object once, so it reads it in one role:
 | A dimension whose `via` the query cannot reach | Refused with `UNREACHABLE_FILTER_OBJECT`, as selecting it is refused with `UNREACHABLE_REQUIRED_OBJECT` |
 | In a query over several facts, or a listing of their rows, a dimension whose `via` only some facts reach | Applied to those facts' measures or rows. The others are computed without it, and the query says so with `FILTER_NOT_APPLIED`; for them it joins nothing, so a `required` join does not drop their rows. Selected, it is left empty for them, again without a join. In an AND group, each condition is applied where it can be |
 
-Known limit: in a query over several facts, or a listing of their rows, each fact's part follows joins in their declared direction. A filter on an object that only a one-to-one join walked backwards reaches is not applied to that fact's part, and the query says so with `FILTER_NOT_APPLIED`. A query on one fact applies it.
+A filter on an object that only a one-to-one join walked backwards reaches (the return of each shipment) is applied to the fact's own rows, in a query on one fact and in each fact's part of a query over several facts alike, on one data source or several. A shipment without a return stays in, and a return without a shipment is not counted. A listing of rows over several facts follows joins in their declared direction only: there such a filter is not applied to that fact's rows, and the query says so with `FILTER_NOT_APPLIED`.
 
 ## Dimension Exclusion (Anti-Join)
 

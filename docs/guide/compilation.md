@@ -765,8 +765,12 @@ Where every measure but one fact's is computed apart, that fact's rows are count
 whatever the query's other facts. Each part also reaches what a one-to-one join walked backwards
 leads to (the return of each shipment, the record of each profile), joined from its own fact's
 rows, as a query on that fact alone does: a filter, a dimension or a measure's condition there
-applies to the fact's rows, none lost and none repeated. A listing of rows over several facts
-(`select.fields`) follows declared join directions only.
+applies to the fact's rows, none lost and none repeated. A query on one fact is rooted at that
+fact the same way, also where a filter or a measure's own condition reads its extension, so a
+part of a query over several data sources returns what it returns on one. Measures of a fact
+and of its one-to-one extension (the shipments' and the returns') are each counted on their
+own rows, as two parts of a union. A listing of rows over several facts (`select.fields`)
+follows declared join directions only.
 Adding a measure to a query changes no other measure's filtered total, except that a measure
 sharing a part with such an anchored measure loses the filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the

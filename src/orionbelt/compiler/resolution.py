@@ -2528,6 +2528,15 @@ def _resolve_effective_grain(
     return result
 
 
+def _extension_reach(graph: JoinGraph, obj: str) -> set[str]:
+    """*obj*, its one-to-one extensions (the return of each shipment) and what
+    they join forwards, not through a many-to-many join, which repeats its
+    rows (``JoinGraph.own_reach``), by the routes a plan from *obj* takes:
+    not a named path that plan drops, which it cannot join through."""
+    plan, _ = graph.planned_from({obj}, {})
+    return plan.own_reach(obj, one_each=True)
+
+
 class QueryResolver:
     """Resolves a QueryObject + SemanticModel into a ResolvedQuery."""
 
@@ -2663,8 +2672,22 @@ class QueryResolver:
         # span multiple independent fact tables.
         if len(ctx.result.measure_source_objects) > 1:
             graph = JoinGraph.of(model, use_path_names=query.use_path_names or None)
-            reachable = graph.descendants(ctx.result.base_object)
-            unreachable = ctx.result.measure_source_objects - reachable - {ctx.result.base_object}
+            base = ctx.result.base_object
+            values = self._value_sources(ctx)
+            # An object only a measure's condition reads, a one-to-one
+            # extension of the base (the return of each shipment), is read at
+            # the base's grain: no fact of its own.
+            reachable = graph.descendants(base) | (_extension_reach(graph, base) - values)
+            # A measure source the base is a one-to-one extension of (the
+            # shipments, under a base on their returns) has rows the base has
+            # not: a star on the returns lost a shipment without a return and
+            # counted a return without a shipment. Each is a fact of its own.
+            peers = {
+                source
+                for source in values - {base}
+                if base in _extension_reach(graph, source) - graph.descendants(source)
+            }
+            unreachable = (ctx.result.measure_source_objects - reachable - {base}) | peers
             if unreachable:
                 ctx.result.requires_cfl = True
         # An anchored measure runs on its anchor's own rows, so two anchors are
@@ -4818,7 +4841,12 @@ class QueryResolver:
         """
         graph = JoinGraph.of(ctx.model, use_path_names=ctx.result.use_path_names or None)
         sources = ctx.result.measure_source_objects
-        reached = graph.descendants(best)
+        # What a star on the base joins: also its one-to-one extensions (the
+        # return of each shipment) and what they join (``_extension_reach``),
+        # which neither repeat nor lose a row of the base. Re-anchored at the
+        # returns, a shipment without a return was lost and a return without
+        # a shipment counted.
+        reached = graph.descendants(best) | _extension_reach(graph, best)
         # Measure sources the base reaches without multiplying its rows are one
         # fact, as a single source is, unless the star on the root they are
         # re-anchored on would lose their rows without children.
@@ -4846,6 +4874,17 @@ class QueryResolver:
         if wanted <= graph.descendants(root) | {root}:
             return root
         return best
+
+    @staticmethod
+    def _value_sources(ctx: _ResolutionContext) -> set[str]:
+        """The objects the measures' values come from: one only a measure
+        filter reads is no source of a row."""
+        sources: set[str] = set()
+        for name in [m.name for m in ctx.result.measures] + list(ctx.result.metric_components):
+            measure = ctx.model.effective_measures.get(name)
+            if measure is not None:
+                sources |= measure.source_objects
+        return sources
 
     @staticmethod
     def _keeps_childless_parents(ctx: _ResolutionContext, base: str | None) -> bool:
@@ -5065,19 +5104,20 @@ class QueryResolver:
         """
         if ctx.result.requires_cfl or ctx.graph is None:
             return
-        # The objects the measures' values come from: one only a measure filter
-        # reads is no source of a row, and is handled with that filter.
-        sources: set[str] = set()
-        for name in [m.name for m in ctx.result.measures] + list(ctx.result.metric_components):
-            measure = ctx.model.effective_measures.get(name)
-            if measure is not None:
-                sources |= measure.source_objects
+        # One only a measure filter reads is handled with that filter.
+        sources = self._value_sources(ctx)
         if not sources:
             return
         read: set[str] = set()
         for wf in ctx.result.where_filters:
             collect_referenced_tables(wf.expression, read)
-        unreached = {source: read - ctx.graph.descendants(source) - {source} for source in sources}
+        # A one-to-one extension of the source (the return of each shipment)
+        # is joined at the source's grain, keeping a row without one: no row
+        # of the source is missing.
+        unreached = {
+            source: read - ctx.graph.descendants(source) - _extension_reach(ctx.graph, source)
+            for source in sources
+        }
         children = set().union(*unreached.values())
         combined: Expr | None = None
         for wf in ctx.result.where_filters:
@@ -5287,9 +5327,21 @@ class QueryResolver:
             candidates = sorted(sources)
             graph = JoinGraph.of(ctx.model, use_path_names=ctx.result.use_path_names or None)
             if spanning:
+                # A source reaches its one-to-one extensions as well (the
+                # return of each shipment, which a shipments measure's
+                # condition reads), on its own rows. Of those reaching
+                # everything, one a measure's value is read from, whose rows
+                # the measure counts: a star on the returns read the
+                # shipments' measures from the returns' rows, losing a
+                # shipment without a return and counting a return without a
+                # shipment.
                 candidates = [
-                    name for name in candidates if spanning <= (graph.descendants(name) | {name})
+                    name
+                    for name in candidates
+                    if spanning <= graph.descendants(name) | _extension_reach(graph, name)
                 ]
+                values = self._value_sources(ctx)
+                candidates = [name for name in candidates if name in values] or candidates
                 if not candidates:
                     # No source reaches the rest, but an object beside them may:
                     # a Customers value gated by a Products filter is on one row

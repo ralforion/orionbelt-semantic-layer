@@ -3156,9 +3156,16 @@ class _Planner:
         for resolved_filter in self.resolved.where_filters:
             collect_table_refs(resolved_filter.expression, wanted)
             collect_correlated_tables(resolved_filter.expression, wanted)
+        # It stays at the object where the object reaches them itself, or
+        # where that one is one of its one-to-one extensions
+        # (``JoinGraph.leg_reach``): one database's leg is never widened there.
         for start, names in sorted(roots.items()):
+            own = part_reach(start)
+            if wanted <= own:
+                continue
             lead = graph.find_common_root(wanted | {start})
-            if names and lead and lead != start and start in reach(lead):
+            extension = lead in own - graph.descendants(start)
+            if names and lead and lead != start and start in reach(lead) and not extension:
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measures of independent facts on several data sources are combined, "

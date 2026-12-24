@@ -263,16 +263,24 @@ def resolve_filter_object(
     if not reachable:
         # The union's legs are rooted at the measures' facts, at a
         # dimension-only query's roots, or in raw mode at the selected fields'
-        # objects.
-        roots = (
-            ctx.result.measure_source_objects
-            | set(ctx.result.dimension_roots)
-            | {f.object_name for f in ctx.result.fields}
-        )
+        # objects. A leg on a measure's fact also reaches what a one-to-one
+        # join walked backwards leads to (the return of each shipment), at
+        # the fact's grain, by the plan the leg takes (``JoinGraph.leg_reach``);
+        # a row listing follows declared joins only.
+        graph = ctx.graph
+        facts = ctx.result.measure_source_objects
+
+        def leg_reach(root: str) -> set[str]:
+            if root not in facts:
+                return set()
+            plan, _ = graph.planned_from({root}, ctx.result.via_constraints)
+            return plan.leg_reach(root)
+
+        roots = facts | set(ctx.result.dimension_roots) | {f.object_name for f in ctx.result.fields}
         reaching = sorted(
             root
             for root in roots
-            if obj_name in ctx.graph.descendants_without_unnest(root) | {root}
+            if obj_name in graph.descendants_without_unnest(root) | leg_reach(root) | {root}
         )
         if ctx.result.requires_cfl and reaching:
             # The legs on these roots join the object to filter, so it and the

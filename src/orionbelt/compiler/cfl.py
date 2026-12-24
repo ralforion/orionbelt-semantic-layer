@@ -172,6 +172,13 @@ def _leg_projects(
     return dim.via in reachable and leg_vias.get(dim.object_name, dim.via) == dim.via
 
 
+def _fact_reach(graph: JoinGraph, fact: str, resolved: ResolvedQuery) -> set[str]:
+    """What a union leg on *fact* reaches at its grain (``JoinGraph.leg_reach``),
+    by the plan the leg takes: not a named path that plan drops."""
+    plan, _ = graph.planned_from({fact}, resolved.via_constraints)
+    return plan.leg_reach(fact)
+
+
 class CFLPlanner:
     """Plans Composite Fact Layer queries: conformed dimensions + fact stitching.
 
@@ -373,12 +380,18 @@ class CFLPlanner:
 
         Reachability is measured without crossing a containment edge: a leg is
         built out of tables and has no unnest to reach a nested object with, nor
-        anything sitting behind one.
+        anything sitting behind one. It is what the leg reaches at its fact's
+        grain, also along a one-to-one join walked backwards (the record of
+        each profile), as the leg joins it.
         """
         roots = set(measures_by_object) or {resolved.base_object}
         graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
         reachable = {
-            name for root in roots for name in (graph.descendants_without_unnest(root) | {root})
+            name
+            for root in roots
+            for name in (
+                graph.descendants_without_unnest(root) | _fact_reach(graph, root, resolved)
+            )
         }
         root = sorted(roots)[0]
         unreachable = sorted(
@@ -874,9 +887,7 @@ class CFLPlanner:
             # the fact, as a star on it joins them, they neither repeat nor lose
             # a fact row. Rooted at the extension instead, a shipment without a
             # return was lost and a return without a shipment counted.
-            # By the plan the leg takes: not a named path that plan drops.
-            fact_plan, _ = graph.planned_from({obj_name}, resolved.via_constraints)
-            fact_reach = fact_plan.leg_reach(obj_name)
+            fact_reach = _fact_reach(graph, obj_name, resolved)
             reachable = fact_reach
 
             # Collect table references from this leg's own-measure
