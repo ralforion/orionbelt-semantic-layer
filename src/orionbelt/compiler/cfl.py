@@ -910,6 +910,14 @@ class CFLPlanner:
                 | measure_expr_objects
             )
             wide_lead = graph.find_common_root(wanted)
+            # A lead the fact reaches only by walking a one-to-one join
+            # backwards (the return of each shipment) is an extension of the
+            # fact, whose rows are not the fact's: rooted there, a shipment
+            # without a return is lost and a return without one counted. A
+            # filter does not move the leg there; it keeps its fact's rows and
+            # skips the filter, as what it cannot reach (``FILTER_NOT_APPLIED``).
+            if wide_lead and wide_lead in graph.own_reach(obj_name) - graph.descendants(obj_name):
+                wide_lead = graph.find_common_root(wanted - filter_objects)
             wide_reach = (
                 graph.descendants_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
             )

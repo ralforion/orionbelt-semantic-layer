@@ -7668,26 +7668,27 @@ def test_anchored_measures_computed_apart_show_their_anchors_groups() -> None:
     assert by_customer(measures) == together
 
 
-def test_a_filter_read_through_a_join_walked_backwards_is_applied_by_that_part() -> None:
-    """Each return belongs to a shipment, one to one: the shipments reach
-    the returns only by walking that join backwards. ``Returns Amount = 400
-    OR Customers ID = 999`` was taken for one the shipments' part applies,
-    and applied nowhere; then the one part left was planned as a star on the
-    orders, the FIXED measure's anchor. The shipments' part is planned at
-    its own rows, rooted at the returns as ``Shipped`` alone is, and applies
-    it there; ``Order Refunds Fixed`` leaves it out."""
-    either = [_is("Returns.Returns Amount", 400), _is("Customers.Customers ID", 999)]
+@pytest.mark.parametrize(("amount", "customer"), [(100, 999), (400, 999), (999, 1)])
+@pytest.mark.parametrize(
+    "measures",
+    [["Order Refunds Fixed", "Shipped"], ["Order Refunds Fixed", "Shipped", "Shipments Count"]],
+    ids=["shipped", "shipped-count"],
+)
+def test_a_union_part_does_not_root_at_its_facts_extension(
+    measures: list[str], amount: int, customer: int
+) -> None:
+    """Each return belongs to a shipment, one to one: the shipments reach the
+    returns only by walking that join backwards, which a part of the union
+    does not. ``Returns Amount = a OR Customers ID = c`` was taken for one
+    the shipments' part applies, and applied nowhere; then that part was
+    rooted at the returns, whose rows are not the shipments': a return
+    without a shipment was counted, a shipment without a return lost. The
+    part keeps the shipments' rows and cannot apply the filter, which no
+    other measure applies: the query is refused."""
+    either = [_is("Returns.Returns Amount", amount), _is("Customers.Customers ID", customer)]
+    query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
     model = _customer_facts_model(return_shipments=True)
-
-    def asked(measures: list[str], where: list[dict[str, Any]]) -> Any:
-        query = {"select": {"measures": measures}, "where": where}
-        return _unapplied_rows(model, _CUSTOMER_FACTS_SETUP, query)
-
-    where = [{"logic": "or", "filters": either}]
-    [(shipped,)], _ = asked(["Shipped"], where)
-    [(fixed,)], _ = asked(["Order Refunds Fixed"], [])
-    assert shipped != asked(["Shipped"], [])[0][0][0]
-    assert asked(["Order Refunds Fixed", "Shipped"], where) == ([(fixed, shipped)], set())
+    assert _outcome(model, _CUSTOMER_FACTS_SETUP, query) == ["FILTER_ON_CONFORMED_OBJECT"]
 
 
 @pytest.mark.parametrize(
