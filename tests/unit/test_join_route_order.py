@@ -7541,3 +7541,91 @@ def test_a_filter_no_part_applies_is_refused_beside_a_fixed_measure(
     either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
     query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
     assert _outcome(_either_model(), _EITHER_SETUP, query) == expected
+
+
+def _customer_facts_model() -> SemanticModel:
+    """The orders, the shipments and the returns of four customers, the
+    customer as a dimension; measures in a filter context of their own beside
+    the anchored ``Order Refunds``."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Customers")],
+        }
+    )
+    order_refunds_fixed = {**_refunds_per("Orders"), "filterContext": {"mode": "FIXED"}}
+    refunds_excluding = {
+        **_summed("Returns"),
+        "filterContext": {"mode": "RELATIVE", "exclude": ["Returns.Returns Amount"]},
+    }
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "dimensions": {
+                "Customer": {
+                    "dataObject": "Customers",
+                    "column": "Customers ID",
+                    "resultType": "int",
+                }
+            },
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Order Refunds Fixed": order_refunds_fixed,
+                "Ordered": _summed("Orders"),
+                "Shipped": _summed("Shipments"),
+                "Shipped Fixed": _summed("Shipments", "FIXED"),
+                "Refunds Fixed": _summed("Returns", "FIXED"),
+                "Refunds Excluding": refunds_excluding,
+            },
+        }
+    )
+
+
+_CUSTOMER_FACTS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2), (3), (4)) t(id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 2, 50)) t(id, customers_id, amount);
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 4, 70))
+  t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 100), (2, 3, 400), (3, 4, 100))
+  t(id, customers_id, amount);
+"""
+
+
+@pytest.mark.parametrize("apart", ["Refunds Fixed", "Refunds Excluding"])
+def test_a_measure_whose_context_drops_a_filter_shows_only_the_groups_it_admits(
+    apart: str,
+) -> None:
+    """Grouped by customer, ``Returns Amount = 100``: ``Order Refunds``
+    shows customers 1 and 2, a returns' measure whose filter context leaves
+    the filter out of its value customers 1 and 4, those with a return of
+    100. Together, the union's part carrying the returns' groups was left
+    without the filter, and customer 3, whose one return is 400, came back."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Order Refunds", apart]},
+        "where": [_is("Returns.Returns Amount", 100)],
+    }
+    rows = _outcome(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query)
+    assert sorted(rows, key=str) == [(1, 110, 100), (2, 50, None), (4, None, 100)]
+
+
+@pytest.mark.parametrize(
+    "measures",
+    [
+        ["Order Refunds Fixed", "Ordered", "Shipped Fixed"],
+        ["Shipped Fixed", "Ordered", "Order Refunds Fixed"],
+    ],
+)
+def test_a_filter_no_measure_applies_is_refused_where_one_star_is_left(
+    measures: list[str],
+) -> None:
+    """``Returns Amount = 100 OR Customers ID = 999``: ``Ordered`` cannot
+    join the returns, and the two others are computed apart, in a FIXED
+    filter context. What is left of the union is one star on the orders,
+    which applied the filter anyway: a binder error on Returns."""
+    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
+    query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
+    outcome = _outcome(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query)
+    assert outcome == ["FILTER_ON_CONFORMED_OBJECT"]

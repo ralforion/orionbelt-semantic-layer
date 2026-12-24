@@ -500,19 +500,20 @@ class CFLPlanner:
         measure is computed apart and reads the query's filters in its own
         scan: the star applies none an anchored measure reads inside its
         subqueries, whose tables it never joins. One kept for the legs alone
-        (``unplaced_reads``) is then applied nowhere, and refused."""
+        (``unplaced_reads``) is refused: the star is the anchor's, which joins
+        nothing such a filter reads."""
         leg_bases = self._leg_bases(model, measures)
         applied: list[ResolvedFilter] = []
         for wf in resolved.where_filters:
             skipped = (
                 leg_bases & (wf.conformed_for | wf.unapplied_for) if leg_bases else wf.conformed_for
             )
-            if not skipped:
-                applied.append(wf)
-                continue
-            self._skip_unapplied_filter(wf, measures, model, resolved)
             if wf.unplaced_reads:
                 raise ResolutionError([filter_on_conformed_object_error(wf.unplaced_reads)])
+            if skipped:
+                self._skip_unapplied_filter(wf, measures, model, resolved)
+            else:
+                applied.append(wf)
         return applied
 
     def _skip_unapplied_filter(
@@ -1156,7 +1157,9 @@ class CFLPlanner:
                     else:
                         missing |= condition_objects - leg_objects
                 if not missing:
-                    applied.append(wf)
+                    # A leg of no measure carries groups only.
+                    if measures:
+                        applied.append(wf)
                     continue
                 # Enforcement first: a query repeating an enforced static
                 # filter makes it the query's, and it stays enforced.

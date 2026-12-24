@@ -3969,18 +3969,14 @@ class QueryResolver:
             scans: list[str] = []
             # Subqueries reaching what it reads only by another fact's way.
             blocked: list[str] = []
-            # A measure whose filter context leaves it out (``FIXED``) neither
-            # applies it nor is computed without it.
-            readers = [
-                name for name in computed if not (in_union and self._context_drops(ctx, name, wf))
-            ]
-            if not readers:
-                # Every measure leaves it out: it restricts only the groups the
-                # query shows, as written.
-                if not on_base:
-                    kept.append(wf)
-                continue
-            for name in readers:
+            # Measures whose filter context leaves it out of their value
+            # (``FIXED``): the union's part carrying their groups still applies
+            # it, as their query alone does, but they apply it nowhere.
+            grouped: list[str] = []
+            for name in computed:
+                if in_union and self._context_drops(ctx, name, wf):
+                    grouped.append(name)
+                    continue
                 # Every conformed fact reaching it: a dimension both facts join
                 # restricts both, whatever they are called.
                 # And each role's waypoint: a fact that cannot reach it would
@@ -4054,12 +4050,19 @@ class QueryResolver:
                 )
             # Kept for a union leg that reads it natively, the filter reaches
             # the planner, whose legs name what they skip.
-            native = len(facts) + len(missing) + len(deferred) < len(readers) or bool(on_legs)
-            # Applied by no subquery and no scan of a measure's own, it is kept
-            # for the union's parts, and refused unless one of them applies it:
-            # what each part joins is its plan's to say.
-            unplaced = in_union and not facts and not scans and (not wf.static or wf.enforced)
-            legs_decide = native or bool(deferred)
+            decided = len(facts) + len(missing) + len(deferred) + len(grouped)
+            native = decided < len(computed) or bool(on_legs)
+            # Applied by no subquery and no scan of a measure's own, but owed to
+            # a measure, it is kept for the union's parts, and refused unless
+            # one of them applies it: what each part joins is its plan's to say.
+            unplaced = (
+                in_union
+                and not facts
+                and not scans
+                and bool(missing or deferred)
+                and (not wf.static or wf.enforced)
+            )
+            legs_decide = native or bool(deferred) or bool(grouped)
             if not facts and not legs_decide:
                 if on_base and not missing:
                     continue

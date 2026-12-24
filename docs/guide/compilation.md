@@ -758,7 +758,8 @@ A filter that no subquery and no part can apply is refused (`FILTER_ON_CONFORMED
 whatever measures are added beside it. A part that cannot apply an enforced filter refuses the
 query (`STATIC_FILTER_UNREACHABLE`), also where the query repeats that filter. A measure with a
 `filterContext` of its own is computed apart: in a `FIXED` context it neither applies the query's
-filters nor is named for them, and in a `RELATIVE` context it applies them in its own scan.
+filters nor is named for them, and in a `RELATIVE` context it applies them in its own scan. The
+groups the query shows still follow the filters, as when the measure is asked alone.
 Adding a measure to a query changes no other measure's filtered total, except that a measure
 sharing a part with such an anchored measure loses the filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the
