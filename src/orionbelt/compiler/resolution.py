@@ -3964,9 +3964,23 @@ class QueryResolver:
             # Measures conforming no fact, in a union, whose own part's plan
             # decides whether it reads the filter.
             deferred: list[str] = []
+            # Measures computed in a scan of their own (``filterContext``),
+            # whose plan reads it.
+            scans: list[str] = []
             # Subqueries reaching what it reads only by another fact's way.
             blocked: list[str] = []
-            for name in computed:
+            # A measure whose filter context leaves it out (``FIXED``) neither
+            # applies it nor is computed without it.
+            readers = [
+                name for name in computed if not (in_union and self._context_drops(ctx, name, wf))
+            ]
+            if not readers:
+                # Every measure leaves it out: it restricts only the groups the
+                # query shows, as written.
+                if not on_base:
+                    kept.append(wf)
+                continue
+            for name in readers:
                 # Every conformed fact reaching it: a dimension both facts join
                 # restricts both, whatever they are called.
                 # And each role's waypoint: a fact that cannot reach it would
@@ -4015,6 +4029,9 @@ class QueryResolver:
                     if reaches:
                         on_legs.add(name)
                     continue
+                if in_union and reaches and self._has_filter_context(ctx, name):
+                    scans.append(name)
+                    continue
                 # The base applies it to its own rows, not to a conformed
                 # fact's that it reads. In a union, a measure conforming no fact
                 # has a part of its own, which applies it where its plan joins
@@ -4037,10 +4054,11 @@ class QueryResolver:
                 )
             # Kept for a union leg that reads it natively, the filter reaches
             # the planner, whose legs name what they skip.
-            native = len(facts) + len(missing) + len(deferred) < len(computed) or bool(on_legs)
-            # Else it is kept for the parts whose own plans decide, and refused
-            # unless one of them applies it.
-            unplaced = not facts and not native and (not wf.static or wf.enforced)
+            native = len(facts) + len(missing) + len(deferred) < len(readers) or bool(on_legs)
+            # Applied by no subquery and no scan of a measure's own, it is kept
+            # for the union's parts, and refused unless one of them applies it:
+            # what each part joins is its plan's to say.
+            unplaced = in_union and not facts and not scans and (not wf.static or wf.enforced)
             legs_decide = native or bool(deferred)
             if not facts and not legs_decide:
                 if on_base and not missing:
@@ -4090,6 +4108,25 @@ class QueryResolver:
                 self._note_static(statics, pushed, inside)
         ctx.result.where_filters = kept
         self._static_filters_in_conformed_facts(ctx, graph, statics)
+
+    @staticmethod
+    def _has_filter_context(ctx: _ResolutionContext, name: str) -> bool:
+        """Whether measure *name* is computed in a scan of its own
+        (``filterContext``), not in a part of the union."""
+        measure = ctx.model.effective_measures.get(name)
+        return measure is not None and measure.filter_context is not None
+
+    @classmethod
+    def _context_drops(cls, ctx: _ResolutionContext, name: str, wf: ResolvedFilter) -> bool:
+        """Whether measure *name*'s filter context leaves *wf* out of its scan
+        (``FIXED``, ``exclude``, ``keepOnly``): never an enforced filter."""
+        from orionbelt.compiler.filter_wrap import kept_by_context
+
+        measure = ctx.model.effective_measures.get(name)
+        context = measure.filter_context if measure is not None else None
+        if context is None or wf.enforced:
+            return False
+        return not kept_by_context(context, [wf], lambda f: f.referenced_fields)
 
     @staticmethod
     def _legs_reach(ctx: _ResolutionContext, graph: JoinGraph, name: str) -> list[set[str]]:

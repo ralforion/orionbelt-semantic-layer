@@ -234,8 +234,13 @@ class CFLPlanner:
             # that the leg left standing can.
             from orionbelt.compiler.star import StarSchemaPlanner
 
+            measures = next(iter(measures_by_object.values()), [])
             return StarSchemaPlanner().plan(
-                resolved, model, qualify_table=qualify_table, dialect=dialect
+                resolved,
+                model,
+                qualify_table=qualify_table,
+                dialect=dialect,
+                where_filters=self._star_leg_filters(resolved, model, measures),
             )
 
         # Every multi-column aggregate reads its arguments from one row: a
@@ -478,6 +483,37 @@ class CFLPlanner:
         if wf.enforced:
             raise ResolutionError([static_filter_unreachable_error(label, unreachable, where)])
         report_unapplied_static_filter([], resolved.warnings, None, unreachable, names)
+
+    @staticmethod
+    def _leg_bases(model: SemanticModel, measures: list[ResolvedMeasure]) -> set[str]:
+        """The model measures a leg holding *measures* computes."""
+        return computed_measures(
+            model, (name for m in measures for name in (m.component_measures or [m.name]))
+        )
+
+    def _star_leg_filters(
+        self, resolved: ResolvedQuery, model: SemanticModel, measures: list[ResolvedMeasure]
+    ) -> list[ResolvedFilter]:
+        """The query's filters the star applies, standing in for the one leg
+        left, which holds *measures*: not one a leg skips (``conformed_for``,
+        ``unapplied_for``), its other measures named. With no leg left, every
+        measure is computed apart and reads the query's filters in its own
+        scan: the star applies none an anchored measure reads inside its
+        subqueries, whose tables it never joins. One kept for the legs alone
+        (``unplaced_reads``) is then applied nowhere, and refused."""
+        leg_bases = self._leg_bases(model, measures)
+        applied: list[ResolvedFilter] = []
+        for wf in resolved.where_filters:
+            skipped = (
+                leg_bases & (wf.conformed_for | wf.unapplied_for) if leg_bases else wf.conformed_for
+            )
+            if not skipped:
+                applied.append(wf)
+                continue
+            self._skip_unapplied_filter(wf, measures, model, resolved)
+            if wf.unplaced_reads:
+                raise ResolutionError([filter_on_conformed_object_error(wf.unplaced_reads)])
+        return applied
 
     def _skip_unapplied_filter(
         self,
@@ -756,9 +792,7 @@ class CFLPlanner:
             # the leg neither applies it nor joins what it reads, so it stays
             # rooted at its anchor. Joining Orders for an Orders filter rooted
             # a per-customer leg at Orders.
-            leg_bases = computed_measures(
-                model, (name for m in measures for name in (m.component_measures or [m.name]))
-            )
+            leg_bases = self._leg_bases(model, measures)
             # The leg is one SELECT for every measure on it, so it filters
             # their rows alike: where one of them reads a filter only inside its
             # subquery, or is computed without it, the leg skips it, and names

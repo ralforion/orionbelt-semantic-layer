@@ -24,6 +24,7 @@ from orionbelt.compiler.graph import JoinGraph, JoinStep
 from orionbelt.compiler.metric_expansion import exact_components, expand_metric_expression
 from orionbelt.compiler.nested import emit_join_step
 from orionbelt.compiler.resolution import (
+    ResolvedFilter,
     ResolvedMeasure,
     ResolvedQuery,
     apart_period,
@@ -154,7 +155,10 @@ class StarSchemaPlanner:
         model: SemanticModel,
         qualify_table: Callable[[DataObject], str] | None = None,
         dialect: Dialect | None = None,
+        where_filters: list[ResolvedFilter] | None = None,
     ) -> QueryPlan:
+        """Plan the star. *where_filters*, where given, are the query's filters
+        it applies: those of the one union leg it stands in for."""
         builder = QueryBuilder()
         graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
 
@@ -260,7 +264,7 @@ class StarSchemaPlanner:
             joined.add(new_object)
 
         # WHERE
-        for wf in resolved.where_filters:
+        for wf in resolved.where_filters if where_filters is None else where_filters:
             builder.where(wf.expression)
 
         # GROUP BY (all dimension columns, with time grain if applicable).

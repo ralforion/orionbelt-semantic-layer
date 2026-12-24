@@ -7422,10 +7422,23 @@ def test_an_enforced_filter_the_query_repeats_stays_enforced_in_a_union(
     assert _outcome(model, setup, query) == expected
 
 
+def _summed(obj: str, mode: str | None = None) -> dict[str, Any]:
+    """The sum of *obj*'s amounts, in filter context *mode* where given."""
+    measure: dict[str, Any] = {
+        "columns": [{"dataObject": obj, "column": f"{obj} Amount"}],
+        "aggregation": "sum",
+        "resultType": "int",
+    }
+    if mode:
+        measure["filterContext"] = {"mode": mode}
+    return measure
+
+
 def _either_model() -> SemanticModel:
     """The orders, the shipments and the returns of a customer, with the
     anchored measures of the orders and of the shipments and the plain sums
-    of the shipments and of the returns."""
+    of the shipments and of the returns, also in a FIXED and a RELATIVE
+    filter context."""
     objects = _objects(
         {
             "Customers": [],
@@ -7441,12 +7454,11 @@ def _either_model() -> SemanticModel:
             "measures": {
                 "Order Refunds": _refunds_per("Orders"),
                 "Shipment Refunds": _refunds_per("Shipments"),
-                "Shipped": {
-                    "columns": [{"dataObject": "Shipments", "column": "Shipments Amount"}],
-                    "aggregation": "sum",
-                    "resultType": "int",
-                },
+                "Shipped": _summed("Shipments"),
+                "Shipped Fixed": _summed("Shipments", "FIXED"),
                 "Refunds": _REFUNDS,
+                "Refunds Fixed": _summed("Returns", "FIXED"),
+                "Refunds Relative": _summed("Returns", "RELATIVE"),
             },
         }
     )
@@ -7481,6 +7493,51 @@ def test_a_filter_no_part_of_a_union_applies_is_refused_whatever_is_added(
     nowhere (660 and 90, no WHERE). Beside ``Refunds``, whose part reads it,
     it is applied there, and ``Order Refunds`` is named
     (``FILTER_NOT_APPLIED``)."""
+    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
+    query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
+    assert _outcome(_either_model(), _EITHER_SETUP, query) == expected
+
+
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Order Refunds"], [(260,)]),
+        (["Order Refunds", "Shipped Fixed"], [(260, 90)]),
+        (["Shipped Fixed", "Order Refunds"], [(90, 260)]),
+        (["Order Refunds", "Refunds Fixed"], [(260, 300)]),
+        (["Order Refunds", "Refunds Relative"], [(260, 100)]),
+    ],
+)
+def test_a_filter_read_inside_a_subquery_stays_there_beside_a_measure_computed_apart(
+    measures: list[str], expected: Any
+) -> None:
+    """``Returns Amount = 100`` is applied inside the returns' subquery of
+    ``Order Refunds`` (260). A measure in a filter context of its own is
+    computed apart: FIXED leaves the filter out, RELATIVE applies it in its
+    own scan. Beside one, the union is one star, which applied the filter to
+    the orders as well: a binder error on Returns, which the star never
+    joins."""
+    query = {"select": {"measures": measures}, "where": [_is("Returns.Returns Amount", 100)]}
+    assert _outcome(_either_model(), _EITHER_SETUP, query) == expected
+
+
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Order Refunds", "Refunds Fixed"], ["FILTER_ON_CONFORMED_OBJECT"]),
+        (["Order Refunds", "Shipped", "Refunds Fixed"], ["FILTER_ON_CONFORMED_OBJECT"]),
+        (["Order Refunds", "Shipped", "Refunds Relative"], [(660, 90, 100)]),
+    ],
+)
+def test_a_filter_no_part_applies_is_refused_beside_a_fixed_measure(
+    measures: list[str], expected: Any
+) -> None:
+    """``Returns Amount = 100 OR Customers ID = 999`` is refused for
+    ``Order Refunds`` (``test_a_filter_no_part_of_a_union_applies_is_refused_whatever_is_added``).
+    ``Refunds Fixed`` reads the returns too, but its FIXED filter context
+    leaves the query's filters out: it was taken for applying the filter,
+    which nothing applied (660, 90, 300). ``Refunds Relative`` applies it in
+    its own scan, and the others are named."""
     either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
     query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
     assert _outcome(_either_model(), _EITHER_SETUP, query) == expected
