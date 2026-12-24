@@ -501,8 +501,13 @@ class CFLPlanner:
         scan: the star applies none an anchored measure reads inside its
         subqueries, whose tables it never joins. One kept for the legs alone
         (``unplaced_reads``) is refused: the star is the anchor's, which joins
-        nothing such a filter reads."""
+        nothing such a filter reads. One reading a table the star does not
+        join is skipped, as by a leg that cannot reach it, and its measures
+        named: a measure computed apart applies it in its own scan."""
         leg_bases = self._leg_bases(model, measures)
+        star_objects = {resolved.base_object} | {
+            obj for step in resolved.join_steps for obj in (step.from_object, step.to_object)
+        }
         applied: list[ResolvedFilter] = []
         for wf in resolved.where_filters:
             skipped = (
@@ -512,9 +517,37 @@ class CFLPlanner:
                 raise ResolutionError([filter_on_conformed_object_error(wf.unplaced_reads)])
             if skipped:
                 self._skip_unapplied_filter(wf, measures, model, resolved)
-            else:
-                applied.append(wf)
+                continue
+            reads: set[str] = set(wf.waypoints)
+            self._collect_table_refs(wf.expression, reads)
+            cfl_projection.collect_correlated_tables(wf.expression, reads)
+            if not reads <= star_objects:
+                self._skip_filter_out_of_reach(wf, reads - star_objects, measures, model, resolved)
+                continue
+            applied.append(wf)
         return applied
+
+    def _skip_filter_out_of_reach(
+        self,
+        wf: ResolvedFilter,
+        missing: set[str],
+        measures: list[ResolvedMeasure],
+        model: SemanticModel,
+        resolved: ResolvedQuery,
+    ) -> None:
+        """Compute a leg holding *measures* without *wf*, which reads *missing*
+        it does not join: a static or enforced filter is skipped or refused,
+        a query filter names the measures not reading it in a subquery."""
+        if wf.static or wf.enforced:
+            self._skip_static_filter_outside_leg(wf, missing, measures, resolved)
+            return
+        unfiltered = [
+            m
+            for m in measures
+            if not computed_measures(model, m.component_measures or [m.name]) <= wf.conformed_for
+        ]
+        if unfiltered:
+            self._skip_filter_outside_leg(missing, unfiltered, resolved)
 
     def _skip_unapplied_filter(
         self,
@@ -794,13 +827,19 @@ class CFLPlanner:
             # rooted at its anchor. Joining Orders for an Orders filter rooted
             # a per-customer leg at Orders.
             leg_bases = self._leg_bases(model, measures)
+            # The filterContext measures whose groups the leg carries: its rows
+            # are their groups, filtered as their own query filters them.
+            carried = self._leg_bases(
+                model,
+                cfl_projection.filter_context_measures_of_leg(self, resolved, model, obj_name),
+            )
             # The leg is one SELECT for every measure on it, so it filters
             # their rows alike: where one of them reads a filter only inside its
             # subquery, or is computed without it, the leg skips it, and names
             # the others (``_skip_unapplied_filter``).
             leg_filters: list[tuple[ResolvedFilter, set[str]]] = []
             for wf, reads in filter_reads:
-                if leg_bases & (wf.conformed_for | wf.unapplied_for):
+                if (leg_bases | carried) & (wf.conformed_for | wf.unapplied_for):
                     self._skip_unapplied_filter(wf, measures, model, resolved)
                 else:
                     leg_filters.append((wf, reads))

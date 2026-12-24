@@ -930,6 +930,19 @@ def _measure_objects(
     return objects
 
 
+def _carried_objects(
+    planner: CFLPlanner,
+    resolved: ResolvedQuery,
+    model: SemanticModel,
+    measure: ResolvedMeasure,
+) -> set[str]:
+    """The objects whose leg carries a filterContext measure's groups: an
+    anchored measure's anchor, whose rows its groups are, as in its own query
+    (the facts it conforms are per-key totals there); else what it reads."""
+    anchor = resolved.anchored_measures.get(_leg_measure(model, measure))
+    return {anchor} if anchor else _measure_objects(planner, resolved, model, measure)
+
+
 def filter_context_measures_of_leg(
     planner: CFLPlanner,
     resolved: ResolvedQuery,
@@ -947,7 +960,7 @@ def filter_context_measures_of_leg(
         for m in [measure, *metric_leaf_components(measure, resolved.metric_components)]:
             if m.filter_context is None or any(f.name == m.name for f in found):
                 continue
-            objects = _measure_objects(planner, resolved, model, m)
+            objects = _carried_objects(planner, resolved, model, m)
             if _dimension_carrying_leg(objects, resolved, model) == leg:
                 found.append(m)
     return found
@@ -986,7 +999,7 @@ def group_measures_by_object(
             # that branch reaches available at all, NULL-padded in the others,
             # and dropping it left the query unable to group by one.
             leg = _dimension_carrying_leg(
-                _measure_objects(planner, resolved, model, measure), resolved, model
+                _carried_objects(planner, resolved, model, measure), resolved, model
             )
             if leg is not None:
                 groups.setdefault(leg, [])
@@ -1001,7 +1014,7 @@ def group_measures_by_object(
                 seen.add(comp.name)
                 if comp.filter_context is not None:
                     leg = _dimension_carrying_leg(
-                        _measure_objects(planner, resolved, model, comp), resolved, model
+                        _carried_objects(planner, resolved, model, comp), resolved, model
                     )
                     if leg is not None:
                         groups.setdefault(leg, [])

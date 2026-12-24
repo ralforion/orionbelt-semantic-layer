@@ -7543,16 +7543,20 @@ def test_a_filter_no_part_applies_is_refused_beside_a_fixed_measure(
     assert _outcome(_either_model(), _EITHER_SETUP, query) == expected
 
 
-def _customer_facts_model() -> SemanticModel:
+def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
-    the anchored ``Order Refunds``."""
+    the anchored ``Order Refunds``. Where *return_shipments*, each return
+    belongs to a shipment, one to one."""
+    returns = [_join("Returns", "Customers")]
+    if return_shipments:
+        returns.append(_join("Returns", "Shipments", "one-to-one"))
     objects = _objects(
         {
             "Customers": [],
             "Orders": [_join("Orders", "Customers")],
             "Shipments": [_join("Shipments", "Customers")],
-            "Returns": [_join("Returns", "Customers")],
+            "Returns": returns,
         }
     )
     order_refunds_fixed = {**_refunds_per("Orders"), "filterContext": {"mode": "FIXED"}}
@@ -7578,7 +7582,16 @@ def _customer_facts_model() -> SemanticModel:
                 "Shipped": _summed("Shipments"),
                 "Shipped Fixed": _summed("Shipments", "FIXED"),
                 "Refunds Fixed": _summed("Returns", "FIXED"),
+                "Refunds Relative": _summed("Returns", "RELATIVE"),
                 "Refunds Excluding": refunds_excluding,
+                "Order Refunds Relative": {
+                    **_refunds_per("Orders"),
+                    "filterContext": {"mode": "RELATIVE"},
+                },
+                "Shipment Refunds Fixed": {
+                    **_refunds_per("Shipments"),
+                    "filterContext": {"mode": "FIXED"},
+                },
             },
         }
     )
@@ -7589,8 +7602,8 @@ CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2), (3), (4)) t(id);
 CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 2, 50)) t(id, customers_id, amount);
 CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 4, 70))
   t(id, customers_id, amount);
-CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 100), (2, 3, 400), (3, 4, 100))
-  t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 3, NULL, 400), (3, 4, 2, 100))
+  t(id, customers_id, shipments_id, amount);
 """
 
 
@@ -7629,3 +7642,63 @@ def test_a_filter_no_measure_applies_is_refused_where_one_star_is_left(
     query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
     outcome = _outcome(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query)
     assert outcome == ["FILTER_ON_CONFORMED_OBJECT"]
+
+
+def test_anchored_measures_computed_apart_show_their_anchors_groups() -> None:
+    """Grouped by customer, ``Returns Amount = 100``: ``Order Refunds
+    Relative`` shows the customers with orders, ``Shipment Refunds Fixed``
+    those with shipments, each anchor's rows, the returns being read per
+    customer. Together, the union's part carrying their groups was rooted
+    at the returns and filtered: customer 2, whose return is not 100, was
+    lost, and customer 3, with a return alone, came in."""
+    measures = ["Order Refunds Relative", "Shipment Refunds Fixed"]
+
+    def by_customer(selected: list[str]) -> dict[Any, list[Any]]:
+        query = {
+            "select": {"dimensions": ["Customer"], "measures": selected},
+            "where": [_is("Returns.Returns Amount", 100)],
+        }
+        rows = _outcome(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query)
+        return {row[0]: list(row[1:]) for row in rows}
+
+    alone = [by_customer([m]) for m in measures]
+    customers = sorted(set(alone[0]) | set(alone[1]))
+    assert customers == [1, 2, 4]
+    together = {c: [a.get(c, [None])[0] for a in alone] for c in customers}
+    assert by_customer(measures) == together
+
+
+def test_a_filter_a_union_part_cannot_walk_to_is_refused() -> None:
+    """Each return belongs to a shipment, one to one: the shipments reach
+    the returns only by walking that join backwards, which a part of the
+    union does not. ``Returns Amount = 100 OR Customers ID = 999`` was taken
+    for one the shipments' part applies, and applied nowhere."""
+    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
+    query = {
+        "select": {"measures": ["Order Refunds Fixed", "Shipped"]},
+        "where": [{"logic": "or", "filters": either}],
+    }
+    model = _customer_facts_model(return_shipments=True)
+    assert _outcome(model, _CUSTOMER_FACTS_SETUP, query) == ["FILTER_ON_CONFORMED_OBJECT"]
+
+
+@pytest.mark.parametrize(
+    "measures",
+    [
+        ["Order Refunds Fixed", "Ordered", "Refunds Relative"],
+        ["Refunds Relative", "Ordered", "Order Refunds Fixed"],
+    ],
+)
+def test_one_star_skips_a_filter_it_does_not_join(measures: list[str]) -> None:
+    """``Returns Amount = 100 OR Customers ID = 999``: ``Refunds Relative``
+    applies it in its own scan (200). What is left of the union is one star
+    on the orders, which applied it too: a binder error on Returns. It
+    skips it, and ``Ordered`` is named."""
+    either = [_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 999)]
+    query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
+    totals = {"Order Refunds Fixed": 160, "Ordered": 60, "Refunds Relative": 200}
+    expected = [tuple(totals[m] for m in measures)]
+    assert _unapplied_rows(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query) == (
+        expected,
+        {"Ordered"},
+    )

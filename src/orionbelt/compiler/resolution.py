@@ -3970,13 +3970,13 @@ class QueryResolver:
             # Subqueries reaching what it reads only by another fact's way.
             blocked: list[str] = []
             # Measures whose filter context leaves it out of their value
-            # (``FIXED``): the union's part carrying their groups still applies
-            # it, as their query alone does, but they apply it nowhere.
+            # (``FIXED``), in a union: placed as any other, so the groups they
+            # show are those their query alone shows, but they apply it nowhere
+            # and are owed it by none. Those its part reads it for (``grouped``)
+            # apply it to their groups only.
+            dropped = {name for name in computed if in_union and self._context_drops(ctx, name, wf)}
             grouped: list[str] = []
             for name in computed:
-                if in_union and self._context_drops(ctx, name, wf):
-                    grouped.append(name)
-                    continue
                 # Every conformed fact reaching it: a dimension both facts join
                 # restricts both, whatever they are called.
                 # And each role's waypoint: a fact that cannot reach it would
@@ -4012,7 +4012,9 @@ class QueryResolver:
                 blocked += [
                     f"the subquery of '{name}' on '{fact}'"
                     for fact, objs in reach.get(name, {}).items()
-                    if tables <= objs and not tables <= routes_of(fact).reached
+                    if name not in dropped
+                    and tables <= objs
+                    and not tables <= routes_of(fact).reached
                 ]
                 # In a union of facts, the measure's own leg (its anchor)
                 # reads it too where it reaches it in a role the query names,
@@ -4024,6 +4026,10 @@ class QueryResolver:
                     facts[name] = fitting
                     if reaches:
                         on_legs.add(name)
+                    continue
+                if name in dropped:
+                    if reaches:
+                        grouped.append(name)
                     continue
                 if in_union and reaches and self._has_filter_context(ctx, name):
                     scans.append(name)
@@ -4050,20 +4056,22 @@ class QueryResolver:
                 )
             # Kept for a union leg that reads it natively, the filter reaches
             # the planner, whose legs name what they skip.
-            decided = len(facts) + len(missing) + len(deferred) + len(grouped)
-            native = decided < len(computed) or bool(on_legs)
+            undecided = set(computed) - set(facts) - set(missing) - set(deferred) - dropped
+            native = bool(undecided) or bool(on_legs)
+            # A subquery applying it for a measure that reads it.
+            applied = bool(set(facts) - dropped)
             # Applied by no subquery and no scan of a measure's own, but owed to
             # a measure, it is kept for the union's parts, and refused unless
             # one of them applies it: what each part joins is its plan's to say.
             unplaced = (
                 in_union
-                and not facts
+                and not applied
                 and not scans
-                and bool(missing or deferred)
+                and len(dropped) < len(computed)
                 and (not wf.static or wf.enforced)
             )
             legs_decide = native or bool(deferred) or bool(grouped)
-            if not facts and not legs_decide:
+            if not applied and not legs_decide and len(dropped) < len(computed):
                 if on_base and not missing:
                     continue
                 if not wf.static or wf.enforced:
