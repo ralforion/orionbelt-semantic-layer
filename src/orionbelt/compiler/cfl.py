@@ -903,12 +903,12 @@ class CFLPlanner:
             # group. Widen the reachability to the lead where a lead covering
             # the query's dimensions exists at all; where none does, the facts
             # really are independent and the padding below is right.
-            wanted = (
-                {dim.object_name for dim in resolved.dimensions}
-                | {obj_name}
-                | filter_objects
-                | measure_expr_objects
+            # What the leg needs whatever it filters: the fact, the dimensions
+            # and what its measures' expressions read.
+            own_wanted = (
+                {dim.object_name for dim in resolved.dimensions} | {obj_name} | measure_expr_objects
             )
+            wanted = own_wanted | filter_objects
             wide_lead = graph.find_common_root(wanted)
             # A lead the fact reaches only by walking a one-to-one join
             # backwards (the return of each shipment) is an extension of the
@@ -916,8 +916,9 @@ class CFLPlanner:
             # without a return is lost and a return without one counted. A
             # filter does not move the leg there; it keeps its fact's rows and
             # skips the filter, as what it cannot reach (``FILTER_NOT_APPLIED``).
+            # What it needs on its own still leads it where it did.
             if wide_lead and wide_lead in graph.own_reach(obj_name) - graph.descendants(obj_name):
-                wide_lead = graph.find_common_root(wanted - filter_objects)
+                wide_lead = graph.find_common_root(own_wanted)
             wide_reach = (
                 graph.descendants_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
             )

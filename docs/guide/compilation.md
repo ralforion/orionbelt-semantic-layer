@@ -764,7 +764,9 @@ measure's groups are its anchor's rows, which a filter on a fact it conforms doe
 Where every measure but one fact's is computed apart, that fact's rows are counted on their own,
 whatever the query's other facts. A part never moves to an object its fact reaches only through a
 one-to-one join walked backwards (the return of each shipment) to apply a filter: those rows are
-not the fact's. It skips the filter instead, and a filter nothing applies is refused.
+not the fact's. It skips the filter instead, and a filter nothing applies is refused. A part
+that needs that object anyway, to group by it or for its measure's own condition, stays rooted
+there, with or without the filter.
 Adding a measure to a query changes no other measure's filtered total, except that a measure
 sharing a part with such an anchored measure loses the filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the

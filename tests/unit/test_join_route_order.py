@@ -7749,3 +7749,81 @@ def test_the_one_part_left_is_planned_on_its_own_fact(
     if where:
         query["where"] = [{"logic": "or", "filters": either}]
     assert _outcome(_customer_facts_model(), _CUSTOMER_FACTS_SETUP, query) == [expected]
+
+
+def _shipment_returns_model() -> SemanticModel:
+    """Each return belongs to a shipment, one to one, every shipment with
+    its return; the return as a dimension. ``Shipped Big Returns`` sums the
+    shipments whose return is over 150."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Orders": [_join("Orders", "Customers")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Customers"), _join("Returns", "Shipments", "one-to-one")],
+        }
+    )
+    over_150 = {
+        "column": {"dataObject": "Returns", "column": "Returns Amount"},
+        "operator": "gt",
+        "values": [{"dataType": "int", "valueInt": 150}],
+    }
+    return _yaml_model(
+        {
+            "version": "1.0",
+            "dataObjects": objects,
+            "dimensions": {
+                "Return ID": {"dataObject": "Returns", "column": "Returns ID", "resultType": "int"}
+            },
+            "measures": {
+                "Order Refunds": _refunds_per("Orders"),
+                "Ordered": _summed("Orders"),
+                "Shipped": _summed("Shipments"),
+                "Refunds": _REFUNDS,
+                "Shipped Big Returns": {**_summed("Shipments"), "filters": [over_150]},
+            },
+        }
+    )
+
+
+_SHIPMENT_RETURNS_SETUP = """
+CREATE TABLE customers AS SELECT * FROM (VALUES (1), (2)) t(id);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1, 1, 10), (2, 2, 50)) t(id, customers_id, amount);
+CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 2, 70))
+  t(id, customers_id, amount);
+CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 2, 2, 200))
+  t(id, customers_id, shipments_id, amount);
+"""
+
+_EVERY_RETURN = [{"field": "Returns.Returns Amount", "op": "gt", "value": 0}]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            {"dimensions": ["Return ID"], "measures": ["Shipped", "Ordered", "Refunds"]},
+            [(1, 20, None, 100), (2, 70, None, 200), (None, None, 60, None)],
+        ),
+        ({"measures": ["Order Refunds", "Shipped Big Returns"]}, [(360, 70)]),
+    ],
+    ids=["grouped-by-return", "measure-reads-returns"],
+)
+def test_a_filter_matching_every_row_changes_no_part_of_a_union(
+    query: dict[str, Any], expected: list[tuple[Any, ...]]
+) -> None:
+    """``Returns Amount > 0`` matches every return. The shipments' part of
+    the union is rooted at the returns where it needs them on its own: to
+    group by the return, or for its measure's condition on the returns.
+    Taking the filter's tables out of what the part needs took those out
+    too: the shipments lost their return (90 on no return), and the
+    measure's condition named a table the part never joined (a binder
+    error)."""
+    unfiltered = _outcome(_shipment_returns_model(), _SHIPMENT_RETURNS_SETUP, {"select": query})
+    filtered = _outcome(
+        _shipment_returns_model(),
+        _SHIPMENT_RETURNS_SETUP,
+        {"select": query, "where": _EVERY_RETURN},
+    )
+    assert sorted(unfiltered, key=str) == sorted(expected, key=str)
+    assert sorted(filtered, key=str) == sorted(expected, key=str)
