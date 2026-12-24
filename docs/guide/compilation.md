@@ -762,11 +762,11 @@ filters nor is named for them, and in a `RELATIVE` context it applies them in it
 groups the query shows still follow the filters, as when the measure is asked alone: an anchored
 measure's groups are its anchor's rows, which a filter on a fact it conforms does not restrict.
 Where every measure but one fact's is computed apart, that fact's rows are counted on their own,
-whatever the query's other facts. A part never moves to an object its fact reaches only through a
-one-to-one join walked backwards (the return of each shipment) to apply a filter: those rows are
-not the fact's. It skips the filter instead, and a filter nothing applies is refused. A part
-that needs that object anyway, to group by it or for its measure's own condition, stays rooted
-there, with or without the filter.
+whatever the query's other facts. Each part also reaches what a one-to-one join walked backwards
+leads to (the return of each shipment, the record of each profile), joined from its own fact's
+rows, as a query on that fact alone does: a filter, a dimension or a measure's condition there
+applies to the fact's rows, none lost and none repeated. A listing of rows over several facts
+(`select.fields`) follows declared join directions only.
 Adding a measure to a query changes no other measure's filtered total, except that a measure
 sharing a part with such an anchored measure loses the filter, and is named. Filters and
 static filters through the fact's extension are applied in its subquery, and through the

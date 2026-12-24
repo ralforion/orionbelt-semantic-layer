@@ -346,6 +346,34 @@ class JoinGraph:
                 frontier.append(successor)
         return reached
 
+    def leg_reach(self, node: str) -> set[str]:
+        """What a union leg on *node* reaches at *node*'s grain: along its joins
+        forward, not through an unnest, and from anything reached so, along a
+        one-to-one join walked backwards (the return of each shipment, the
+        record of each profile), which neither repeats nor loses a row."""
+        if node not in self._directed:
+            return {node}
+        reached = {node}
+        frontier = [node]
+        while frontier:
+            current = frontier.pop()
+            steps = [
+                successor
+                for successor in self._directed.successors(current)
+                if not self._directed.edges[current, successor].get("nested")
+            ] + [
+                predecessor
+                for predecessor in self._directed.predecessors(current)
+                if self._directed.edges[predecessor, current].get("cardinality")
+                == Cardinality.ONE_TO_ONE
+                and not self._directed.edges[predecessor, current].get("nested")
+            ]
+            for step in steps:
+                if step not in reached:
+                    reached.add(step)
+                    frontier.append(step)
+        return reached
+
     def with_paths_from(self, sources: set[str]) -> JoinGraph:
         """This graph with only the named paths whose source is one of
         *sources*: another's secondary join is not there to take."""

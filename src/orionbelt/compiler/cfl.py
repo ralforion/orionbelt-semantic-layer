@@ -869,7 +869,15 @@ class CFLPlanner:
             # Deliberately not ``descendants``: a leg is a star built out of
             # tables and cannot carry an unnest, so a nested object and anything
             # behind one are out of its reach however ordinary their own joins.
-            reachable = graph.descendants_without_unnest(obj_name) | {obj_name}
+            # The fact's one-to-one extensions, walked backwards (the return of
+            # each shipment), and what they reach are its own too: joined from
+            # the fact, as a star on it joins them, they neither repeat nor lose
+            # a fact row. Rooted at the extension instead, a shipment without a
+            # return was lost and a return without a shipment counted.
+            # By the plan the leg takes: not a named path that plan drops.
+            fact_plan, _ = graph.planned_from({obj_name}, resolved.via_constraints)
+            fact_reach = fact_plan.leg_reach(obj_name)
+            reachable = fact_reach
 
             # Collect table references from this leg's own-measure
             # expressions. A measure like ``Electronics Sales`` is
@@ -903,33 +911,33 @@ class CFLPlanner:
             # group. Widen the reachability to the lead where a lead covering
             # the query's dimensions exists at all; where none does, the facts
             # really are independent and the padding below is right.
-            # What the leg needs whatever it filters: the fact, the dimensions
-            # and what its measures' expressions read.
-            own_wanted = (
-                {dim.object_name for dim in resolved.dimensions} | {obj_name} | measure_expr_objects
+            # Widened only for what the fact itself does not reach, and never
+            # onto one of its extensions, whose rows are not the fact's.
+            wanted = (
+                {dim.object_name for dim in resolved.dimensions}
+                | {obj_name}
+                | filter_objects
+                | measure_expr_objects
             )
-            wanted = own_wanted | filter_objects
-            wide_lead = graph.find_common_root(wanted)
-            # A lead the fact reaches only by walking a one-to-one join
-            # backwards (the return of each shipment) is an extension of the
-            # fact, whose rows are not the fact's: rooted there, a shipment
-            # without a return is lost and a return without one counted. A
-            # filter does not move the leg there; it keeps its fact's rows and
-            # skips the filter, as what it cannot reach (``FILTER_NOT_APPLIED``).
-            # What it needs on its own still leads it where it did.
-            if wide_lead and wide_lead in graph.own_reach(obj_name) - graph.descendants(obj_name):
-                wide_lead = graph.find_common_root(own_wanted)
-            wide_reach = (
-                graph.descendants_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
-            )
-            # A leg kept for an anchor runs on that anchor's rows and is never
-            # widened: what it cannot reach from there (a filter on a fact one
-            # of its measures conforms, while a plain measure beside it cannot
-            # apply it) is skipped and named below, as on any leg. Widened, the
-            # leg was rooted at that fact and repeated the anchor's rows.
-            anchored_leg = obj_name in set(resolved.anchored_measures.values())
-            if wide_lead and obj_name in wide_reach and not anchored_leg:
-                reachable = wide_reach
+            widened = False
+            if not wanted <= fact_reach:
+                wide_lead = graph.find_common_root(wanted)
+                wide_reach = (
+                    graph.descendants_without_unnest(wide_lead) | {wide_lead}
+                    if wide_lead
+                    else set()
+                )
+                # A leg kept for an anchor runs on that anchor's rows and is
+                # never widened: what it cannot reach from there (a filter on a
+                # fact one of its measures conforms, while a plain measure
+                # beside it cannot apply it) is skipped and named below, as on
+                # any leg. Widened, the leg was rooted at that fact and repeated
+                # the anchor's rows.
+                anchored_leg = obj_name in set(resolved.anchored_measures.values())
+                extension = wide_lead in fact_reach - graph.descendants(obj_name)
+                if wide_lead and obj_name in wide_reach and not anchored_leg and not extension:
+                    reachable = wide_reach
+                    widened = True
 
             # Roles of one object selected several times: the leg reads the one
             # it reaches, and where it reaches more, its own fact's (each fact
@@ -1100,7 +1108,12 @@ class CFLPlanner:
                 - leg_required
             )
             leg_required |= static_only
-            lead = graph.find_common_root(leg_required)
+            # An extension it needs is joined from the fact, which stays the
+            # lead: the common root of the two is the extension.
+            through_extension = not widened and bool(
+                leg_required - graph.descendants_without_unnest(obj_name) - {obj_name}
+            )
+            lead = obj_name if through_extension else graph.find_common_root(leg_required)
             lead_obj = model.data_objects.get(lead)
 
             # FROM: the lead (LCA) table

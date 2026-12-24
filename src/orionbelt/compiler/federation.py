@@ -3134,6 +3134,13 @@ class _Planner:
         def reach(root: str) -> set[str]:
             return graph.descendants_without_unnest(root) | {root}
 
+        def part_reach(root: str) -> set[str]:
+            """What the part of *root* joins for its dimensions and filters,
+            as one database's union leg does: one-to-one joins walked
+            backwards too (``JoinGraph.leg_reach``), by the plan it takes."""
+            plan, _ = graph.planned_from({root}, self.resolved.via_constraints)
+            return plan.leg_reach(root)
+
         planner = CFLPlanner()
         groups, across = group_measures_by_object(planner, self.resolved, self.model)
         planner._reject_unreachable_dimensions(groups, self.resolved, self.model)
@@ -3227,7 +3234,7 @@ class _Planner:
         self.check_parts(across)
         parts = []
         for root, measures in sorted(roots.items()):
-            fact = reach(root)
+            fact = part_reach(root)
             select = QuerySelect(
                 dimensions=[
                     d

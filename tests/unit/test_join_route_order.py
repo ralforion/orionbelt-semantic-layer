@@ -439,7 +439,8 @@ def test_a_measure_reached_backwards_through_a_one_to_one_is_not_repeated() -> N
 
 def test_a_union_leg_joins_what_a_one_to_one_reached_backwards_brings_in() -> None:
     """The leg joined ``to_object`` of every step, the one it came from on a
-    step walked backwards, and named a table it never joined."""
+    step walked backwards, and named a table it never joined. The returns'
+    leg reaches the record of their profile too, one to one, and shows it."""
     objects = {**PROFILE_OBJECTS, "Returns": (["Refund"], [("Profile", "many-to-one")])}
     model = _model(objects, PROFILE_DIMENSIONS, {"Refunds": ("Returns", "Refund")})
     setup = """
@@ -457,7 +458,7 @@ def test_a_union_leg_joins_what_a_one_to_one_reached_backwards_brings_in() -> No
         dimensions=["Profile Name", "Record Name"],
         measures=["Revenue", "Refunds"],
     )
-    assert ("p", "r", 100, None) in rows
+    assert ("p", "r", 100, 10) in rows
     assert ("q", "s", 200, None) in rows
     assert sum(r[3] or 0 for r in rows) == 10
 
@@ -1003,17 +1004,10 @@ def test_a_plan_with_one_fact_filters_what_a_one_to_one_reached_backwards_reache
     assert _rows(_record_model(), RECORD_SETUP, where=where, measures=["Refunds"]) == [(10,)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known limit: a union leg reaches along declared join directions only, so "
-        "it does not apply a filter on what a one-to-one joined backwards reaches "
-        "(it computes without it, with FILTER_NOT_APPLIED). Walking joins "
-        "backwards in the legs needs the deduplication and the raw union to "
-        "follow; a follow-up."
-    ),
-)
 def test_a_union_leg_applies_a_filter_a_one_to_one_reached_backwards_reaches() -> None:
+    """The record of each profile is reached by walking its one-to-one join
+    backwards. Each leg reaches it at its fact's grain and applies the
+    filter, where it computed without it (``FILTER_NOT_APPLIED``)."""
     where = [_is("Record Name", "r")]
     rows = _rows(_record_model(), RECORD_SETUP, where=where, measures=["Revenue", "Refunds"])
     assert rows == [(100, 10)]
@@ -1023,8 +1017,7 @@ def test_a_tie_in_a_union_leg_is_refused_as_in_a_plan_with_one_fact() -> None:
     """Purchases reaches Dates through C1 and through C2, equally near: Spend
     by date is refused as ambiguous. Beside Revenue, whose fact (with the most
     joins) is the base, the query ran on the Purchases leg's first route,
-    which followed the object names: it is refused too (a union leg reaches
-    along declared joins, so it does not reach C1 and C2 at all)."""
+    which followed the object names: it is refused too."""
     model = _model(
         {
             "Fact": (
@@ -1124,7 +1117,9 @@ def test_a_skipped_role_filter_joins_nothing() -> None:
 
 # --- Review round 6. The union legs reach along declared joins again (round
 # 5 had them walk joins backwards, which multiplied rows the dedup and the raw
-# union were not built for).
+# union were not built for). Since round 48 an aggregating leg walks one-to-one
+# joins backwards again, and only those, which repeat no row; a raw listing
+# still follows declared joins.
 
 
 def test_a_raw_union_of_facts_sharing_a_one_to_one_object_lists_each_fact_once() -> None:
@@ -7543,6 +7538,13 @@ def test_a_filter_no_part_applies_is_refused_beside_a_fixed_measure(
     assert _outcome(_either_model(), _EITHER_SETUP, query) == expected
 
 
+_RETURN_OVER_150 = {
+    "column": {"dataObject": "Returns", "column": "Returns Amount"},
+    "operator": "gt",
+    "values": [{"dataType": "int", "valueInt": 150}],
+}
+
+
 def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
@@ -7592,6 +7594,7 @@ def _customer_facts_model(*, return_shipments: bool = False) -> SemanticModel:
                     **_refunds_per("Shipments"),
                     "filterContext": {"mode": "FIXED"},
                 },
+                "Shipped Big Returns": {**_summed("Shipments"), "filters": [_RETURN_OVER_150]},
             },
         }
     )
@@ -7668,27 +7671,30 @@ def test_anchored_measures_computed_apart_show_their_anchors_groups() -> None:
     assert by_customer(measures) == together
 
 
-@pytest.mark.parametrize(("amount", "customer"), [(100, 999), (400, 999), (999, 1)])
 @pytest.mark.parametrize(
-    "measures",
-    [["Order Refunds Fixed", "Shipped"], ["Order Refunds Fixed", "Shipped", "Shipments Count"]],
-    ids=["shipped", "shipped-count"],
+    ("amount", "customer", "shipped", "count"),
+    [(100, 999, 90, 2), (400, 999, None, 0), (999, 1, 25, 2)],
 )
-def test_a_union_part_does_not_root_at_its_facts_extension(
-    measures: list[str], amount: int, customer: int
+@pytest.mark.parametrize("big", [False, True], ids=["plain", "with-condition"])
+def test_a_union_part_reads_its_facts_one_to_one_extension_at_its_grain(
+    big: bool, amount: int, customer: int, shipped: int | None, count: int
 ) -> None:
     """Each return belongs to a shipment, one to one: the shipments reach the
-    returns only by walking that join backwards, which a part of the union
-    does not. ``Returns Amount = a OR Customers ID = c`` was taken for one
-    the shipments' part applies, and applied nowhere; then that part was
-    rooted at the returns, whose rows are not the shipments': a return
-    without a shipment was counted, a shipment without a return lost. The
-    part keeps the shipments' rows and cannot apply the filter, which no
-    other measure applies: the query is refused."""
+    returns by walking that join backwards. ``Returns Amount = a OR
+    Customers ID = c``: the shipments' part was rooted at the returns, whose
+    rows are not the shipments': a return without a shipment was counted,
+    a shipment without a return lost (NULL / 1 for NULL / 0, 20 / 1 for
+    25 / 2), or the query was refused. It is rooted at the shipments and
+    joins their return, one each, also where a measure's own condition reads
+    the returns."""
     either = [_is("Returns.Returns Amount", amount), _is("Customers.Customers ID", customer)]
+    measures = ["Order Refunds Fixed", "Shipped", "Shipments Count"]
+    if big:
+        measures.append("Shipped Big Returns")
     query = {"select": {"measures": measures}, "where": [{"logic": "or", "filters": either}]}
     model = _customer_facts_model(return_shipments=True)
-    assert _outcome(model, _CUSTOMER_FACTS_SETUP, query) == ["FILTER_ON_CONFORMED_OBJECT"]
+    rows = _outcome(model, _CUSTOMER_FACTS_SETUP, query)
+    assert [row[1:3] for row in rows] == [(shipped, count)]
 
 
 @pytest.mark.parametrize(
@@ -7763,24 +7769,29 @@ def _shipment_returns_model() -> SemanticModel:
             "Returns": [_join("Returns", "Customers"), _join("Returns", "Shipments", "one-to-one")],
         }
     )
-    over_150 = {
-        "column": {"dataObject": "Returns", "column": "Returns Amount"},
-        "operator": "gt",
-        "values": [{"dataType": "int", "valueInt": 150}],
+    objects["Shipments"]["columns"]["Shipments Return Ref"] = {
+        "code": "return_ref",
+        "abstractType": "int",
+        "expression": "{[Returns].[Returns ID]}",
     }
     return _yaml_model(
         {
             "version": "1.0",
             "dataObjects": objects,
             "dimensions": {
-                "Return ID": {"dataObject": "Returns", "column": "Returns ID", "resultType": "int"}
+                "Return ID": {"dataObject": "Returns", "column": "Returns ID", "resultType": "int"},
+                "Shipment Return": {
+                    "dataObject": "Shipments",
+                    "column": "Shipments Return Ref",
+                    "resultType": "int",
+                },
             },
             "measures": {
                 "Order Refunds": _refunds_per("Orders"),
                 "Ordered": _summed("Orders"),
                 "Shipped": _summed("Shipments"),
                 "Refunds": _REFUNDS,
-                "Shipped Big Returns": {**_summed("Shipments"), "filters": [over_150]},
+                "Shipped Big Returns": {**_summed("Shipments"), "filters": [_RETURN_OVER_150]},
             },
         }
     )
@@ -7827,3 +7838,41 @@ def test_a_filter_matching_every_row_changes_no_part_of_a_union(
     )
     assert sorted(unfiltered, key=str) == sorted(expected, key=str)
     assert sorted(filtered, key=str) == sorted(expected, key=str)
+
+
+def test_a_computed_dimension_reading_a_facts_extension_joins_it() -> None:
+    """``Shipment Return`` is a column of the shipments computed from their
+    return's ID, one to one. Grouped by it, the shipments' part of the union
+    named the returns without joining them (a binder error); it groups as by
+    ``Return ID``."""
+    measures = ["Shipped", "Ordered", "Refunds"]
+
+    def grouped(dimension: str) -> Any:
+        query = {"select": {"dimensions": [dimension], "measures": measures}}
+        rows = _outcome(_shipment_returns_model(), _SHIPMENT_RETURNS_SETUP, query)
+        return sorted(rows, key=str)
+
+    assert grouped("Shipment Return") == grouped("Return ID")
+
+
+@pytest.mark.parametrize("orders_first", [False, True], ids=["returns-first", "orders-first"])
+def test_a_filter_the_shipments_cannot_join_leaves_their_measure_its_returns(
+    orders_first: bool,
+) -> None:
+    """``Returns Amount > 0 AND Orders Amount > 0``: the orders' condition
+    moved the shipments' part to the customers, the common root of all it
+    read, where the returns its measure's condition reads were never joined
+    (a binder error). It stays on the shipments, joins their return, and
+    skips the orders' condition, named."""
+    conditions = [
+        {"field": "Returns.Returns Amount", "op": "gt", "value": 0},
+        {"field": "Orders.Orders Amount", "op": "gt", "value": 0},
+    ]
+    if orders_first:
+        conditions.reverse()
+    query = {
+        "select": {"measures": ["Order Refunds", "Shipped Big Returns"]},
+        "where": [{"logic": "and", "filters": conditions}],
+    }
+    rows = _unapplied_rows(_shipment_returns_model(), _SHIPMENT_RETURNS_SETUP, query)
+    assert rows == ([(360, 70)], {"Shipped Big Returns"})
