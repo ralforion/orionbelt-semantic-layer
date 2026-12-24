@@ -875,6 +875,13 @@ def _single_leg_root(
     return None
 
 
+def fact_reach(graph: JoinGraph, fact: str, resolved: ResolvedQuery) -> set[str]:
+    """What a union leg on *fact* reaches at its grain (``JoinGraph.leg_reach``),
+    by the plan the leg takes: not a named path that plan drops."""
+    plan, _ = graph.planned_from({fact}, resolved.via_constraints)
+    return plan.leg_reach(fact)
+
+
 def _dimension_carrying_leg(
     sources: set[str], resolved: ResolvedQuery, model: SemanticModel
 ) -> str | None:
@@ -887,10 +894,20 @@ def _dimension_carrying_leg(
     dimension, and the leg carrying it has to be rooted at the ``Sales`` that
     reaches both. Returns ``None`` when no root reaches a dimension - the leg
     would carry nothing and must not be created.
+
+    One object's leg stays on its own rows where it reaches the dimensions
+    there (``fact_reach``), or where the common root is one of its one-to-one
+    extensions, as a measure's own leg does: rooted at the returns, the leg
+    carrying the shipments' groups lost a shipment without a return.
     """
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
     dim_objects = {dim.object_name for dim in resolved.dimensions}
     root = graph.find_common_root(sources | dim_objects) if dim_objects else None
+    if dim_objects and len(sources) == 1:
+        (source,) = sources
+        own = fact_reach(graph, source, resolved)
+        if dim_objects <= own or (root and root in own - graph.descendants(source)):
+            return source if dim_objects & own else None
     if not root:
         return None
     reachable = graph.descendants_without_unnest(root) | {root}

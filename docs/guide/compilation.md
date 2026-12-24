@@ -769,7 +769,8 @@ applies to the fact's rows, none lost and none repeated. A query on one fact is 
 fact the same way, also where a filter or a measure's own condition reads its extension, so a
 part of a query over several data sources returns what it returns on one. Measures of a fact
 and of its one-to-one extension (the shipments' and the returns') are each counted on their
-own rows, as two parts of a union. A listing of rows over several facts (`select.fields`)
+own rows, as two parts of a union, also a metric that reaggregates one of them and a measure
+computed apart in a filter context of its own, whose groups its fact's part shows. A listing of rows over several facts (`select.fields`)
 follows declared join directions only.
 Adding a measure to a query changes no other measure's filtered total, except that a measure
 sharing a part with such an anchored measure loses the filter, and is named. Filters and

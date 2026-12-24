@@ -4877,10 +4877,12 @@ class QueryResolver:
 
     @staticmethod
     def _value_sources(ctx: _ResolutionContext) -> set[str]:
-        """The objects the measures' values come from: one only a measure
-        filter reads is no source of a row."""
+        """The objects the measures' values come from, a metric's through the
+        measures it aggregates (a reaggregate metric's included): one only a
+        measure filter reads is no source of a row."""
+        names = [m.name for m in ctx.result.measures] + list(ctx.result.metric_components)
         sources: set[str] = set()
-        for name in [m.name for m in ctx.result.measures] + list(ctx.result.metric_components):
+        for name in computed_measures(ctx.model, names):
             measure = ctx.model.effective_measures.get(name)
             if measure is not None:
                 sources |= measure.source_objects

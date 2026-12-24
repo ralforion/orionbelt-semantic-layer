@@ -7580,10 +7580,25 @@ def _customer_facts_model(
                     "dataObject": "Customers",
                     "column": "Customers ID",
                     "resultType": "int",
+                },
+                "Return ID": {"dataObject": "Returns", "column": "Returns ID", "resultType": "int"},
+                "Shipment ID": {
+                    "dataObject": "Shipments",
+                    "column": "Shipments ID",
+                    "resultType": "int",
+                },
+            },
+            "metrics": {
+                "Largest Shipment": {
+                    "type": "reaggregate",
+                    "measure": "Shipped",
+                    "per": ["Shipment ID"],
+                    "aggregation": "max",
                 }
             },
             "measures": {
                 "Refunds": _summed("Returns"),
+                "Shipped Relative": _summed("Shipments", "RELATIVE"),
                 "Order Refunds": _refunds_per("Orders"),
                 "Order Refunds Fixed": order_refunds_fixed,
                 "Ordered": _summed("Orders"),
@@ -7993,3 +8008,48 @@ def test_every_part_groups_by_what_a_one_to_one_reached_backwards_reaches(
         query["where"] = [_is("Record Name", "r")]
     rows = sorted(_outcome(_record_model(), RECORD_SETUP, query))
     assert rows == ([("r", 100, 10)] if filtered else [("r", 100, 10), ("s", 200, 20)])
+
+
+_NO_RETURN = {"field": "Return ID", "op": "notset"}
+
+
+@pytest.mark.parametrize(
+    ("where", "expected"),
+    [
+        (None, [(1, 20, 100), (2, None, 400), (3, 70, 100), (None, 5, None)]),
+        (_NO_RETURN, [(None, 5, None)]),
+    ],
+    ids=["unfiltered", "no-return"],
+)
+@pytest.mark.parametrize("shipped", ["Shipped Fixed", "Shipped Relative", "Shipped"])
+def test_a_measure_computed_apart_keeps_its_facts_rows_without_an_extension(
+    shipped: str, where: dict[str, Any] | None, expected: list[tuple[Any, ...]]
+) -> None:
+    """Grouped by the return, beside ``Refunds``: the part of the union
+    carrying the groups of a shipments' measure in a filter context of its
+    own was rooted at the returns, the common root of the shipments and the
+    return, so shipment 3, which has no return, was lost (``[]`` for
+    ``Return ID`` notset). It stays on the shipments, as ``Shipped``'s does."""
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Return ID"], "measures": [shipped, "Refunds"]}
+    }
+    if where:
+        query["where"] = [where]
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert sorted(rows, key=str) == sorted(expected, key=str)
+
+
+@pytest.mark.parametrize("with_shipped", [False, True])
+def test_a_reaggregate_metric_is_of_its_measures_fact(with_shipped: bool) -> None:
+    """``Largest Shipment`` reaggregates ``Shipped`` per shipment. Beside
+    ``Refunds``, by customer, for the shipments without a return: the
+    metric's measure was not counted as one of the query's facts, the query
+    was one star on the returns, and customer 1's shipment 3 was lost
+    (``[]``); adding ``Shipped`` brought it back."""
+    measures = ["Largest Shipment", "Refunds"] + (["Shipped"] if with_shipped else [])
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": measures},
+        "where": [{"field": "Returns.Returns ID", "op": "notset"}],
+    }
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert rows == ([(1, 5, None, 5)] if with_shipped else [(1, 5, None)])

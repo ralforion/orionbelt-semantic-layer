@@ -172,13 +172,6 @@ def _leg_projects(
     return dim.via in reachable and leg_vias.get(dim.object_name, dim.via) == dim.via
 
 
-def _fact_reach(graph: JoinGraph, fact: str, resolved: ResolvedQuery) -> set[str]:
-    """What a union leg on *fact* reaches at its grain (``JoinGraph.leg_reach``),
-    by the plan the leg takes: not a named path that plan drops."""
-    plan, _ = graph.planned_from({fact}, resolved.via_constraints)
-    return plan.leg_reach(fact)
-
-
 class CFLPlanner:
     """Plans Composite Fact Layer queries: conformed dimensions + fact stitching.
 
@@ -390,7 +383,8 @@ class CFLPlanner:
             name
             for root in roots
             for name in (
-                graph.descendants_without_unnest(root) | _fact_reach(graph, root, resolved)
+                graph.descendants_without_unnest(root)
+                | cfl_projection.fact_reach(graph, root, resolved)
             )
         }
         root = sorted(roots)[0]
@@ -887,7 +881,7 @@ class CFLPlanner:
             # the fact, as a star on it joins them, they neither repeat nor lose
             # a fact row. Rooted at the extension instead, a shipment without a
             # return was lost and a return without a shipment counted.
-            fact_reach = _fact_reach(graph, obj_name, resolved)
+            fact_reach = cfl_projection.fact_reach(graph, obj_name, resolved)
             reachable = fact_reach
 
             # Collect table references from this leg's own-measure
