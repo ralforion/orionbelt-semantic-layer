@@ -3208,34 +3208,82 @@ class _Planner:
             sources = measure_row_objects(effective[name])
             return next((root for root in sorted(roots) if sources <= reach(root)), None)
 
-        def context_home(name: str) -> str | None:
+        def context_home(name: str) -> str:
             """The part computing filter-context measure *name*, a scan of its
-            own on one database: its fact's (``fact_of``), where the query has
-            one; else the first other fact's reaching it, but never a
-            one-to-one extension of its fact (the returns, for a shipments'
-            measure). That part holds the extension's rows, and where none
-            passed the filters it was left out, the shipments' value with it.
-            Where no other fact's part may compute it, its fact has a part of
-            its own, as one database scans it apart, unless that part would
-            add a group of its own: under dimensions its fact reaches none
-            of, the measure is refused as before."""
+            own on one database, on its fact's data source only: a part runs
+            on one database, and one on another source than the measure reads
+            was planned again and again, as a query over two sources.
+
+            A measure that keeps a query filter (``RELATIVE``, or what an
+            ``exclude`` leaves) is its fact's own rows under those filters,
+            as one database scans them: only its fact's part computes it, and
+            only where that part applies every filter it keeps. In another
+            fact's part it read the rows reached through that fact (the
+            customers of the shipments passing a filter on the returns, none
+            for 2), and in its fact's part that reaches no return it read
+            every customer, with ``FILTER_NOT_APPLIED``. Such a query is
+            refused. One that keeps no filter (``FIXED``) is computed in its
+            fact's part, else in the first other fact's reaching it, but never
+            a one-to-one extension of its fact (the returns, for a shipments'
+            measure), whose rows are not its fact's and which a filter may
+            leave empty. Where its fact's part shows groups of the query's
+            dimensions, that part applies every filter of the query to them,
+            as one database does, or the query is refused. Where no part may
+            compute it, its fact has a part of its own, unless that part would
+            add a group of its own: under dimensions its fact reaches none of,
+            the measure is refused."""
             sources = measure_row_objects(effective[name])
-            reaching = [root for root in sorted(roots) if sources <= reach(root)]
             fact = fact_of(name)
-            if fact in reaching:
-                return fact
-            if not fact or not sources <= reach(fact):
-                return next(iter(reaching), None)
-            extensions = part_reach(fact) - graph.descendants(fact)
-            others = [root for root in reaching if root not in extensions]
-            if others:
-                return others[0]
+            island = island_of.get(fact)
+            reaching = [
+                root
+                for root in sorted(roots)
+                if sources <= reach(root) and island_of.get(root) == island
+            ]
+            context = effective[name].filter_context
+            kept = (
+                kept_by_context(context, list(self.query.where), query_item_fields)
+                if context
+                else list(self.query.where)
+            )
             dimensions = [
                 self._dimension_objects(DimensionRef.parse(d).name)
                 for d in _dimension_refs(self.query)
             ]
-            if dimensions and not any(objects <= part_reach(fact) for objects in dimensions):
-                return next(iter(reaching), None)
+            own = bool(fact) and sources <= reach(fact)
+            # Under dimensions, its fact's part also shows its groups, which
+            # one database filters by every filter of the query, those its
+            # value leaves out too: the customers without an unreturned
+            # shipment came in, beside their total of all customers.
+            needed = list(self.query.where) if dimensions and fact in reaching else kept
+            if needed and not (
+                own and all(self._item_objects(item) <= part_reach(fact) for item in needed)
+            ):
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measures of independent facts on several data sources are combined, "
+                    f"but measure '{name}' has a filterContext that keeps a filter its "
+                    f"fact's part cannot apply, which one database applies to its rows",
+                    hint="Query the measure separately, or in a filterContext that drops "
+                    "the filter.",
+                )
+            if fact in reaching:
+                return fact
+            extensions = part_reach(fact) - graph.descendants(fact) if own else set()
+            others = [root for root in reaching if root not in extensions]
+            if others and not kept:
+                return others[0]
+            if not own or (
+                dimensions and not any(objects <= part_reach(fact) for objects in dimensions)
+            ):
+                if reaching and not kept:
+                    return reaching[0]
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measure '{name}' has a filterContext, and reads data objects none of "
+                    "the facts reaches",
+                    hint="Query the measure separately.",
+                )
             roots[fact] = []
             return fact
 
@@ -3252,14 +3300,7 @@ class _Planner:
         # in no union leg: it is computed in the part of the fact it reads.
         grouped = {name for names in roots.values() for name in names}
         for name in sorted(contexts - grouped):
-            if (root := context_home(name)) is None:
-                raise self.refuse(
-                    "UNSUPPORTED_QUERY",
-                    f"Measure '{name}' has a filterContext, and reads data objects none of "
-                    "the facts reaches",
-                    hint="Query the measure separately.",
-                )
-            roots[root].append(name)
+            roots[context_home(name)].append(name)
         # A reaggregate metric is a query of its own on one database, whose
         # groups it joins to the union's (``reaggregate_wrap``): it is computed
         # in the part of the fact whose measures it reads, which joins it to
@@ -3278,7 +3319,10 @@ class _Planner:
                     else {h.field}
                 )
             objects = {
-                o for leaf in leaves if leaf in effective for o in effective[leaf].source_objects
+                o
+                for leaf in leaves
+                if leaf in effective
+                for o in measure_row_objects(effective[leaf])
             }
             for entry in metric.per:
                 objects |= self._dimension_objects(reaggregate_per_ref(self.model, entry).name)

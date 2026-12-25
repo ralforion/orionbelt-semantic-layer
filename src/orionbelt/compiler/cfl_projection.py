@@ -949,7 +949,7 @@ def _measure_objects(
     """
     if measure.reaggregate_measure:
         base = model.reaggregated_measure(measure.reaggregate_measure)
-        return set(base[1].source_objects) if base else set()
+        return measure_row_objects(base[1]) if base else set()
     model_measure = model.effective_measures.get(measure.name)
     if model_measure and (rows := measure_row_objects(model_measure)):
         return rows

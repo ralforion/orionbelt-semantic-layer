@@ -525,7 +525,14 @@ GROUP BY ALL
   database.
 - A measure with `total`, `grain` or `filterContext` is computed in the part
   of its fact, never in that of a table joined to its fact one to one (the
-  return of each shipment), whose rows are not its fact's. Without
+  return of each shipment), whose rows are not its fact's, and on its fact's
+  data source. A `filterContext` that keeps a filter of the query
+  (`RELATIVE`) is computed on its fact's rows under that filter, as one
+  database does: where its fact's part cannot apply the filter (a total of
+  the customers, filtered on their returns), the query is refused. So is a
+  `filterContext` measure grouped by a dimension where its fact's part,
+  which shows its groups, cannot apply every filter of the query to them,
+  as one database does. Without
   dimensions, a `filterContext` measure keeps its value where no row of its
   fact passes the query's filters, as on one database: the total of all
   shipments (`mode: FIXED`) beside the orders, under a filter no shipment
@@ -1157,6 +1164,7 @@ These cases are refused:
 | Revenue per region and a customer measure over MySQL text: its distinct count, `min`, `max`, or a filter on it. MySQL treats `'a'` and `'A'` as equal, DuckDB does not | Ask for the customer measure in its own query | `FEDERATION_UNSUPPORTED_AGGREGATION` |
 | Revenue per region, sorted by the number of tickets, without selecting the number of tickets | Add the number of tickets to the query | `FEDERATION_MULTI_FACT` |
 | Revenue and the number of tickets per region, sorted by the number of returns, without selecting the number of returns | Add the number of returns to the query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue and a customer measure in a `RELATIVE` `filterContext`, with a filter on the customers' returns, which the customers' part cannot apply | Ask for the customer measure in its own query, or drop the filter from its `filterContext` | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue, the number of tickets and the number of customers per order month. The customers are counted through the orders here, on one database | Ask for the number of customers beside the revenue alone | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per region, with one of the options listed below the table | Ask for each table's measures in its own query, or leave out the option | `FEDERATION_UNSUPPORTED_QUERY` |
 | Two reaggregate metrics, such as the best region and the best tag, when one of them groups by a many-to-many join (a sale's tags) | Ask for each metric in its own query | `FEDERATION_UNSUPPORTED_METRIC` |

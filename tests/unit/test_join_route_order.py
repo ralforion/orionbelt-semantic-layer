@@ -7553,26 +7553,32 @@ def _customer_facts_model(
     return_shipments: bool = False,
     orders_source: str | None = None,
     shipment_lookups: bool = False,
+    customer_lookups: bool = False,
 ) -> SemanticModel:
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
     the anchored ``Order Refunds``. Where *return_shipments*, each return
     belongs to a shipment, one to one; with *orders_source*, the orders are
-    on that data source and the rest on ``shop``; with *shipment_lookups*,
-    the shipments also join a region and a carrier, which no query reads."""
+    on that data source and the rest on ``shop``; with *shipment_lookups*
+    (*customer_lookups*), the shipments (the customers) also join a region
+    and a carrier (a segment and a tier), which no query reads."""
     returns = [_join("Returns", "Customers")]
     if return_shipments:
         returns.append(_join("Returns", "Shipments", "one-to-one"))
     shipments = [_join("Shipments", "Customers")]
     if shipment_lookups:
         shipments += [_join("Shipments", "Regions"), _join("Shipments", "Carriers")]
+    customers = (
+        [_join("Customers", "Segments"), _join("Customers", "Tiers")] if customer_lookups else []
+    )
     objects = _objects(
         {
-            "Customers": [],
+            "Customers": customers,
             "Orders": [_join("Orders", "Customers")],
             "Shipments": shipments,
             "Returns": returns,
             **({"Regions": [], "Carriers": []} if shipment_lookups else {}),
+            **({"Segments": [], "Tiers": []} if customer_lookups else {}),
         },
         {"Orders": orders_source} if orders_source else None,
     )
@@ -7606,6 +7612,12 @@ def _customer_facts_model(
                     "per": ["Shipment ID"],
                     "aggregation": "max",
                 },
+                "Most Big Returns": {
+                    "type": "reaggregate",
+                    "measure": "Big Returns Count",
+                    "per": ["Return ID"],
+                    "aggregation": "max",
+                },
                 "Most Shipped To A Buyer": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -7617,6 +7629,8 @@ def _customer_facts_model(
             "measures": {
                 "Refunds": _summed("Returns"),
                 "Shipped Relative": _summed("Shipments", "RELATIVE"),
+                "Customer Total Fixed": _summed("Customers", "FIXED"),
+                "Customer Total Relative": _summed("Customers", "RELATIVE"),
                 "Shipped Unreturned": {**_summed("Shipments"), "filters": [_NO_RETURN_ROW]},
                 "Big Returns Count": {
                     "expression": "1",
@@ -8365,3 +8379,109 @@ def test_a_measure_computed_apart_beside_one_fact_of_another_source(
     two = _customer_facts_model(return_shipments=True, orders_source="crm")
     sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
     assert _combined(two, query, sources) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Ordered", "Customer Total Fixed"], (60, 8)),
+        (["Ordered", "Customer Total Relative"], (60, 8)),
+        (["Ordered", "Customer Total Relative", "Shipped Fixed"], (60, 8, 95)),
+        (["Ordered", "Shipped Fixed", "Customer Total Relative"], (60, 95, 8)),
+    ],
+)
+def test_a_measure_computed_apart_is_planned_on_its_own_data_source(
+    measures: list[str], expected: tuple[int, ...]
+) -> None:
+    """The orders on one data source, the customers (with two lookups no
+    query reads) on another. A customers' measure in a filter context of
+    its own was given the orders' part, which reaches the customers by its
+    join, but runs on the orders' database: the part, reading both
+    sources, was planned as a query over two sources again and again
+    (``RecursionError``). It is computed in a part on the customers' own
+    source, whatever the measures are called."""
+    query = {"select": {"measures": measures}}
+    one = _customer_facts_model(return_shipments=True, customer_lookups=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == [expected]
+    two = _customer_facts_model(return_shipments=True, customer_lookups=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == [expected]
+
+
+@pytest.mark.parametrize("lookups", [False, True], ids=["plain", "unused-joins"])
+def test_a_reaggregated_count_of_filtered_rows_keeps_its_rows(lookups: bool) -> None:
+    """``Most Big Returns`` reaggregates the count of returns over 150 per
+    return, by customer, beside ``Shipped``. With two joins the query never
+    reads added to the shipments, the metric's measure, whose value reads
+    no column, was taken for none of the facts, and customer 3's return,
+    which has no shipment, was lost; beside ``Refunds`` it was back."""
+    model = _customer_facts_model(return_shipments=True, shipment_lookups=lookups)
+    query = {"select": {"dimensions": ["Customer"], "measures": ["Most Big Returns", "Shipped"]}}
+    rows = _outcome(model, _CUSTOMER_FACTS_SETUP, query)
+    assert sorted(rows, key=str) == [(1, None, 25), (3, 1, None), (4, None, 70)]
+
+
+_RETURN_NOT_SET = {"field": "Returns.Returns ID", "op": "notset"}
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "measures", "where", "expected"),
+    [
+        (
+            [],
+            ["Customer Total Fixed", "Shipped", "Ordered"],
+            _shipped_or(400, 999),
+            [(8, None, 60)],
+        ),
+        (
+            ["Customer"],
+            ["Shipped", "Customer Total Relative", "Ordered"],
+            _is("Customers.Customers ID", 1),
+            [(1, 25, 2, 10)],
+        ),
+        ([], ["Customer Total Relative", "Shipped", "Ordered"], _shipped_or(400, 999), None),
+        (
+            [],
+            ["Customer Total Relative", "Shipped Big Returns", "Ordered"],
+            _shipped_or(400, 999),
+            None,
+        ),
+        (["Customer"], ["Shipped", "Customer Total Relative", "Ordered"], _RETURN_NOT_SET, None),
+        (["Customer"], ["Shipped", "Customer Total Fixed", "Ordered"], _RETURN_NOT_SET, None),
+    ],
+    ids=[
+        "fixed-total",
+        "relative-customer-filter",
+        "relative-own-part",
+        "relative-shipments-part",
+        "relative-by-customer",
+        "fixed-groups-by-customer",
+    ],
+)
+def test_a_measure_computed_apart_over_two_sources_applies_what_one_database_does(
+    dimensions: list[str],
+    measures: list[str],
+    where: dict[str, Any],
+    expected: list[tuple[Any, ...]] | None,
+) -> None:
+    """The orders on another data source. A customers' total in a ``FIXED``
+    context keeps no filter, and is computed as on one database. In a
+    ``RELATIVE`` context it keeps the query's filter, which one database
+    applies to the customers' own rows, through their returns (2). In a
+    part of its own that reaches no return it read every customer (8); in
+    the shipments' part, the customers the shipments passing the filter
+    reach (NULL). By customer, the customers' part shows the groups, which
+    one database filters by every filter, a ``FIXED`` measure's too: it
+    showed customers without an unreturned shipment. Each is refused, where
+    the customers' part cannot apply the filter (``None``)."""
+    query = {"select": {"dimensions": dimensions, "measures": measures}, "where": [where]}
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    if expected is None:
+        with pytest.raises(ResolutionError) as raised:
+            CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+        assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+        return
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
