@@ -7549,22 +7549,30 @@ _NO_RETURN_ROW = {"column": {"dataObject": "Returns", "column": "Returns ID"}, "
 
 
 def _customer_facts_model(
-    *, return_shipments: bool = False, orders_source: str | None = None
+    *,
+    return_shipments: bool = False,
+    orders_source: str | None = None,
+    shipment_lookups: bool = False,
 ) -> SemanticModel:
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
     the anchored ``Order Refunds``. Where *return_shipments*, each return
     belongs to a shipment, one to one; with *orders_source*, the orders are
-    on that data source and the rest on ``shop``."""
+    on that data source and the rest on ``shop``; with *shipment_lookups*,
+    the shipments also join a region and a carrier, which no query reads."""
     returns = [_join("Returns", "Customers")]
     if return_shipments:
         returns.append(_join("Returns", "Shipments", "one-to-one"))
+    shipments = [_join("Shipments", "Customers")]
+    if shipment_lookups:
+        shipments += [_join("Shipments", "Regions"), _join("Shipments", "Carriers")]
     objects = _objects(
         {
             "Customers": [],
             "Orders": [_join("Orders", "Customers")],
-            "Shipments": [_join("Shipments", "Customers")],
+            "Shipments": shipments,
             "Returns": returns,
+            **({"Regions": [], "Carriers": []} if shipment_lookups else {}),
         },
         {"Orders": orders_source} if orders_source else None,
     )
@@ -7615,6 +7623,16 @@ def _customer_facts_model(
                     "aggregation": "sum",
                     "resultType": "int",
                     "filters": [_RETURN_OVER_150],
+                },
+                **{
+                    f"Big Returns Count {mode.title()}": {
+                        "expression": "1",
+                        "aggregation": "sum",
+                        "resultType": "int",
+                        "filters": [_RETURN_OVER_150],
+                        "filterContext": {"mode": mode},
+                    }
+                    for mode in ("FIXED", "RELATIVE")
                 },
                 "Customers Counted": {
                     "expression": "1",
@@ -8262,6 +8280,86 @@ def test_a_part_without_rows_keeps_what_it_computes_apart(
     ``FIXED`` filter context, which no filter changes, with it (NULL for
     95). One database shows it."""
     query = {"select": {"measures": measures}, "where": [where]}
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == [expected]
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == [expected]
+
+
+@pytest.mark.parametrize("lookups", [False, True], ids=["plain", "unused-joins"])
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Shipped", "Big Returns Count"], (95, 1)),
+        (["Shipments Count", "Big Returns Count"], (3, 1)),
+    ],
+)
+def test_a_count_of_filtered_rows_is_of_its_filters_object_whatever_else_joins(
+    lookups: bool, measures: list[str], expected: tuple[int, ...]
+) -> None:
+    """``expression: "1"`` counts the returns over 150; the one there is has
+    no shipment. With two joins the query never reads added to the
+    shipments, they outnumbered the returns' and became the base: the count,
+    whose value reads no column, was taken for none of the query's facts,
+    the returns for an extension only its filter reads, and the return
+    without a shipment was lost (NULL for 1)."""
+    model = _customer_facts_model(return_shipments=True, shipment_lookups=lookups)
+    query = {"select": {"measures": measures}}
+    assert _outcome(model, _CUSTOMER_FACTS_SETUP, query) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "expected"),
+    [
+        (["Customer"], [(1, None, 10), (2, None, 50), (3, 1, None), (4, None, None)]),
+        ([], [(1, 60)]),
+    ],
+    ids=["by-customer", "total"],
+)
+@pytest.mark.parametrize("mode", ["Fixed", "Relative"])
+def test_a_count_of_filtered_rows_in_a_filter_context_over_two_sources(
+    mode: str, dimensions: list[str], expected: list[tuple[Any, ...]]
+) -> None:
+    """The returns over 150 counted by ``expression: "1"`` in a filter
+    context of its own, beside the orders on another data source. Its value
+    reads no column, so the part computing it was looked for among those
+    reaching nothing in particular: by customer, the planning recursed
+    without end; in total it was refused (``FEDERATION_UNSUPPORTED_JOIN``)."""
+    query = {
+        "select": {"dimensions": dimensions, "measures": [f"Big Returns Count {mode}", "Ordered"]}
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
+
+
+_NO_SHIPMENT_PASSES = {"field": "Shipments.Shipments Amount", "op": "equals", "value": 999}
+
+
+@pytest.mark.parametrize(
+    ("measures", "where", "expected"),
+    [
+        (["Shipped Fixed", "Ordered"], _NO_SHIPMENT_PASSES, (95, 60)),
+        (["Shipped Fixed", "Ordered"], None, (95, 60)),
+        (["Shipped Relative", "Ordered"], _NO_SHIPMENT_PASSES, (None, 60)),
+        (["Refunds Fixed", "Ordered"], None, (600, 60)),
+    ],
+    ids=["fixed-none-pass", "fixed", "relative-none-pass", "returns-fixed"],
+)
+def test_a_measure_computed_apart_beside_one_fact_of_another_source(
+    measures: list[str], where: dict[str, Any] | None, expected: tuple[Any, ...]
+) -> None:
+    """Issue #975 too. With no dimensions, a measure computed apart in a
+    filter context of its own has no part of the union of its own; the
+    orders' alone were counted, on one data source, and the query was
+    refused (``FEDERATION_MULTI_FACT``). Its fact is counted, and gets a
+    part of its own."""
+    query: dict[str, Any] = {"select": {"measures": measures}}
+    if where:
+        query["where"] = [where]
     one = _customer_facts_model(return_shipments=True)
     assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == [expected]
     two = _customer_facts_model(return_shipments=True, orders_source="crm")

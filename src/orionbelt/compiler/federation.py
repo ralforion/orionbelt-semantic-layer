@@ -87,6 +87,7 @@ from orionbelt.compiler.filters import (
     build_measure_filter_condition,
     clock_times_shown,
     enforced_filter_reads,
+    measure_row_objects,
     subquery_filter_reads,
     subquery_ways,
 )
@@ -3155,7 +3156,26 @@ class _Planner:
         groups, across = group_measures_by_object(planner, self.resolved, self.model)
         planner._reject_unreachable_dimensions(groups, self.resolved, self.model)
         island_of = {o: i for i, island in enumerate(islands) for o in island}
-        if len({island_of.get(root) for root in groups}) < 2:
+        # A measure with a filter context is a scan of its own on one
+        # database, in no union leg (:func:`context_home`): its fact is one
+        # of the query's too, with no group of its own where the query has
+        # no dimensions. Left out, the shipments' total of all shipments
+        # beside the orders was one island's query, and refused.
+        contexts = {
+            m.name
+            for m in [*self.resolved.measures, *self.resolved.metric_components.values()]
+            if m.filter_context is not None and m.name in effective
+        }
+
+        def fact_of(name: str) -> str:
+            """The object whose rows measure *name* aggregates: the common
+            root of what it reads (``measure_row_objects``)."""
+            sources = measure_row_objects(effective[name])
+            return next(iter(sources)) if len(sources) == 1 else graph.find_common_root(sources)
+
+        held = {island_of.get(root) for root in groups}
+        held |= {island_of.get(fact_of(name)) for name in contexts if fact_of(name)}
+        if len(held) < 2:
             return None
         roots = {root: [m.name for m in measures] for root, measures in groups.items()}
         # One database's union leg of an object's measures starts at the object
@@ -3185,28 +3205,37 @@ class _Planner:
                 )
 
         def home(name: str) -> str | None:
-            sources = effective[name].source_objects
+            sources = measure_row_objects(effective[name])
             return next((root for root in sorted(roots) if sources <= reach(root)), None)
 
         def context_home(name: str) -> str | None:
             """The part computing filter-context measure *name*, a scan of its
-            own on one database: its fact's (the common root of what it reads),
-            where the query has one; else the first other fact's reaching it,
-            but never a one-to-one extension of its fact (the returns, for a
-            shipments' measure). That part holds the extension's rows, and
-            where none passed the filters it was left out, the shipments'
-            value with it. Its fact then has a part of its own."""
-            sources = effective[name].source_objects
+            own on one database: its fact's (``fact_of``), where the query has
+            one; else the first other fact's reaching it, but never a
+            one-to-one extension of its fact (the returns, for a shipments'
+            measure). That part holds the extension's rows, and where none
+            passed the filters it was left out, the shipments' value with it.
+            Where no other fact's part may compute it, its fact has a part of
+            its own, as one database scans it apart, unless that part would
+            add a group of its own: under dimensions its fact reaches none
+            of, the measure is refused as before."""
+            sources = measure_row_objects(effective[name])
             reaching = [root for root in sorted(roots) if sources <= reach(root)]
-            fact = next(iter(sources)) if len(sources) == 1 else graph.find_common_root(sources)
+            fact = fact_of(name)
             if fact in reaching:
                 return fact
-            if not reaching or not fact or not sources <= reach(fact):
+            if not fact or not sources <= reach(fact):
                 return next(iter(reaching), None)
             extensions = part_reach(fact) - graph.descendants(fact)
             others = [root for root in reaching if root not in extensions]
             if others:
                 return others[0]
+            dimensions = [
+                self._dimension_objects(DimensionRef.parse(d).name)
+                for d in _dimension_refs(self.query)
+            ]
+            if dimensions and not any(objects <= part_reach(fact) for objects in dimensions):
+                return next(iter(reaching), None)
             roots[fact] = []
             return fact
 
@@ -3222,11 +3251,6 @@ class _Planner:
         # A measure with a filter context is a scan of its own on one database,
         # in no union leg: it is computed in the part of the fact it reads.
         grouped = {name for names in roots.values() for name in names}
-        contexts = {
-            m.name
-            for m in [*self.resolved.measures, *self.resolved.metric_components.values()]
-            if m.filter_context is not None and m.name in effective
-        }
         for name in sorted(contexts - grouped):
             if (root := context_home(name)) is None:
                 raise self.refuse(

@@ -59,6 +59,7 @@ from orionbelt.models.semantic import (
     FilterEnforcement,
     FilterLogic,
     FilterValue,
+    Measure,
     MeasureFilter,
     MeasureFilterGroup,
     MeasureFilterItem,
@@ -1018,6 +1019,17 @@ def collect_measure_filter_objects(item: MeasureFilterItem, objects: set[str]) -
     elif isinstance(item, MeasureFilterGroup):
         for child in item.filters:
             collect_measure_filter_objects(child, objects)
+
+
+def measure_row_objects(measure: Measure) -> set[str]:
+    """The data objects whose rows *measure* aggregates: those its value
+    reads, or, for a value that reads no column (``expression: "1"``, a count
+    of the rows its own filter keeps), those its filters read."""
+    objects = set(measure.source_objects)
+    if not objects:
+        for item in measure.filters:
+            collect_measure_filter_objects(item, objects)
+    return objects
 
 
 # ---------------------------------------------------------------------------

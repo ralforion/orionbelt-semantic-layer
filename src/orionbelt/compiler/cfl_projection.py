@@ -32,6 +32,7 @@ from orionbelt.compiler.expr_rewrite import (
     collect_referenced_tables,
     map_nodes,
 )
+from orionbelt.compiler.filters import measure_row_objects
 from orionbelt.compiler.graph import JoinGraph
 from orionbelt.compiler.metric_expansion import (
     exact_components,
@@ -943,15 +944,15 @@ def _measure_objects(
     the resolved expression, which holds them, the same shipments' sum
     without a return went to the returns' leg when written as an expression.
     A value that reads no column (``expression: "1"``, a count of the rows
-    its filter keeps) is of the objects that filter reads, as the resolved
-    expression says.
+    its filter keeps) is of the objects that filter reads
+    (``measure_row_objects``).
     """
     if measure.reaggregate_measure:
         base = model.reaggregated_measure(measure.reaggregate_measure)
         return set(base[1].source_objects) if base else set()
     model_measure = model.effective_measures.get(measure.name)
-    if model_measure and model_measure.source_objects:
-        return set(model_measure.source_objects)
+    if model_measure and (rows := measure_row_objects(model_measure)):
+        return rows
     objects: set[str] = set()
     planner._collect_table_refs(measure.expression, objects)
     return objects

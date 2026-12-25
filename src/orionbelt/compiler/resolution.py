@@ -44,6 +44,7 @@ from orionbelt.compiler.expr_rewrite import collect_referenced_tables, map_nodes
 from orionbelt.compiler.filters import (
     build_measure_filter_condition,
     collect_measure_filter_objects,
+    measure_row_objects,
     static_filter_unreachable_error,
 )
 from orionbelt.compiler.graph import (
@@ -4878,10 +4879,11 @@ class QueryResolver:
     @staticmethod
     def _value_sources(ctx: _ResolutionContext) -> set[str]:
         """The objects the measures' values come from: one only a measure
-        filter reads is no source of a row. A reaggregate metric's are its
-        measure's, at the bottom of its stages; the measures of its
-        ``having`` are its first stage's, a query of its own, not the
-        query's."""
+        filter reads is no source of a row, unless the value reads no column
+        (``expression: "1"``), whose rows are those its filter keeps
+        (``measure_row_objects``). A reaggregate metric's are its measure's,
+        at the bottom of its stages; the measures of its ``having`` are its
+        first stage's, a query of its own, not the query's."""
         names = [m.name for m in ctx.result.measures] + list(ctx.result.metric_components)
         sources: set[str] = set()
         for name in names:
@@ -4889,7 +4891,7 @@ class QueryResolver:
             if measure is None and (reaggregated := ctx.model.reaggregated_measure(name)):
                 measure = reaggregated[1]
             if measure is not None:
-                sources |= measure.source_objects
+                sources |= measure_row_objects(measure)
         return sources
 
     @staticmethod
