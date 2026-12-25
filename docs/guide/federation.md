@@ -532,7 +532,16 @@ GROUP BY ALL
   the customers, filtered on their returns), the query is refused. So is a
   `filterContext` measure grouped by a dimension where its fact's part,
   which shows its groups, cannot apply every filter of the query to them,
-  as one database does. Without
+  as one database does. One database groups a `filterContext` measure by
+  every dimension of the query, so the part computing it must reach them
+  all, and so must the measure's own table: by order and customer, a total
+  of the customers, whose part reaches no order, is refused, and so is one
+  by shipment and customer, which one database computes from the shipments,
+  beside the customers without a shipment, as no part does. A
+  `filterContext` keeps or drops an `and` group of
+  the query's filters whole, as on one database; where a part can apply
+  only some of the group's conditions, and the measure's context would keep
+  or drop them otherwise than the whole group, the query is refused. Without
   dimensions, a `filterContext` measure keeps its value where no row of its
   fact passes the query's filters, as on one database: the total of all
   shipments (`mode: FIXED`) beside the orders, under a filter no shipment
@@ -1165,6 +1174,8 @@ These cases are refused:
 | Revenue per region, sorted by the number of tickets, without selecting the number of tickets | Add the number of tickets to the query | `FEDERATION_MULTI_FACT` |
 | Revenue and the number of tickets per region, sorted by the number of returns, without selecting the number of returns | Add the number of returns to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and a customer measure in a `RELATIVE` `filterContext`, with a filter on the customers' returns, which the customers' part cannot apply | Ask for the customer measure in its own query, or drop the filter from its `filterContext` | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer, or by ticket and customer. The customers reach no order and no ticket | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
+| A customer measure whose `filterContext` excludes the order amount, filtered by the group `Order Amount > 0 and Customer = 1`. The customers' part cannot read the order amount | Write the group's conditions as filters of their own, or ask for the measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue, the number of tickets and the number of customers per order month. The customers are counted through the orders here, on one database | Ask for the number of customers beside the revenue alone | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per region, with one of the options listed below the table | Ask for each table's measures in its own query, or leave out the option | `FEDERATION_UNSUPPORTED_QUERY` |
 | Two reaggregate metrics, such as the best region and the best tag, when one of them groups by a many-to-many join (a sale's tags) | Ask for each metric in its own query | `FEDERATION_UNSUPPORTED_METRIC` |

@@ -7598,6 +7598,7 @@ def _customer_facts_model(
                     "column": "Customers ID",
                     "resultType": "int",
                 },
+                "Order ID": {"dataObject": "Orders", "column": "Orders ID", "resultType": "int"},
                 "Return ID": {"dataObject": "Returns", "column": "Returns ID", "resultType": "int"},
                 "Shipment ID": {
                     "dataObject": "Shipments",
@@ -7684,6 +7685,14 @@ def _customer_facts_model(
                 "Refunds Fixed": _summed("Returns", "FIXED"),
                 "Refunds Relative": _summed("Returns", "RELATIVE"),
                 "Refunds Excluding": refunds_excluding,
+                "Refunds Excluding Orders": {
+                    **_summed("Returns"),
+                    "filterContext": {"mode": "RELATIVE", "exclude": ["Orders.Orders Amount"]},
+                },
+                "Refunds Of Customers": {
+                    **_summed("Returns"),
+                    "filterContext": {"mode": "RELATIVE", "keepOnly": ["Customers.Customers ID"]},
+                },
                 "Order Refunds Relative": {
                     **_refunds_per("Orders"),
                     "filterContext": {"mode": "RELATIVE"},
@@ -8419,6 +8428,121 @@ def test_a_reaggregated_count_of_filtered_rows_keeps_its_rows(lookups: bool) -> 
     query = {"select": {"dimensions": ["Customer"], "measures": ["Most Big Returns", "Shipped"]}}
     rows = _outcome(model, _CUSTOMER_FACTS_SETUP, query)
     assert sorted(rows, key=str) == [(1, None, 25), (3, 1, None), (4, None, 70)]
+
+
+_BY_ORDER = [
+    (1, 1, 10, None, 2),
+    (2, 2, 50, None, 2),
+    (None, 1, None, 25, None),
+    (None, 4, None, 70, 2),
+]
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "measures", "one_database"),
+    [
+        (["Order ID", "Customer"], ["Ordered", "Shipped", "Customer Total Fixed"], _BY_ORDER),
+        (["Order ID", "Customer"], ["Ordered", "Shipped", "Customer Total Relative"], _BY_ORDER),
+        (
+            ["Shipment ID", "Customer"],
+            ["Ordered", "Refunds", "Customer Total Fixed"],
+            [
+                (1, 1, None, 100, 2),
+                (2, 4, None, 100, 2),
+                (3, 1, None, None, 2),
+                (None, 1, 10, None, None),
+                (None, 2, 50, None, 2),
+                (None, 3, None, 400, 2),
+            ],
+        ),
+        (
+            ["Shipment ID", "Customer"],
+            ["Ordered", "Shipped Unreturned", "Customer Total Fixed"],
+            [
+                (1, 1, None, None, 2),
+                (2, 4, None, None, 2),
+                (3, 1, None, 5, 2),
+                (None, 1, 10, None, None),
+                (None, 2, 50, None, 2),
+            ],
+        ),
+    ],
+    ids=["fixed-by-order", "relative-by-order", "beside-returns", "beside-shipments"],
+)
+def test_a_measure_computed_apart_by_dimensions_its_part_does_not_reach_is_refused(
+    dimensions: list[str], measures: list[str], one_database: list[tuple[Any, ...]]
+) -> None:
+    """The orders on another data source. One database computes the
+    customers' total by every dimension of the query, and joins it to each
+    group on all of them. By order and customer, the customers' part reaches
+    no order: it computed the total by customer alone, on four rows without
+    an order, the orders' two left without it. By shipment and customer, one
+    database computes it from the shipments, beside the customers without a
+    shipment: in the returns' part, shipment 3, which has no return, was
+    left without it, and in the shipments' part customer 3, who has no
+    shipment, came back as a row of its own. Refused."""
+    query = {"select": {"dimensions": dimensions, "measures": measures}}
+    one = _customer_facts_model(return_shipments=True)
+    assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == one_database
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert "every dimension of the query" in raised.value.errors[0].message
+
+
+def _both(*conditions: dict[str, Any]) -> dict[str, Any]:
+    """The AND group of *conditions*."""
+    return {"logic": "and", "filters": list(conditions)}
+
+
+@pytest.mark.parametrize(
+    ("measure", "where", "expected"),
+    [
+        (
+            "Refunds Excluding",
+            _both(_is("Returns.Returns Amount", 100), _is("Customers.Customers ID", 1)),
+            [(10, 600)],
+        ),
+        (
+            "Refunds Of Customers",
+            _both(_is("Returns.Returns Amount", 400), _is("Customers.Customers ID", 1)),
+            [(10, None)],
+        ),
+        (
+            "Refunds Excluding Orders",
+            _both(
+                {"field": "Orders.Orders Amount", "op": "gt", "value": 0},
+                _is("Customers.Customers ID", 1),
+            ),
+            None,
+        ),
+    ],
+    ids=["excluded-whole", "kept-whole", "dropped-in-part"],
+)
+def test_a_filter_context_keeps_or_drops_a_filter_group_whole_over_two_sources(
+    measure: str, where: dict[str, Any], expected: list[tuple[Any, ...]] | None
+) -> None:
+    """The orders on another data source. A filter context keeps or drops
+    a filter of the query whole, an AND group too: excluding the returns'
+    amount drops ``Returns Amount = 100 AND Customer = 1``, all refunds
+    (600); keeping the customer keeps ``Returns Amount = 400 AND Customer =
+    1``, none. Split into its conditions, the returns' part applied the
+    customer alone (100). Of a group whose orders' amount the returns' part
+    cannot apply, it would keep the customer, which one database drops
+    with the group: refused (``None``)."""
+    query = {"select": {"measures": ["Ordered", measure]}, "where": [where]}
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    one = _customer_facts_model(return_shipments=True)
+    if expected is None:
+        assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == [(10, 600)]
+        with pytest.raises(ResolutionError) as raised:
+            CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+        assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+        return
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
 
 
 _RETURN_NOT_SET = {"field": "Returns.Returns ID", "op": "notset"}

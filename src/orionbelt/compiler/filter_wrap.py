@@ -200,7 +200,7 @@ def _resolve_include_filters(
     return results
 
 
-def _effective_grain_dims(measure: ResolvedMeasure, query_dims: list[str]) -> list[str]:
+def context_grain(measure: ResolvedMeasure, query_dims: list[str]) -> list[str]:
     """The dimensions a filter-isolated measure's own CTE groups by.
 
     ``total: true`` is the same claim as ``grain: {mode: FIXED}`` with nothing
@@ -447,7 +447,7 @@ def wrap_with_filter_context(
     groups: dict[tuple[str, ...], list[ResolvedMeasure]] = {}
     for m in isolated:
         assert m.filter_context is not None
-        grain = _effective_grain_dims(m, query_dim_names)
+        grain = context_grain(m, query_dim_names)
         key = _filter_key(m.filter_context, grain)
         key = (*key, "fact:" + ",".join(sorted(_measure_source_objects(m, model))))
         groups.setdefault(key, []).append(m)
@@ -564,7 +564,7 @@ def wrap_with_filter_context(
         representative = measure_group[0]
         assert representative.filter_context is not None
         fc = representative.filter_context
-        grain = _effective_grain_dims(representative, query_dim_names)
+        grain = context_grain(representative, query_dim_names)
 
         effective_where_filters = _compute_effective_filters(fc, resolved.where_filters)
         include_filters = _resolve_include_filters(fc, model)
