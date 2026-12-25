@@ -2172,10 +2172,12 @@ class _Part:
     """One fact's part of a query split by fact (:meth:`_Planner.parts`).
 
     *query* is planned against *model* as a query of its own, of the rows of
-    *root*, the fact's object, and what it reaches. Grouping by no
-    dimension, it returns a row however many rows its fact has, none too,
-    where one database's union leg returns none: such a part also counts
-    them, as the measure *present* of *model* (:meth:`counting`). A part of
+    *root*, the fact's object, and what it reaches. Grouping by none of the
+    query's dimensions, it returns a row however many rows its fact has,
+    none too, where one database's union leg returns none: such a part also
+    counts them, as the measure *present* of *model* (:meth:`counting`). A
+    query without dimensions has one row on one database whatever its facts
+    hold, and its parts count nothing. A part of
     *values* gives a group of the other parts its values, and adds none
     (:meth:`_Planner.context_parts`).
     """
@@ -2220,8 +2222,10 @@ def _plan_parts(
     The combine step unions the parts' results, each a row per group of the
     dimensions its fact reaches, NULL for the others, and groups them by all
     of them, as one database groups its union of the facts. A part grouping
-    by no dimension is in the union where it counted rows of its fact
-    (:class:`_Part`): a fact with none adds no group, as in one database. A
+    by none of the query's dimensions is in the union where it counted rows
+    of its fact (:class:`_Part`): a fact with none adds no group, as in one
+    database. A query without dimensions keeps every part's row, as one
+    database shows one row. A
     group holds a measure from one part at most, which the combine query
     takes (:func:`_part_measure`); there it computes the metrics,
     ``having``, ``orderBy`` and ``limit``. The parts' legs run at once, none
@@ -3141,6 +3145,12 @@ class _Planner:
             plan, _ = graph.planned_from({root}, self.resolved.via_constraints)
             return plan.leg_reach(root)
 
+        def stage_reach(root: str) -> set[str]:
+            """What a reaggregate metric's first stage in the part of *root*
+            reads: what the part joins, its fact's one-to-one extensions
+            included, as a query on that fact does on one database."""
+            return reach(root) | part_reach(root)
+
         planner = CFLPlanner()
         groups, across = group_measures_by_object(planner, self.resolved, self.model)
         planner._reject_unreachable_dimensions(groups, self.resolved, self.model)
@@ -3178,6 +3188,28 @@ class _Planner:
             sources = effective[name].source_objects
             return next((root for root in sorted(roots) if sources <= reach(root)), None)
 
+        def context_home(name: str) -> str | None:
+            """The part computing filter-context measure *name*, a scan of its
+            own on one database: its fact's (the common root of what it reads),
+            where the query has one; else the first other fact's reaching it,
+            but never a one-to-one extension of its fact (the returns, for a
+            shipments' measure). That part holds the extension's rows, and
+            where none passed the filters it was left out, the shipments'
+            value with it. Its fact then has a part of its own."""
+            sources = effective[name].source_objects
+            reaching = [root for root in sorted(roots) if sources <= reach(root)]
+            fact = next(iter(sources)) if len(sources) == 1 else graph.find_common_root(sources)
+            if fact in reaching:
+                return fact
+            if not reaching or not fact or not sources <= reach(fact):
+                return next(iter(reaching), None)
+            extensions = part_reach(fact) - graph.descendants(fact)
+            others = [root for root in reaching if root not in extensions]
+            if others:
+                return others[0]
+            roots[fact] = []
+            return fact
+
         for name in sorted(self.resolved.order_only_measures & effective.keys()):
             if (root := home(name)) is None:
                 raise self.refuse(
@@ -3196,7 +3228,7 @@ class _Planner:
             if m.filter_context is not None and m.name in effective
         }
         for name in sorted(contexts - grouped):
-            if (root := home(name)) is None:
+            if (root := context_home(name)) is None:
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measure '{name}' has a filterContext, and reads data objects none of "
@@ -3226,8 +3258,10 @@ class _Planner:
             }
             for entry in metric.per:
                 objects |= self._dimension_objects(reaggregate_per_ref(self.model, entry).name)
-            root = placed.get(name) or next((r for r in sorted(roots) if objects <= reach(r)), None)
-            if root is None or not objects <= reach(root):
+            root = placed.get(name) or next(
+                (r for r in sorted(roots) if objects <= stage_reach(r)), None
+            )
+            if root is None or not objects <= stage_reach(root):
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measures of independent facts on several data sources are combined, "
@@ -3237,7 +3271,7 @@ class _Planner:
                 )
             if name not in placed:
                 roots[root].append(name)
-            self.check_stage_one(name, reach(root))
+            self.check_stage_one(name, stage_reach(root))
         self.check_parts(across)
         parts = []
         for root, measures in sorted(roots.items()):
@@ -3297,7 +3331,15 @@ class _Planner:
             ]
             # Under a rollup or cube, a part's grand total stands for no rows
             # of an empty fact: each part counts them (:func:`_in_grouping_sets`).
-            if not select.dimensions or self.query.grouping is not None:
+            # So does a part reaching none of the query's dimensions, whose one
+            # row would be a group of its own. A query without dimensions has
+            # one row on one database whatever the facts hold, and every part's
+            # row is kept: dropped for want of rows, a part took the values it
+            # computes apart in a filter context of its own with it (a FIXED
+            # total of all shipments read NULL where no shipment passed).
+            if (not select.dimensions and _dimension_refs(self.query)) or (
+                self.query.grouping is not None
+            ):
                 fact_parts = [part.counting() for part in fact_parts]
             parts += fact_parts
         return parts

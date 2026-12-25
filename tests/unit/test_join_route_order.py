@@ -7610,6 +7610,23 @@ def _customer_facts_model(
                 "Refunds": _summed("Returns"),
                 "Shipped Relative": _summed("Shipments", "RELATIVE"),
                 "Shipped Unreturned": {**_summed("Shipments"), "filters": [_NO_RETURN_ROW]},
+                "Big Returns Count": {
+                    "expression": "1",
+                    "aggregation": "sum",
+                    "resultType": "int",
+                    "filters": [_RETURN_OVER_150],
+                },
+                "Customers Counted": {
+                    "expression": "1",
+                    "aggregation": "sum",
+                    "resultType": "int",
+                    "filters": [
+                        {
+                            "column": {"dataObject": "Customers", "column": "Customers ID"},
+                            "operator": "set",
+                        }
+                    ],
+                },
                 "Shipped Unreturned Expression": {
                     "expression": "{[Shipments].[Shipments Amount]}",
                     "aggregation": "sum",
@@ -8141,3 +8158,112 @@ def test_a_reaggregate_metrics_having_brings_no_fact_into_the_query(
     }
     rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
     assert rows == [(expected,)]
+
+
+@pytest.mark.parametrize(
+    ("measures", "expected"),
+    [
+        (["Customers Counted", "Ordered", "Shipped"], (4, 60, 95)),
+        (["Big Returns Count", "Ordered"], (1, 60)),
+    ],
+)
+def test_a_count_of_the_rows_a_filter_keeps_is_of_the_filters_object(
+    measures: list[str], expected: tuple[int, ...]
+) -> None:
+    """``expression: "1"`` with a filter on the customers (or the returns)
+    counts that object's rows. Keyed by what its value reads, nothing, it
+    went to the base's part and counted the orders (2 for 4)."""
+    query = {"select": {"measures": measures}}
+    rows = _outcome(_customer_facts_model(return_shipments=True), _CUSTOMER_FACTS_SETUP, query)
+    assert rows == [expected]
+
+
+@pytest.mark.parametrize(
+    ("shipped", "dimensions", "expected"),
+    [
+        ("Shipped Relative", [], [(5, None, 60)]),
+        ("Shipped Relative", ["Customer"], [(1, 5, None, 10), (2, None, None, 50)]),
+        ("Shipped Fixed", [], [(95, None, 60)]),
+        ("Shipped Fixed", ["Customer"], [(1, 25, None, 10), (2, None, None, 50)]),
+    ],
+)
+def test_a_measure_computed_apart_over_two_sources_is_on_its_own_facts_rows(
+    shipped: str, dimensions: list[str], expected: list[tuple[Any, ...]]
+) -> None:
+    """The orders on another data source, ``Return ID`` notset. The
+    shipments' measure in a filter context of its own was computed in the
+    returns' part, which reaches the shipments: no return passes the filter,
+    so the part was left out and the shipments' value with it (NULL for
+    5), or, by customer, the part grouping the shipments was refused
+    (``UNREACHABLE_FILTER_OBJECT``). It is computed in the shipments' own
+    part, as one database scans the shipments."""
+    measures = [shipped, "Refunds", "Ordered"]
+    query = {
+        "select": {"dimensions": dimensions, "measures": measures},
+        "where": [_NO_RETURN],
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "where", "expected"),
+    [
+        ([], [_NO_RETURN], [(5, 60)]),
+        (["Return ID"], [], [(1, 20, None), (3, 70, None), (None, 5, 60)]),
+    ],
+    ids=["filtered", "grouped"],
+)
+def test_a_reaggregate_metric_over_two_sources_reads_its_facts_extension(
+    dimensions: list[str], where: list[dict[str, Any]], expected: list[tuple[Any, ...]]
+) -> None:
+    """``Largest Shipment`` beside ``Ordered``, the orders on another data
+    source, filtered or grouped by the return each shipment has, one to
+    one: its first stage was checked against what the shipments reach by
+    declared joins only, and refused (``FEDERATION_UNSUPPORTED_QUERY``)."""
+    query = {
+        "select": {"dimensions": dimensions, "measures": ["Largest Shipment", "Ordered"]},
+        "where": where,
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
+
+
+@pytest.mark.parametrize(
+    ("measures", "where", "expected"),
+    [
+        (
+            ["Shipped", "Shipped Fixed", "Ordered"],
+            {"field": "Shipments.Shipments Amount", "op": "equals", "value": 999},
+            (None, 95, 60),
+        ),
+        (
+            ["Refunds Fixed", "Refunds", "Ordered"],
+            {"field": "Returns.Returns Amount", "op": "equals", "value": 999},
+            (600, None, 60),
+        ),
+        (["Shipped Fixed", "Refunds", "Ordered"], _shipped_or(400, 999), (95, 400, 60)),
+        (["Shipped Weighted Fixed", "Shipped", "Ordered"], _shipped_or(400, 999), (190, None, 60)),
+    ],
+    ids=["shipments-none", "returns-none", "shipments-none-returns-some", "weighted"],
+)
+def test_a_part_without_rows_keeps_what_it_computes_apart(
+    measures: list[str], where: dict[str, Any], expected: tuple[Any, ...]
+) -> None:
+    """Issue #975. The orders on another data source, a filter no row of a
+    fact passes: that fact's part, grouping by no dimension, was left out
+    of the union for want of rows, and the value it computes apart in a
+    ``FIXED`` filter context, which no filter changes, with it (NULL for
+    95). One database shows it."""
+    query = {"select": {"measures": measures}, "where": [where]}
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == [expected]
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == [expected]

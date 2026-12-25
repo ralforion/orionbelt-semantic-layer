@@ -524,7 +524,12 @@ GROUP BY ALL
   measure with a `grain` is refused next to `rollup` or `cube`, as on one
   database.
 - A measure with `total`, `grain` or `filterContext` is computed in the part
-  of its fact. The combine query gives a total, or a value at a coarser
+  of its fact, never in that of a table joined to its fact one to one (the
+  return of each shipment), whose rows are not its fact's. Without
+  dimensions, a `filterContext` measure keeps its value where no row of its
+  fact passes the query's filters, as on one database: the total of all
+  shipments (`mode: FIXED`) beside the orders, under a filter no shipment
+  passes. The combine query gives a total, or a value at a coarser
   grain, to every group that shares it, the other fact's groups too: the
   tickets' total on the rows of revenue alone. A total next to the other
   fact's `filterContext` measure is computed, under `rollup` too, as on one
