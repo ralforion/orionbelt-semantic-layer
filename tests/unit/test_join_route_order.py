@@ -7632,6 +7632,11 @@ def _customer_facts_model(
                 "Shipped Relative": _summed("Shipments", "RELATIVE"),
                 "Customer Total Fixed": _summed("Customers", "FIXED"),
                 "Customer Total Relative": _summed("Customers", "RELATIVE"),
+                "Customer Total Of All": {**_summed("Customers", "FIXED"), "total": True},
+                "Customer Total Without Order": {
+                    **_summed("Customers", "FIXED"),
+                    "grain": {"mode": "RELATIVE", "exclude": ["Order ID"]},
+                },
                 "Shipped Unreturned": {**_summed("Shipments"), "filters": [_NO_RETURN_ROW]},
                 "Big Returns Count": {
                     "expression": "1",
@@ -8466,8 +8471,47 @@ _BY_ORDER = [
                 (None, 2, 50, None, 2),
             ],
         ),
+        (
+            ["Order ID", "Customer"],
+            ["Ordered", "Shipped", "Customer Total Of All"],
+            [
+                (1, 1, 10, None, 8),
+                (2, 2, 50, None, 8),
+                (None, 1, None, 25, 8),
+                (None, 4, None, 70, 8),
+            ],
+        ),
+        (
+            ["Order ID", "Customer"],
+            ["Ordered", "Shipped", "Customer Total Without Order"],
+            [
+                (1, 1, 10, None, 2),
+                (2, 2, 50, None, 2),
+                (None, 1, None, 25, 2),
+                (None, 4, None, 70, 2),
+            ],
+        ),
+        (
+            ["Shipment ID", "Customer"],
+            ["Ordered", "Shipped", "Customer Total Of All"],
+            [
+                (1, 1, None, 20, 8),
+                (2, 4, None, 70, 8),
+                (3, 1, None, 5, 8),
+                (None, 1, 10, None, 8),
+                (None, 2, 50, None, 8),
+            ],
+        ),
     ],
-    ids=["fixed-by-order", "relative-by-order", "beside-returns", "beside-shipments"],
+    ids=[
+        "fixed-by-order",
+        "relative-by-order",
+        "beside-returns",
+        "beside-shipments",
+        "total-by-order",
+        "grain-without-order",
+        "total-by-shipment",
+    ],
 )
 def test_a_measure_computed_apart_by_dimensions_its_part_does_not_reach_is_refused(
     dimensions: list[str], measures: list[str], one_database: list[tuple[Any, ...]]
@@ -8480,7 +8524,10 @@ def test_a_measure_computed_apart_by_dimensions_its_part_does_not_reach_is_refus
     database computes it from the shipments, beside the customers without a
     shipment: in the returns' part, shipment 3, which has no return, was
     left without it, and in the shipments' part customer 3, who has no
-    shipment, came back as a row of its own. Refused."""
+    shipment, came back as a row of its own. The part adds its rows to the
+    union whatever the measure's ``total`` or ``grain``: a total of all
+    customers, or one per customer, came back on rows without an order too.
+    Refused."""
     query = {"select": {"dimensions": dimensions, "measures": measures}}
     one = _customer_facts_model(return_shipments=True)
     assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == one_database
@@ -8488,7 +8535,29 @@ def test_a_measure_computed_apart_by_dimensions_its_part_does_not_reach_is_refus
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
     assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
-    assert "every dimension of the query" in raised.value.errors[0].message
+    assert "only some of the query's dimensions" in raised.value.errors[0].message
+
+
+@pytest.mark.parametrize("measure", ["Customer Total Of All", "Customer Total Without Order"])
+def test_a_measure_computed_apart_by_dimensions_its_fact_reaches_is_answered(
+    measure: str,
+) -> None:
+    """The orders on another data source, by customer, which the customers
+    reach: a customers' total of all of them, or one per customer, is
+    computed over two sources as on one."""
+    query = {"select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped", measure]}}
+    total = 8 if measure == "Customer Total Of All" else 2
+    expected = [
+        (1, 10, 25, total),
+        (2, 50, None, total),
+        (3, None, None, total),
+        (4, None, 70, total),
+    ]
+    one = _customer_facts_model(return_shipments=True)
+    assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
 
 
 def _both(*conditions: dict[str, Any]) -> dict[str, Any]:

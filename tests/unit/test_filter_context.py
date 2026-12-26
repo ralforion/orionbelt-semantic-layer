@@ -10,8 +10,8 @@ import pytest
 
 from orionbelt.compiler.filter_wrap import (
     _compute_effective_filters,
+    _effective_grain_dims,
     _resolve_include_filters,
-    context_grain,
 )
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.compiler.resolution import (
@@ -273,7 +273,7 @@ class TestEffectiveGrainDims:
             aggregation="sum",
             expression=None,  # type: ignore[arg-type]
         )
-        result = context_grain(m, ["Region", "Product"])
+        result = _effective_grain_dims(m, ["Region", "Product"])
         assert result == ["Region", "Product"]
 
     def test_with_grain_override(self):
@@ -283,7 +283,7 @@ class TestEffectiveGrainDims:
             expression=None,  # type: ignore[arg-type]
             effective_grain=["Region"],
         )
-        result = context_grain(m, ["Region", "Product"])
+        result = _effective_grain_dims(m, ["Region", "Product"])
         assert result == ["Region"]
 
     def test_empty_grain_override(self):
@@ -293,7 +293,7 @@ class TestEffectiveGrainDims:
             expression=None,  # type: ignore[arg-type]
             effective_grain=[],
         )
-        result = context_grain(m, ["Region", "Product"])
+        result = _effective_grain_dims(m, ["Region", "Product"])
         assert result == []
 
 

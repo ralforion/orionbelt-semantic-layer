@@ -5307,6 +5307,28 @@ class TestExists:
         assert single
 
     @pytest.mark.parametrize("op", ["exists", "nonexists"])
+    @pytest.mark.parametrize("grouped", [False, True], ids=["apart", "and-group"])
+    def test_an_exists_on_the_facts_source_beside_another_facts_measure(
+        self, subquery_files: dict[str, str], op: str, grouped: bool
+    ) -> None:
+        """Revenue and the number of tickets per region, each fact a part of
+        its own. The orders' part runs an ``exists`` on the returns, on its
+        own source, apart from a condition on the customers' region, on the
+        other, also where the two are an AND group, as one database's union
+        leg applies them: kept whole, the group was refused."""
+        conditions = [_returns(op), {"field": "Region", "op": "=", "value": "EU"}]
+        query = {
+            "select": {"dimensions": ["Region"], "measures": ["Revenue", "Tickets Count"]},
+            "where": [{"logic": "and", "filters": conditions}] if grouped else conditions,
+        }
+
+        single = self._run(subquery_files, False, query)
+        federated = self._run(subquery_files, True, query)
+
+        assert sorted(federated, key=repr) == sorted(single, key=repr)
+        assert single
+
+    @pytest.mark.parametrize("op", ["exists", "nonexists"])
     def test_an_enforced_filter_the_subquery_reads_applies_in_it_too(
         self, subquery_files: dict[str, str], op: str
     ) -> None:

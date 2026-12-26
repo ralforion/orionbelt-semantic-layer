@@ -532,16 +532,20 @@ GROUP BY ALL
   the customers, filtered on their returns), the query is refused. So is a
   `filterContext` measure grouped by a dimension where its fact's part,
   which shows its groups, cannot apply every filter of the query to them,
-  as one database does. One database groups a `filterContext` measure by
-  every dimension of the query, so the part computing it must reach them
-  all, and so must the measure's own table: by order and customer, a total
-  of the customers, whose part reaches no order, is refused, and so is one
-  by shipment and customer, which one database computes from the shipments,
+  as one database does. One database adds no group for a `filterContext`
+  measure: it joins the measure's own scan to the query's groups. The part
+  computing it adds its rows as groups, so that part must reach every
+  dimension of the query, whatever the measure's `grain` or `total`, and so
+  must the measure's own table: by order and customer, a total of the
+  customers, whose part reaches no order, is refused, and so is one by
+  shipment and customer, which one database computes from the shipments,
   beside the customers without a shipment, as no part does. A
-  `filterContext` keeps or drops an `and` group of
-  the query's filters whole, as on one database; where a part can apply
-  only some of the group's conditions, and the measure's context would keep
-  or drop them otherwise than the whole group, the query is refused. Without
+  `filterContext` keeps or drops an `and` group of the query's filters
+  whole, as on one database: where a measure's context would keep or drop
+  one of the group's conditions otherwise than the group, its part applies
+  the group whole, and otherwise each condition apart, as above. Where a
+  part can apply only some of such a group's conditions, the query is
+  refused. Without
   dimensions, a `filterContext` measure keeps its value where no row of its
   fact passes the query's filters, as on one database: the total of all
   shipments (`mode: FIXED`) beside the orders, under a filter no shipment

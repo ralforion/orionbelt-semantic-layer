@@ -79,7 +79,7 @@ from orionbelt.compiler.filter_resolution import (
     report_unapplied_query_filter,
     report_unapplied_static_filter,
 )
-from orionbelt.compiler.filter_wrap import context_grain, kept_by_context, query_item_fields
+from orionbelt.compiler.filter_wrap import kept_by_context, query_item_fields
 from orionbelt.compiler.filters import (
     ShownIn,
     _resolve_subquery_filter_field,
@@ -3357,29 +3357,41 @@ class _Planner:
                 ],
                 measures=measures,
             )
-            # A filter context keeps or drops a filter of the query whole, an
-            # AND group too, as one database's does (``kept_by_context``): the
-            # part applies one whole, or what it reaches of one in a group of
-            # its own. Split into its conditions, ``Returns Amount = 100 AND
+            # Each condition of an AND group restricts rows on its own, and
+            # the part applies those its fact reaches apart, as one database's
+            # union leg does: an ``exists`` on the fact's source runs in the
+            # fact's leg, beside a condition on another source. A filter
+            # context keeps or drops a filter of the query whole, though, an
+            # AND group too (``kept_by_context``): where a measure's context
+            # would keep or drop a condition of the group otherwise than the
+            # group, the part applies the group whole, or what it reaches of
+            # it as a group of its own. Split, ``Returns Amount = 100 AND
             # Customer = 1`` left the customer to a measure whose context
             # excludes the returns' amount, which one database drops with it.
+            part_contexts = [
+                fc
+                for name in measures
+                if name in effective and (fc := effective[name].filter_context) is not None
+            ]
             where: list[QueryFilterItem] = []
-            applied_of: list[tuple[QueryFilterItem, QueryFilterItem | None]] = []
+            applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]] = []
             for item in self.query.where:
                 conditions = _item_conjuncts(item)
                 if not conditions:
                     continue
                 reached = [c for c in conditions if self._item_objects(c) <= fact]
-                applied: QueryFilterItem | None = None
-                if len(reached) == len(conditions):
-                    applied = item
-                elif len(reached) == 1:
-                    applied = reached[0]
-                elif reached:
-                    applied = QueryFilterGroup(filters=reached)
-                if applied is not None:
-                    where.append(applied)
-                applied_of.append((item, applied))
+                complete = len(reached) == len(conditions)
+                apart = all(
+                    bool(kept_by_context(fc, [c], query_item_fields))
+                    == bool(kept_by_context(fc, [item], query_item_fields))
+                    for fc in part_contexts
+                    for c in conditions
+                )
+                applied = reached
+                if not apart and len(reached) > 1:
+                    applied = [item if complete else QueryFilterGroup(filters=reached)]
+                where += applied
+                applied_of.append((item, applied, complete))
                 missing = set().union(*(self._item_objects(c) - fact for c in conditions))
                 if missing:
                     report_unapplied_query_filter(
@@ -3434,64 +3446,66 @@ class _Planner:
         return parts
 
     def check_context_grain(self, name: str, reached: set[str]) -> None:
-        """Raise where filter-context measure *name* is grouped by a dimension
-        its part or its own fact does not reach (*reached*, what both do).
+        """Raise where filter-context measure *name* is computed under a
+        dimension of the query its part or its own fact does not reach
+        (*reached*, what both do).
 
-        One database groups such a measure's scan by every dimension of the
-        query (its ``grain`` or ``total`` aside) and joins it to each group
-        on all of them (``filter_wrap``). A part reaching only some of them
-        computed it on groups of its own, NULL on the others, which no group
-        of another part's matched: by order and customer, the customers'
-        total came back on four rows without an order, beside the orders'
-        two without it. Where its fact reaches only some of them, one
-        database plans the scan from another fact, beside its own fact's rows
-        without one (the shipments, and the customers without a shipment),
-        whose groups a part does not reproduce: the shipments' part showed
-        those customers as rows of their own, and the returns' part left a
-        shipment without a return without the total.
+        One database joins such a measure's own scan to the union's groups,
+        and adds none (``filter_wrap``). The part computing it adds its rows
+        to the union, a group each, whatever the measure's ``grain`` or
+        ``total``: reaching only some of the dimensions, it adds groups NULL
+        on the others, which no other part's matched. By order and customer,
+        the customers' total came back on four rows without an order, beside
+        the orders' two without it, a total of all customers too. Where its
+        fact reaches only some of them, one database plans the scan from
+        another fact, beside its own fact's rows without one (the shipments,
+        and the customers without a shipment), whose groups a part does not
+        reproduce: the shipments' part showed those customers as rows of
+        their own, and the returns' part left a shipment without a return
+        without the total.
         """
-        measures = [*self.resolved.measures, *self.resolved.metric_components.values()]
-        measure = next(m for m in measures if m.name == name)
-        shown = {d.name: d.dimension for d in self.resolved.dimensions}
-        grain = context_grain(measure, list(shown))
-        if all(self._dimension_objects(shown.get(d, d)) <= reached for d in grain):
+        if all(
+            self._dimension_objects(DimensionRef.parse(d).name) <= reached
+            for d in _dimension_refs(self.query)
+        ):
             return
         raise self.refuse(
             "UNSUPPORTED_QUERY",
             f"Measures of independent facts on several data sources are combined, but "
-            f"measure '{name}' has a filterContext, which one database computes by every "
-            "dimension of the query, and its part reaches only some of them",
+            f"measure '{name}' has a filterContext, and the part computing it, or its own "
+            "fact, reaches only some of the query's dimensions",
             hint="Query the measure by dimensions its fact reaches, or separately.",
         )
 
     def check_contexts_apply(
         self,
         measures: list[str],
-        applied_of: list[tuple[QueryFilterItem, QueryFilterItem | None]],
+        applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]],
     ) -> None:
         """Raise where a part's filter-context measure reads other rows than on one database.
 
         One database's scan of such a measure applies each filter of the
         query its context keeps, whole, and none of those it drops
-        (``filter_wrap``). The part applies of each what its fact reaches
-        (*applied_of*), and the measure's context keeps or drops that: a
-        filter kept that the part applies in part only, or a filter dropped
-        of which it keeps the part it applies, is refused. Of ``Returns
-        Amount = 100 AND Orders Amount > 0``, a context excluding the
-        orders' amount drops both; a part reaching only the returns kept the
-        first.
+        (``filter_wrap``). The part applies of each the conditions its fact
+        reaches (*applied_of*: the filter, what the part applies of it, and
+        whether that is all of it), and the measure's context keeps or drops
+        each of those: a filter kept that the part applies in part only, or
+        a filter dropped of which it keeps what it applies, is refused. Of
+        ``Returns Amount = 100 AND Orders Amount > 0``, a context excluding
+        the orders' amount drops both; a part reaching only the returns kept
+        the first.
         """
         effective = self.model.effective_measures
         for name in measures:
             context = effective[name].filter_context if name in effective else None
             if context is None:
                 continue
-            for item, applied in applied_of:
+            for item, applied, complete in applied_of:
                 kept = bool(kept_by_context(context, [item], query_item_fields))
-                applies = applied is not None and bool(
-                    kept_by_context(context, [applied], query_item_fields)
-                )
-                if kept == applies and (applied is item or not kept):
+                if (complete or not kept) and all(
+                    bool(kept_by_context(context, [part], query_item_fields)) == kept
+                    for part in applied
+                ):
                     continue
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
