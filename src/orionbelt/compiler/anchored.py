@@ -59,13 +59,15 @@ from orionbelt.compiler.expr_rewrite import (
     map_nodes,
 )
 from orionbelt.compiler.fanout import FanoutError
+from orionbelt.compiler.filter_resolution import ambiguous_leg_route
 from orionbelt.compiler.filters import collect_measure_filter_objects
-from orionbelt.compiler.graph import JoinGraph, path_overrides
+from orionbelt.compiler.graph import JoinGraph, JoinStep, path_overrides
 from orionbelt.compiler.nested import emit_join_step
 from orionbelt.compiler.resolution import (
+    ResolutionError,
     ResolvedQuery,
+    conformed_join_steps,
     conformed_reach,
-    filter_tables,
     make_column_expr,
     split_conformed_filters,
 )
@@ -129,6 +131,33 @@ class AnchoredFilterNotSupportedError(FanoutError):
             f"shared key; one reading both sides has no such place. Split it into a "
             f"condition on {listed} and one on the anchor's data objects.",
             context={"measure": measure_name, "dataObjects": objects},
+        )
+
+
+class ConformedFanoutError(FanoutError):
+    """A filter joins a conformed fact to more than one row per fact row.
+
+    The fact is summed inside its subquery, over the joins its filters need:
+    one that repeats its rows sums them more than once, as it does in a query
+    on the fact itself, which refuses it with the same code.
+    """
+
+    def __init__(self, measure_name: str, foreign: str, step: JoinStep) -> None:
+        how = (
+            f"unnesting '{step.to_object}', a row per element of its array in '{step.from_object}',"
+            if step.nested
+            else f"a one-to-many join (from '{step.from_object}' to '{step.to_object}')"
+        )
+        super().__init__(
+            f"Measure '{measure_name}' would be inflated by a filter on '{foreign}': "
+            f"reaching what it reads requires {how} which duplicates the rows of "
+            f"'{foreign}', so its totals would be overcounted. Filter another way, or "
+            f"set allowFanOut: true on the measure if the duplication is intended.",
+            context={
+                "measure": measure_name,
+                "fromObject": step.from_object,
+                "toObject": step.to_object,
+            },
         )
 
 
@@ -204,11 +233,13 @@ def _conform_one(
     overrides: dict[tuple[str, str], str],
     filters: list[Expr],
     graph: JoinGraph,
+    resolved: ResolvedQuery,
 ) -> ConformedFact:
     """Aggregate *foreign* to the key it shares with *anchor*.
 
     *filters* choose the foreign rows first: a WHERE inside the subquery,
-    joining from *foreign* whatever they read beyond it.
+    joining from *foreign* whatever they read beyond it, each table entered
+    as the query enters it (``via_constraints``: a filter's role, a path named).
     """
     shared = _shared_key(model, anchor, foreign, overrides)
     if shared is None:
@@ -245,12 +276,19 @@ def _conform_one(
         return qualify(obj) if qualify else obj.qualified_code
 
     builder.from_(qualify_object(foreign_obj), alias=foreign)
-    read: set[str] = set()
-    for condition in filters:
-        read |= filter_tables(condition)
     joined = {foreign}
-    for step in graph.find_join_path({foreign}, read | {foreign}):
-        new_object = step.to_object
+    ties: dict[str, list[list[str]]] = {}
+    steps = conformed_join_steps(resolved, graph, measure_name, foreign, ambiguous=ties)
+    if ties:
+        raise ResolutionError(
+            [ambiguous_leg_route(name, routes, foreign) for name, routes in sorted(ties.items())]
+        )
+    measure = model.effective_measures.get(measure_name)
+    repeating = next((step for step in steps if not step.keeps_rows), None)
+    if repeating is not None and not (measure is not None and measure.allow_fan_out):
+        raise ConformedFanoutError(measure_name, foreign, repeating)
+    for step in steps:
+        new_object = step.reached
         obj = model.data_objects.get(new_object)
         if new_object in joined or obj is None:
             continue
@@ -359,6 +397,7 @@ def plan_conformed_facts(
                     *resolved.conformed_measure_filters.get((resolved_measure.name, foreign), []),
                 ],
                 graph,
+                resolved,
             )
             conformed.append(fact)
             measure_facts.append(fact)

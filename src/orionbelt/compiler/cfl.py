@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 from orionbelt.ast.builder import QueryBuilder
@@ -33,15 +33,20 @@ from orionbelt.compiler.anchored import (
     plan_conformed_facts,
 )
 from orionbelt.compiler.expr_rewrite import inline_measure_aliases
-from orionbelt.compiler.fanout import FanoutError
+from orionbelt.compiler.fanout import FanoutError, detect_fanout
 from orionbelt.compiler.filter_resolution import (
-    conjuncts,
+    ambiguous_leg_route,
+    leg_filter_tables,
     report_unapplied_query_filter,
     report_unapplied_static_filter,
 )
 from orionbelt.compiler.filters import static_filter_unreachable_error
-from orionbelt.compiler.grain_dedup import dedup_identity, detect_dedup_measures
-from orionbelt.compiler.graph import JoinGraph, JoinStep
+from orionbelt.compiler.grain_dedup import (
+    cross_object_gate,
+    dedup_identity,
+    detect_dedup_measures,
+)
+from orionbelt.compiler.graph import JoinGraph, JoinStep, Roles, Waypoint
 from orionbelt.compiler.resolution import (
     ResolutionError,
     ResolvedDimension,
@@ -50,6 +55,7 @@ from orionbelt.compiler.resolution import (
     ResolvedQuery,
     computed_measures,
     dimension_value_type,
+    filter_on_conformed_object_error,
     make_column_expr,
     make_dimension_expr,
     union_integer_type,
@@ -153,6 +159,19 @@ __all__ = [
 ]
 
 
+def _leg_projects(
+    dim: ResolvedDimension, reachable: set[str], leg_vias: Mapping[str, Waypoint]
+) -> bool:
+    """Whether a union leg reaching *reachable* shows *dim*: its object is
+    reached, and a role is the one the leg reads its object through
+    (*leg_vias*), not another fact's."""
+    if dim.object_name not in reachable:
+        return False
+    if dim.via is None:
+        return True
+    return dim.via in reachable and leg_vias.get(dim.object_name, dim.via) == dim.via
+
+
 class CFLPlanner:
     """Plans Composite Fact Layer queries: conformed dimensions + fact stitching.
 
@@ -203,11 +222,18 @@ class CFLPlanner:
         # star joined the other anchor's conformed facts on a table it never had.
         # With no leg left, every measure is computed apart and the main query
         # is the one the filterContext wrapper drops, so the star stands in.
+        # The one leg left is a star only on the base: another fact's (the
+        # shipments', beside a measure computed apart on the orders) is
+        # planned by the union at its own rows, where the star counted the
+        # base's.
         anchors = set(resolved.anchored_measures.values())
         if (
             len(measures_by_object) <= 1
             and not cross_fact
-            and (not measures_by_object or anchors <= {resolved.base_object})
+            and (
+                not measures_by_object
+                or anchors | set(measures_by_object) <= {resolved.base_object}
+            )
         ):
             # Single fact — delegate to star schema. Resolution let this query
             # past the reachability check because it looked multi-fact, and a
@@ -215,8 +241,13 @@ class CFLPlanner:
             # that the leg left standing can.
             from orionbelt.compiler.star import StarSchemaPlanner
 
+            measures = next(iter(measures_by_object.values()), [])
             return StarSchemaPlanner().plan(
-                resolved, model, qualify_table=qualify_table, dialect=dialect
+                resolved,
+                model,
+                qualify_table=qualify_table,
+                dialect=dialect,
+                where_filters=self._star_leg_filters(resolved, model, measures),
             )
 
         # Every multi-column aggregate reads its arguments from one row: a
@@ -342,12 +373,19 @@ class CFLPlanner:
 
         Reachability is measured without crossing a containment edge: a leg is
         built out of tables and has no unnest to reach a nested object with, nor
-        anything sitting behind one.
+        anything sitting behind one. It is what the leg reaches at its fact's
+        grain, also along a one-to-one join walked backwards (the record of
+        each profile), as the leg joins it.
         """
         roots = set(measures_by_object) or {resolved.base_object}
         graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
         reachable = {
-            name for root in roots for name in (graph.descendants_without_unnest(root) | {root})
+            name
+            for root in roots
+            for name in (
+                graph.descendants_without_unnest(root)
+                | cfl_projection.fact_reach(graph, root, resolved)
+            )
         }
         root = sorted(roots)[0]
         unreachable = sorted(
@@ -418,6 +456,33 @@ class CFLPlanner:
         )
 
     @staticmethod
+    def _refuse_role_read_otherwise(
+        roles: set[tuple[str, str]], leg_vias: Mapping[str, Waypoint], leg: str
+    ) -> None:
+        """Refuse a role condition on a table the leg joins in another role.
+
+        The leg joins each table once: reading ``Dates`` as the sale's date
+        (its own role, selected), it cannot test the store's date on the same
+        join, and the predicate compared the sale's date instead.
+        """
+        for role_object, via in sorted(roles):
+            read_as = leg_vias.get(role_object)
+            if isinstance(read_as, str) and read_as != via:
+                raise ResolutionError(
+                    [
+                        ambiguous_leg_route(
+                            role_object, [[read_as, role_object], [via, role_object]], leg
+                        )
+                    ]
+                )
+
+    def _collect_leg_condition_tables(self, condition: Expr, tables: set[str]) -> None:
+        """The tables one filter condition reads in a leg, a correlated EXISTS
+        body's included."""
+        self._collect_table_refs(condition, tables)
+        cfl_projection.collect_correlated_tables(condition, tables)
+
+    @staticmethod
     def _skip_static_filter_outside_leg(
         wf: ResolvedFilter,
         missing: set[str],
@@ -432,6 +497,108 @@ class CFLPlanner:
         if wf.enforced:
             raise ResolutionError([static_filter_unreachable_error(label, unreachable, where)])
         report_unapplied_static_filter([], resolved.warnings, None, unreachable, names)
+
+    @staticmethod
+    def _leg_bases(model: SemanticModel, measures: list[ResolvedMeasure]) -> set[str]:
+        """The model measures a leg holding *measures* computes."""
+        return computed_measures(
+            model, (name for m in measures for name in (m.component_measures or [m.name]))
+        )
+
+    def _star_leg_filters(
+        self, resolved: ResolvedQuery, model: SemanticModel, measures: list[ResolvedMeasure]
+    ) -> list[ResolvedFilter]:
+        """The query's filters the star applies, standing in for the one leg
+        left, which holds *measures*: not one a leg skips (``conformed_for``,
+        ``unapplied_for``), its other measures named. With no leg left, every
+        measure is computed apart and reads the query's filters in its own
+        scan: the star applies none an anchored measure reads inside its
+        subqueries, whose tables it never joins. One kept for the legs alone
+        (``unplaced_reads``) is refused: the star is the anchor's, which joins
+        nothing such a filter reads. One reading a table the star does not
+        join is skipped, as by a leg that cannot reach it, and its measures
+        named: a measure computed apart applies it in its own scan."""
+        leg_bases = self._leg_bases(model, measures)
+        star_objects = {resolved.base_object} | {
+            obj for step in resolved.join_steps for obj in (step.from_object, step.to_object)
+        }
+        applied: list[ResolvedFilter] = []
+        for wf in resolved.where_filters:
+            skipped = (
+                leg_bases & (wf.conformed_for | wf.unapplied_for) if leg_bases else wf.conformed_for
+            )
+            if wf.unplaced_reads:
+                raise ResolutionError([filter_on_conformed_object_error(wf.unplaced_reads)])
+            if skipped:
+                self._skip_unapplied_filter(wf, measures, model, resolved)
+                continue
+            # Each condition on its own, as a leg applies them: the star joins
+            # the tables of some, and an AND group is no different from its
+            # conditions written apart.
+            missing: set[str] = set()
+            for condition, roles in wf.role_conditions():
+                reads = {via for _, via in roles}
+                self._collect_table_refs(condition, reads)
+                cfl_projection.collect_correlated_tables(condition, reads)
+                if reads <= star_objects:
+                    applied.append(
+                        replace(
+                            wf,
+                            expression=condition,
+                            conjunct_roles=(frozenset(roles),) if wf.conjunct_roles else (),
+                        )
+                    )
+                else:
+                    missing |= reads - star_objects
+            if missing:
+                self._skip_filter_out_of_reach(wf, missing, measures, model, resolved)
+        return applied
+
+    def _skip_filter_out_of_reach(
+        self,
+        wf: ResolvedFilter,
+        missing: set[str],
+        measures: list[ResolvedMeasure],
+        model: SemanticModel,
+        resolved: ResolvedQuery,
+    ) -> None:
+        """Compute a leg holding *measures* without *wf*, which reads *missing*
+        it does not join: a static or enforced filter is skipped or refused,
+        a query filter names the measures not reading it in a subquery."""
+        if wf.static or wf.enforced:
+            self._skip_static_filter_outside_leg(wf, missing, measures, resolved)
+            return
+        unfiltered = [
+            m
+            for m in measures
+            if not computed_measures(model, m.component_measures or [m.name]) <= wf.conformed_for
+        ]
+        if unfiltered:
+            self._skip_filter_outside_leg(missing, unfiltered, resolved)
+
+    def _skip_unapplied_filter(
+        self,
+        wf: ResolvedFilter,
+        measures: list[ResolvedMeasure],
+        model: SemanticModel,
+        resolved: ResolvedQuery,
+    ) -> None:
+        """Name the measures of a leg that skips *wf*: all but those reading it
+        inside their conformed subqueries (``conformed_for``)."""
+        unapplied = [
+            m
+            for m in measures
+            if not computed_measures(model, m.component_measures or [m.name]) <= wf.conformed_for
+        ]
+        if not unapplied:
+            return
+        tables: set[str] = set()
+        self._collect_table_refs(wf.expression, tables)
+        # A query repeating an enforced static filter keeps it enforced.
+        if wf.static or wf.enforced:
+            self._skip_static_filter_outside_leg(wf, tables, unapplied, resolved)
+        else:
+            self._skip_filter_outside_leg(tables, unapplied, resolved)
 
     @staticmethod
     def _skip_filter_outside_leg(
@@ -659,6 +826,10 @@ class CFLPlanner:
             # cannot see: the body is a Select, not an expression. Each leg
             # emits that body in its own WHERE, so each leg has to join it.
             cfl_projection.collect_correlated_tables(wf.expression, reads)
+            # A role (``via``) is read only where its waypoint is: a leg that
+            # cannot reach Purchases does not apply a Purchase Channel filter to
+            # its own channel, and one that can joins Purchases for it.
+            reads |= wf.waypoints
             filter_reads.append((wf, reads))
 
         # Build one SELECT per fact object group.
@@ -667,6 +838,8 @@ class CFLPlanner:
         # and the measure's source object with minimal hops.
         union_legs: list[Select] = []
         leg_infos: list[CflLegInfo] = []
+        # The filters some leg applies whole.
+        applied: list[ResolvedFilter] = []
         # Measures a leg's own joins replicate the object of, with the leg and
         # the leg's view of the query (its joins) that found them.
         leg_dedup: dict[str, tuple[str, int, ResolvedQuery]] = {}
@@ -680,21 +853,36 @@ class CFLPlanner:
             # the leg neither applies it nor joins what it reads, so it stays
             # rooted at its anchor. Joining Orders for an Orders filter rooted
             # a per-customer leg at Orders.
-            leg_bases = computed_measures(
-                model, (name for m in measures for name in (m.component_measures or [m.name]))
+            leg_bases = self._leg_bases(model, measures)
+            # The filterContext measures whose groups the leg carries: its rows
+            # are their groups, filtered as their own query filters them.
+            carried = self._leg_bases(
+                model,
+                cfl_projection.filter_context_measures_of_leg(self, resolved, model, obj_name),
             )
-            leg_filters = [
-                (wf, reads)
-                for wf, reads in filter_reads
-                if not (leg_bases and leg_bases <= wf.conformed_for)
-            ]
+            # The leg is one SELECT for every measure on it, so it filters
+            # their rows alike: where one of them reads a filter only inside its
+            # subquery, or is computed without it, the leg skips it, and names
+            # the others (``_skip_unapplied_filter``).
+            leg_filters: list[tuple[ResolvedFilter, set[str]]] = []
+            for wf, reads in filter_reads:
+                if (leg_bases | carried) & (wf.conformed_for | wf.unapplied_for):
+                    self._skip_unapplied_filter(wf, measures, model, resolved)
+                else:
+                    leg_filters.append((wf, reads))
             filter_objects: set[str] = set().union(*(reads for _, reads in leg_filters))
 
             # Compute reachability from this leg's fact object upfront.
             # Deliberately not ``descendants``: a leg is a star built out of
             # tables and cannot carry an unnest, so a nested object and anything
             # behind one are out of its reach however ordinary their own joins.
-            reachable = graph.descendants_without_unnest(obj_name) | {obj_name}
+            # The fact's one-to-one extensions, walked backwards (the return of
+            # each shipment), and what they reach are its own too: joined from
+            # the fact, as a star on it joins them, they neither repeat nor lose
+            # a fact row. Rooted at the extension instead, a shipment without a
+            # return was lost and a return without a shipment counted.
+            fact_reach = cfl_projection.fact_reach(graph, obj_name, resolved)
+            reachable = fact_reach
 
             # Collect table references from this leg's own-measure
             # expressions. A measure like ``Electronics Sales`` is
@@ -728,24 +916,59 @@ class CFLPlanner:
             # group. Widen the reachability to the lead where a lead covering
             # the query's dimensions exists at all; where none does, the facts
             # really are independent and the padding below is right.
+            # Widened only for what the fact itself does not reach, and never
+            # onto one of its extensions, whose rows are not the fact's.
             wanted = (
                 {dim.object_name for dim in resolved.dimensions}
                 | {obj_name}
                 | filter_objects
                 | measure_expr_objects
             )
-            wide_lead = graph.find_common_root(wanted)
-            wide_reach = (
-                graph.descendants_without_unnest(wide_lead) | {wide_lead} if wide_lead else set()
-            )
-            # A leg kept for an anchor runs on that anchor's rows and is never
-            # widened: what it cannot reach from there (a filter on a fact one
-            # of its measures conforms, while a plain measure beside it cannot
-            # apply it) is skipped and named below, as on any leg. Widened, the
-            # leg was rooted at that fact and repeated the anchor's rows.
-            anchored_leg = obj_name in set(resolved.anchored_measures.values())
-            if wide_lead and obj_name in wide_reach and not anchored_leg:
-                reachable = wide_reach
+            widened = False
+            if not wanted <= fact_reach:
+                wide_lead = graph.find_common_root(wanted)
+                wide_reach = (
+                    graph.descendants_without_unnest(wide_lead) | {wide_lead}
+                    if wide_lead
+                    else set()
+                )
+                # A leg kept for an anchor runs on that anchor's rows and is
+                # never widened: what it cannot reach from there (a filter on a
+                # fact one of its measures conforms, while a plain measure
+                # beside it cannot apply it) is skipped and named below, as on
+                # any leg. Widened, the leg was rooted at that fact and repeated
+                # the anchor's rows.
+                anchored_leg = obj_name in set(resolved.anchored_measures.values())
+                extension = wide_lead in fact_reach - graph.descendants(obj_name)
+                if wide_lead and obj_name in wide_reach and not anchored_leg and not extension:
+                    reachable = wide_reach
+                    widened = True
+
+            # Roles of one object selected several times: the leg reads the one
+            # it reaches, and where it reaches more, its own fact's (each fact
+            # shows its own role and pads the others). Two others reached are a
+            # tie the leg's routing refuses.
+            leg_vias: dict[str, Waypoint] = dict(resolved.via_constraints)
+            for role_object, way in resolved.via_constraints.items():
+                if isinstance(way, frozenset):
+                    usable = sorted(v for v in way if v in reachable)
+                    if len(usable) == 1:
+                        leg_vias[role_object] = usable[0]
+                    elif isinstance(way, Roles) and obj_name in usable:
+                        leg_vias[role_object] = obj_name
+                    elif isinstance(way, Roles) and len(usable) > 1:
+                        # Two roles reached, neither the fact's own: which one
+                        # this leg shows is not the compiler's call, and
+                        # padding both hid the question.
+                        raise ResolutionError(
+                            [
+                                ambiguous_leg_route(
+                                    role_object,
+                                    [[via, role_object] for via in usable],
+                                    obj_name,
+                                )
+                            ]
+                        )
 
             # SELECT conformed dimensions — only emit real column refs for
             # dimensions reachable from this leg's fact AND whose `via:`
@@ -766,8 +989,7 @@ class CFLPlanner:
                     resolved,
                 )
             for dim in resolved.dimensions:
-                via_ok = dim.via is None or dim.via in reachable
-                if dim.object_name in reachable and via_ok:
+                if _leg_projects(dim, reachable, leg_vias):
                     col: Expr = make_dimension_expr(model, dim, dialect)
                     leg_builder.select(AliasedExpr(expr=col, alias=dim.name))
                     projected.add(dim.name)
@@ -853,31 +1075,50 @@ class CFLPlanner:
             # objects, measure's source object, filter-referenced objects,
             # and any objects referenced by this leg's measure expressions.
             # Only include dimensions reachable from this leg's fact object.
-            leg_required = {
-                dim.object_name for dim in resolved.dimensions if dim.object_name in reachable
-            }
+            # A role whose ``via`` the leg cannot reach is padded above, so it
+            # joins nothing: a ``required`` join to its table would drop rows.
+            leg_dims = [
+                dim for dim in resolved.dimensions if _leg_projects(dim, reachable, leg_vias)
+            ]
+            leg_required = {dim.object_name for dim in leg_dims}
             # A computed dimension inlines its expression, and the objects it
             # reads have to be joined too, or the leg names an alias its FROM
             # chain never binds.
             leg_required.update(
                 obj
-                for dim in resolved.dimensions
-                if dim.object_name in reachable
+                for dim in leg_dims
                 for obj in model.column_reference_objects(dim.object_name, dim.column_name)
                 if obj in reachable
             )
             leg_required.add(obj_name)
-            # Only filter objects this leg can actually reach. A nested one it
-            # never can - the leg has no unnest to reach it with. The
-            # applicability check below then skips a static filter on such an
-            # object and refuses a query filter, instead of
-            # ``build_join_condition`` raising on a step with no columns.
-            leg_required.update(filter_objects & reachable)
+            # Only the tables of filter conditions this leg applies: a nested one
+            # it never can - the leg has no unnest to reach it with - and one
+            # whose tables or role it cannot reach is skipped below, so it must
+            # join nothing (a ``required`` join would drop the leg's rows).
+            leg_required |= leg_filter_tables(
+                (wf for wf, _ in leg_filters if not wf.static),
+                reachable,
+                self._collect_leg_condition_tables,
+            )
             # Include objects referenced by measure expressions, but only
             # those reachable from this leg's fact — cross-fact filter
             # tables would otherwise pull unrelated facts into the leg.
             leg_required.update(measure_expr_objects & reachable)
-            lead = graph.find_common_root(leg_required)
+            static_only = (
+                leg_filter_tables(
+                    (wf for wf, _ in leg_filters if wf.static),
+                    reachable,
+                    self._collect_leg_condition_tables,
+                )
+                - leg_required
+            )
+            leg_required |= static_only
+            # An extension it needs is joined from the fact, which stays the
+            # lead: the common root of the two is the extension.
+            through_extension = not widened and bool(
+                leg_required - graph.descendants_without_unnest(obj_name) - {obj_name}
+            )
+            lead = obj_name if through_extension else graph.find_common_root(leg_required)
             lead_obj = model.data_objects.get(lead)
 
             # FROM: the lead (LCA) table
@@ -899,35 +1140,45 @@ class CFLPlanner:
             join_targets = leg_required - {lead}
             steps: list[JoinStep] = []
             if join_targets:
+                ties: dict[str, list[list[str]]] = {}
                 steps = graph.find_join_path(
                     {lead},
                     leg_required,
-                    via_constraints=resolved.via_constraints or None,
+                    via_constraints=leg_vias or None,
+                    ambiguous=ties,
+                    after=static_only,
                 )
+                if ties:
+                    raise ResolutionError(
+                        [
+                            ambiguous_leg_route(name, routes, lead)
+                            for name, routes in sorted(ties.items())
+                        ]
+                    )
                 # Dedupe by alias so a dim reachable through multiple
                 # paths within one leg emits only one JOIN — postgres
                 # rejects "table specified more than once" when two
                 # role-played dims resolve to the same target object.
                 joined_aliases: set[str] = {lead}
                 for step in steps:
-                    if step.to_object in joined_aliases:
+                    if step.reached in joined_aliases:
                         continue
-                    target_object = model.data_objects.get(step.to_object)
+                    target_object = model.data_objects.get(step.reached)
                     if target_object:
                         on_expr = graph.build_join_condition(step)
                         leg_builder.join(
                             table=qualify(target_object),
                             on=on_expr,
                             join_type=step.join_type,
-                            alias=step.to_object,
+                            alias=step.reached,
                         )
-                        joined_aliases.add(step.to_object)
+                        joined_aliases.add(step.reached)
 
             # The leg reads its lead and every table on its joins, a bridge on
             # the way included, and the result cache is invalidated by them.
-            resolved.subquery_objects.add(lead)
-            for step in steps:
-                resolved.subquery_objects.update((step.from_object, step.to_object))
+            reads = {lead}.union(*((s.from_object, s.to_object) for s in steps))
+            resolved.subquery_objects |= reads
+            resolved.leg_objects |= reads
 
             # A measure sourced from an object this leg's own joins replicate
             # would be summed once per row of the many side. Resolution cannot
@@ -936,6 +1187,12 @@ class CFLPlanner:
             # aggregate rather than aggregating them, so the leg flags the
             # first row of each object row per group instead, below.
             leg_view = replace(resolved, join_steps=steps, base_object=lead, measures=measures)
+            # A join that multiplies the leg's fact (a named path through a
+            # many-to-many bridge) is refused here as in a plan with one fact,
+            # rather than summing every fact row once per bridge row.
+            # The dimensions the leg projects only: one it pads (another fact's)
+            # is not in its GROUP BY, so it cannot make a bridge a junction.
+            detect_fanout(replace(leg_view, dimensions=leg_dims), model)
             found = detect_dedup_measures(leg_view, model)
             for name, object_name in {**found.measures, **found.components}.items():
                 leg_dedup[name] = (object_name, len(union_legs), leg_view)
@@ -974,15 +1231,21 @@ class CFLPlanner:
             leg_objects = leg_required | {lead}
             for wf, _reads in leg_filters:
                 missing: set[str] = set()
-                for condition in conjuncts(wf.expression):
-                    condition_objects: set[str] = set()
+                # The roles a condition tests too: a leg without the waypoint
+                # reads the table in another role.
+                for condition, roles in wf.role_conditions():
+                    condition_objects = {via for _, via in roles}
                     self._collect_table_refs(condition, condition_objects)
                     cfl_projection.collect_correlated_tables(condition, condition_objects)
                     if condition_objects <= leg_objects:
+                        self._refuse_role_read_otherwise(roles, leg_vias, obj_name)
                         leg_builder.where(condition)
                     else:
                         missing |= condition_objects - leg_objects
                 if not missing:
+                    # A leg of no measure carries groups only.
+                    if measures:
+                        applied.append(wf)
                     continue
                 # Enforcement first: a query repeating an enforced static
                 # filter makes it the query's, and it stays enforced.
@@ -1006,6 +1269,12 @@ class CFLPlanner:
                     self._skip_filter_outside_leg(missing, unfiltered, resolved)
 
             union_legs.append(leg_builder.build())
+
+        # A filter no conformed subquery applies, kept for the parts whose own
+        # plans decide: one of them has to apply it.
+        for wf, _reads in filter_reads:
+            if wf.unplaced_reads and not any(wf is done for done in applied):
+                raise ResolutionError([filter_on_conformed_object_error(wf.unplaced_reads)])
 
         self._reject_unprojected_via_dimensions(resolved, projected, measures_by_object)
 
@@ -1311,6 +1580,12 @@ class CFLPlanner:
                 not_null = IsNull(expr=key, negated=True)
                 present = not_null if present is None else BinaryOp(present, "AND", not_null)
             assert present is not None
+            # The first copy the measure's own filter admits: copies of one
+            # row differ in what the repeating join brings (a tag), and the
+            # first may be one the filter drops.
+            gate = cross_object_gate(name, object_name, model, resolved)
+            if gate is not None:
+                present = BinaryOp(present, "AND", gate)
             for idx, leg in enumerate(legs):
                 if idx == owner:
                     dims = self._leg_grouping(resolved, leg)
@@ -1320,7 +1595,7 @@ class CFLPlanner:
                                 present,
                                 WindowFunction(
                                     func_name="ROW_NUMBER",
-                                    partition_by=[*dims, *keys],
+                                    partition_by=[*dims, *keys, *([gate] if gate else [])],
                                     order_by=[OrderByItem(expr=key) for key in keys],
                                 ),
                             )
@@ -1390,7 +1665,7 @@ class CFLPlanner:
         model: SemanticModel,
         graph: JoinGraph,
         qualify: Callable[[DataObject], str],
-        via_constraints: dict[str, str] | None = None,
+        via_constraints: Mapping[str, Waypoint] | None = None,
         dialect: Dialect | None = None,
         enforced: Sequence[ResolvedFilter] = (),
     ) -> Select:

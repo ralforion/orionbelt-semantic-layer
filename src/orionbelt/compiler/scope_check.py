@@ -20,7 +20,9 @@ answer for themselves.
 
 from __future__ import annotations
 
-from orionbelt.ast.nodes import Expr, Join, Select, Unnest
+from dataclasses import fields, is_dataclass
+
+from orionbelt.ast.nodes import CTE, Expr, From, Join, Select, Unnest
 from orionbelt.compiler.expr_rewrite import collect_referenced_tables
 
 
@@ -35,6 +37,32 @@ def out_of_scope_tables(select: Select) -> set[str]:
     for expr in _outer_expressions(select):
         collect_referenced_tables(expr, referenced)
     return referenced - _in_scope(select)
+
+
+def scans(node: object) -> set[str]:
+    """The name of every table scan of a statement, at any depth: its CTEs,
+    subqueries and ``EXISTS`` bodies included. A data object is scanned under
+    its own name. Reading a CTE is no scan: its source is the CTE's bare name,
+    where a table's is written as the dialect quotes it, so a data object may
+    share a CTE's name."""
+    read: list[From | Join] = []
+    ctes: set[str] = set()
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, (list, tuple)):
+            pending.extend(current)
+        elif is_dataclass(current):
+            if isinstance(current, CTE):
+                ctes.add(current.name)
+            elif isinstance(current, (From, Join)):
+                read.append(current)
+            pending.extend(getattr(current, f.name) for f in fields(current))
+    return {
+        one.alias or one.source
+        for one in read
+        if isinstance(one.source, str) and one.source not in ctes
+    }
 
 
 def _in_scope(select: Select) -> set[str]:

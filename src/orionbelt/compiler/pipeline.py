@@ -21,6 +21,7 @@ from orionbelt.compiler.federation import (
     is_federated,
     plan_federated,
     query_source,
+    refuse_tables_apart,
 )
 from orionbelt.compiler.grain_dedup import detect_dedup_measures, split_grain_components
 from orionbelt.compiler.graph import JoinStep, reuse_join_graphs
@@ -495,13 +496,9 @@ class CompilationPipeline:
         self.detect_replication(resolved, model)
 
         # A query reading data objects of several data sources is split into
-        # one query per source and a DuckDB query combining them. A filter
-        # naming a column rather than a dimension filters a dimension over it.
+        # one query per source and a DuckDB query combining them.
         if is_federated(resolved, query, model):
-            with_columns = columns_as_dimensions(query, declared)
-            if with_columns is not None:
-                return self._compile(query, with_columns, dialect_name)
-            return self._compile_federated(query, model, dialect_name, resolved)
+            return self._compile_federated(query, model, dialect_name, resolved, declared)
         # A query on one source of a model reading several is that source's to
         # run, so it is written in that source's dialect.
         data_source = query_source(resolved, query, model)
@@ -535,6 +532,14 @@ class CompilationPipeline:
                 resolved, model, qualify_table=qualify_table, dialect=dialect
             )
 
+        # Each leg of a union of facts plans its own joins, so a table of another
+        # data source only a leg passes through is known now. Sent as it is, the
+        # query would join a table its data source does not have.
+        if resolved.leg_objects and is_federated(resolved, query, model):
+            again = self._resolver.resolve(query, model, qualify_table=qualify_table)
+            again.leg_objects = resolved.leg_objects
+            return self._compile_federated(query, model, dialect_name, again, declared)
+
         # Phase 2.3 – 2.6: Aggregate-mode passes (filter context, PoP,
         # totals, cumulative, window) plus HAVING projection cleanup. Raw
         # mode has no measures, so the passes are no-ops and skipped
@@ -559,6 +564,8 @@ class CompilationPipeline:
             # engine's does, and the combine step groups the legs' rows by them.
             if not (as_leg and query_timezone(model)):
                 wrapped_ast = with_period_offsets(wrapped_ast, resolved, model, dialect)
+
+        refuse_tables_apart(wrapped_ast, model)
 
         # Phase 3: Dialect-specific SQL rendering
         codegen = CodeGenerator(dialect)
@@ -632,7 +639,13 @@ class CompilationPipeline:
         model: SemanticModel,
         dialect_name: str,
         resolved: ResolvedQuery,
+        declared: SemanticModel,
     ) -> CompilationResult:
+        # A filter naming a column rather than a dimension filters a dimension
+        # over it, added to the model as *declared*.
+        with_columns = columns_as_dimensions(query, declared)
+        if with_columns is not None:
+            return self._compile(query, with_columns, dialect_name)
         plan = self._plan_federated(query, model, dialect_name, resolved)
         validation_errors = validate_sql(plan.combine_sql, plan.combine_dialect)
         return CompilationResult(

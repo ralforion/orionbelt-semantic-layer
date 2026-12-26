@@ -60,6 +60,7 @@ from orionbelt.ast.nodes import (
     JoinType,
     Literal,
     OrderByItem,
+    Select,
     UnaryOp,
     WindowFunction,
 )
@@ -72,6 +73,7 @@ from orionbelt.compiler.cfl_projection import (
 from orionbelt.compiler.composability import metric_leaf_measures, metric_measure_names
 from orionbelt.compiler.count_zero import read_as_counts
 from orionbelt.compiler.expr_rewrite import map_nodes, rewrite_column_refs
+from orionbelt.compiler.fanout import _step_causes_fanout
 from orionbelt.compiler.fill_wrap import fill_bounds
 from orionbelt.compiler.filter_resolution import (
     report_unapplied_query_filter,
@@ -84,13 +86,17 @@ from orionbelt.compiler.filters import (
     build_filter_expr,
     build_measure_filter_condition,
     clock_times_shown,
+    enforced_filter_reads,
+    measure_row_objects,
+    subquery_filter_reads,
+    subquery_ways,
 )
 from orionbelt.compiler.grain_dedup import (
     MULTIPLICITY_SAFE_AGGREGATIONS,
     dedup_identity,
     detect_dedup_measures,
 )
-from orionbelt.compiler.graph import JoinGraph, JoinStep
+from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint, query_route
 from orionbelt.compiler.metric_resolution import reaggregate_per_ref
 from orionbelt.compiler.null_rejection import is_null_without
 from orionbelt.compiler.passes import refuse_grain_under_grouping
@@ -104,6 +110,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     columns_in_own_zone,
+    conformed_reads,
     dimension_reference,
     make_column_expr,
     make_period_expr,
@@ -114,6 +121,7 @@ from orionbelt.compiler.resolution import (
     timestamps_in_zone,
     zone_read_in,
 )
+from orionbelt.compiler.scope_check import scans
 from orionbelt.compiler.star import grouping_flag_alias
 from orionbelt.compiler.type_resolver import (
     combined_averages,
@@ -658,9 +666,12 @@ def _outer_objects(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     measure the query only orders by, which one database computes in a
     query of its own (``order_only``): the tickets' count of the CRM; and a
     reaggregate metric's first stage, a query of its own too, reads the
-    objects of its ``per`` dimensions (:func:`_per_steps`).
+    objects of its ``per`` dimensions (:func:`_per_steps`). An anchored
+    measure's conformed subquery reads what its filters do
+    (:func:`~orionbelt.compiler.resolution.conformed_reads`), and each leg of a
+    union of facts what it joins on its own (``leg_objects``), once planned.
     """
-    objects = _joined_objects(resolved)
+    objects = _joined_objects(resolved) | conformed_reads(resolved, model) | resolved.leg_objects
     effective = model.effective_measures
     ordered = {
         obj
@@ -670,10 +681,8 @@ def _outer_objects(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     }
     objects |= _per_objects(resolved, model) | _step_objects(_per_steps(resolved, model))
     unjoined = (set(_period_dates(resolved, model).values()) | ordered) - objects
-    if unjoined:
-        graph = JoinGraph.of(model)
-        for obj in sorted(unjoined):
-            objects |= {obj} | _step_objects(graph.find_join_path({resolved.base_object}, {obj}))
+    for obj in sorted(unjoined):
+        objects |= {obj} | _step_objects(_steps_to(resolved, model, [(obj, "")]))
     return objects
 
 
@@ -724,18 +733,50 @@ def _per_steps(resolved: ResolvedQuery, model: SemanticModel) -> list[JoinStep]:
     month. An object no join reaches from the base (on the many side of
     one) has no path, and the planner refuses the query.
     """
-    return _steps_to(resolved, model, _per_objects(resolved, model))
+    return _steps_to(resolved, model, _roles_read(model, _per_dimensions(resolved, model)))
 
 
-def _steps_to(resolved: ResolvedQuery, model: SemanticModel, objects: set[str]) -> list[JoinStep]:
-    """The joins from the base object to *objects* that the query does not make."""
-    unjoined = objects - _joined_objects(resolved)
+def _roles_read(model: SemanticModel, dimensions: Iterable[str]) -> set[tuple[str, str]]:
+    """The objects *dimensions* read, each with the ``via`` it is read through
+    (empty for none): two dimensions can read one object in two roles."""
+    roles: set[tuple[str, str]] = set()
+    for name in dimensions:
+        dimension = model.dimensions[name]
+        roles |= {(obj, "") for obj in model.dimension_join_objects(name)}
+        roles.add((dimension.view, dimension.via or ""))
+    return {(obj, via) for obj, via in roles if obj}
+
+
+def _steps_to(
+    resolved: ResolvedQuery, model: SemanticModel, roles: Iterable[tuple[str, str]]
+) -> list[JoinStep]:
+    """The joins from the base object to *roles* (an object and the ``via`` it
+    is read through) that the query does not make, by the routes it names
+    (``via``, ``usePathNames``) where a role names none."""
+    joined = _joined_objects(resolved)
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
     steps: list[JoinStep] = []
-    for obj in sorted(unjoined):
-        path = graph.find_join_path({resolved.base_object}, {obj})
+    base = resolved.base_object
+    for obj, via in sorted(roles):
+        if obj in joined and not via:
+            continue
+        ways: dict[str, Waypoint] = {**resolved.via_constraints, **({obj: via} if via else {})}
+        path = graph.find_join_path({base}, {obj}, via_constraints=ways or None)
+        # Joined already in that role, not merely joined: the query enters it
+        # from its ``via`` as this stage does.
+        if obj in joined and _way_from(resolved.join_steps, base, via, obj) == _way_from(
+            path, base, via, obj
+        ):
+            continue
         steps += [s for s in path if s not in steps and s not in resolved.join_steps]
     return steps
+
+
+def _way_from(steps: list[JoinStep], base: str, via: str, obj: str) -> list[str]:
+    """The objects *steps* pass from *via* on to *obj*, on the way from *base*;
+    empty where *via* is not on that way."""
+    way = [base, *(step.to_object for step in query_route(steps, base, obj) or [])]
+    return way[way.index(via) :] if via in way else []
 
 
 def _joined_objects(resolved: ResolvedQuery) -> set[str]:
@@ -765,6 +806,40 @@ def is_federated(resolved: ResolvedQuery, query: QueryObject, model: SemanticMod
     sources = object_sources(model)
     read = query_objects(resolved, query, model)
     return len({sources.get(o) for o in read if o in sources}) > 1
+
+
+def _refusal(code: str, message: str, hint: str | None = None) -> ResolutionError:
+    """The error refusing a query of several data sources."""
+    return ResolutionError(
+        [
+            SemanticError(
+                code=f"FEDERATION_{code}",
+                message=f"{message} (the query reads data objects of several data sources)",
+                hint=hint,
+            )
+        ]
+    )
+
+
+def refuse_tables_apart(ast: Select, model: SemanticModel) -> None:
+    """Refuse a statement for one data source that reads tables of several.
+
+    A query reading several is federated before it is planned, by what its
+    resolution and its legs join. A pass planning a query of its own (a
+    reaggregate metric's first stage) can still join a table neither named:
+    sent as it is, the database would not find it, or would read one of its
+    own of that name.
+    """
+    sources = object_sources(model)
+    if len(set(sources.values())) < 2:
+        return
+    read = sorted(scans(ast) & sources.keys())
+    if len({sources[name] for name in read}) > 1:
+        raise _refusal(
+            "UNSUPPORTED_QUERY",
+            f"One step of the query joins {', '.join(read)}, which no one database holds",
+            hint="Keep them on one data source, or ask for the metric on its own.",
+        )
 
 
 def columns_as_dimensions(query: QueryObject, model: SemanticModel) -> SemanticModel | None:
@@ -2098,10 +2173,12 @@ class _Part:
     """One fact's part of a query split by fact (:meth:`_Planner.parts`).
 
     *query* is planned against *model* as a query of its own, of the rows of
-    *root*, the fact's object, and what it reaches. Grouping by no
-    dimension, it returns a row however many rows its fact has, none too,
-    where one database's union leg returns none: such a part also counts
-    them, as the measure *present* of *model* (:meth:`counting`). A part of
+    *root*, the fact's object, and what it reaches. Grouping by none of the
+    query's dimensions, it returns a row however many rows its fact has,
+    none too, where one database's union leg returns none: such a part also
+    counts them, as the measure *present* of *model* (:meth:`counting`). A
+    query without dimensions has one row on one database whatever its facts
+    hold, and its parts count nothing. A part of
     *values* gives a group of the other parts its values, and adds none
     (:meth:`_Planner.context_parts`).
     """
@@ -2146,8 +2223,10 @@ def _plan_parts(
     The combine step unions the parts' results, each a row per group of the
     dimensions its fact reaches, NULL for the others, and groups them by all
     of them, as one database groups its union of the facts. A part grouping
-    by no dimension is in the union where it counted rows of its fact
-    (:class:`_Part`): a fact with none adds no group, as in one database. A
+    by none of the query's dimensions is in the union where it counted rows
+    of its fact (:class:`_Part`): a fact with none adds no group, as in one
+    database. A query without dimensions keeps every part's row, as one
+    database shows one row. A
     group holds a measure from one part at most, which the combine query
     takes (:func:`_part_measure`); there it computes the metrics,
     ``having``, ``orderBy`` and ``limit``. The parts' legs run at once, none
@@ -2821,15 +2900,7 @@ class _Planner:
     # -- refusals -----------------------------------------------------------
 
     def refuse(self, code: str, message: str, hint: str | None = None) -> ResolutionError:
-        return ResolutionError(
-            [
-                SemanticError(
-                    code=f"FEDERATION_{code}",
-                    message=f"{message} (the query reads data objects of several data sources)",
-                    hint=hint,
-                )
-            ]
-        )
+        return _refusal(code, message, hint)
 
     def check_period_dates(self) -> None:
         """Refuse a metric across periods whose dates the query does not join.
@@ -2856,6 +2927,15 @@ class _Planner:
                 "UNSUPPORTED_QUERY",
                 "A federated raw-mode query (select.fields) cannot read independent facts",
                 hint="Select the fields of one fact and the objects it joins.",
+            )
+        if self.resolved.anchored_measures:
+            # One database totals the other fact per key in a subquery. The
+            # combine step would add its values up row by row.
+            names = ", ".join(f"'{name}'" for name in sorted(self.resolved.anchored_measures))
+            raise self.refuse(
+                "UNSUPPORTED_QUERY",
+                f"{names} reads another fact, whose rows are totalled per shared key first",
+                hint="Query it over data objects of one data source.",
             )
 
     # -- islands and edges --------------------------------------------------
@@ -3059,9 +3139,43 @@ class _Planner:
         def reach(root: str) -> set[str]:
             return graph.descendants_without_unnest(root) | {root}
 
-        groups, across = group_measures_by_object(CFLPlanner(), self.resolved, self.model)
+        def part_reach(root: str) -> set[str]:
+            """What the part of *root* joins for its dimensions and filters,
+            as one database's union leg does: one-to-one joins walked
+            backwards too (``JoinGraph.leg_reach``), by the plan it takes."""
+            plan, _ = graph.planned_from({root}, self.resolved.via_constraints)
+            return plan.leg_reach(root)
+
+        def stage_reach(root: str) -> set[str]:
+            """What a reaggregate metric's first stage in the part of *root*
+            reads: what the part joins, its fact's one-to-one extensions
+            included, as a query on that fact does on one database."""
+            return reach(root) | part_reach(root)
+
+        planner = CFLPlanner()
+        groups, across = group_measures_by_object(planner, self.resolved, self.model)
+        planner._reject_unreachable_dimensions(groups, self.resolved, self.model)
         island_of = {o: i for i, island in enumerate(islands) for o in island}
-        if len({island_of.get(root) for root in groups}) < 2:
+        # A measure with a filter context is a scan of its own on one
+        # database, in no union leg (:func:`context_home`): its fact is one
+        # of the query's too, with no group of its own where the query has
+        # no dimensions. Left out, the shipments' total of all shipments
+        # beside the orders was one island's query, and refused.
+        contexts = {
+            m.name
+            for m in [*self.resolved.measures, *self.resolved.metric_components.values()]
+            if m.filter_context is not None and m.name in effective
+        }
+
+        def fact_of(name: str) -> str:
+            """The object whose rows measure *name* aggregates: the common
+            root of what it reads (``measure_row_objects``)."""
+            sources = measure_row_objects(effective[name])
+            return next(iter(sources)) if len(sources) == 1 else graph.find_common_root(sources)
+
+        held = {island_of.get(root) for root in groups}
+        held |= {island_of.get(fact_of(name)) for name in contexts if fact_of(name)}
+        if len(held) < 2:
             return None
         roots = {root: [m.name for m in measures] for root, measures in groups.items()}
         # One database's union leg of an object's measures starts at the object
@@ -3072,9 +3186,16 @@ class _Planner:
         for resolved_filter in self.resolved.where_filters:
             collect_table_refs(resolved_filter.expression, wanted)
             collect_correlated_tables(resolved_filter.expression, wanted)
+        # It stays at the object where the object reaches them itself, or
+        # where that one is one of its one-to-one extensions
+        # (``JoinGraph.leg_reach``): one database's leg is never widened there.
         for start, names in sorted(roots.items()):
+            own = part_reach(start)
+            if wanted <= own:
+                continue
             lead = graph.find_common_root(wanted | {start})
-            if names and lead and lead != start and start in reach(lead):
+            extension = lead in own - graph.descendants(start)
+            if names and lead and lead != start and start in reach(lead) and not extension:
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measures of independent facts on several data sources are combined, "
@@ -3084,8 +3205,87 @@ class _Planner:
                 )
 
         def home(name: str) -> str | None:
-            sources = effective[name].source_objects
+            sources = measure_row_objects(effective[name])
             return next((root for root in sorted(roots) if sources <= reach(root)), None)
+
+        def context_home(name: str) -> str:
+            """The part computing filter-context measure *name*, a scan of its
+            own on one database, on its fact's data source only: a part runs
+            on one database, and one on another source than the measure reads
+            was planned again and again, as a query over two sources.
+
+            A measure that keeps a query filter (``RELATIVE``, or what an
+            ``exclude`` leaves) is its fact's own rows under those filters,
+            as one database scans them: only its fact's part computes it, and
+            only where that part applies every filter it keeps. In another
+            fact's part it read the rows reached through that fact (the
+            customers of the shipments passing a filter on the returns, none
+            for 2), and in its fact's part that reaches no return it read
+            every customer, with ``FILTER_NOT_APPLIED``. Such a query is
+            refused. One that keeps no filter (``FIXED``) is computed in its
+            fact's part, else in the first other fact's reaching it, but never
+            a one-to-one extension of its fact (the returns, for a shipments'
+            measure), whose rows are not its fact's and which a filter may
+            leave empty. Where its fact's part shows groups of the query's
+            dimensions, that part applies every filter of the query to them,
+            as one database does, or the query is refused. Where no part may
+            compute it, its fact has a part of its own, unless that part would
+            add a group of its own: under dimensions its fact reaches none of,
+            the measure is refused."""
+            sources = measure_row_objects(effective[name])
+            fact = fact_of(name)
+            island = island_of.get(fact)
+            reaching = [
+                root
+                for root in sorted(roots)
+                if sources <= reach(root) and island_of.get(root) == island
+            ]
+            context = effective[name].filter_context
+            kept = (
+                kept_by_context(context, list(self.query.where), query_item_fields)
+                if context
+                else list(self.query.where)
+            )
+            dimensions = [
+                self._dimension_objects(DimensionRef.parse(d).name)
+                for d in _dimension_refs(self.query)
+            ]
+            own = bool(fact) and sources <= reach(fact)
+            # Under dimensions, its fact's part also shows its groups, which
+            # one database filters by every filter of the query, those its
+            # value leaves out too: the customers without an unreturned
+            # shipment came in, beside their total of all customers.
+            needed = list(self.query.where) if dimensions and fact in reaching else kept
+            if needed and not (
+                own and all(self._item_objects(item) <= part_reach(fact) for item in needed)
+            ):
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measures of independent facts on several data sources are combined, "
+                    f"but measure '{name}' has a filterContext that keeps a filter its "
+                    f"fact's part cannot apply, which one database applies to its rows",
+                    hint="Query the measure separately, or in a filterContext that drops "
+                    "the filter.",
+                )
+            if fact in reaching:
+                return fact
+            extensions = part_reach(fact) - graph.descendants(fact) if own else set()
+            others = [root for root in reaching if root not in extensions]
+            if others and not kept:
+                return others[0]
+            if not own or (
+                dimensions and not any(objects <= part_reach(fact) for objects in dimensions)
+            ):
+                if reaching and not kept:
+                    return reaching[0]
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measure '{name}' has a filterContext, and reads data objects none of "
+                    "the facts reaches",
+                    hint="Query the measure separately.",
+                )
+            roots[fact] = []
+            return fact
 
         for name in sorted(self.resolved.order_only_measures & effective.keys()):
             if (root := home(name)) is None:
@@ -3099,19 +3299,12 @@ class _Planner:
         # A measure with a filter context is a scan of its own on one database,
         # in no union leg: it is computed in the part of the fact it reads.
         grouped = {name for names in roots.values() for name in names}
-        contexts = {
-            m.name
-            for m in [*self.resolved.measures, *self.resolved.metric_components.values()]
-            if m.filter_context is not None and m.name in effective
-        }
         for name in sorted(contexts - grouped):
-            if (root := home(name)) is None:
-                raise self.refuse(
-                    "UNSUPPORTED_QUERY",
-                    f"Measure '{name}' has a filterContext, and reads data objects none of "
-                    "the facts reaches",
-                    hint="Query the measure separately.",
-                )
+            root = context_home(name)
+            grain_reach = part_reach(root)
+            if measure_fact := fact_of(name):
+                grain_reach &= part_reach(measure_fact)
+            self.check_context_grain(name, grain_reach)
             roots[root].append(name)
         # A reaggregate metric is a query of its own on one database, whose
         # groups it joins to the union's (``reaggregate_wrap``): it is computed
@@ -3123,20 +3316,19 @@ class _Planner:
         placed = {name: root for root, names in roots.items() for name in names}
         for name in _reaggregates(self.resolved, self.model):
             metric = self.model.metrics[name]
-            leaves = set(metric_leaf_measures(self.model, name))
-            for h in metric.having:
-                leaves |= (
-                    metric_leaf_measures(self.model, h.field)
-                    if (h.field in self.model.metrics)
-                    else {h.field}
-                )
+            leaves = metric_leaf_measures(self.model, name)
             objects = {
-                o for leaf in leaves if leaf in effective for o in effective[leaf].source_objects
+                o
+                for leaf in leaves
+                if leaf in effective
+                for o in measure_row_objects(effective[leaf])
             }
             for entry in metric.per:
                 objects |= self._dimension_objects(reaggregate_per_ref(self.model, entry).name)
-            root = placed.get(name) or next((r for r in sorted(roots) if objects <= reach(r)), None)
-            if root is None or not objects <= reach(root):
+            root = placed.get(name) or next(
+                (r for r in sorted(roots) if objects <= stage_reach(r)), None
+            )
+            if root is None or not objects <= stage_reach(root):
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measures of independent facts on several data sources are combined, "
@@ -3146,11 +3338,11 @@ class _Planner:
                 )
             if name not in placed:
                 roots[root].append(name)
-            self.check_stage_one(name, reach(root))
+            self.check_stage_one(name, stage_reach(root))
         self.check_parts(across)
         parts = []
         for root, measures in sorted(roots.items()):
-            fact = reach(root)
+            fact = part_reach(root)
             select = QuerySelect(
                 dimensions=[
                     d
@@ -3159,21 +3351,62 @@ class _Planner:
                 ],
                 measures=measures,
             )
+            # Each condition of an AND group restricts rows on its own, and
+            # the part applies those its fact reaches apart, as one database's
+            # union leg does: an ``exists`` on the fact's source runs in the
+            # fact's leg, beside a condition on another source. A filter
+            # context keeps or drops a filter of the query whole, though, an
+            # AND group too (``kept_by_context``): where a measure's context
+            # would keep or drop a condition of the group otherwise than the
+            # group, the part applies the group whole, or what it reaches of
+            # it as a group of its own. Split, ``Returns Amount = 100 AND
+            # Customer = 1`` left the customer to a measure whose context
+            # excludes the returns' amount, which one database drops with it.
+            # A reaggregate metric's first stage is planned in the part too,
+            # its measure and those of its ``having`` (``metric_leaf_measures``)
+            # under their contexts.
+            computed = sorted(
+                {
+                    leaf
+                    for name in measures
+                    for leaf in (
+                        metric_leaf_measures(self.model, name)
+                        if name in self.model.metrics
+                        else {name}
+                    )
+                    if leaf in effective
+                }
+            )
+            part_contexts = [
+                fc for name in computed if (fc := effective[name].filter_context) is not None
+            ]
             where: list[QueryFilterItem] = []
+            applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]] = []
             for item in self.query.where:
-                missing: set[str] = set()
-                for condition in _item_conjuncts(item):
-                    outside = self._item_objects(condition) - fact
-                    if not outside:
-                        where.append(condition)
-                    missing |= outside
-                if not missing:
+                conditions = _item_conjuncts(item)
+                if not conditions:
                     continue
-                report_unapplied_query_filter(
-                    self.resolved.warnings,
-                    ", ".join(sorted(missing)),
-                    ", ".join(f"'{m}'" for m in measures),
+                reached = [c for c in conditions if self._item_objects(c) <= fact]
+                complete = len(reached) == len(conditions)
+                apart = all(
+                    bool(kept_by_context(fc, [c], query_item_fields))
+                    == bool(kept_by_context(fc, [item], query_item_fields))
+                    for fc in part_contexts
+                    for c in conditions
                 )
+                applied = reached
+                if not apart and len(reached) > 1:
+                    applied = [item if complete else QueryFilterGroup(filters=reached)]
+                where += applied
+                applied_of.append((item, applied, complete))
+                missing = set().union(*(self._item_objects(c) - fact for c in conditions))
+                if missing:
+                    report_unapplied_query_filter(
+                        self.resolved.warnings,
+                        ", ".join(sorted(missing)),
+                        ", ".join(f"'{m}'" for m in measures),
+                    )
+            self.check_contexts_apply(computed, applied_of)
             # The static filters the fact reaches, which its part applies.
             static: list[ModelFilter] = []
             for f in self.model.filters:
@@ -3206,10 +3439,89 @@ class _Planner:
             ]
             # Under a rollup or cube, a part's grand total stands for no rows
             # of an empty fact: each part counts them (:func:`_in_grouping_sets`).
-            if not select.dimensions or self.query.grouping is not None:
+            # So does a part reaching none of the query's dimensions, whose one
+            # row would be a group of its own. A query without dimensions has
+            # one row on one database whatever the facts hold, and every part's
+            # row is kept: dropped for want of rows, a part took the values it
+            # computes apart in a filter context of its own with it (a FIXED
+            # total of all shipments read NULL where no shipment passed).
+            if (not select.dimensions and _dimension_refs(self.query)) or (
+                self.query.grouping is not None
+            ):
                 fact_parts = [part.counting() for part in fact_parts]
             parts += fact_parts
         return parts
+
+    def check_context_grain(self, name: str, reached: set[str]) -> None:
+        """Raise where filter-context measure *name* is computed under a
+        dimension of the query its part or its own fact does not reach
+        (*reached*, what both do).
+
+        One database joins such a measure's own scan to the union's groups,
+        and adds none (``filter_wrap``). The part computing it adds its rows
+        to the union, a group each, whatever the measure's ``grain`` or
+        ``total``: reaching only some of the dimensions, it adds groups NULL
+        on the others, which no other part's matched. By order and customer,
+        the customers' total came back on four rows without an order, beside
+        the orders' two without it, a total of all customers too. Where its
+        fact reaches only some of them, one database plans the scan from
+        another fact, beside its own fact's rows without one (the shipments,
+        and the customers without a shipment), whose groups a part does not
+        reproduce: the shipments' part showed those customers as rows of
+        their own, and the returns' part left a shipment without a return
+        without the total.
+        """
+        if all(
+            self._dimension_objects(DimensionRef.parse(d).name) <= reached
+            for d in _dimension_refs(self.query)
+        ):
+            return
+        raise self.refuse(
+            "UNSUPPORTED_QUERY",
+            f"Measures of independent facts on several data sources are combined, but "
+            f"measure '{name}' has a filterContext, and the part computing it, or its own "
+            "fact, reaches only some of the query's dimensions",
+            hint="Query the measure by dimensions its fact reaches, or separately.",
+        )
+
+    def check_contexts_apply(
+        self,
+        measures: list[str],
+        applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]],
+    ) -> None:
+        """Raise where a part's filter-context measure reads other rows than on one database.
+
+        One database's scan of such a measure applies each filter of the
+        query its context keeps, whole, and none of those it drops
+        (``filter_wrap``). The part applies of each the conditions its fact
+        reaches (*applied_of*: the filter, what the part applies of it, and
+        whether that is all of it), and the measure's context keeps or drops
+        each of those: a filter kept that the part applies in part only, or
+        a filter dropped of which it keeps what it applies, is refused. Of
+        ``Returns Amount = 100 AND Orders Amount > 0``, a context excluding
+        the orders' amount drops both; a part reaching only the returns kept
+        the first.
+        """
+        effective = self.model.effective_measures
+        for name in measures:
+            context = effective[name].filter_context if name in effective else None
+            if context is None:
+                continue
+            for item, applied, complete in applied_of:
+                kept = bool(kept_by_context(context, [item], query_item_fields))
+                if (complete or not kept) and all(
+                    bool(kept_by_context(context, [part], query_item_fields)) == kept
+                    for part in applied
+                ):
+                    continue
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measures of independent facts on several data sources are combined, "
+                    f"but measure '{name}' has a filterContext that keeps or drops a filter "
+                    "of the query whole, which its fact's part applies in part only",
+                    hint="Query the measure separately, or split the filter into filters "
+                    "of one fact each.",
+                )
 
     def context_parts(
         self,
@@ -3351,7 +3663,6 @@ class _Planner:
         }
         refused = [
             (bool(across), f"measure '{across[0].name}' reads several of them" if across else ""),
-            (bool(self.resolved.anchored_measures), "a measure is anchored to another fact"),
             (
                 periods and (self.query.grouping is not None or two_grains),
                 "a metric reads values across periods beside a rollup, a cube or one "
@@ -3893,6 +4204,7 @@ class _Planner:
         # The islands whose legs the query reads beside the first stages.
         shared = {island_of[o] for o in _joined_objects(self.resolved) if o in island_of}
         reaggregates = _reaggregates(self.resolved, self.model)
+        selected = self.resolved.measures
         reads = {
             name: {
                 o
@@ -3907,13 +4219,32 @@ class _Planner:
             members = reads[name]
             # And beside the other metrics' first stages, by what they read.
             others = {o for other in reaggregates if other != name for o in reads[other]}
-            others |= _step_objects(_steps_to(self.resolved, self.model, others))
+            other_pers = [
+                reaggregate_per_ref(self.model, entry).name
+                for other in reaggregates
+                if other != name
+                for entry in self.model.metrics[other].per
+            ]
+            others |= _step_objects(
+                _steps_to(self.resolved, self.model, _roles_read(self.model, other_pers))
+            )
             beside = shared | {island_of[o] for o in others if o in island_of}
             for per in refs:
                 objects = self._dimension_objects(per)
+                steps = _steps_to(self.resolved, self.model, _roles_read(self.model, [per]))
+                # Every join on the way to it: the stage's own, and the query's
+                # where the stage goes the query's way.
+                on_the_way = [
+                    step
+                    for obj in objects
+                    for step in query_route(self.join_steps, self.resolved.base_object, obj) or []
+                ]
+                repeating = sorted(
+                    {step.reached for step in [*steps, *on_the_way] if _step_causes_fanout(step)}
+                )
                 limiting = sorted(
                     step.to_object
-                    for step in _steps_to(self.resolved, self.model, objects)
+                    for step in steps
                     if (step.join_type == JoinType.INNER or step.nested)
                     and island_of.get(step.to_object) in beside
                 )
@@ -3929,6 +4260,12 @@ class _Planner:
                         f"reached by a required join to {', '.join(limiting)} the query "
                         "does not make: across data sources it would limit the query's "
                         "other measures and metrics too"
+                    )
+                elif repeating and len({*reaggregates, *(m.name for m in selected)}) > 1:
+                    why = (
+                        f"reached by a join to {', '.join(repeating)} that repeats the rows "
+                        "of its measure: across data sources it would repeat them for the "
+                        "query's other measures and metrics too"
                     )
                 elif metric.population == ReaggregatePopulation.DIMENSION and fact in homes:
                     why = (
@@ -6175,31 +6512,18 @@ def _subquery_reads(sub: Subquery, subject: str | None, model: SemanticModel) ->
     body |= {parent.data_object for parent in nested if parent is not None}
     if subject is not None:
         body.discard(subject)
+    # What its filters read, then what the enforced static filters do, each
+    # in one plan from what the body joins already, as the body joins them.
+    own, roles = subquery_filter_reads(sub, model, body)
+    ways = subquery_ways(sub, roles, None) or None
+    for reads in (own, enforced_filter_reads(model, subject)):
+        steps = graph.find_join_path(set(body), reads | body, via_constraints=ways)
+        body |= reads | _step_objects(steps)
     inner: set[str] = set()
-
-    def join(objects: Iterable[str]) -> None:
-        # Each reached from what the body joins already, in the order it joins them.
-        for obj in objects:
-            if obj not in body:
-                body.update({obj}, _step_objects(graph.find_join_path(set(body), {obj})))
-
     for item in sub.filter:
         ref = _resolve_subquery_filter_field(item.field, model, sub.data_object, [])
-        if ref is None:
-            continue
-        obj, column = ref
-        if item.subquery is not None:
-            join([obj])
-            inner |= _subquery_reads(item.subquery, obj, model)
-        else:
-            join([obj, *sorted(model.column_reference_objects(obj, column))])
-    for mf in model.filters:
-        needed = [
-            mf.data_object,
-            *sorted(model.column_reference_objects(mf.data_object, mf.column)),
-        ]
-        if mf.enforce == FilterEnforcement.ALWAYS and not set(needed) <= {subject}:
-            join(needed)
+        if ref is not None and item.subquery is not None:
+            inner |= _subquery_reads(item.subquery, ref[0], model)
     return body | inner
 
 

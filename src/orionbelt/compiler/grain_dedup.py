@@ -88,13 +88,13 @@ from orionbelt.compiler.expr_rewrite import (
     map_nodes,
     rewrite_column_refs,
 )
-from orionbelt.compiler.fanout import FanoutError
+from orionbelt.compiler.fanout import FanoutError, _step_causes_fanout
 from orionbelt.compiler.filters import (
     build_exists_filter_expr,
     build_measure_filter_condition,
     collect_measure_filter_objects,
 )
-from orionbelt.compiler.graph import JoinGraph, joined_beneath
+from orionbelt.compiler.graph import JoinGraph, joined_beneath, query_route
 from orionbelt.compiler.having_hoist import dimensions_to_aliases, windowed_aliases
 from orionbelt.compiler.metric_expansion import (
     metric_leaf_components,
@@ -110,6 +110,7 @@ from orionbelt.compiler.resolution import (
     join_key_types,
     make_column_expr,
     make_dimension_expr,
+    split_conformed_filters,
     union_integer_type,
 )
 from orionbelt.compiler.star import grouped_by_name, grouping_flag_alias
@@ -195,9 +196,11 @@ def replicated_objects(resolved: ResolvedQuery) -> set[str]:
     on the one side repeats per matching base row. Replication is inherited —
     anything joined beyond an already-replicated object is replicated too.
 
-    Reversed steps are skipped: those are the classic fanout that
-    :func:`~orionbelt.compiler.fanout.detect_fanout` already rejects, and
-    claiming them here would report one problem twice.
+    A reversed step multiplies nothing here: a many-to-one walked backwards is
+    the classic fanout that :func:`~orionbelt.compiler.fanout.detect_fanout`
+    already rejects, and claiming it here would report one problem twice. A
+    one-to-one walked backwards keeps the row count, so it passes replication
+    on: the object it reaches repeats as the one it was reached from does.
 
     An **unnest** replicates the other way round. Its child is the many side —
     each element appears exactly once — and it is the *parent* whose row repeats
@@ -205,12 +208,25 @@ def replicated_objects(resolved: ResolvedQuery) -> set[str]:
     query's whole join tree is replicated except the elements themselves, which
     is why a nested-side ``SUM`` is right as it stands while a parent-side one
     counts a charge once per label it happens to have.
+
+    So does a **junction**: ``detect_fanout`` lets a join that multiplies the
+    rows before it stand where the query groups by what the junction names, and
+    a movie two of whose directors share the group is on two of its rows.
+    Everything but what lies behind such a join is replicated by it.
     """
     replicated: set[str] = set()
+    joined = {resolved.base_object} | {
+        name for step in resolved.join_steps for name in (step.from_object, step.to_object)
+    }
+    for step in resolved.join_steps:
+        if _step_causes_fanout(step):
+            replicated |= joined - joined_beneath(resolved.join_steps, step.reached)
     for step in resolved.join_steps:
         if step.nested:
             continue
         if step.reversed:
+            if step.to_object in replicated:
+                replicated.add(step.reached)
             continue
         multiplies = step.cardinality in (Cardinality.MANY_TO_ONE, Cardinality.MANY_TO_MANY)
         if multiplies or step.from_object in replicated:
@@ -218,10 +234,7 @@ def replicated_objects(resolved: ResolvedQuery) -> set[str]:
 
     unnested = {step.to_object for step in resolved.join_steps if step.nested}
     if unnested:
-        in_query = {resolved.base_object} | {
-            name for step in resolved.join_steps for name in (step.from_object, step.to_object)
-        }
-        replicated |= in_query - unnested
+        replicated |= joined - unnested
     return replicated
 
 
@@ -273,7 +286,13 @@ def detect_dedup_measures(resolved: ResolvedQuery, model: SemanticModel) -> Dedu
             )
             continue
 
-        target = _dedup_target(resolved_measure.name, effective, replicated, force=force)
+        target = _dedup_target(
+            resolved_measure.name,
+            effective,
+            replicated,
+            force=force,
+            anchor=resolved.anchored_measures.get(resolved_measure.name),
+        )
         if target is not None:
             measures[resolved_measure.name] = target
 
@@ -347,7 +366,13 @@ def _metric_component_targets(
     targets: dict[str, str] = {}
     for component in metric_leaf_components(metric, resolved.metric_components):
         if not component.component_measures:
-            target = _dedup_target(component.name, effective, replicated, force=force)
+            target = _dedup_target(
+                component.name,
+                effective,
+                replicated,
+                force=force,
+                anchor=resolved.anchored_measures.get(component.name),
+            )
             if target is not None:
                 targets[component.name] = target
             continue
@@ -359,7 +384,17 @@ def _metric_component_targets(
             or component.cumulative_measure
             or component.pop_base_measure
         )
-        target = None if base is None else _dedup_target(base, effective, replicated, force=force)
+        target = (
+            None
+            if base is None
+            else _dedup_target(
+                base,
+                effective,
+                replicated,
+                force=force,
+                anchor=resolved.anchored_measures.get(base),
+            )
+        )
         if target is None or base is None:
             continue
         if component.window_base_measure is not None:
@@ -383,12 +418,15 @@ def _dedup_target(
     replicated: set[str],
     *,
     force: bool = False,
+    anchor: str | None = None,
 ) -> str | None:
     """The replicated object a measure must be deduplicated on, if any.
 
     *force* deduplicates a measure duplication would not change too (``min``,
     ``distinct``): the rows of its object without child rows are added beside
-    the deduplicated ones, and only that path reads them.
+    the deduplicated ones, and only that path reads them. An anchored measure
+    is evaluated per row of its *anchor*, its conformed facts joined there per
+    key, so that is the object it is deduplicated on.
     """
     measure = effective.get(measure_name)
     if measure is None or measure.allow_fan_out:
@@ -407,7 +445,7 @@ def _dedup_target(
     ):
         return None
 
-    sources = measure_source_objects(measure)
+    sources = {anchor} if anchor else measure_source_objects(measure)
     if not sources or not sources <= replicated:
         return None
 
@@ -435,7 +473,7 @@ def _dedup_target(
     for clause, referenced in auxiliary_references(measure).items():
         outside = referenced - {target}
         # A filter is applied to the rows before they are deduplicated
-        # (:func:`_cross_object_gate`), so its columns never reach the DISTINCT.
+        # (:func:`cross_object_gate`), so its columns never reach the DISTINCT.
         # A sort key has to ride along into the aggregate and cannot.
         if not outside or clause == "filters":
             continue
@@ -495,7 +533,9 @@ def _identity_columns(
             return pk
 
     for step in resolved.join_steps:
-        if not step.reversed and step.to_object == object_name:
+        # Walked either way, the one side of a many-to-one is one row per key.
+        unique = not step.reversed or step.cardinality == Cardinality.MANY_TO_ONE
+        if unique and step.to_object == object_name:
             return list(step.to_columns)
 
     return []
@@ -838,7 +878,7 @@ def wrap_with_grain_dedup(
     by_group: dict[tuple[str, tuple[str, ...], str], list[str]] = {}
     gates: dict[str, Expr] = {}
     for measure_name, object_name in dedup_targets.items():
-        gate = _cross_object_gate(measure_name, object_name, model)
+        gate = cross_object_gate(measure_name, object_name, model, resolved)
         gate_key = repr(gate) if gate is not None else ""
         if gate is not None:
             gates[gate_key] = gate
@@ -1231,7 +1271,9 @@ def _window_inputs(resolved: ResolvedQuery) -> list[str]:
     return names
 
 
-def _cross_object_gate(measure_name: str, object_name: str, model: SemanticModel) -> Expr | None:
+def cross_object_gate(
+    measure_name: str, object_name: str, model: SemanticModel, resolved: ResolvedQuery
+) -> Expr | None:
     """The filter of a measure that reads beyond *object_name*, if any.
 
     Evaluated after deduplicating, as a ``CASE WHEN`` inside the aggregate, a
@@ -1240,21 +1282,27 @@ def _cross_object_gate(measure_name: str, object_name: str, model: SemanticModel
     such a filter is applied to the rows *before* they are deduplicated: a
     measure filter only decides which rows contribute (the gate gives NULL
     otherwise, and every aggregate skips NULL), so dropping those rows first is
-    the same answer. A filter on the object's own columns stays where it is.
+    the same answer. A filter on the object's own columns stays where it is,
+    by the tables it reads as built: a column of the object computed from a
+    tag's name reads the tag.
+    An anchored measure's filter on what a conformed fact reaches is applied
+    inside that fact's subquery: only the rest gate its anchor's rows.
     """
     measure = model.effective_measures.get(measure_name)
     if measure is None or not measure.filters:
         return None
-    objects: set[str] = set()
-    for item in measure.filters:
-        collect_measure_filter_objects(item, objects)
-    if not objects - {object_name}:
+    items = list(measure.filters)
+    if measure_name in resolved.anchored_measures:
+        _, items = split_conformed_filters(model, measure, resolved.use_path_names)
+    if not items:
         return None
     errors: list[SemanticError] = []
-    gate = build_measure_filter_condition(measure.filters, model, errors)
+    gate = build_measure_filter_condition(items, model, errors)
     if gate is None:
         raise ResolutionError(errors)
-    return gate
+    tables: set[str] = set()
+    collect_referenced_tables(gate, tables)
+    return gate if tables - {object_name} else None
 
 
 def _ungated(column: Expr, gate: Expr) -> Expr:
@@ -1586,6 +1634,9 @@ def _rows_without_children(
         childless.qualify_table,
         errors,
         use_path_names=resolved.use_path_names or None,
+        # The parents without a child the query's joins would reach, not one
+        # by another route: the leg's rows and the plan's must not overlap.
+        route=query_route(resolved.join_steps, leg.parent, leg.child),
     )
     if no_child is None:
         raise ResolutionError(errors)
@@ -1598,18 +1649,18 @@ def _rows_without_children(
         for step in graph.find_join_path(
             {leg.parent}, targets | joined, via_constraints=resolved.via_constraints or None
         ):
-            target = model.data_objects.get(step.to_object)
-            if target is None or step.to_object in joined:
+            target = model.data_objects.get(step.reached)
+            if target is None or step.reached in joined:
                 continue
             joins.append(
                 Join(
                     join_type=step.join_type,
                     source=childless.qualify_table(target),
-                    alias=step.to_object,
+                    alias=step.reached,
                     on=graph.build_join_condition(step),
                 )
             )
-            joined.add(step.to_object)
+            joined.add(step.reached)
 
     parent = model.data_objects[leg.parent]
     return Select(
@@ -1894,7 +1945,9 @@ def mixed_grain_measures(resolved: ResolvedQuery, model: SemanticModel) -> dict[
         aggregation = measure.aggregation.lower()
         if aggregation in MULTIPLICITY_SAFE_AGGREGATIONS or aggregation == _DELEGATED_AGGREGATION:
             continue
-        objects = measure.source_objects
+        # An anchored measure reads its anchor's rows, the rest per key.
+        anchor = resolved.anchored_measures.get(resolved_measure.name)
+        objects = {anchor} if anchor else measure.source_objects
         hit = objects & replicated
         # Wholly-replicated measures are the dedup pass's job, not this one.
         if hit and objects - replicated:

@@ -288,6 +288,8 @@ usePathNames:
 
 Each entry specifies a `(source, target, pathName)` triple. The `pathName` must match a secondary join defined in the model. When active, the secondary join replaces the primary join for that pair.
 
+The entry also says how the query reaches the target: through the source, as a `via` on a dimension does. If another object the query joins also reaches `Airports`, the airport is still read through `Flights`. This holds when the query only passes through the target, and through several named paths in a row: grouping by an airport's country reads the country of the arrival airport, as grouping by the airport and its country does.
+
 ### In Python
 
 ```python
@@ -318,9 +320,41 @@ query = QueryObject(
 }
 ```
 
-If a `usePathNames` entry references a non-existent data object or pathName, the query will return a resolution error.
+If a `usePathNames` entry references a non-existent data object or pathName, the query will return a resolution error. Entries naming paths to the same data object from different objects are kept apart: in a query over several facts, each fact takes the one it reaches (each its own shipping date). A query, or one fact's part of it, that reaches more than one of them is refused with `AMBIGUOUS_JOIN_PATH`: it joins that object once, so it reaches it one way only, and the order of the entries is no answer. Two path names for the same join are refused too. An entry whose `source` the query reaches only through the `target`, or only by walking a many-to-many join backwards, is about another fact and changes nothing: the sales' way to their date, in a query on the returns. This holds for the model's static filters too, where the query has joined the sales.
 
 `usePathNames` applies to the whole query, so it selects one join per pair: a query cannot ask for the departure and the arrival airport at the same time this way. For that, declare role dimensions in the model with `via` and `pathName` (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)). Each role joins its own aliased copy of the table and ignores `usePathNames`.
+
+## When a Data Object Can Be Reached Two Ways
+
+A model can reach one data object by more than one route. In this model, `Dates` is reached through `A` and through `B` and `C`:
+
+```
+Fact → A → Dates
+Fact → B → C → Dates
+```
+
+The query decides the route by what it names, in its selected fields and its filters alike:
+
+| The query | `Dates` is reached |
+|---|---|
+| Selects or filters a dimension with `via: C`, or has a `usePathNames` entry with `source: C, target: Dates` | Through `C` |
+| Names a field of `C`, and none of `A` | Through `C`, the nearest object the query names |
+| Names fields of both `A` and `C` | Through `A`: both are one join from `Dates`, and `A` is nearer the base `Fact` |
+| Names neither | Through `A`, the shortest route from the base |
+| Two routes as near, from objects as near the base (in an `exists` subquery too) | Refused with `AMBIGUOUS_JOIN_PATH`. Add a `via` to the dimension, or a `usePathNames` entry |
+| Two such routes that meet before the object (`Months`, read through `Dates`) | Refused too: the month differs with the route into `Dates` |
+
+The order of the filters plays no part, nor do the names of the data objects: the same filters in another order join the same way and return the same rows. A field reaches its data object the same way whether it is selected or filtered. The model's static filters, the filters of a fact an [anchored measure](compilation.md#filters-on-a-conformed-fact) conforms, and the first stage of a `reaggregate` metric take the same route. Static filters are joined after the query's own fields, so they never change the route of a field the query names. The filters inside an `exists` subquery are joined together too, so their order plays no part either. A dimension's `via` holds there as well; `usePathNames` does not, as the subquery has a `pathName` of its own. A filter there on a data object the subquery reaches nearest through the correlation subject is refused (`SUBQUERY_FILTER_OBJECT_NOT_JOINABLE`), as the subquery cannot join its subject; a `via` on the dimension names another way in. So is an `enforce: always` model filter on such an object (`STATIC_FILTER_UNREACHABLE`), whatever the order of the model's filters.
+
+A query joins each data object once, so it reads it in one role:
+
+| The filters | Result |
+|---|---|
+| Two roles of one object, such as `Fact Date` (`via: Fact`) and `C Date` (`via: C`), filtered or selected | Refused with `AMBIGUOUS_JOIN_PATH`, whichever comes first. In a query over several facts, each fact's part shows its own fact's role, or the one role it reaches, and leaves the others empty; a part reaching two roles, neither its own fact's, is refused, and so is a filter on another role of a table the part shows in its own. Filter one role per query, or declare each role with `via` and `pathName` so each joins its own copy (see [Several Roles in One Query](model-format.md#several-roles-in-one-query-pathname)) |
+| A dimension whose `via` the query cannot reach | Refused with `UNREACHABLE_FILTER_OBJECT`, as selecting it is refused with `UNREACHABLE_REQUIRED_OBJECT` |
+| In a query over several facts, or a listing of their rows, a dimension whose `via` only some facts reach | Applied to those facts' measures or rows. The others are computed without it, and the query says so with `FILTER_NOT_APPLIED`; for them it joins nothing, so a `required` join does not drop their rows. Selected, it is left empty for them, again without a join. In an AND group, each condition is applied where it can be |
+
+A filter on an object that only a one-to-one join walked backwards reaches (the return of each shipment) is applied to the fact's own rows, in a query on one fact and in each fact's part of a query over several facts alike, on one data source or several. A shipment without a return stays in, and a return without a shipment is not counted. A listing of rows over several facts follows joins in their declared direction only: there such a filter is not applied to that fact's rows, and the query says so with `FILTER_NOT_APPLIED`.
 
 ## Dimension Exclusion (Anti-Join)
 

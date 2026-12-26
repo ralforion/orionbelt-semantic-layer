@@ -524,7 +524,34 @@ GROUP BY ALL
   measure with a `grain` is refused next to `rollup` or `cube`, as on one
   database.
 - A measure with `total`, `grain` or `filterContext` is computed in the part
-  of its fact. The combine query gives a total, or a value at a coarser
+  of its fact, never in that of a table joined to its fact one to one (the
+  return of each shipment), whose rows are not its fact's, and on its fact's
+  data source. A `filterContext` that keeps a filter of the query
+  (`RELATIVE`) is computed on its fact's rows under that filter, as one
+  database does: where its fact's part cannot apply the filter (a total of
+  the customers, filtered on their returns), the query is refused. So is a
+  `filterContext` measure grouped by a dimension where its fact's part,
+  which shows its groups, cannot apply every filter of the query to them,
+  as one database does. One database adds no group for a `filterContext`
+  measure: it joins the measure's own scan to the query's groups. The part
+  computing it adds its rows as groups, so that part must reach every
+  dimension of the query, whatever the measure's `grain` or `total`, and so
+  must the measure's own table: by order and customer, a total of the
+  customers, whose part reaches no order, is refused, and so is one by
+  shipment and customer, which one database computes from the shipments,
+  beside the customers without a shipment, as no part does. A
+  `filterContext` keeps or drops an `and` group of the query's filters
+  whole, as on one database: where a measure's context would keep or drop
+  one of the group's conditions otherwise than the group, its part applies
+  the group whole, and otherwise each condition apart, as above. A
+  `reaggregate` metric's measure, and the measures of its `having`, count
+  as the part's measures there. Where a
+  part can apply only some of such a group's conditions, the query is
+  refused. Without
+  dimensions, a `filterContext` measure keeps its value where no row of its
+  fact passes the query's filters, as on one database: the total of all
+  shipments (`mode: FIXED`) beside the orders, under a filter no shipment
+  passes. The combine query gives a total, or a value at a coarser
   grain, to every group that shares it, the other fact's groups too: the
   tickets' total on the rows of revenue alone. A total next to the other
   fact's `filterContext` measure is computed, under `rollup` too, as on one
@@ -1152,9 +1179,14 @@ These cases are refused:
 | Revenue per region and a customer measure over MySQL text: its distinct count, `min`, `max`, or a filter on it. MySQL treats `'a'` and `'A'` as equal, DuckDB does not | Ask for the customer measure in its own query | `FEDERATION_UNSUPPORTED_AGGREGATION` |
 | Revenue per region, sorted by the number of tickets, without selecting the number of tickets | Add the number of tickets to the query | `FEDERATION_MULTI_FACT` |
 | Revenue and the number of tickets per region, sorted by the number of returns, without selecting the number of returns | Add the number of returns to the query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue and a customer measure in a `RELATIVE` `filterContext`, with a filter on the customers' returns, which the customers' part cannot apply | Ask for the customer measure in its own query, or drop the filter from its `filterContext` | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer, or by ticket and customer. The customers reach no order and no ticket | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
+| A customer measure whose `filterContext` excludes the order amount, filtered by the group `Order Amount > 0 and Customer = 1`. The customers' part cannot read the order amount | Write the group's conditions as filters of their own, or ask for the measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue, the number of tickets and the number of customers per order month. The customers are counted through the orders here, on one database | Ask for the number of customers beside the revenue alone | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per region, with one of the options listed below the table | Ask for each table's measures in its own query, or leave out the option | `FEDERATION_UNSUPPORTED_QUERY` |
+| Two reaggregate metrics, such as the best region and the best tag, when one of them groups by a many-to-many join (a sale's tags) | Ask for each metric in its own query | `FEDERATION_UNSUPPORTED_METRIC` |
 | Columns of the orders and of the tickets in [raw mode](#raw-mode) (`select.fields`) | One query per table, or ask for dimensions and measures instead | `FEDERATION_UNSUPPORTED_QUERY` |
+| A measure whose `expression` reads two facts, such as the orders' amount minus the returns' (an [anchored measure](compilation.md#filters-on-a-conformed-fact)), when the query reads a second database | Ask for it over tables of one database, or ask for a measure of each fact | `FEDERATION_UNSUPPORTED_QUERY` |
 
 The options: a measure that reads both tables; a running total or rolling
 window when the query filters its date or does not select it, or over a

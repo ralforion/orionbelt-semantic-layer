@@ -32,6 +32,7 @@ from orionbelt.compiler.expr_rewrite import (
     collect_referenced_tables,
     map_nodes,
 )
+from orionbelt.compiler.filters import measure_row_objects
 from orionbelt.compiler.graph import JoinGraph
 from orionbelt.compiler.metric_expansion import (
     exact_components,
@@ -875,6 +876,13 @@ def _single_leg_root(
     return None
 
 
+def fact_reach(graph: JoinGraph, fact: str, resolved: ResolvedQuery) -> set[str]:
+    """What a union leg on *fact* reaches at its grain (``JoinGraph.leg_reach``),
+    by the plan the leg takes: not a named path that plan drops."""
+    plan, _ = graph.planned_from({fact}, resolved.via_constraints)
+    return plan.leg_reach(fact)
+
+
 def _dimension_carrying_leg(
     sources: set[str], resolved: ResolvedQuery, model: SemanticModel
 ) -> str | None:
@@ -887,10 +895,23 @@ def _dimension_carrying_leg(
     dimension, and the leg carrying it has to be rooted at the ``Sales`` that
     reaches both. Returns ``None`` when no root reaches a dimension - the leg
     would carry nothing and must not be created.
+
+    The leg on the object *sources* are read from (their common root, as for
+    a measure's own leg: the shipments, for their amount times a customer's
+    rate) stays on its rows where it reaches the dimensions there
+    (``fact_reach``), or where the common root of everything is one of its
+    one-to-one extensions, as a measure's own leg does: rooted at the
+    returns, the leg carrying the shipments' groups lost a shipment without
+    a return.
     """
     graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
     dim_objects = {dim.object_name for dim in resolved.dimensions}
     root = graph.find_common_root(sources | dim_objects) if dim_objects else None
+    owner = next(iter(sources)) if len(sources) == 1 else graph.find_common_root(sources)
+    if dim_objects and owner and sources <= graph.descendants_without_unnest(owner) | {owner}:
+        own = fact_reach(graph, owner, resolved)
+        if dim_objects <= own or (root and root in own - graph.descendants(owner)):
+            return owner if dim_objects & own else None
     if not root:
         return None
     reachable = graph.descendants_without_unnest(root) | {root}
@@ -917,17 +938,37 @@ def _measure_objects(
 
     A reaggregate metric reads its measure's objects: its placeholder reads no
     column, and its leg is the one that carries the groups that measure's fact
-    has.
+    has. A model measure reads what its value is computed from, whether
+    declared by ``columns:`` or by ``expression:``: its own ``filters:`` gate
+    its rows and are joined by its leg, not what decides the leg. Read from
+    the resolved expression, which holds them, the same shipments' sum
+    without a return went to the returns' leg when written as an expression.
+    A value that reads no column (``expression: "1"``, a count of the rows
+    its filter keeps) is of the objects that filter reads
+    (``measure_row_objects``).
     """
     if measure.reaggregate_measure:
         base = model.reaggregated_measure(measure.reaggregate_measure)
-        return set(base[1].source_objects) if base else set()
+        return measure_row_objects(base[1]) if base else set()
     model_measure = model.effective_measures.get(measure.name)
-    if model_measure and model_measure.columns:
-        return {f.view for f in model_measure.columns if f.view}
+    if model_measure and (rows := measure_row_objects(model_measure)):
+        return rows
     objects: set[str] = set()
     planner._collect_table_refs(measure.expression, objects)
     return objects
+
+
+def _carried_objects(
+    planner: CFLPlanner,
+    resolved: ResolvedQuery,
+    model: SemanticModel,
+    measure: ResolvedMeasure,
+) -> set[str]:
+    """The objects whose leg carries a filterContext measure's groups: an
+    anchored measure's anchor, whose rows its groups are, as in its own query
+    (the facts it conforms are per-key totals there); else what it reads."""
+    anchor = resolved.anchored_measures.get(_leg_measure(model, measure))
+    return {anchor} if anchor else _measure_objects(planner, resolved, model, measure)
 
 
 def filter_context_measures_of_leg(
@@ -947,7 +988,7 @@ def filter_context_measures_of_leg(
         for m in [measure, *metric_leaf_components(measure, resolved.metric_components)]:
             if m.filter_context is None or any(f.name == m.name for f in found):
                 continue
-            objects = _measure_objects(planner, resolved, model, m)
+            objects = _carried_objects(planner, resolved, model, m)
             if _dimension_carrying_leg(objects, resolved, model) == leg:
                 found.append(m)
     return found
@@ -986,7 +1027,7 @@ def group_measures_by_object(
             # that branch reaches available at all, NULL-padded in the others,
             # and dropping it left the query unable to group by one.
             leg = _dimension_carrying_leg(
-                _measure_objects(planner, resolved, model, measure), resolved, model
+                _carried_objects(planner, resolved, model, measure), resolved, model
             )
             if leg is not None:
                 groups.setdefault(leg, [])
@@ -1001,7 +1042,7 @@ def group_measures_by_object(
                 seen.add(comp.name)
                 if comp.filter_context is not None:
                     leg = _dimension_carrying_leg(
-                        _measure_objects(planner, resolved, model, comp), resolved, model
+                        _carried_objects(planner, resolved, model, comp), resolved, model
                     )
                     if leg is not None:
                         groups.setdefault(leg, [])

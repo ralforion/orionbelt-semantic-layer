@@ -13,6 +13,7 @@ unchanged. Pure code movement — no behaviour change.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import (
@@ -49,6 +50,7 @@ from orionbelt.models.suggestions import (
 from orionbelt.models.warnings import WarningCode, warning
 
 if TYPE_CHECKING:
+    from orionbelt.compiler.graph import JoinStep
     from orionbelt.compiler.resolution import (
         QueryResolver,
         ResolvedFilter,
@@ -236,24 +238,49 @@ def resolve_filter_object(
     # Read only through a fact an anchored measure conforms: the filter is
     # applied inside that fact's subquery, which joins what it reads
     # (``QueryResolver._push_filters_into_conformed_facts``).
-    if any(obj_name in objs for facts in ctx.conformed_reach.values() for objs in facts.values()):
+    # A static filter restricts the base's rows too, in the role the base
+    # reads the object in, so it is joined there as well.
+    if ctx.read_by_conforming(obj_name) or (not static and ctx.conformed_alone(obj_name)):
         return True
     if ctx.graph is None:
         return False
     reachable = any(obj_name in ctx.graph.descendants(j) for j in list(ctx.joined_objects))
+    # By the routes the query names (``via``, ``usePathNames``), as an object
+    # it plans itself: a static filter, joined after the plan, read its table
+    # by the default route instead. A path of another fact, which the plan
+    # does not take, is no way to it either.
+    ties: dict[str, list[list[str]]] = {}
+    new_steps: list[JoinStep] = []
+    if reachable:
+        new_steps = ctx.graph.find_join_path(
+            ctx.joined_objects,
+            {obj_name},
+            via_constraints=ctx.base_ways(),
+            prefer_from=ctx.result.base_object,
+            ambiguous=ties,
+        )
+        reachable = obj_name in {step.reached for step in new_steps}
     if not reachable:
         # The union's legs are rooted at the measures' facts, at a
         # dimension-only query's roots, or in raw mode at the selected fields'
-        # objects.
-        roots = (
-            ctx.result.measure_source_objects
-            | set(ctx.result.dimension_roots)
-            | {f.object_name for f in ctx.result.fields}
-        )
+        # objects. A leg on a measure's fact also reaches what a one-to-one
+        # join walked backwards leads to (the return of each shipment), at
+        # the fact's grain, by the plan the leg takes (``JoinGraph.leg_reach``);
+        # a row listing follows declared joins only.
+        graph = ctx.graph
+        facts = ctx.result.measure_source_objects
+
+        def leg_reach(root: str) -> set[str]:
+            if root not in facts:
+                return set()
+            plan, _ = graph.planned_from({root}, ctx.result.via_constraints)
+            return plan.leg_reach(root)
+
+        roots = facts | set(ctx.result.dimension_roots) | {f.object_name for f in ctx.result.fields}
         reaching = sorted(
             root
             for root in roots
-            if obj_name in ctx.graph.descendants_without_unnest(root) | {root}
+            if obj_name in graph.descendants_without_unnest(root) | leg_reach(root) | {root}
         )
         if ctx.result.requires_cfl and reaching:
             # The legs on these roots join the object to filter, so it and the
@@ -284,38 +311,127 @@ def resolve_filter_object(
             )
         )
         return False
-    roles = ctx.graph.role_candidates(
-        ctx.joined_objects, obj_name, prefer_from=ctx.result.base_object
-    )
-    if len(roles) > 1:
-        routes = ", ".join(f"via '{path[-2]}'" for path in roles)
-        ctx.errors.append(
-            SemanticError(
-                code="AMBIGUOUS_JOIN_PATH",
-                message=(
-                    f"Filter field '{_field_label}' is on '{obj_name}', which this "
-                    f"query reaches equally well by more than one route ({routes}). "
-                    f"Those are different roles of the same data object and they "
-                    f"select different rows."
-                ),
-                path=filter_path,
-                hint=(
-                    "Say which one is meant: declare a data object per role over "
-                    "the same table and filter on that, or give the dimension a "
-                    "'via:' waypoint naming the object the join must traverse."
-                ),
-            )
-        )
+    if ties:
+        tied = obj_name if obj_name in ties else sorted(ties)[0]
+        ctx.errors.append(ambiguous_filter_object([_field_label], tied, ties[tied], filter_path))
         return False
-    new_steps = ctx.graph.find_join_path(
-        ctx.joined_objects, {obj_name}, prefer_from=ctx.result.base_object
-    )
-    for step in new_steps:
-        if step.to_object not in ctx.joined_objects:
-            ctx.result.join_steps.append(step)
-            ctx.joined_objects.add(step.to_object)
-            ctx.result.required_objects.add(step.to_object)
+    ctx.join(new_steps)
     return True
+
+
+def join_static_filter_objects(ctx: _ResolutionContext, filters: list[ModelFilter]) -> None:
+    """Join what the static *filters* read, all in one plan.
+
+    Joined one at a time, each from what the ones before it had joined, the
+    same filters in another order read an object by another route. Planned
+    after the query's own objects, whose routes a model's filters leave as
+    they are. An object the query cannot reach is left out, and its filter
+    skipped or refused where it is resolved.
+    """
+    if ctx.graph is None or not ctx.joined_objects:
+        return
+    fields: dict[str, list[str]] = {}
+    for mf in filters:
+        obj = ctx.model.data_objects.get(mf.data_object)
+        if obj is None or mf.column not in obj.columns:
+            continue
+        for name in {mf.data_object} | ctx.model.column_reference_objects(
+            mf.data_object, mf.column
+        ):
+            fields.setdefault(name, []).append(f"{mf.data_object}.{mf.column}")
+    wanted = {
+        name
+        for name in fields
+        if name not in ctx.joined_objects and not ctx.read_by_conforming(name)
+    }
+    if not wanted:
+        return
+    ties: dict[str, list[list[str]]] = {}
+    steps = ctx.graph.find_join_path(
+        ctx.joined_objects,
+        wanted,
+        via_constraints=ctx.base_ways(),
+        prefer_from=ctx.result.base_object,
+        ambiguous=ties,
+    )
+    every = sorted({field for named in fields.values() for field in named})
+    ctx.errors += [
+        ambiguous_filter_object(fields.get(name, every), name, routes, "filters")
+        for name, routes in sorted(ties.items())
+    ]
+    ctx.join(steps)
+
+
+def ambiguous_filter_object(
+    fields: list[str], obj_name: str, roles: list[list[str]], filter_path: str = "where"
+) -> SemanticError:
+    """``AMBIGUOUS_JOIN_PATH`` for filter *fields* on *obj_name*, reached
+    equally well by each of *roles*."""
+    named = ", ".join(f"'{field}'" for field in fields)
+    routes = ", ".join(f"via '{path[-2]}'" for path in roles)
+    return SemanticError(
+        code="AMBIGUOUS_JOIN_PATH",
+        message=(
+            f"Filter field {named} is on '{obj_name}', which this "
+            f"query reaches equally well by more than one route ({routes}). "
+            f"Those are different roles of the same data object and they "
+            f"select different rows."
+        ),
+        path=filter_path,
+        hint=(
+            "Say which one is meant: declare a data object per role over "
+            "the same table and filter on that, or give the dimension a "
+            "'via:' waypoint naming the object the join must traverse."
+        ),
+    )
+
+
+def ambiguous_leg_route(object_name: str, routes: list[list[str]], leg: str) -> SemanticError:
+    """``AMBIGUOUS_JOIN_PATH`` for *object_name*, reached equally well by each
+    of *routes* in the union leg rooted at *leg*: refused there as in a plan
+    with one fact, rather than taking whichever route sorted first."""
+    listed = ", ".join(f"via '{path[-2]}'" for path in routes)
+    return SemanticError(
+        code="AMBIGUOUS_JOIN_PATH",
+        message=(
+            f"'{object_name}' is reached equally well by more than one route ({listed}) "
+            f"in the part of the query rooted at '{leg}'. Those are different roles of "
+            f"the same data object and they select different rows."
+        ),
+        path="select",
+        hint=(
+            "Say which one is meant: declare a data object per role over the same "
+            "table, give the dimension a 'via:' waypoint, or name the path with "
+            "'usePathNames'."
+        ),
+    )
+
+
+def leg_filter_tables(
+    filters: Iterable[ResolvedFilter],
+    reachable: set[str],
+    collect: Callable[[Expr, set[str]], None],
+) -> set[str]:
+    """The tables of the filter conditions a union leg reaching *reachable*
+    applies: each condition's tables and roles, where all are reached.
+
+    A condition the leg skips joins nothing: its tables in the leg would read
+    nothing, and a ``required`` join to one would drop rows its measures count.
+    """
+    tables: set[str] = set()
+    for wf in filters:
+        for condition, needed in wf.conditions():
+            collect(condition, needed)
+            if needed <= reachable:
+                tables |= needed
+    return tables
+
+
+def _aligned_roles(resolved: ResolvedFilter) -> tuple[frozenset[tuple[str, str]], ...]:
+    """*resolved*'s roles, one entry per condition, empty ones included."""
+    if resolved.conjunct_roles:
+        return resolved.conjunct_roles
+    return (frozenset(),) * len(conjuncts(resolved.expression))
 
 
 def resolve_filter_item(
@@ -344,12 +460,14 @@ def resolve_filter_group(
     child_exprs: list[Expr] = []
     all_fields: set[str] = set()
     subjects: set[tuple[str, str] | None] = set()
+    child_roles: list[tuple[frozenset[tuple[str, str]], ...]] = []
     for child in group.filters:
         resolved = resolver._resolve_filter_item(ctx, child, is_having=is_having)
         if resolved:
             child_exprs.append(resolved.expression)
             all_fields.update(resolved.referenced_fields)
             subjects.add(resolved.subject)
+            child_roles.append(_aligned_roles(resolved))
 
     if not child_exprs:
         return None
@@ -364,6 +482,17 @@ def resolve_filter_group(
     if group.negated:
         combined = UnaryOp(op="NOT", operand=combined)
 
+    # An AND group's conditions are its children's, in order, and so are a
+    # group of one child's, whatever its logic: it renders as that child. An
+    # OR of several or a negated group is one condition, testing every role
+    # its children do.
+    if (op == "AND" or len(child_exprs) == 1) and not group.negated:
+        roles = tuple(role for aligned in child_roles for role in aligned)
+    else:
+        merged: frozenset[tuple[str, str]] = frozenset().union(
+            *(role for aligned in child_roles for role in aligned)
+        )
+        roles = (merged,)
     # A group over one column tests that column, whatever its logic: a date
     # range written as a group is as much a time filter as two leaf filters.
     # A group mixing columns has no single subject.
@@ -372,6 +501,7 @@ def resolve_filter_group(
         is_aggregate=is_having,
         referenced_fields=frozenset(all_fields),
         subject=next(iter(subjects)) if len(subjects) == 1 else None,
+        conjunct_roles=roles if any(roles) else (),
     )
 
 
@@ -424,10 +554,19 @@ def resolve_filter(
     dim = ctx.model.dimensions.get(qf.field)
     if dim:
         obj_name = dim.view
-        if not resolver._resolve_filter_object(ctx, obj_name, filter_path, qf.field):
+        # Its waypoint first: one the query cannot reach refuses the filter,
+        # as it refuses the dimension selected, rather than reading the
+        # object by another route.
+        if dim.via and not resolver._resolve_filter_object(ctx, dim.via, filter_path, qf.field):
             return None
         col_name = dim.column
-        if not _join_expression_objects(resolver, ctx, obj_name, col_name, filter_path, qf.field):
+        # A role only a conformed fact reaches is read in that fact's subquery,
+        # which joins what the filter reads: no join from the base, whose own
+        # way to the object is another role.
+        if not ctx.conformed_alone(obj_name, dim.via) and not (
+            resolver._resolve_filter_object(ctx, obj_name, filter_path, qf.field)
+            and _join_expression_objects(resolver, ctx, obj_name, col_name, filter_path, qf.field)
+        ):
             return None
         # A grained dimension is filtered by its period, at its own grain
         # whatever grain the query shows it at: the filter means the same in
@@ -563,6 +702,13 @@ def resolve_filter(
             (subject_object, subject_column)
             if is_row_filter and subject_object is not None
             else None
+        ),
+        # Every condition the predicate renders to (a ``notblank`` is two)
+        # tests the role.
+        conjunct_roles=(
+            (frozenset({(dim.view, dim.via)}),) * len(conjuncts(filter_expr))
+            if dim and dim.via
+            else ()
         ),
     )
 

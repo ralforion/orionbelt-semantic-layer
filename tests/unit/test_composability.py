@@ -1018,26 +1018,15 @@ def test_a_via_dimension_beside_a_measure_over_two_objects_of_one_star() -> None
     assert _compiles(model, ["Purchase Channel"], ["Net"])
 
 
-def test_separate_measures_under_a_common_root_are_refused() -> None:
+def test_separate_measures_under_a_common_root_reach_it_one_to_one() -> None:
     """Revenue and Refunds are measures of their own, planned as legs of
-    Sales and Returns, and neither leg reaches Purchases."""
+    Sales and Returns. Each reaches Purchases through the one-to-one join
+    from its fact, walked backwards, at its fact's grain, as a plan on one
+    fact does: the purchase channel is offered, and compiles."""
     model = _load(COMMON_ROOT_VIA_YAML)
-    assert not _compiles(model, ["Purchase Channel"], ["Revenue", "Refunds"])
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Composables sees the objects of an anchor, not which measure reads which, "
-        "so it cannot tell these two measures (legs of Sales and Returns) from Net "
-        "(a star from Purchases). It rules out a via dimension only where nothing "
-        "joined to the facts reaches the via object; the compiler refuses this one."
-    ),
-)
-def test_composables_does_not_offer_what_separate_legs_cannot_reach() -> None:
-    model = _load(COMMON_ROOT_VIA_YAML)
+    assert _compiles(model, ["Purchase Channel"], ["Revenue", "Refunds"])
     dims = resolve_composables_for_anchors(model, ["Revenue", "Refunds"]).dimensions
-    assert "Purchase Channel" not in dims
+    assert "Purchase Channel" in dims
 
 
 # A leg may start from an object that reaches its fact: grouped by Supplier,

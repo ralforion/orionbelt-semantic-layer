@@ -569,6 +569,18 @@ over `NULL` sale columns: the same leg as a `WHERE` that admits them (see
 `CUBE`, or under `ROLLUP` / `CUBE` every measure on that object filtered so) the query is refused with `FILTER_ADMITS_ROWS_WITHOUT` rather than answered without
 them.
 
+A join through a bridge table works the same way. Grouped by what the bridge's rows name
+(a movie's director, the director's country), a movie with two directors is on two rows,
+and two directors can share a group. Its measures are aggregated over rows deduplicated on
+the movie's key, so each group counts each movie once: a movie whose two directors share a
+country counts once for that country. Without a `primaryKey` on the movie, the query is
+refused rather than guessed at. An anchored measure is deduplicated the same way, on
+its anchor's key (the movie, or the customer for a key two facts share): its other
+facts are joined per key, so it counts each movie once per group too, at every subtotal
+of a rollup or cube as well, its own `filters:` included, also on a column computed
+from another data object. Filtered by the directors without grouping by them, no
+group tells a movie's copies apart, and the query is refused (`FANOUT`).
+
 ## Cross-fact measure expressions
 
 **Module:** `orionbelt.compiler.anchored`
@@ -692,7 +704,83 @@ A filter on a fact the anchor conforms chooses that fact's rows, so it is
 applied inside the conformed subquery, before they are aggregated to the shared
 key. This holds for a query `where`, a static model filter and the measure's own
 `filters:`. An object reached only through the conformed fact is joined inside
-the subquery:
+the subquery, by the route the query names (`via`, `usePathNames`). A filter on a
+dimension whose `via` only the conformed fact reaches is applied there too, even
+where the anchor reaches the same data object in another role. So is a filter on a
+data object a `usePathNames` entry leads to from there. Where the query joins
+the filtered data object itself, to show it, the filter restricts those rows too,
+as well as the conformed fact's rows in the subquery; a static model filter always
+restricts the anchor's rows, whatever role or path the query names. A dimension whose
+`via` only the conformed fact reaches, selected by the query, is shown in that role,
+and a filter on it is applied in the subquery too. A static model filter also holds
+inside the subquery wherever its fact reaches the filtered data object without repeating
+rows (the returns' date, through C), and wherever the subquery joins that data object for
+another filter, a static one too, by a one-to-one join walked backwards too. It is joined
+after the subquery's other filters, also when the query repeats it, alone or in an AND
+group, and for a `notblank` too, which is two conditions. Where the model has the same
+filter twice, once applied where relevant and once enforced, a query repeating it repeats
+the enforced one. An unnested array repeats rows (one per element), so a static filter
+whose data object the subquery reaches through an unnest is left to the anchor's rows,
+also where a longer route without one exists: the route the subquery takes decides. Such
+a filter is left out alone. Another static filter whose own route keeps the rows one each
+still holds, even where the first one's route would have led it through the unnest too,
+or where filters added together led its route through one: it is tried again against the
+filters that stay. With two anchored measures in one query, each subquery applies the
+static filters its own anchor applies, whatever the other measure's subquery does. A
+static filter takes no role from the query: each conformed fact and each anchor reaching
+its data object applies it to its own rows, whatever role of that object the query
+filters (the returns' date or the orders' date). A subquery joins only what its fact
+reaches on its own: by joins forwards, its one-to-one extensions and what they join. A route
+that walks another join backwards, from a table the fact shares with another fact (a
+profile), ends at that other fact, its lookups and its extensions, so the subquery takes
+no role, named path or nearer way through them. A role or path counts as the fact's only
+through what it reaches one row each, not through an unnested array, and through a
+many-to-many bridge only to what no other fact reaches. A filter is placed in a subquery
+only where that subquery's plan joins what it reads, in the role it names; a measure's own
+filter that plan cannot join is refused (`UNREACHABLE_FILTER_OBJECT`). Paths named to one
+object from several objects are read per fact, by the routes each subquery and the base
+take: each applies the filter through its own path, in a union of facts each part too, and
+two of one fact's are a tie (`AMBIGUOUS_JOIN_PATH`), whatever the objects are called. A path
+from a data object the anchor shares with the conformed fact (their profile's date) is the
+anchor's, as a filter on that data object is: it restricts the anchor's rows, not the fact's.
+Beside a path of the fact's own, the two are the fact's tie. The anchor shares only what its own
+plan joins: a data object it reaches only by a path that plan drops (a secondary join back into
+the anchor) is not shared. Each part of a union reads a filter only through what its own plan
+joins: not through a path that plan drops, nor through a fact an anchored measure in that part
+conforms, even one joined to the anchor one to one. One part holds every measure on its fact and
+filters their rows alike. Where an anchored measure in it reads a filter only inside its subquery,
+the part does not apply it, and its other measures (a count of the anchor) are computed without it
+and named in a `FILTER_NOT_APPLIED` warning. A part whose measures conform no fact applies a
+filter wherever its own plan joins what the filter reads, as the measure alone does: the
+shipments' own date, beside paths named for the orders and the returns. Each part decides by its
+own plan, not by the object the query is based on, so renaming a data object changes no total.
+A filter that no subquery and no part can apply is refused (`FILTER_ON_CONFORMED_OBJECT`),
+whatever measures are added beside it. A part that cannot apply an enforced filter refuses the
+query (`STATIC_FILTER_UNREACHABLE`), also where the query repeats that filter. A measure with a
+`filterContext` of its own is computed apart: in a `FIXED` context it neither applies the query's
+filters nor is named for them, and in a `RELATIVE` context it applies them in its own scan. The
+groups the query shows still follow the filters, as when the measure is asked alone: an anchored
+measure's groups are its anchor's rows, which a filter on a fact it conforms does not restrict.
+Where every measure but one fact's is computed apart, that fact's rows are counted on their own,
+whatever the query's other facts. Each part also reaches what a one-to-one join walked backwards
+leads to (the return of each shipment, the record of each profile), joined from its own fact's
+rows, as a query on that fact alone does: a filter, a dimension or a measure's condition there
+applies to the fact's rows, none lost and none repeated. A query on one fact is rooted at that
+fact the same way, also where a filter or a measure's own condition reads its extension, so a
+part of a query over several data sources returns what it returns on one. Measures of a fact
+and of its one-to-one extension (the shipments' and the returns') are each counted on their
+own rows, as two parts of a union, also a metric that reaggregates one of them and a measure
+computed apart in a filter context of its own, whose groups its fact's part shows. A listing of rows over several facts (`select.fields`)
+follows declared join directions only.
+Adding a measure to a query changes no other measure's filtered total, except that a measure
+sharing a part with such an anchored measure loses the filter, and is named. Filters and
+static filters through the fact's extension are applied in its subquery, and through the
+anchor's, to the anchor; a fact joined to the anchor one to one stays a fact.
+A filter whose
+joins would repeat the fact's rows is refused (`FANOUT`), as in a query on the
+fact itself. So is one the subquery reaches by unnesting an array (a row per
+element), a static filter the anchor does not apply too, since the subquery
+cannot count each of its rows once there:
 
 ```sql
 -- Anchored Cross by year, WHERE Reason Category = 'damage'

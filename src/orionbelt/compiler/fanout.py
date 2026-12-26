@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from orionbelt.compiler.graph import JoinGraph, JoinStep
+from orionbelt.compiler.graph import JoinStep, joined_beneath
 from orionbelt.compiler.metric_expansion import metric_leaf_measure_names
 from orionbelt.compiler.resolution import ResolvedQuery
 from orionbelt.models.errors import SemanticError
@@ -148,42 +148,58 @@ def _fanout_resolved_by_group_by(
     step: JoinStep,
     multiplied_object: str,
     dim_objects: set[str],
-    graph: JoinGraph,
+    join_steps: list[JoinStep],
+    deduplicated: bool,
 ) -> str | None:
     """Check if a fanout-causing step is resolved by GROUP BY dimensions.
 
     A reversed many-to-one join through a **junction/bridge table** is
     harmless when dimensions from the "other side" of the junction are
-    in the query's GROUP BY.  The junction table ensures unique
-    ``(base_row, dimension_value)`` tuples, so the cross-product
-    produced by the join is fully disambiguated by the GROUP BY.
+    in the query's GROUP BY: each group holds the base rows that belong
+    to it, and :mod:`~orionbelt.compiler.grain_dedup` aggregates each of
+    them once per group.
 
     Example: ``Movies ← Movie Directors → Directors`` — the reversed
     join ``Movies ← Movie Directors`` multiplies movie rows by the
-    number of directors, but grouping by ``Director`` makes each
-    ``(movie, director)`` pair unique, so ``COUNT(movie_id)`` is correct.
+    number of directors, and grouping by ``Director`` counts the movies
+    of each.
 
-    The check identifies junction tables by verifying the "new" table
-    (the one causing multiplication) reaches objects *beyond* the
-    multiplied table via directed joins.  If any of those "other side"
-    objects have a dimension in the GROUP BY, the fanout is resolved.
+    The check identifies junction tables by what the query joined *through*
+    the "new" table (the one causing multiplication): the objects its rows
+    name by a join.  If any of those "other side" objects have a
+    dimension in the GROUP BY, the fanout is resolved.  An object the model
+    reaches from the bridge but the query joined another way (a channel
+    joined to the fact directly) says nothing about the bridge's copies.
 
     Returns the junction table name if resolved, ``None`` otherwise.
     """
     # The "new" table being joined (causes multiplication of the base)
     new_table = step.from_object if step.reversed else step.to_object
 
-    # Objects reachable from the new table via directed joins
-    reachable = graph.descendants(new_table) | {new_table}
+    # "Other side" = the objects the junction's own rows name by a join (a
+    # movie's director), and what these lead to (the director's country).  Not
+    # an object one row per junction row, as the junction's own columns do not
+    # count either.  Two junction rows of one base row can share a group there,
+    # two directors of one country, or name one director twice: ``grain_dedup``
+    # aggregates the base's rows once per group.  A measure it does not
+    # deduplicate (*deduplicated* false) is counted once per junction row, and
+    # no group makes up for that.
+    if not deduplicated:
+        return None
+    named = {
+        s.to_object
+        for s in join_steps
+        if s.from_object == new_table and not s.reversed and s.cardinality != Cardinality.ONE_TO_ONE
+    }
+    onward = [s for s in join_steps if not s.reversed or s.cardinality == Cardinality.ONE_TO_ONE]
+    other_sides: set[str] = set().union(*(joined_beneath(onward, name) for name in named))
+    other_sides -= {multiplied_object, new_table}
+    return new_table if other_sides & dim_objects else None
 
-    # "Other side" = reachable objects excluding the multiplied base and
-    # the junction table itself.  These are the tables whose dimensions
-    # can disambiguate the fanout.
-    other_sides = reachable - {multiplied_object} - {new_table}
 
-    if other_sides & dim_objects:
-        return new_table
-    return None
+def _alike(name: str, join_steps: list[JoinStep]) -> set[str]:
+    """*name* and what the query joins to it one-to-one."""
+    return joined_beneath([s for s in join_steps if s.cardinality == Cardinality.ONE_TO_ONE], name)
 
 
 def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
@@ -208,6 +224,7 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
 
     # Dimension objects in the query (these become GROUP BY columns)
     dim_objects = {d.object_name for d in resolved.dimensions}
+    joined = {resolved.base_object} | {step.reached for step in resolved.join_steps}
 
     # Direct measures plus metric components, followed through nested derived
     # metrics — those inline into the same expression, so their leaves face the
@@ -219,15 +236,6 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
     for obj_name, obj in model.data_objects.items():
         for col_name in obj.columns:
             global_columns[col_name] = obj_name
-
-    # Lazy-create the JoinGraph (only when a fanout step is found)
-    _graph: JoinGraph | None = None
-
-    def _get_graph() -> JoinGraph:
-        nonlocal _graph
-        if _graph is None:
-            _graph = JoinGraph.of(model, use_path_names=resolved.use_path_names or None)
-        return _graph
 
     effective_measures = model.effective_measures
     for measure_name in unique_measures:
@@ -247,8 +255,18 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
             for obj_name, _col_name in col_refs:
                 source_objects.add(obj_name)
 
+        # An anchored measure is evaluated per row of its anchor, a shared key
+        # included (per customer), whose rows a join repeats as a fact's.
+        if anchor := resolved.anchored_measures.get(measure_name):
+            source_objects.add(anchor)
+
         if not source_objects:
             continue
+        # ``grain_dedup`` counts a row once per group when it reads every
+        # column the measure does on the query's joins, or, for an anchored
+        # measure, its anchor's rows: the conformed facts are joined per key.
+        counted = {anchor} if anchor else source_objects
+        deduplicated = counted <= joined
 
         # Check each join step for fanout
         for step in resolved.join_steps:
@@ -258,10 +276,15 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
                 # declared direction (swapped); the actual traversal
                 # origin (whose rows get multiplied) is to_object.
                 multiplied_object = step.to_object if step.reversed else step.from_object
-                if multiplied_object in source_objects:
+                repeated = _repeated_with(step, resolved, model, dim_objects)
+                if source_objects & ({multiplied_object} | repeated):
                     # Check if the junction table pattern resolves the fanout
                     junction = _fanout_resolved_by_group_by(
-                        step, multiplied_object, dim_objects, _get_graph()
+                        step,
+                        multiplied_object,
+                        dim_objects,
+                        resolved.join_steps,
+                        deduplicated,
                     )
                     if junction is not None:
                         # Warn for additive aggregations: grand totals may
@@ -317,6 +340,75 @@ def detect_fanout(resolved: ResolvedQuery, model: SemanticModel) -> None:
 
     if errors:
         raise FanoutError(errors=errors)
+
+
+def _repeated_with(
+    step: JoinStep, resolved: ResolvedQuery, model: SemanticModel, dim_objects: set[str]
+) -> set[str]:
+    """The objects whose rows ``step`` repeats besides its own origin.
+
+    The step multiplies the rows that lead to it: the base's, and with them
+    those of every object joined to the base one-to-one, on the way to the
+    step or beside it (a profile one row per sale). In ``Fact -> Account
+    -> Bridge`` (many-to-many) the bridge repeats each Account row, and so
+    each Fact row joined to it, though the step starts from Account. An
+    object reached by a forward many-to-one on the way is replicated already
+    and its measures deduplicated (``grain_dedup``), so it is not counted. A
+    step after one that multiplies rows already multiplies them again, but for
+    a bridge's own join to what the query groups by (``Movies <- Movie
+    Directors -> Directors``, both many-to-many), which tells its rows apart.
+    A way across two data sources is left to the federation planner, which
+    refuses it in its own words.
+    """
+    origin = step.to_object if step.reversed else step.from_object
+
+    def source(name: str) -> str | None:
+        # As ``federation.source_name`` reads it: a nested object's is its root's.
+        if name not in model.data_objects:
+            return None
+        root = model.data_objects[model.unnest_root(name)]
+        default = model.settings.default_data_source if model.settings else None
+        return root.data_source or default
+
+    into: dict[str, JoinStep] = {}
+    for other in resolved.join_steps:
+        into.setdefault(other.reached, other)
+    chain = [origin]
+    while chain[-1] in into and chain[-1] != resolved.base_object and len(chain) <= len(into):
+        parent = into[chain[-1]]
+        if (
+            _step_causes_fanout(parent)
+            and chain[-1] == origin
+            and not step.reversed
+            and _alike(step.reached, resolved.join_steps) & dim_objects
+        ):
+            return set()
+        chain.append(parent.to_object if parent.reversed else parent.from_object)
+    if len({source(name) for name in (*chain, step.from_object, step.to_object)}) > 1:
+        return set()
+    if chain[-1] != resolved.base_object:
+        return set()
+    # The base and everything joined to it one-to-one, a sibling of the way
+    # to the step included, except what the step itself brings in.
+    behind = {step.reached}
+    for other in resolved.join_steps:
+        if (other.to_object if other.reversed else other.from_object) in behind:
+            behind.add(other.reached)
+    repeated = {resolved.base_object}
+    grew = True
+    while grew:
+        grew = False
+        for other in resolved.join_steps:
+            origin_of = other.to_object if other.reversed else other.from_object
+            if (
+                other.cardinality == Cardinality.ONE_TO_ONE
+                and origin_of in repeated
+                and other.reached not in repeated
+                and other.reached not in behind
+            ):
+                repeated.add(other.reached)
+                grew = True
+    return repeated - {origin}
 
 
 def _dimensions_behind(step: JoinStep, resolved: ResolvedQuery) -> list[str]:

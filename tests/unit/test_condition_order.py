@@ -6,7 +6,7 @@
 
 Filters given in another order return the same rows; they must share a cache
 entry. Anything else that tells two queries apart must still give two keys,
-the joins above all: the order of the filters can pick a join path.
+the joins above all.
 """
 
 from __future__ import annotations
@@ -309,25 +309,35 @@ def _two_routes_model() -> SemanticModel:
     return model
 
 
-def test_filters_whose_order_picks_another_join_path_keep_two_keys() -> None:
-    """With C joined first, Dates is reached through C rather than A: other rows.
-
-    A key built from the query with its filters reordered gave both one entry,
-    and the second query was served the first one's rows.
-    """
-    a = {"field": "A Flag", "op": "equals", "value": 1}
-    c = {"field": "C Flag", "op": "equals", "value": 1}
-    dates = {"field": "Date Name", "op": "equals", "value": "target"}
-    paths = [{"source": "C", "target": "Dates", "pathName": "c_dates"}]
-    model = _two_routes_model()
-    one, two = (
-        CompilationPipeline().compile(
-            QueryObject.model_validate(
-                {"select": {"measures": ["Revenue"]}, "where": w, "usePathNames": paths}
-            ),
-            model,
-            "duckdb",
-        )
-        for w in ([dates, c, a], [c, dates, a])
+def _compile_two_routes(where: list[Any], paths: list[Any] | None) -> Any:
+    query: dict[str, Any] = {"select": {"measures": ["Revenue"]}, "where": where}
+    if paths:
+        query["usePathNames"] = paths
+    return CompilationPipeline().compile(
+        QueryObject.model_validate(query), _two_routes_model(), "duckdb"
     )
-    assert one.key_sql != two.key_sql
+
+
+_A = {"field": "A Flag", "op": "equals", "value": 1}
+_C = {"field": "C Flag", "op": "equals", "value": 1}
+_DATES = {"field": "Date Name", "op": "equals", "value": "target"}
+_C_PATH = [{"source": "C", "target": "Dates", "pathName": "c_dates"}]
+
+
+def test_filters_in_another_order_join_the_same_way_and_share_a_key() -> None:
+    """The order of the filters once picked the join path to Dates (through C
+    when C came first, else through A). Every object a query names is now
+    planned at once (``test_join_route_order``): both orders reach Dates
+    through C, the path the query names, and share one entry."""
+    one = _compile_two_routes([_DATES, _C, _A], _C_PATH)
+    two = _compile_two_routes([_C, _DATES, _A], _C_PATH)
+    assert one.key_sql == two.key_sql
+    assert '"C"."dates_id" = "Dates"."id"' in one.sql
+
+
+def test_another_join_path_is_another_key() -> None:
+    """Without the named path Dates is reached through A: other rows."""
+    named = _compile_two_routes([_DATES, _C, _A], _C_PATH)
+    unnamed = _compile_two_routes([_DATES, _C, _A], None)
+    assert '"A"."dates_id" = "Dates"."id"' in unnamed.sql
+    assert named.key_sql != unnamed.key_sql
