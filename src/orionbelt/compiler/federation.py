@@ -704,6 +704,15 @@ def _reaggregates(resolved: ResolvedQuery, model: SemanticModel) -> list[str]:
     return sorted(n for n in seen if model.metrics[n].type == MetricType.REAGGREGATE)
 
 
+def _metric_reads(model: SemanticModel, name: str) -> set[str]:
+    """The measures metric *name* reads: those of its formula or its
+    ``measure``, and those its ``having`` keeps its groups by."""
+    leaves = set(metric_leaf_measures(model, name))
+    for h in model.metrics[name].having:
+        leaves |= metric_leaf_measures(model, h.field) if h.field in model.metrics else {h.field}
+    return leaves
+
+
 def _per_dimensions(resolved: ResolvedQuery, model: SemanticModel) -> list[str]:
     """The dimensions the query's reaggregate metrics group their first stage by."""
     return list(
@@ -3316,13 +3325,7 @@ class _Planner:
         placed = {name: root for root, names in roots.items() for name in names}
         for name in _reaggregates(self.resolved, self.model):
             metric = self.model.metrics[name]
-            leaves = set(metric_leaf_measures(self.model, name))
-            for h in metric.having:
-                leaves |= (
-                    metric_leaf_measures(self.model, h.field)
-                    if (h.field in self.model.metrics)
-                    else {h.field}
-                )
+            leaves = _metric_reads(self.model, name)
             objects = {
                 o
                 for leaf in leaves
@@ -3368,10 +3371,20 @@ class _Planner:
             # it as a group of its own. Split, ``Returns Amount = 100 AND
             # Customer = 1`` left the customer to a measure whose context
             # excludes the returns' amount, which one database drops with it.
+            # A reaggregate metric's first stage is planned in the part too,
+            # its measure and those of its ``having`` under their contexts.
+            computed = sorted(
+                {
+                    leaf
+                    for name in measures
+                    for leaf in (
+                        _metric_reads(self.model, name) if name in self.model.metrics else {name}
+                    )
+                    if leaf in effective
+                }
+            )
             part_contexts = [
-                fc
-                for name in measures
-                if name in effective and (fc := effective[name].filter_context) is not None
+                fc for name in computed if (fc := effective[name].filter_context) is not None
             ]
             where: list[QueryFilterItem] = []
             applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]] = []
@@ -3399,7 +3412,7 @@ class _Planner:
                         ", ".join(sorted(missing)),
                         ", ".join(f"'{m}'" for m in measures),
                     )
-            self.check_contexts_apply(measures, applied_of)
+            self.check_contexts_apply(computed, applied_of)
             # The static filters the fact reaches, which its part applies.
             static: list[ModelFilter] = []
             for f in self.model.filters:

@@ -543,7 +543,9 @@ GROUP BY ALL
   `filterContext` keeps or drops an `and` group of the query's filters
   whole, as on one database: where a measure's context would keep or drop
   one of the group's conditions otherwise than the group, its part applies
-  the group whole, and otherwise each condition apart, as above. Where a
+  the group whole, and otherwise each condition apart, as above. A
+  `reaggregate` metric's measure, and the measures of its `having`, count
+  as the part's measures there. Where a
   part can apply only some of such a group's conditions, the query is
   refused. Without
   dimensions, a `filterContext` measure keeps its value where no row of its

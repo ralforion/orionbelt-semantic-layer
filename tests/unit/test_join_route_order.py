@@ -7619,6 +7619,25 @@ def _customer_facts_model(
                     "per": ["Return ID"],
                     "aggregation": "max",
                 },
+                **{
+                    f"Most {measure}": {
+                        "type": "reaggregate",
+                        "measure": measure,
+                        "per": ["Customer"],
+                        "aggregation": "sum",
+                    }
+                    for measure in ("Refunds Excluding", "Refunds Of Customers")
+                },
+                **{
+                    f"Refunds Where {measure} Over 250": {
+                        "type": "reaggregate",
+                        "measure": "Refunds",
+                        "per": ["Customer"],
+                        "aggregation": "sum",
+                        "having": [{"field": measure, "op": "gt", "value": 250}],
+                    }
+                    for measure in ("Refunds Excluding", "Refunds Of Customers")
+                },
                 "Most Shipped To A Buyer": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -8612,6 +8631,55 @@ def test_a_filter_context_keeps_or_drops_a_filter_group_whole_over_two_sources(
     assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
     sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
     assert _combined(two, query, sources) == expected
+
+
+_AMOUNT_100 = _is("Returns.Returns Amount", 100)
+
+
+@pytest.mark.parametrize(
+    ("metric", "where", "expected"),
+    [
+        (
+            "Most Refunds Excluding",
+            _both(_AMOUNT_100, _is("Shipments.Shipments ID", 1)),
+            [(60, 300)],
+        ),
+        (
+            "Most Refunds Of Customers",
+            _both(_AMOUNT_100, _is("Customers.Customers ID", 1)),
+            [(10, 100)],
+        ),
+        (
+            "Refunds Where Refunds Excluding Over 250",
+            _both(_AMOUNT_100, _is("Shipments.Shipments ID", 1)),
+            [(60, 100)],
+        ),
+        (
+            "Refunds Where Refunds Of Customers Over 250",
+            _both(_AMOUNT_100, _is("Customers.Customers ID", 1)),
+            [(10, None)],
+        ),
+    ],
+    ids=["measure-excluding", "measure-keeping", "having-excluding", "having-keeping"],
+)
+def test_a_reaggregate_over_a_filter_context_keeps_or_drops_a_filter_group_whole(
+    metric: str, where: dict[str, Any], expected: list[tuple[Any, ...]]
+) -> None:
+    """The orders on another data source; customer 1 has a second return,
+    of 200. A reaggregate metric's first stage is planned in the returns'
+    part, its measure and the measures of its ``having`` under their filter
+    contexts, which keep or drop an AND group whole: excluding the returns'
+    amount drops ``Returns Amount = 100 AND Shipment = 1``, and customer 1's
+    refunds are 300; keeping only the customer keeps ``Returns Amount = 100
+    AND Customer = 1``, and they are 100. The part split the group, as no
+    measure it selects has a filter context: 100 and 300, and the ``having``
+    kept the wrong customers."""
+    setup = _CUSTOMER_FACTS_SETUP + "INSERT INTO returns VALUES (4, 1, 3, 200);\n"
+    query = {"select": {"measures": ["Ordered", metric]}, "where": [where]}
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, setup, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    assert _combined(two, query, {"shop": setup, "crm": setup}) == expected
 
 
 _RETURN_NOT_SET = {"field": "Returns.Returns ID", "op": "notset"}
