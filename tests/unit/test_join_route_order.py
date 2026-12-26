@@ -2273,8 +2273,11 @@ def test_a_role_only_the_conformed_fact_reaches_filters_that_fact(
     assert rows == [(200,)]
 
 
-def _combined(model: SemanticModel, query: dict[str, Any], sources: dict[str, str]) -> list[Any]:
-    """The rows of a federated *query*, each source a database set up by its SQL."""
+def _combined(
+    model: SemanticModel, query: dict[str, Any], sources: dict[str, str], *, sort: bool = True
+) -> list[Any]:
+    """The rows of a federated *query*, each source a database set up by its SQL;
+    sorted, unless *sort* is false."""
     compiled = CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
     assert compiled.federation is not None, compiled.sql
     databases = {name: duckdb.connect() for name in sources}
@@ -2284,7 +2287,8 @@ def _combined(model: SemanticModel, query: dict[str, Any], sources: dict[str, st
     for leg in compiled.federation.legs:
         assert leg.data_source is not None
         combine.register(leg.name, databases[leg.data_source].sql(leg.sql).to_arrow_table())
-    return sorted(combine.execute(compiled.sql).fetchall(), key=str)
+    rows = combine.execute(compiled.sql).fetchall()
+    return sorted(rows, key=str) if sort else rows
 
 
 def test_a_source_only_a_union_leg_passes_through_is_seen() -> None:
@@ -8680,6 +8684,58 @@ def test_a_reaggregate_over_a_filter_context_keeps_or_drops_a_filter_group_whole
     assert _outcome(one, setup, query) == expected
     two = _customer_facts_model(return_shipments=True, orders_source="crm")
     assert _combined(two, query, {"shop": setup, "crm": setup}) == expected
+
+
+_BY_REFUNDS = [(1, 10, 25), (4, None, 70), (2, 50, None)]
+
+
+@pytest.mark.parametrize("key", ["Refunds", "Most Refunds Excluding"])
+@pytest.mark.parametrize(
+    ("direction", "limit", "expected"),
+    [
+        ("desc", None, _BY_REFUNDS),
+        ("asc", None, [_BY_REFUNDS[1], _BY_REFUNDS[0], _BY_REFUNDS[2]]),
+        ("desc", 2, _BY_REFUNDS[:2]),
+    ],
+    ids=["desc", "asc", "desc-limit"],
+)
+def test_a_measure_the_query_only_sorts_by_adds_no_row_over_two_sources(
+    key: str, direction: str, limit: int | None, expected: list[tuple[Any, ...]]
+) -> None:
+    """The orders on another data source; customer 1 has a second return,
+    of 200. Ordered and shipped per customer, sorted by the customers'
+    refunds, or their sum per customer, neither selected: one database
+    joins the query with the key selected to the query's rows, and adds
+    none, customer 3's returns without an order or a shipment included.
+    Over two sources the returns' refunds were refused, as of a fact no
+    selected measure is of, and the metric, in the shipments' part through
+    the return each shipment has, brought customer 3 in as a row."""
+    setup = _CUSTOMER_FACTS_SETUP + "INSERT INTO returns VALUES (4, 1, 3, 200);\n"
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": key, "direction": direction}],
+        **({"limit": limit} if limit else {}),
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, setup, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    assert _combined(two, query, {"shop": setup, "crm": setup}, sort=False) == expected
+
+
+@pytest.mark.parametrize("key", ["Customers Counted", "Customer Total Fixed"])
+def test_a_measure_the_query_only_sorts_by_through_another_fact_is_refused(key: str) -> None:
+    """The orders on another data source, by customer and return: one
+    database counts the customers through the returns, which reach both
+    dimensions, or computes their total from them, as no customers' part
+    does. Sorted by one, the query is refused, as when it is selected."""
+    query = {
+        "select": {"dimensions": ["Customer", "Return ID"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": key, "direction": "desc"}],
+    }
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
 
 
 _RETURN_NOT_SET = {"field": "Returns.Returns ID", "op": "notset"}

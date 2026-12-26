@@ -6612,31 +6612,25 @@ class TestMeasuresOfIndependentFacts:
         (error,) = caught.value.errors
         assert error.code == "FEDERATION_MULTI_FACT"
 
-    def test_ordered_by_a_measure_of_a_third_fact_is_refused(
-        self, independent_files: dict[str, dict[str, str]]
+    @pytest.mark.parametrize("direction", ["desc", "asc"])
+    @pytest.mark.parametrize("limit", [None, 1])
+    def test_ordered_by_a_measure_of_a_third_fact(
+        self, independent_files: dict[str, dict[str, str]], direction: str, limit: int | None
     ) -> None:
-        """The returns join the orders, which reach none of them: their count,
-        selected, is a part of its own."""
-        query = {
+        """The returns join the orders, which reach none of them: their count
+        is each region's sort key, as one database joins the query with it
+        selected to the query's rows, and adds no row. It is computed in a
+        part of values of the returns, which gives it to the groups the other
+        parts hold."""
+        query: dict[str, Any] = {
             "select": BY_REGION_BOTH,
-            "orderBy": [{"field": "Returns Count", "direction": "desc"}],
+            "orderBy": [{"field": "Returns Count", "direction": direction}],
+            **({"limit": limit} if limit else {}),
         }
 
-        with pytest.raises(ResolutionError) as caught:
-            _compile(independent_model(True), query)
-
-        (error,) = caught.value.errors
-        assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
-        assert error.hint == "Select the measure, or order by a measure of a selected fact."
         paths = independent_files["crm"]
-        selected = {
-            "select": {
-                "dimensions": ["Region"],
-                "measures": [*REVENUE_AND_TICKETS, "Returns Count"],
-            }
-        }
-        single = _run_on(paths, independent_model(False), selected)
-        assert _run_on(paths, independent_model(True), selected) == single
+        single = _run_on(paths, independent_model(False), query, sort=False)
+        assert _run_on(paths, independent_model(True), query, sort=False) == single
         assert single
 
 

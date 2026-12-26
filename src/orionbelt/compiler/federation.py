@@ -3127,9 +3127,13 @@ class _Planner:
         reach. ``None`` where one island holds the facts: its leg unions them
         itself.
 
-        A measure the query only orders by is a part's whose fact reaches its
-        objects; one of another fact is refused: its groups would be rows of
-        the query, where one database's are its sort keys alone.
+        A measure or a reaggregate metric the query only orders by gives
+        each row its sort key and adds no row of its own: one database joins
+        the query's rows to the same query with it selected (``order_only``).
+        It is computed in a part of values of its own fact (:class:`_Part`),
+        which gives each group the other parts hold its value, NULL on the
+        dimensions that fact does not reach, as one database's union of the
+        facts has it.
         """
         if not self.resolved.requires_cfl or self.query.select.is_raw:
             return None
@@ -3186,13 +3190,14 @@ class _Planner:
         for resolved_filter in self.resolved.where_filters:
             collect_table_refs(resolved_filter.expression, wanted)
             collect_correlated_tables(resolved_filter.expression, wanted)
+
         # It stays at the object where the object reaches them itself, or
         # where that one is one of its one-to-one extensions
         # (``JoinGraph.leg_reach``): one database's leg is never widened there.
-        for start, names in sorted(roots.items()):
+        def check_lead(start: str, names: list[str]) -> None:
             own = part_reach(start)
             if wanted <= own:
-                continue
+                return
             lead = graph.find_common_root(wanted | {start})
             extension = lead in own - graph.descendants(start)
             if names and lead and lead != start and start in reach(lead) and not extension:
@@ -3204,9 +3209,8 @@ class _Planner:
                     hint="Query the measure beside the measures of one fact.",
                 )
 
-        def home(name: str) -> str | None:
-            sources = measure_row_objects(effective[name])
-            return next((root for root in sorted(roots) if sources <= reach(root)), None)
+        for start, names in sorted(roots.items()):
+            check_lead(start, names)
 
         def context_home(name: str) -> str:
             """The part computing filter-context measure *name*, a scan of its
@@ -3287,18 +3291,32 @@ class _Planner:
             roots[fact] = []
             return fact
 
+        # A measure the query only orders by is its fact's sort key (by root,
+        # computed in a part of values). In a part of another fact it was a
+        # measure of that part, and the groups it brought were rows of the
+        # query: the customers without an order, ordered by a count of them.
+        sort_keys: dict[str, list[str]] = {}
         for name in sorted(self.resolved.order_only_measures & effective.keys()):
-            if (root := home(name)) is None:
+            if not (key_fact := fact_of(name)):
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
-                    f"The query is ordered by measure '{name}', of a fact none of its "
-                    "selected measures is of",
-                    hint="Select the measure, or order by a measure of a selected fact.",
+                    f"The query is ordered by measure '{name}', which reads data objects "
+                    "of no one fact",
+                    hint="Select the measure, or order by a measure of one fact.",
                 )
-            roots[root].append(name)
+            sort_keys.setdefault(key_fact, []).append(name)
+        # Its part starts at its fact, as a selected measure's does, and a
+        # filter context of its own groups it by every dimension of the query
+        # (:meth:`check_context_grain`): by customer and return, one database
+        # counts the customers through the returns, or computes their total
+        # from them, as no customers' part does.
+        for start, names in sorted(sort_keys.items()):
+            check_lead(start, names)
+            for name in sorted(contexts & set(names)):
+                self.check_context_grain(name, part_reach(start))
         # A measure with a filter context is a scan of its own on one database,
         # in no union leg: it is computed in the part of the fact it reads.
-        grouped = {name for names in roots.values() for name in names}
+        grouped = {name for names in [*roots.values(), *sort_keys.values()] for name in names}
         for name in sorted(contexts - grouped):
             root = context_home(name)
             grain_reach = part_reach(root)
@@ -3325,10 +3343,18 @@ class _Planner:
             }
             for entry in metric.per:
                 objects |= self._dimension_objects(reaggregate_per_ref(self.model, entry).name)
-            root = placed.get(name) or next(
-                (r for r in sorted(roots) if objects <= stage_reach(r)), None
-            )
-            if root is None or not objects <= stage_reach(root):
+            sort_key = name in self.resolved.order_only_measures
+            stage_root: str | None
+            if sort_key:
+                # One the query only orders by is its own fact's sort key.
+                stage_root = (
+                    next(iter(objects)) if len(objects) == 1 else graph.find_common_root(objects)
+                )
+            else:
+                stage_root = placed.get(name) or next(
+                    (r for r in sorted(roots) if objects <= stage_reach(r)), None
+                )
+            if stage_root is None or not objects <= stage_reach(stage_root):
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measures of independent facts on several data sources are combined, "
@@ -3336,12 +3362,16 @@ class _Planner:
                     "several of the facts, which is not supported yet",
                     hint="Reaggregate, and keep by, the measures of one fact.",
                 )
-            if name not in placed:
-                roots[root].append(name)
-            self.check_stage_one(name, stage_reach(root))
+            if sort_key:
+                sort_keys.setdefault(stage_root, []).append(name)
+            elif name not in placed:
+                roots[stage_root].append(name)
+            self.check_stage_one(name, stage_reach(stage_root))
         self.check_parts(across)
         parts = []
-        for root, measures in sorted(roots.items()):
+        for root in sorted(roots.keys() | sort_keys.keys()):
+            measures = roots.get(root, [])
+            keys = sort_keys.get(root, [])
             fact = part_reach(root)
             select = QuerySelect(
                 dimensions=[
@@ -3368,7 +3398,7 @@ class _Planner:
             computed = sorted(
                 {
                     leaf
-                    for name in measures
+                    for name in [*measures, *keys]
                     for leaf in (
                         metric_leaf_measures(self.model, name)
                         if name in self.model.metrics
@@ -3404,7 +3434,7 @@ class _Planner:
                     report_unapplied_query_filter(
                         self.resolved.warnings,
                         ", ".join(sorted(missing)),
-                        ", ".join(f"'{m}'" for m in measures),
+                        ", ".join(f"'{m}'" for m in [*measures, *keys]),
                     )
             self.check_contexts_apply(computed, applied_of)
             # The static filters the fact reaches, which its part applies.
@@ -3419,7 +3449,7 @@ class _Planner:
                         self.resolved.warnings,
                         None,
                         ", ".join(sorted(missing)),
-                        ", ".join(f"'{m}'" for m in measures),
+                        ", ".join(f"'{m}'" for m in [*measures, *keys]),
                     )
             # The combine step fills the periods of the union, as one database
             # fills its query's (``fill_wrap``).
@@ -3433,10 +3463,24 @@ class _Planner:
             }
             if not select.dimensions:
                 update["grouping"] = None
-            fact_parts = [
-                _Part(self.query.model_copy(update={"select": select, **update}), self.model, root),
-                *self.context_parts(root, select, where, static, update),
-            ]
+            fact_parts = []
+            if root in roots:
+                fact_parts += [
+                    _Part(
+                        self.query.model_copy(update={"select": select, **update}), self.model, root
+                    ),
+                    *self.context_parts(root, select, where, static, update),
+                ]
+            if keys:
+                sorting = select.model_copy(update={"measures": keys})
+                fact_parts.append(
+                    _Part(
+                        self.query.model_copy(update={"select": sorting, **update}),
+                        self.model,
+                        root,
+                        values=True,
+                    )
+                )
             # Under a rollup or cube, a part's grand total stands for no rows
             # of an empty fact: each part counts them (:func:`_in_grouping_sets`).
             # So does a part reaching none of the query's dimensions, whose one
