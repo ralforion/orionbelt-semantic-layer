@@ -8807,20 +8807,22 @@ def test_a_measure_the_query_sorts_by_whose_fact_has_a_part_is_computed_there(
     assert _combined(two, query, sources, sort=False) == expected
 
 
-def test_a_metric_only_a_sort_key_reads_adds_no_row_over_two_sources() -> None:
-    """The orders on another data source. Sorted by a metric over the most
-    big returns per customer, the reaggregate it reads was computed in a
-    part of rows, which brought customer 3 in. It is part of the sort key."""
+@pytest.mark.parametrize("metric", ["Most Big Returns Again", "Double Fixed"])
+def test_a_metric_the_query_only_sorts_by_is_refused_over_two_sources(metric: str) -> None:
+    """The orders on another data source. A derived metric is computed in
+    the combine step from the union's columns: sorted by and not selected,
+    its measures were no column there (an unknown measure), or the
+    reaggregate it reads was computed in a part of rows, which brought
+    customer 3 in. Refused: selected, it is computed as such."""
     query = {
         "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
-        "orderBy": [{"field": "Most Big Returns Again", "direction": "desc"}],
+        "orderBy": [{"field": metric, "direction": "desc"}],
     }
-    one = _customer_facts_model(return_shipments=True)
-    single = _outcome(one, _CUSTOMER_FACTS_SETUP, query)
-    assert sorted(single, key=str) == [(1, 10, 25), (2, 50, None), (4, None, 70)]
     two = _customer_facts_model(return_shipments=True, orders_source="crm")
-    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
-    assert _combined(two, query, sources) == sorted(single, key=str)
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert raised.value.errors[0].hint == "Select the metric to order by it."
 
 
 _CUSTOMER_5 = "INSERT INTO customers VALUES (5, 2);\nINSERT INTO shipments VALUES (4, 5, 600);\n"
@@ -8845,16 +8847,8 @@ _CUSTOMER_5 = "INSERT INTO customers VALUES (5, 2);\nINSERT INTO shipments VALUE
             None,
             [(4, None, 100), (1, 10, 100), (2, 50, None), (3, None, 400)],
         ),
-        (
-            "",
-            ["Ordered", "Shipped"],
-            [{"field": "Double Fixed", "direction": "desc"}],
-            [],
-            None,
-            [(4, None, 70), (1, 10, 25), (2, 50, None)],
-        ),
     ],
-    ids=["fixed-of-a-third-fact", "reaggregate-of-another-fact", "derived-metric"],
+    ids=["fixed-of-a-third-fact", "reaggregate-of-another-fact"],
 )
 def test_a_sort_key_over_two_sources_sorts_as_on_one(
     setup: str,
@@ -8869,9 +8863,7 @@ def test_a_sort_key_over_two_sources_sorts_as_on_one(
     1's 25 outside a filter on the shipments' amount, as its scan does on
     one database; a reaggregate of the shipments per return is computed in
     a part of values of its own, not in the returns' part, where customer
-    5, with a shipment alone, became a row; and a derived metric sorted by
-    reads its measure as a column of the combine step, where it was an
-    unknown measure."""
+    5, with a shipment alone, became a row."""
     data = _CUSTOMER_FACTS_SETUP + setup
     query: dict[str, Any] = {
         "select": {"dimensions": ["Customer"], "measures": measures},

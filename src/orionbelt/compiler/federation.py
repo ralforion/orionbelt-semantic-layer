@@ -3300,6 +3300,7 @@ class _Planner:
         # as on main: its filter context's values outside the query's filters
         # too (:meth:`context_parts`). A measure the query computes anyway,
         # for a metric it selects, is placed as such.
+        self.check_sort_metrics()
         sort_only = self.sort_only()
         sort_keys: dict[str, list[str]] = {}
         for name in sorted(sort_only & effective.keys()):
@@ -3566,6 +3567,29 @@ class _Planner:
             ]
         )
         return read(self.resolved.order_only_measures) - needed
+
+    def check_sort_metrics(self) -> None:
+        """Raise where the query orders by a metric it does not select, other
+        than a ``reaggregate`` metric, which a part computes.
+
+        A derived, cumulative, window or period-over-period metric is
+        computed in the combine step from the union's columns: one the query
+        only orders by needs its measures as columns, of facts no part may
+        read (revenue per ticket, beside revenue alone, read no ticket), its
+        periods at the grain the query selects (a rolling window counted
+        days), the rows its window looks back to (the day before a filter on
+        the date) and the periods only another fact has (a lag over the
+        refunds' months). Refused: selected, it is computed as such.
+        """
+        for name in sorted(self.resolved.order_only_measures):
+            metric = self.model.metrics.get(name)
+            if metric is not None and metric.type != MetricType.REAGGREGATE:
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measures of independent facts on several data sources are combined, "
+                    f"and the query is ordered by metric '{name}', which it does not select",
+                    hint="Select the metric to order by it.",
+                )
 
     def check_sort_key(self, name: str, fact: str | None) -> None:
         """Raise where measure or metric *name*, which the query only orders
@@ -4483,8 +4507,6 @@ class _Planner:
         for item in self.query.having:
             names |= {f for f in _filter_fields(item) if f in effective}
         names |= {o.field for o in self.query.order_by if o.field in effective}
-        # And what a metric the query only orders by reads, as a column.
-        names |= self.sort_only() & effective.keys()
         return names
 
     def contexts(self) -> list[FilterContext]:

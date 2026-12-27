@@ -6633,6 +6633,30 @@ class TestMeasuresOfIndependentFacts:
         assert _run_on(paths, independent_model(True), query, sort=False) == single
         assert single
 
+    @pytest.mark.parametrize("selected", [False, True], ids=["sorted-by", "selected"])
+    def test_ordered_by_a_cumulative_metric_it_does_not_select_is_refused(
+        self, selected: bool
+    ) -> None:
+        """A rolling window is computed in the combine step over the union's
+        periods: sorted by and not selected, it counted days at a monthly
+        grain. Refused; selected, it is computed as such."""
+        measures = [*REVENUE_AND_TICKETS, *(["Rolling Orders"] if selected else [])]
+        query = {
+            "select": {"dimensions": ["Order Date:month"], "measures": measures},
+            "orderBy": [{"field": "Rolling Orders", "direction": "desc"}, {"field": "Order Date"}],
+            "limit": 2,
+        }
+
+        if selected:
+            assert _compile(independent_model(True), query).federation
+            return
+        with pytest.raises(ResolutionError) as caught:
+            _compile(independent_model(True), query)
+
+        (error,) = caught.value.errors
+        assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
+        assert error.hint == "Select the metric to order by it."
+
     def test_ordered_by_a_measure_of_a_third_fact_under_fill_is_refused(self) -> None:
         """A part of values gives the returns' count to the groups the other
         parts hold, and a period ``fill`` adds after the union holds none:
