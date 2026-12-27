@@ -34,7 +34,9 @@ _MAX_DEPTH = 20
 # an anchor name.
 _ANCHOR_RE = re.compile(r"(?:^|[\s\-:])&(\w+)", re.MULTILINE)
 # Lines starting with optional whitespace + # are full-line comments.
-_COMMENT_LINE_RE = re.compile(r"^\s*#.*$", re.MULTILINE)
+# Leading space on the comment's own line only: ``\s*`` would run over a block of
+# blank lines once from each of them.
+_COMMENT_LINE_RE = re.compile(r"^[^\S\n]*#.*$", re.MULTILINE)
 
 
 class YAMLSafetyError(Exception):

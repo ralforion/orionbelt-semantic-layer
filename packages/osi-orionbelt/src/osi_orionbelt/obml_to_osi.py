@@ -114,7 +114,7 @@ def _engine_measure_columns(obml: dict[str, Any]) -> set[tuple[str, str]]:
     return found
 
 
-_QUALIFIED_PARTS = re.compile(r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}")
+_QUALIFIED_PARTS = re.compile(r"\{\[([^\]{]+)\]\.\[([^\]{]+)\]\}")
 # OBML join type -> Ossie relationship cardinality (apache/ossie#794). An OBML
 # join goes from ``from`` to ``to``; Ossie has no many-to-many.
 _JOIN_TYPE_TO_CARDINALITY = {"many-to-one": "ManyToOne", "one-to-one": "OneToOne"}

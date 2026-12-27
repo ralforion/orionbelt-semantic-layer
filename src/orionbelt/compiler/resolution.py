@@ -70,7 +70,7 @@ from orionbelt.compiler.type_resolver import (
     resolve_measure_data_type,
 )
 from orionbelt.models.errors import SemanticError
-from orionbelt.models.expressions import find_qualified_refs, substitute_placeholders
+from orionbelt.models.expressions import MEASURE_REF, find_qualified_refs, substitute_placeholders
 from orionbelt.models.query import (
     CoalesceDimension,
     DimensionRef,
@@ -163,7 +163,13 @@ def parse_column_expression(
     that parsed the body its own way could answer differently from the compiler
     that has to build it, and then the load-time answer would mean nothing.
     """
-    expr_str = column.expression or ""
+    return parse_expression(
+        tokenize_measure_expression(qualified_column_expression(column, obj), model)
+    )
+
+
+def qualified_column_expression(column: DataObjectColumn, obj: DataObject) -> str:
+    """A computed column's body with each ``{name}`` as ``{[obj.name].[name]}``."""
 
     def _sub(match: re.Match[str]) -> str:
         name = match.group(1).strip()
@@ -171,8 +177,7 @@ def parse_column_expression(
             return f"{{[{obj.name}].[{name}]}}"
         return match.group(0)
 
-    rewritten = substitute_placeholders(expr_str, _sub)
-    return parse_expression(tokenize_measure_expression(rewritten, model))
+    return substitute_placeholders(column.expression or "", _sub)
 
 
 def _build_computed_column_expr(
@@ -1345,7 +1350,7 @@ def aggregated_facts(model: SemanticModel, graph: JoinGraph, name: str) -> set[s
         MetricType.REAGGREGATE,
     ):
         return aggregated_facts(model, graph, metric.measure)
-    refs = re.findall(r"\{\[([^\]]+)\]\}", metric.expression or "")
+    refs = MEASURE_REF.findall(metric.expression or "")
     return set().union(*(aggregated_facts(model, graph, ref) for ref in refs))
 
 
@@ -3893,7 +3898,7 @@ class QueryResolver:
             if metric.measure:
                 result.update(self._get_measure_join_objects(ctx, metric.measure))
             if metric.expression:
-                for ref_name in re.findall(r"\{\[([^\]]+)\]\}", metric.expression):
+                for ref_name in MEASURE_REF.findall(metric.expression):
                     result.update(self._get_measure_join_objects(ctx, ref_name))
         return result
 
@@ -4721,7 +4726,7 @@ class QueryResolver:
                 result.update(self._get_measure_source_objects(ctx, metric.measure))
             elif metric.expression:
                 # Derived or PoP metric: parse expression for measure references
-                measure_refs = re.findall(r"\{\[([^\]]+)\]\}", metric.expression)
+                measure_refs = MEASURE_REF.findall(metric.expression)
                 for ref_name in measure_refs:
                     result.update(self._get_measure_source_objects(ctx, ref_name))
 

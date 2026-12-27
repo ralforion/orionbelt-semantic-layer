@@ -429,11 +429,13 @@ _EXPONENT = re.compile(r"[eE]")
 
 # ``{Sibling}`` and ``{[Data Object].[Column]}`` in an OBML computed column, as
 # OBML reads them (``models/expressions.py``): a sibling name starts with a word
-# character and holds no ``}``; a string literal holds no reference.
-SIBLING_REF = re.compile(r"\{(\w[^}]*)\}")
-QUALIFIED_REF = re.compile(r"\{\[[^\]]+\]\.\[[^\]]+\]\}")
+# character and holds no brace; a string literal holds no reference. No name runs
+# over the ``{`` of the next reference: repeated unclosed openings would then take
+# quadratic time.
+SIBLING_REF = re.compile(r"\{(\w[^{}]*)\}")
+QUALIFIED_REF = re.compile(r"\{\[[^\]{]+\]\.\[[^\]{]+\]\}")
 # ``{[Measure]}`` in a metric formula.
-MEASURE_REF = re.compile(r"\{\[[^\]]+\]\}")
+MEASURE_REF = re.compile(r"\{\[[^\]{]+\]\}")
 SQL_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
 # A name OBML resolves as itself: it strips the name and writes it into
 # ``{[Data Object].[name]}``, which ends at the first ``]``; a bare number is
@@ -456,7 +458,7 @@ _OBML_WORDS = frozenset(
 )
 # An expression's tokens as OBML's call scanner sees them: a string literal or a
 # reference whole, a word, or one character.
-_TOKEN = re.compile(r"'(?:[^']|'')*'|\{[^}]*\}|[A-Za-z_]\w*|\S")
+_TOKEN = re.compile(r"'(?:[^']|'')*'|\{[^{}]*\}|[A-Za-z_]\w*|\S")
 _FUNCTION_TABLE = Path(__file__).resolve().parent / "schemas" / "obml-functions.json"
 
 

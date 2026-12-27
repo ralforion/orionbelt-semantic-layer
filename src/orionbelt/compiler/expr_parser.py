@@ -71,6 +71,7 @@ from orionbelt.ast.nodes import (
 # scanner holding its own shorter copy was the mirror image of that.
 from orionbelt.models.expressions import (
     BOOLEAN_KEYWORDS,
+    QUALIFIED_COLUMN_REF,
     SQL_KEYWORDS,
     substitute_placeholders,
 )
@@ -140,8 +141,6 @@ _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 # ---------------------------------------------------------------------------
 # Tokenization
 # ---------------------------------------------------------------------------
-
-_MEASURE_REF_PATTERN = re.compile(r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}", re.DOTALL)
 
 
 def _tokenize_common(formula: str, tokens: list[_Token], start: int) -> int:
@@ -242,10 +241,18 @@ def tokenize_metric_formula(formula: str) -> list[_Token]:
     return tokens
 
 
+#: The most tokens an expression may come to once the computed columns it names
+#: are inlined. A column naming another twice doubles it, so a few dozen short
+#: columns would otherwise expand past any memory.
+MAX_EXPANDED_TOKENS = 100_000
+
+
 def tokenize_measure_expression(
     formula: str,
     model: SemanticModel,
     _seen: frozenset[tuple[str, str]] = frozenset(),
+    *,
+    inlined: list[tuple[str, str]] | None = None,
 ) -> list[_Token]:
     """Tokenize a measure expression with ``{[DataObject].[Column]}`` references.
 
@@ -262,13 +269,19 @@ def tokenize_measure_expression(
       label as the source name (downstream renderer surfaces an
       empty-identifier error or treats the label as the column code,
       matching pre-v2.6.1 behaviour for that path).
+
+    With *inlined* given, no computed column is expanded: each one stands as a
+    single token and its ``(data object, column)`` is appended to the list, once
+    per reference. The validator adds up sizes that way before it expands any.
+
+    Raises ``ValueError`` past :data:`MAX_EXPANDED_TOKENS`.
     """
     tokens: list[_Token] = []
     i = 0
     while i < len(formula):
         ch = formula[i]
         if ch == "{" and i + 1 < len(formula) and formula[i + 1] == "[":
-            m = _MEASURE_REF_PATTERN.match(formula, i)
+            m = QUALIFIED_COLUMN_REF.match(formula, i)
             if m:
                 # Stripped, because the scanners that discover dependencies and
                 # validate references strip too. Leaving the padding on here
@@ -277,7 +290,10 @@ def tokenize_measure_expression(
                 obj_name, col_name = m.group(1).strip(), m.group(2).strip()
                 obj = model.data_objects.get(obj_name)
                 column = obj.columns.get(col_name) if obj else None
-                if column is not None and column.expression:
+                if column is not None and column.expression and inlined is not None:
+                    inlined.append((obj_name, col_name))
+                    tokens.append(_Token(kind="colref", value=f"{obj_name}\0{col_name}\0"))
+                elif column is not None and column.expression:
                     key = (obj_name, col_name)
                     if key in _seen:
                         raise RecursionError(
@@ -316,6 +332,11 @@ def tokenize_measure_expression(
                     tokens.append(_Token(kind="lparen", value="("))
                     tokens.extend(inner_tokens)
                     tokens.append(_Token(kind="rparen", value=")"))
+                    if len(tokens) > MAX_EXPANDED_TOKENS:
+                        raise ValueError(
+                            f"it expands to more than {MAX_EXPANDED_TOKENS:,} tokens "
+                            f"with the computed columns it names"
+                        )
                 elif obj is not None and obj.is_nested:
                     # A nested object's column is not a column reference at all
                     # on every engine - Snowflake reads a VARIANT path - and the

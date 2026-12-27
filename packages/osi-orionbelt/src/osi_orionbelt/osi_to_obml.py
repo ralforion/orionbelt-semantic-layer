@@ -637,7 +637,7 @@ class OSItoOBML:
                 ref["column"] = rename(ref.get("dataObject", ""), ref.get("column", ""))
             if measure.get("expression"):
                 measure["expression"] = re.sub(
-                    r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}",
+                    r"\{\[([^\]{]+)\]\.\[([^\]{]+)\]\}",
                     lambda m: "{[" + m.group(1) + "].[" + rename(m.group(1), m.group(2)) + "]}",
                     measure["expression"],
                 )
@@ -2393,7 +2393,7 @@ class OSItoOBML:
         except Exception:
             pass
         normalized = re.sub(
-            r"\[([^\]]+)\]",
+            r"\[([^\[\]]+)\]",
             lambda mm: '"' + mm.group(1).replace('"', '""') + '"',
             expr_text,
         )

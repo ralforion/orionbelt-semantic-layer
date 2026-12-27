@@ -29,13 +29,12 @@ A column that is a computed ``expression`` depends on the columns it reads.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 
 from orionbelt.compiler.federation import source_name
 from orionbelt.compiler.pipeline import CompilationResult
-from orionbelt.models.expressions import find_placeholders, find_qualified_refs
+from orionbelt.models.expressions import MEASURE_REF, find_placeholders, find_qualified_refs
 from orionbelt.models.query import (
     CoalesceDimension,
     QueryFilter,
@@ -51,8 +50,6 @@ from orionbelt.models.semantic import (
     RuleCondition,
     SemanticModel,
 )
-
-_MEASURE_REF = re.compile(r"\{\[([^\]]+)\]\}")
 
 #: Node kinds, in the order the Mermaid legend lists them.
 KINDS = ("data_object", "column", "dimension", "measure", "metric", "rule", "union", "query")
@@ -434,7 +431,7 @@ class LineageBuilder:
         node = self._node("metric", name, met.type.value if met.type else None)
         if not self._once(node):
             return node
-        refs = _MEASURE_REF.findall(met.expression or "")
+        refs = MEASURE_REF.findall(met.expression or "")
         if met.measure:
             refs.append(met.measure)
         for ref in refs:

@@ -30,15 +30,22 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 
-COMPUTED_PLACEHOLDER = re.compile(r"\{(\w[^}]*)\}")
+# A pattern here never lets a name run over the ``{`` that opens the next
+# reference. If it could, a body of repeated unclosed openings would be read to
+# its end once per opening, which takes quadratic time.
+
+COMPUTED_PLACEHOLDER = re.compile(r"\{(\w[^{}]*)\}")
 """``{ColumnName}`` placeholder inside a computed-column expression body.
 
 Requires a word character after the brace, so the qualified
 :data:`QUALIFIED_COLUMN_REF` form passes through untouched.
 """
 
-QUALIFIED_COLUMN_REF = re.compile(r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}")
+QUALIFIED_COLUMN_REF = re.compile(r"\{\[([^\]{]+)\]\.\[([^\]{]+)\]\}")
 """``{[Data Object].[Column]}`` — a column named together with its object."""
+
+MEASURE_REF = re.compile(r"\{\[([^\]{]+)\]\}")
+"""``{[Measure]}`` - a measure or metric named in a metric formula."""
 
 SQL_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
 """A single-quoted SQL string literal, ``''`` being the escaped quote."""
@@ -296,8 +303,9 @@ remainder in which a botched reference still shows its shape.
 """
 
 #: ``(pattern, shape, what is wrong)`` for each way a measure reference is
-#: misspelled. ``shape`` renders the offending text back the way the author
-#: typed it, from the pattern's groups.
+#: misspelled. The two that look for a dot check first that the reference closes:
+#: trying each dot of one that does not takes quadratic time. ``shape`` renders the
+#: offending text back the way the author typed it, from the pattern's groups.
 _MALFORMED_MEASURE_REFS: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (
         re.compile(r"\{\[([^\]{}\[]+)\]\[([^\]{}\[]+)\]\}"),
@@ -305,12 +313,12 @@ _MALFORMED_MEASURE_REFS: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "missing '.' separator",
     ),
     (
-        re.compile(r"\{\[([^\]{}\[]+\.[^\]{}\[]+)\]\}"),
+        re.compile(r"\{\[(?=[^\]{}\[]*+\]\})([^\]{}\[]+\.[^\]{}\[]+)\]\}"),
         "{{[{0}]}}",
         "use '{[Obj].[Col]}' syntax",
     ),
     (
-        re.compile(r"\{([A-Za-z][^\[{}\]]*\.[A-Za-z][^\[{}\]]*)\}"),
+        re.compile(r"\{(?=[^\[{}\]]*+\})([A-Za-z][^\[{}\]]*\.[A-Za-z][^\[{}\]]*)\}"),
         "{{{0}}}",
         "missing '[' and ']', use '{[Obj].[Col]}' syntax",
     ),

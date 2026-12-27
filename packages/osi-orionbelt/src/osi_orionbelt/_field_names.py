@@ -204,7 +204,7 @@ def _parse(sql: str, read: str | None) -> tuple[str, exp.Expr] | None:
         return sql, parse_sql(sql, read)
     except sqlglot.errors.SqlglotError:
         pass
-    normalized = re.sub(r"\[([^\]\"]+)\]", r'"\1"', sql)
+    normalized = re.sub(r"\[([^\[\]\"]+)\]", r'"\1"', sql)
     if normalized == sql:
         return None
     try:

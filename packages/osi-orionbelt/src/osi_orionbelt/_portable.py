@@ -33,8 +33,8 @@ from sqlglot.tokens import TokenType
 
 from osi_orionbelt._sql_reserved import DUCKDB_REJECTED_WORDS, SQL_RESERVED_WORDS
 
-_MEASURE_REF = re.compile(r"\{\[([^\]]+)\]\}")
-_COLUMN_REF = re.compile(r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}")
+_MEASURE_REF = re.compile(r"\{\[([^\]{]+)\]\}")
+_COLUMN_REF = re.compile(r"\{\[([^\]{]+)\]\.\[([^\]{]+)\]\}")
 # OBML catalog calls Ossie's language spells otherwise, with the same arguments
 # in the same order: DATEADD(part, n, d), DATEDIFF(part, start, end),
 # DATE_PART('part', d) for OBML's extract('part', d), and CHARINDEX(substr, str),

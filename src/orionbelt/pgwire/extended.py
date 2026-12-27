@@ -67,8 +67,13 @@ SQLSTATE_INVALID_PARAM = "22023"
 # Describe('S')-needs-a-real-RowDescription preexec shortcut. The list
 # is intentionally narrow; widening it requires a "this verb cannot
 # mutate anything observable from another session" justification.
+#
+# The leading comments and spaces are read once and never re-split (``(?>...)``,
+# ``*+``). A plain ``/\*.*?\*/`` in a repeated group may end at any later ``*/``,
+# so each further comment doubled the time before the pattern gave up.
+_LEADING_TRIVIA = r"\s*+(?>--[^\n]*\n|/\*.*?\*/|\s)*+"
 _RE_PREEXEC_SAFE_VERB = re.compile(
-    r"^\s*(?:--[^\n]*\n|/\*.*?\*/|\s)*(select|show|values|with|table|explain)\b",
+    rf"^{_LEADING_TRIVIA}(select|show|values|with|table|explain)\b",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -103,7 +108,7 @@ def _is_preexec_safe(sql: str) -> bool:
 
 
 _RE_EXPLAIN_ANALYZE = re.compile(
-    r"^\s*(?:--[^\n]*\n|/\*.*?\*/|\s)*explain\s*(?:\([^)]*\banalyze\b|analyze\b)",
+    rf"^{_LEADING_TRIVIA}explain\s*(?:\([^)]*\banalyze\b|analyze\b)",
     re.IGNORECASE | re.DOTALL,
 )
 _TOKENIZER = Postgres.tokenizer_class()

@@ -696,14 +696,16 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     # ``SELECT … INTO [TEMP[ORARY]] TABLE "name" FROM …`` is Postgres
     # syntax DuckDB doesn't accept. Rewrite to ``CREATE [TEMPORARY]
     # TABLE "name" AS SELECT … FROM …``. Tableau's connect-check uses
-    # this shape to test temp-table support.
+    # this shape to test temp-table support. Only the first SELECT is tried: a
+    # match from a later one would also match from it, and trying each reads the
+    # rest of the statement every time.
     (
         re.compile(
-            r"\bSELECT\b(?P<cols>.+?)\bINTO\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+"
+            r"\A(?P<before>(?:(?!\bSELECT\b).)*+)\bSELECT\b(?P<cols>.+?)\bINTO\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+"
             r'(?P<name>"[^"]+"|\w+)\s+FROM\b(?P<rest>.+)$',
             re.IGNORECASE | re.DOTALL,
         ),
-        r"CREATE TEMPORARY TABLE \g<name> AS SELECT \g<cols> FROM \g<rest>",
+        r"\g<before>CREATE TEMPORARY TABLE \g<name> AS SELECT \g<cols> FROM \g<rest>",
     ),
     # COLLATE pg_catalog.default → drop entirely.  DuckDB has no notion
     # of named collations and the default collation is implicit anyway.
@@ -866,7 +868,7 @@ _REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     # covered too.
     (
         re.compile(
-            r'(?:"?\w+"?\s*\.\s*)?"?information_schema"?\s*\.\s*"?schemata"?\b',
+            r'(?:"?\b\w++"?\s*\.\s*)?"?information_schema"?\s*\.\s*"?schemata"?\b',
             re.IGNORECASE,
         ),
         "_obsl_schemata",
