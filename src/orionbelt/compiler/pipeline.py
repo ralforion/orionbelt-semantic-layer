@@ -648,10 +648,19 @@ class CompilationPipeline:
             return self._compile(query, with_columns, dialect_name)
         plan = self._plan_federated(query, model, dialect_name, resolved)
         validation_errors = validate_sql(plan.combine_sql, plan.combine_dialect)
+        # Each leg's tables too: a part planned in its own right may join a
+        # table the query's resolution does not (the accounts between the
+        # returns and their customers, for a measure the query sorts by).
+        tables = _compute_physical_tables(resolved, query, model)
+        tables += [
+            t
+            for t in dict.fromkeys(t for leg in plan.legs for t in leg.physical_tables)
+            if t not in tables
+        ]
         return CompilationResult(
             sql=plan.combine_sql,
             dialect=plan.combine_dialect,
-            physical_tables=_compute_physical_tables(resolved, query, model),
+            physical_tables=tables,
             resolved=ResolvedInfo(
                 fact_tables=resolved.fact_tables,
                 dimensions=[d.name for d in resolved.dimensions],

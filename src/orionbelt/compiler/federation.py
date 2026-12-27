@@ -3307,6 +3307,8 @@ class _Planner:
             if key_fact in roots:
                 roots[key_fact].append(name)
                 check_lead(key_fact, roots[key_fact])
+                if effective[name].filter_context is not None:
+                    self.check_context_grain(name, part_reach(key_fact))
                 continue
             self.check_sort_key(name, key_fact)
             sort_keys.setdefault(key_fact, []).append(name)
@@ -3368,7 +3370,11 @@ class _Planner:
                     "several of the facts, which is not supported yet",
                     hint="Reaggregate, and keep by, the measures of one fact.",
                 )
-            if sort_key and stage_root not in roots:
+            # A sort key goes to a part of rows only where its measures are of
+            # that part's fact: a reaggregate of the shipments per return, in
+            # the returns' part, brought a customer with a shipment alone.
+            own = {fact_of(leaf) for leaf in leaves if leaf in effective} == {stage_root}
+            if sort_key and not (stage_root in roots and own):
                 self.check_sort_key(name, stage_root)
                 sort_keys.setdefault(stage_root, []).append(name)
             elif name not in placed:
@@ -3478,12 +3484,37 @@ class _Planner:
                     ),
                     *self.context_parts(root, select, where, static, update),
                 ]
-            if keys:
-                sorting = select.model_copy(update={"measures": keys})
+            # A sort key in a filter context of its own is computed under the
+            # filters it keeps, as its scan on one database: under a filter on
+            # the shipments' amount, a FIXED total of the shipments kept only
+            # the groups the filter left, and lost customer 1's 25.
+            by_filters: dict[tuple[tuple[int, ...], tuple[int, ...]], list[str]] = {}
+            for name in keys:
+                context = effective[name].filter_context if name in effective else None
+                kept = kept_by_context(context, where, query_item_fields) if context else where
+                dropped = tuple(
+                    n
+                    for n, f in enumerate(static)
+                    if context is not None
+                    and f.enforce == FilterEnforcement.RELEVANT
+                    and not kept_by_context(context, [frozenset({f.column})], lambda c: c)
+                )
+                positions = tuple(n for n, item in enumerate(where) if item in kept)
+                by_filters.setdefault((positions, dropped), []).append(name)
+            for (positions, dropped), names in sorted(by_filters.items()):
+                left_out = {id(static[n]) for n in dropped}
+                sorting = select.model_copy(update={"measures": names})
+                kept_where = [where[n] for n in positions]
                 fact_parts.append(
                     _Part(
-                        self.query.model_copy(update={"select": sorting, **update}),
-                        self.model,
+                        self.query.model_copy(
+                            update={**update, "select": sorting, "where": kept_where}
+                        ),
+                        self.model.model_copy(
+                            update={
+                                "filters": [f for f in self.model.filters if id(f) not in left_out]
+                            }
+                        ),
                         root,
                         values=True,
                     )
@@ -3519,8 +3550,12 @@ class _Planner:
                 if name not in seen:
                     seen.add(name)
                     metric = self.model.metrics.get(name)
-                    if metric is not None and metric.type != MetricType.REAGGREGATE:
-                        pending += metric_measure_names(self.model, name)
+                    if metric is None:
+                        continue
+                    reads = metric_measure_names(self.model, name)
+                    if metric.type == MetricType.REAGGREGATE:
+                        reads = {n for n in reads if n in self.model.metrics}
+                    pending += reads
             return seen
 
         needed = read(
@@ -4448,6 +4483,8 @@ class _Planner:
         for item in self.query.having:
             names |= {f for f in _filter_fields(item) if f in effective}
         names |= {o.field for o in self.query.order_by if o.field in effective}
+        # And what a metric the query only orders by reads, as a column.
+        names |= self.sort_only() & effective.keys()
         return names
 
     def contexts(self) -> list[FilterContext]:
