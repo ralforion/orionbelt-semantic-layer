@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from decimal import Decimal
 from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
@@ -7642,6 +7643,11 @@ def _customer_facts_model(
                     }
                     for measure in ("Refunds Excluding", "Refunds Of Customers")
                 },
+                "Double Fixed": {"type": "derived", "expression": "{[Shipped Fixed]} * 2"},
+                "Most Big Returns Again": {
+                    "type": "derived",
+                    "expression": "{[Most Big Returns]} + 0",
+                },
                 "Most Shipped To A Buyer": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -7656,6 +7662,10 @@ def _customer_facts_model(
                 "Customer Total Fixed": _summed("Customers", "FIXED"),
                 "Customer Total Relative": _summed("Customers", "RELATIVE"),
                 "Customer Total Of All": {**_summed("Customers", "FIXED"), "total": True},
+                "Refunds Without Order": {
+                    **_summed("Returns"),
+                    "grain": {"mode": "RELATIVE", "exclude": ["Order ID"]},
+                },
                 "Customer Total Without Order": {
                     **_summed("Customers", "FIXED"),
                     "grain": {"mode": "RELATIVE", "exclude": ["Order ID"]},
@@ -8730,6 +8740,118 @@ def test_a_measure_the_query_only_sorts_by_through_another_fact_is_refused(key: 
     does. Sorted by one, the query is refused, as when it is selected."""
     query = {
         "select": {"dimensions": ["Customer", "Return ID"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": key, "direction": "desc"}],
+    }
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "measures", "order", "where", "expected"),
+    [
+        (
+            ["Customer"],
+            ["Ordered", "Double Fixed"],
+            {"field": "Shipped Fixed", "direction": "desc"},
+            [],
+            [(4, None, Decimal("140.00")), (1, 10, Decimal("50.00")), (2, 50, None)],
+        ),
+        (
+            ["Customer"],
+            ["Ordered", "Shipped"],
+            {"field": "Shipped Fixed", "direction": "asc"},
+            [_is("Shipments.Shipments Amount", 70)],
+            [(1, 10, None), (4, None, 70), (2, 50, None)],
+        ),
+        ([], ["Ordered", "Shipped"], {"field": "Shipments Count"}, [], [(60, 95)]),
+    ],
+    ids=["selected-metric-reads-it", "fixed-outside-the-filter", "no-dimensions"],
+)
+def test_a_measure_the_query_sorts_by_whose_fact_has_a_part_is_computed_there(
+    dimensions: list[str],
+    measures: list[str],
+    order: dict[str, Any],
+    where: list[dict[str, Any]],
+    expected: list[tuple[Any, ...]],
+) -> None:
+    """The orders on another data source. A measure the query sorts by, of
+    a fact with a part of its own, is computed in that part, as before: a
+    component of a selected metric (the shipments' total, doubled) brought
+    customer 3, who has no shipment, as a row of a part of values; a
+    ``FIXED`` total there, under a filter on the shipments' amount, lost
+    customer 1's 25, which the part's other scans keep; and without
+    dimensions its matching was empty SQL."""
+    query = {
+        "select": {"dimensions": dimensions, "measures": measures},
+        "orderBy": [order],
+        "where": where,
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources, sort=False) == expected
+
+
+def test_a_metric_only_a_sort_key_reads_adds_no_row_over_two_sources() -> None:
+    """The orders on another data source. Sorted by a metric over the most
+    big returns per customer, the reaggregate it reads was computed in a
+    part of rows, which brought customer 3 in. It is part of the sort key."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": "Most Big Returns Again", "direction": "desc"}],
+    }
+    one = _customer_facts_model(return_shipments=True)
+    single = _outcome(one, _CUSTOMER_FACTS_SETUP, query)
+    assert sorted(single, key=str) == [(1, 10, 25), (2, 50, None), (4, None, 70)]
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == sorted(single, key=str)
+
+
+def test_a_measure_a_selected_reaggregate_reads_is_a_sort_key_of_its_own() -> None:
+    """The orders on another data source; customer 1 has a second return,
+    of 200. A reaggregate metric reads its measure in a first stage of its
+    own, as no column: sorted by the refunds it reaggregates, the query had
+    no column to sort by, and the combine step read a table no part made.
+    The refunds are a sort key all the same."""
+    setup = _CUSTOMER_FACTS_SETUP + "INSERT INTO returns VALUES (4, 1, 3, 200);\n"
+    measures = ["Ordered", "Shipped", "Refunds Where Refunds Excluding Over 250"]
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": measures},
+        "orderBy": [{"field": "Refunds", "direction": "desc"}],
+    }
+    expected = [(3, None, None, 400), (1, 10, 25, 300), (4, None, 70, None), (2, 50, None, None)]
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, setup, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    assert _combined(two, query, {"shop": setup, "crm": setup}, sort=False) == expected
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "measures", "key"),
+    [
+        (["Customer", "Order ID"], ["Ordered", "Shipments Count"], "Refunds Without Order"),
+        (
+            ["Customer", "Order ID", "Shipment ID"],
+            ["Ordered", "Shipped"],
+            "Customer Total Without Order",
+        ),
+    ],
+    ids=["grain-of-another-fact", "context-grain"],
+)
+def test_a_sort_key_at_a_grain_of_its_own_and_of_no_selected_fact_is_refused(
+    dimensions: list[str], measures: list[str], key: str
+) -> None:
+    """The orders on another data source. A measure with a ``grain`` gives
+    its value to every group sharing it, which a part of values, giving it
+    only to the groups it holds, would not: the refunds per customer reached
+    no order's row. Of a fact no selected measure is of, it is refused, as
+    before such parts."""
+    query = {
+        "select": {"dimensions": dimensions, "measures": measures},
         "orderBy": [{"field": key, "direction": "desc"}],
     }
     two = _customer_facts_model(return_shipments=True, orders_source="crm")

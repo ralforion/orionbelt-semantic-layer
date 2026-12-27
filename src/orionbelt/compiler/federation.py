@@ -2552,10 +2552,11 @@ def _given_values(query: QueryObject, column_of: dict[str, str], part: _Part, ro
             f"{held}.{q(flag)} = {given}.{q(flag)}"
             for flag in map(grouping_flag_alias, column_of.values())
         ]
+    # Without dimensions, the query's one row is any the others hold.
+    where = f" WHERE {' AND '.join(matches)}" if matches else ""
     return (
         f"SELECT {given}.* FROM (\n{rows}\n) AS {given}\n"
-        f"WHERE EXISTS (SELECT 1 FROM {q(_HELD_RELATION)} AS {held} "
-        f"WHERE {' AND '.join(matches)})"
+        f"WHERE EXISTS (SELECT 1 FROM {q(_HELD_RELATION)} AS {held}{where})"
     )
 
 
@@ -3295,15 +3296,19 @@ class _Planner:
         # computed in a part of values). In a part of another fact it was a
         # measure of that part, and the groups it brought were rows of the
         # query: the customers without an order, ordered by a count of them.
+        # Where its fact has a part, that part computes it on its own groups,
+        # as on main: its filter context's values outside the query's filters
+        # too (:meth:`context_parts`). A measure the query computes anyway,
+        # for a metric it selects, is placed as such.
+        sort_only = self.sort_only()
         sort_keys: dict[str, list[str]] = {}
-        for name in sorted(self.resolved.order_only_measures & effective.keys()):
-            if not (key_fact := fact_of(name)):
-                raise self.refuse(
-                    "UNSUPPORTED_QUERY",
-                    f"The query is ordered by measure '{name}', which reads data objects "
-                    "of no one fact",
-                    hint="Select the measure, or order by a measure of one fact.",
-                )
+        for name in sorted(sort_only & effective.keys()):
+            key_fact = fact_of(name)
+            if key_fact in roots:
+                roots[key_fact].append(name)
+                check_lead(key_fact, roots[key_fact])
+                continue
+            self.check_sort_key(name, key_fact)
             sort_keys.setdefault(key_fact, []).append(name)
         # Its part starts at its fact, as a selected measure's does, and a
         # filter context of its own groups it by every dimension of the query
@@ -3312,8 +3317,9 @@ class _Planner:
         # from them, as no customers' part does.
         for start, names in sorted(sort_keys.items()):
             check_lead(start, names)
-            for name in sorted(contexts & set(names)):
-                self.check_context_grain(name, part_reach(start))
+            for name in names:
+                if effective[name].filter_context is not None:
+                    self.check_context_grain(name, part_reach(start))
         # A measure with a filter context is a scan of its own on one database,
         # in no union leg: it is computed in the part of the fact it reads.
         grouped = {name for names in [*roots.values(), *sort_keys.values()] for name in names}
@@ -3343,7 +3349,7 @@ class _Planner:
             }
             for entry in metric.per:
                 objects |= self._dimension_objects(reaggregate_per_ref(self.model, entry).name)
-            sort_key = name in self.resolved.order_only_measures
+            sort_key = name in sort_only
             stage_root: str | None
             if sort_key:
                 # One the query only orders by is its own fact's sort key.
@@ -3362,7 +3368,8 @@ class _Planner:
                     "several of the facts, which is not supported yet",
                     hint="Reaggregate, and keep by, the measures of one fact.",
                 )
-            if sort_key:
+            if sort_key and stage_root not in roots:
+                self.check_sort_key(name, stage_root)
                 sort_keys.setdefault(stage_root, []).append(name)
             elif name not in placed:
                 roots[stage_root].append(name)
@@ -3495,6 +3502,56 @@ class _Planner:
                 fact_parts = [part.counting() for part in fact_parts]
             parts += fact_parts
         return parts
+
+    def sort_only(self) -> set[str]:
+        """The measures and metrics the query computes only to order by: those
+        in its ``orderBy`` and those they read, but none a selected measure or
+        metric, or its ``having``, reads too (a component of a selected
+        metric is computed for it, in its fact's part). A ``reaggregate``
+        metric reads its measures in a first stage of its own, as no column:
+        the refunds it reaggregates, sorted by, are a sort key all the same."""
+
+        def read(names: Iterable[str]) -> set[str]:
+            seen: set[str] = set()
+            pending = list(names)
+            while pending:
+                name = pending.pop()
+                if name not in seen:
+                    seen.add(name)
+                    metric = self.model.metrics.get(name)
+                    if metric is not None and metric.type != MetricType.REAGGREGATE:
+                        pending += metric_measure_names(self.model, name)
+            return seen
+
+        needed = read(
+            [
+                *(m.name for m in self.resolved.measures),
+                *self.resolved.metric_components,
+                *self.resolved.having_only_measures,
+            ]
+        )
+        return read(self.resolved.order_only_measures) - needed
+
+    def check_sort_key(self, name: str, fact: str | None) -> None:
+        """Raise where measure or metric *name*, which the query only orders
+        by, of *fact*, which no part holds, has no part of values of its own.
+
+        A part of values gives a group the other parts hold its value, and
+        adds none (:func:`_given_values`): a value at a coarser grain (a
+        measure's ``total`` or ``grain``), which the combine step gives to
+        every group sharing it, or one of a period ``fill`` adds after the
+        union, is lost there. Refused, as before such parts.
+        """
+        measure = self.model.effective_measures.get(name)
+        coarser = measure is not None and (measure.total or measure.grain is not None)
+        if fact and not coarser and not self.query.fill:
+            return
+        raise self.refuse(
+            "UNSUPPORTED_QUERY",
+            f"The query is ordered by '{name}', of a fact none of its selected measures is "
+            "of, at a grain of its own, under fill, or of no one fact",
+            hint="Select the measure, or order by a measure of a selected fact.",
+        )
 
     def check_context_grain(self, name: str, reached: set[str]) -> None:
         """Raise where filter-context measure *name* is computed under a

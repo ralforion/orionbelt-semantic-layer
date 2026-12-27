@@ -6633,6 +6633,25 @@ class TestMeasuresOfIndependentFacts:
         assert _run_on(paths, independent_model(True), query, sort=False) == single
         assert single
 
+    def test_ordered_by_a_measure_of_a_third_fact_under_fill_is_refused(self) -> None:
+        """A part of values gives the returns' count to the groups the other
+        parts hold, and a period ``fill`` adds after the union holds none:
+        filled months would lose their sort key. Refused, as before such
+        parts."""
+        query = {
+            "select": {"dimensions": ["Order Date:month"], "measures": REVENUE_AND_TICKETS},
+            "fill": True,
+            "orderBy": [{"field": "Returns Count", "direction": "desc"}],
+        }
+
+        with pytest.raises(ResolutionError) as caught:
+            _compile(independent_model(True), query)
+
+        (error,) = caught.value.errors
+        assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
+        assert "under fill" in error.message
+        assert _compile(independent_model(True), {**query, "fill": False}).federation
+
 
 # Customers 14 and 15 have no orders: one database counts them in the
 # groups they belong to, by their region, and in the NULL group of an order
