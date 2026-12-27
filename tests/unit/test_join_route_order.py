@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from datetime import date
 from decimal import Decimal
 from itertools import permutations
 from pathlib import Path
@@ -7559,6 +7560,7 @@ def _customer_facts_model(
     orders_source: str | None = None,
     shipment_lookups: bool = False,
     customer_lookups: bool = False,
+    signup_dates: bool = False,
 ) -> SemanticModel:
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
@@ -7566,7 +7568,9 @@ def _customer_facts_model(
     belongs to a shipment, one to one; with *orders_source*, the orders are
     on that data source and the rest on ``shop``; with *shipment_lookups*
     (*customer_lookups*), the shipments (the customers) also join a region
-    and a carrier (a segment and a tier), which no query reads."""
+    and a carrier (a segment and a tier), which no query reads. With
+    *signup_dates*, each customer has a signup date (``_SIGNUP_SETUP``), a
+    dimension, and the orders a lag and a running total along it."""
     returns = [_join("Returns", "Customers")]
     if return_shipments:
         returns.append(_join("Returns", "Shipments", "one-to-one"))
@@ -7587,6 +7591,10 @@ def _customer_facts_model(
         },
         {"Orders": orders_source} if orders_source else None,
     )
+    if signup_dates:
+        signup = {"code": "signup", "abstractType": "date"}
+        objects["Customers"]["columns"]["Customers Signup"] = signup
+    along = {"measure": "Ordered", "timeDimension": "Signup Date"}
     order_refunds_fixed = {**_refunds_per("Orders"), "filterContext": {"mode": "FIXED"}}
     refunds_excluding = {
         **_summed("Returns"),
@@ -7610,6 +7618,17 @@ def _customer_facts_model(
                     "column": "Shipments ID",
                     "resultType": "int",
                 },
+                **(
+                    {
+                        "Signup Date": {
+                            "dataObject": "Customers",
+                            "column": "Customers Signup",
+                            "resultType": "date",
+                        }
+                    }
+                    if signup_dates
+                    else {}
+                ),
             },
             "metrics": {
                 "Largest Shipment": {
@@ -7667,6 +7686,19 @@ def _customer_facts_model(
                     "aggregation": "count",
                     "population": "dimension",
                 },
+                **(
+                    {
+                        "Prior Ordered": {
+                            "type": "window",
+                            "windowFunction": "lag",
+                            "offset": 1,
+                            **along,
+                        },
+                        "Running Ordered": {"type": "cumulative", **along},
+                    }
+                    if signup_dates
+                    else {}
+                ),
                 "Most Shipped To A Buyer": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -7772,6 +7804,13 @@ CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 4, 70), (3, 1, 5
 CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 3, NULL, 400), (3, 4, 2, 100))
   t(id, customers_id, shipments_id, amount);
 """
+# The customers signed up one a month, January to April: customer 3, of
+# March, has a return alone.
+_SIGNUP_SETUP = _CUSTOMER_FACTS_SETUP.replace(
+    "(VALUES (1, 2), (2, 2), (3, 2), (4, 2)) t(id, amount)",
+    "(VALUES (1, 2, DATE '2024-01-10'), (2, 2, DATE '2024-02-10'), (3, 2, DATE '2024-03-10'),"
+    " (4, 2, DATE '2024-04-10')) t(id, amount, signup)",
+)
 
 
 @pytest.mark.parametrize("apart", ["Refunds Fixed", "Refunds Excluding"])
@@ -8854,6 +8893,51 @@ def test_a_metric_the_query_only_sorts_by_over_two_sources_adds_no_row(metric: s
     two = _customer_facts_model(return_shipments=True, orders_source="crm")
     sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
     assert _combined(two, query, sources, sort=False) == expected
+
+
+@pytest.mark.parametrize(
+    ("metric", "key"),
+    [
+        ("Prior Ordered", "Refunds"),
+        ("Running Ordered", "Refunds"),
+        ("Prior Ordered", "Every Customer"),
+    ],
+)
+def test_a_window_sorted_by_beside_a_sort_key_of_a_part_of_values_is_refused(
+    metric: str, key: str
+) -> None:
+    """The orders on another data source, by signup month, sorted by the
+    orders' lag and by the refunds, neither selected. One database computes
+    both in one query with them selected, whose union has March, of customer
+    3's return alone: April's lag read March, NULL, and February came first.
+    The refunds' part of values adds no month, and the lag of April read
+    February: April came first. Refused, with a running total too, and
+    beside every customer, a member of no other part; the lag alone, or
+    selected, sorts as on one database."""
+    one = _customer_facts_model(return_shipments=True, signup_dates=True)
+    two = _customer_facts_model(return_shipments=True, signup_dates=True, orders_source="crm")
+    sources = {"shop": _SIGNUP_SETUP, "crm": _SIGNUP_SETUP}
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Signup Date:month"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [
+            {"field": metric, "direction": "desc"},
+            {"field": key, "direction": "desc"},
+            {"field": "Signup Date"},
+        ],
+        "limit": 1,
+    }
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert raised.value.errors[0].hint == f"Select '{metric}' or '{key}' to order by them."
+    if (metric, key) == ("Prior Ordered", "Refunds"):
+        assert _outcome(one, _SIGNUP_SETUP, query) == [(date(2024, 2, 1), 50, None)]
+    for shown in (
+        {**query, "orderBy": [query["orderBy"][0], query["orderBy"][2]]},
+        {**query, "select": {**query["select"], "measures": ["Ordered", "Shipped", metric]}},
+    ):
+        expected = _outcome(one, _SIGNUP_SETUP, shown)
+        assert _combined(two, shown, sources, sort=False) == expected
 
 
 _CUSTOMER_5 = "INSERT INTO customers VALUES (5, 2);\nINSERT INTO shipments VALUES (4, 5, 600);\n"

@@ -522,7 +522,9 @@ GROUP BY ALL
   only orders by is computed in the combine query from the measures the
   query selects, as a selected one is, at the grain the query selects. One
   that reads a measure the query does not select is refused: select the
-  metric to order by it.
+  metric to order by it. So is a window or a running total the query only
+  orders by beside a measure of a fact no selected measure is of: one
+  database computes it over the periods that fact adds too.
 - `rollup` and `cube`: each part rolls up the dimensions its fact reaches,
   and the combine query puts each of its rows in every grouping set of the
   query it belongs to. The tickets per region are a region's tickets of no
@@ -1192,6 +1194,8 @@ These cases are refused:
 | Revenue per region, sorted by the number of tickets, without selecting the number of tickets | Add the number of tickets to the query | `FEDERATION_MULTI_FACT` |
 | Revenue and the number of tickets per month with `fill`, sorted by the number of returns, without selecting the number of returns | Add the number of returns to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue per region, sorted by revenue per ticket, without selecting the number of tickets | Add revenue per ticket, or the number of tickets, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue per region, sorted by the average number of tickets per customer, without selecting it | Add the average to the query | `FEDERATION_MULTI_FACT` |
+| Revenue and the number of tickets per month, sorted by the previous month's revenue and by the number of returns, selecting neither | Add the previous month's revenue, or the number of returns, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per month, sorted by a rolling count of orders, without selecting it or the number of orders | Add the metric, or the number of orders, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and a customer measure in a `RELATIVE` `filterContext`, with a filter on the customers' returns, which the customers' part cannot apply | Ask for the customer measure in its own query, or drop the filter from its `filterContext` | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer, or by ticket and customer. The customers reach no order and no ticket | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |

@@ -110,6 +110,7 @@ from orionbelt.compiler.resolution import (
     ResolvedMeasure,
     ResolvedQuery,
     columns_in_own_zone,
+    computed_measures,
     conformed_reads,
     dimension_reference,
     make_column_expr,
@@ -664,9 +665,10 @@ def _outer_objects(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     and the objects one database joins to reach it from the base object: a
     calendar reached through the CRM's customers reads the CRM. So does a
     measure the query only orders by, which one database computes in a
-    query of its own (``order_only``): the tickets' count of the CRM; and a
-    reaggregate metric's first stage, a query of its own too, reads the
-    objects of its ``per`` dimensions (:func:`_per_steps`). An anchored
+    query of its own (``order_only``): the tickets' count of the CRM, and
+    the measures of a metric it only orders by (the tickets per customer);
+    and a reaggregate metric's first stage, a query of its own too, reads
+    the objects of its ``per`` dimensions (:func:`_per_steps`). An anchored
     measure's conformed subquery reads what its filters do
     (:func:`~orionbelt.compiler.resolution.conformed_reads`), and each leg of a
     union of facts what it joins on its own (``leg_objects``), once planned.
@@ -675,7 +677,7 @@ def _outer_objects(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
     effective = model.effective_measures
     ordered = {
         obj
-        for name in resolved.order_only_measures
+        for name in computed_measures(model, resolved.order_only_measures)
         if name in effective
         for obj in effective[name].source_objects
     }
@@ -3433,6 +3435,7 @@ class _Planner:
             elif name not in placed:
                 roots[stage_root].append(name)
             self.check_stage_one(name, stage_reach(stage_root))
+        self.check_sort_periods(sorted(name for names in sort_keys.values() for name in names))
         self.check_parts(across)
         parts = []
         for root in sorted(roots.keys() | sort_keys.keys()):
@@ -3588,37 +3591,44 @@ class _Planner:
         return parts
 
     def sort_only(self) -> set[str]:
-        """The measures and metrics the query computes only to order by: those
-        in its ``orderBy`` and those they read, but none a selected measure or
-        metric, or its ``having``, reads too (a component of a selected
-        metric is computed for it, in its fact's part). A ``reaggregate``
-        metric reads its measures in a first stage of its own, as no column:
-        the refunds it reaggregates, sorted by, are a sort key all the same."""
+        """The columns the query computes only to order by: the measures and
+        metrics in its ``orderBy`` and those they read, but none a selected
+        measure or metric, or its ``having``, reads too (a component of a
+        selected metric is computed for it, in its fact's part).
 
-        def read(names: Iterable[str]) -> set[str]:
-            seen: set[str] = set()
-            pending = list(names)
+        A ``reaggregate`` metric is a column of its own part, and so is one
+        its first stage reads; the rest of what that stage reads is computed
+        inside it, no column: the running count of orders a peak of them
+        takes, and that count, are neither a sort key nor a column the
+        combine step may read, whether the peak is sorted by or selected.
+        """
+
+        def columns(names: Iterable[str]) -> set[str]:
+            found: set[str] = set()
+            seen: set[tuple[str, bool]] = set()
+            pending = [(name, False) for name in names]
             while pending:
-                name = pending.pop()
-                if name not in seen:
-                    seen.add(name)
-                    metric = self.model.metrics.get(name)
-                    if metric is None:
-                        continue
-                    reads = metric_measure_names(self.model, name)
-                    if metric.type == MetricType.REAGGREGATE:
-                        reads = {n for n in reads if n in self.model.metrics}
-                    pending += reads
-            return seen
+                name, staged = item = pending.pop()
+                if item in seen:
+                    continue
+                seen.add(item)
+                metric = self.model.metrics.get(name)
+                reaggregate = metric is not None and metric.type == MetricType.REAGGREGATE
+                if reaggregate or not staged:
+                    found.add(name)
+                if metric is not None:
+                    inside = staged or reaggregate
+                    pending += [(n, inside) for n in metric_measure_names(self.model, name)]
+            return found
 
-        needed = read(
+        needed = columns(
             [
                 *(m.name for m in self.resolved.measures),
                 *self.resolved.metric_components,
                 *self.resolved.having_only_measures,
             ]
         )
-        return read(self.resolved.order_only_measures) - needed
+        return columns(self.resolved.order_only_measures) - needed
 
     def check_sort_metrics(self) -> None:
         """Raise where the query orders by a metric it does not select that
@@ -3655,6 +3665,32 @@ class _Planner:
                     f"and reads '{unread[0]}', which the query computes for nothing it selects",
                     hint=f"Select '{name}' to order by it.",
                 )
+
+    def check_sort_periods(self, keys: list[str]) -> None:
+        """Raise where the query orders by a metric across periods it does not
+        select beside *keys*, sort keys computed in parts of values.
+
+        One database computes every sort key in one query with all of them
+        selected (``order_only``): a window or a running total the query only
+        orders by runs over the groups the other sort keys' facts bring too.
+        Sorted by the orders' lag and by the refunds, the lag of April read
+        March, which only the refunds have. A part of values adds no group,
+        so the combine step's lag read February. Refused: selected, the
+        metric runs over the query's own groups on one database too.
+        """
+        periods = sorted(
+            m.name
+            for m in _across_periods(self.resolved, self.model)
+            if m.name in self.resolved.order_only_measures
+        )
+        if keys and periods:
+            raise self.refuse(
+                "UNSUPPORTED_QUERY",
+                f"The query is ordered by metric '{periods[0]}' and by '{keys[0]}', which "
+                f"it does not select: one database computes the metric over the groups "
+                f"'{keys[0]}' adds too",
+                hint=f"Select '{periods[0]}' or '{keys[0]}' to order by them.",
+            )
 
     def takes_members(self, name: str) -> bool:
         """Whether reaggregate metric *name*, or one it reads, groups its first

@@ -5585,7 +5585,12 @@ INDEPENDENT_MODEL = {
     "  Customers with Revenue as Text: {type: reaggregate, measure: Revenue,"
     " per: [Customer], aggregation: count, dataType: string}\n"
     "  Revenue of Ticketed: {type: reaggregate, measure: Revenue, per: [Customer],"
-    " aggregation: avg, having: [{field: Tickets Count, op: '>', value: 0}]}\n",
+    " aggregation: avg, having: [{field: Tickets Count, op: '>', value: 0}]}\n"
+    "  Peak Orders: {type: reaggregate, measure: Running Orders, per: [Order Date],"
+    " aggregation: max}\n"
+    "  Revenue Change: {type: period_over_period, expression: '{[Revenue]}',"
+    " periodOverPeriod: {timeDimension: Order Date, grain: month, offsetGrain: month,"
+    " comparison: difference}}\n",
     "dimension": "  Severity: {dataObject: Tickets, column: Severity, resultType: string}\n"
     "  Order Month: {dataObject: Orders, column: Order Date, resultType: date, timeGrain: month}\n"
     "  Order Day: {dataObject: Orders, column: Order Date, resultType: date}\n"
@@ -6642,6 +6647,8 @@ class TestMeasuresOfIndependentFacts:
             (REVENUE_AND_TICKETS, "Revenue per Order"),
             (REVENUE_AND_TICKETS, "Rolling Orders"),
             (["Orders Count", "Tickets Count"], "Prior Revenue"),
+            (["Orders Count"], "Revenue Change"),
+            ([*REVENUE_AND_TICKETS, "Peak Orders"], "Running Orders"),
         ],
         ids=[
             "a_ticket_ratio_beside_revenue",
@@ -6650,6 +6657,8 @@ class TestMeasuresOfIndependentFacts:
             "a_ratio_beside_both_facts",
             "a_rolling_count",
             "a_lag_beside_both_facts",
+            "a_change_over_a_month",
+            "a_running_count_a_selected_peak_reads",
         ],
     )
     def test_ordered_by_a_metric_over_a_measure_it_selects_nothing_for_is_refused(
@@ -6748,6 +6757,52 @@ class TestMeasuresOfIndependentFacts:
         single = _run_on(paths, independent_model(False), query, sort=False)
         assert _run_on(paths, independent_model(True), query, sort=False) == single
         assert single
+
+    @pytest.mark.parametrize(
+        ("measures", "field"),
+        [
+            (REVENUE_AND_TICKETS, "Peak Orders"),
+            ([*REVENUE_AND_TICKETS, "Peak Orders"], "Orders Count"),
+        ],
+        ids=["the_peak_sorted_by", "the_count_beside_the_selected_peak"],
+    )
+    def test_ordered_by_what_a_reaggregate_reads_sorts_as_on_one(
+        self, independent_files: dict[str, dict[str, str]], measures: list[str], field: str
+    ) -> None:
+        """A reaggregate metric's first stage computes what it reads inside
+        it: the peak of a running count of orders, and that count, are no
+        column of the combine step. Sorted by the peak, the running count was
+        refused as a metric only sorted by; beside the selected peak, the
+        count, sorted by, was taken for one the peak computes, and the
+        combine step read a column no part has."""
+        query = {
+            "select": {"dimensions": ["Region"], "measures": measures},
+            "orderBy": [{"field": field, "direction": "desc"}, {"field": "Region"}],
+        }
+
+        paths = independent_files["crm"]
+        single = _run_on(paths, independent_model(False), query, sort=False)
+        assert _run_on(paths, independent_model(True), query, sort=False) == single
+        assert single
+
+    @pytest.mark.parametrize("measures", [["Revenue"], ["Orders Count"]])
+    def test_ordered_by_a_reaggregate_of_another_fact_beside_one_fact_is_refused(
+        self, measures: list[str]
+    ) -> None:
+        """Revenue by region, sorted by the tickets per customer: the orders'
+        query read no ticket, and the NULL region came first. The tickets are
+        read to sort by them, as by their count, and two facts of two data
+        sources are refused, as then."""
+        query = {
+            "select": {"dimensions": ["Region"], "measures": measures},
+            "orderBy": [{"field": "Tickets per Customer", "direction": "desc"}],
+        }
+
+        with pytest.raises(ResolutionError) as caught:
+            _compile(independent_model(True), query)
+
+        (error,) = caught.value.errors
+        assert error.code == "FEDERATION_MULTI_FACT"
 
     def test_ordered_by_a_measure_of_a_third_fact_under_fill_is_refused(self) -> None:
         """A part of values gives the returns' count to the groups the other
