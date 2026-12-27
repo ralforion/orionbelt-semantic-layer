@@ -384,6 +384,43 @@ metrics:
         assert not advertised & {"Ranked", "Wrapped"}
 
 
+def test_acr_follows_join_requirements_of_a_period_over_period_metric() -> None:
+    """A period-over-period metric names its measure in its expression, as a
+    derived one does. Read for derived metrics only, it looked like a metric
+    with no sources and no join requirements, and was advertised where its
+    measure's ``withinGroup`` object cannot be joined."""
+    yaml_text = DISCONNECTED_WITHIN_GROUP_YAML.replace(
+        "      Region: {code: REGION, abstractType: string}\n",
+        "      Region: {code: REGION, abstractType: string}\n"
+        "      Sale Date: {code: SALE_DATE, abstractType: date}\n",
+    ).replace(
+        "  Region: {dataObject: Sales, column: Region, resultType: string}\n",
+        "  Region: {dataObject: Sales, column: Region, resultType: string}\n"
+        "  Sale Date: {dataObject: Sales, column: Sale Date, resultType: date}\n",
+    ) + (
+        "metrics:\n"
+        "  Sale List Before:\n"
+        "    type: period_over_period\n"
+        "    expression: '{[Sale List]}'\n"
+        "    periodOverPeriod:\n"
+        "      timeDimension: Sale Date\n"
+        "      grain: month\n"
+        "      offsetGrain: month\n"
+        "      comparison: previousValue\n"
+    )
+    raw, source_map = TrackedLoader().load_string(yaml_text)
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    resolver = ComposabilityResolver(model)
+
+    for anchor in (None, "Region"):
+        if anchor is None:
+            composables = resolver.resolve(set(), set())
+        else:
+            composables = resolver.resolve(*resolver.objects_from_anchor_name(anchor))
+        assert "Sale List Before" not in set(composables.metrics) | set(composables.cfl_metrics)
+
+
 # --- ACR must not advertise what the grain-dedup pass would refuse ----------
 
 DEDUP_GUARD_YAML = """\

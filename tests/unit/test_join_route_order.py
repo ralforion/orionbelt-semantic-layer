@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from datetime import date
+from decimal import Decimal
 from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
@@ -2273,8 +2275,11 @@ def test_a_role_only_the_conformed_fact_reaches_filters_that_fact(
     assert rows == [(200,)]
 
 
-def _combined(model: SemanticModel, query: dict[str, Any], sources: dict[str, str]) -> list[Any]:
-    """The rows of a federated *query*, each source a database set up by its SQL."""
+def _combined(
+    model: SemanticModel, query: dict[str, Any], sources: dict[str, str], *, sort: bool = True
+) -> list[Any]:
+    """The rows of a federated *query*, each source a database set up by its SQL;
+    sorted, unless *sort* is false."""
     compiled = CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
     assert compiled.federation is not None, compiled.sql
     databases = {name: duckdb.connect() for name in sources}
@@ -2284,7 +2289,8 @@ def _combined(model: SemanticModel, query: dict[str, Any], sources: dict[str, st
     for leg in compiled.federation.legs:
         assert leg.data_source is not None
         combine.register(leg.name, databases[leg.data_source].sql(leg.sql).to_arrow_table())
-    return sorted(combine.execute(compiled.sql).fetchall(), key=str)
+    rows = combine.execute(compiled.sql).fetchall()
+    return sorted(rows, key=str) if sort else rows
 
 
 def test_a_source_only_a_union_leg_passes_through_is_seen() -> None:
@@ -7554,6 +7560,7 @@ def _customer_facts_model(
     orders_source: str | None = None,
     shipment_lookups: bool = False,
     customer_lookups: bool = False,
+    signup_dates: bool = False,
 ) -> SemanticModel:
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
@@ -7561,7 +7568,10 @@ def _customer_facts_model(
     belongs to a shipment, one to one; with *orders_source*, the orders are
     on that data source and the rest on ``shop``; with *shipment_lookups*
     (*customer_lookups*), the shipments (the customers) also join a region
-    and a carrier (a segment and a tier), which no query reads."""
+    and a carrier (a segment and a tier), which no query reads. With
+    *signup_dates*, each customer has a signup date (``_SIGNUP_SETUP``), a
+    dimension, and the orders a lag and a running total along it, and a
+    lag of their largest order per customer, also inside a derived metric."""
     returns = [_join("Returns", "Customers")]
     if return_shipments:
         returns.append(_join("Returns", "Shipments", "one-to-one"))
@@ -7582,6 +7592,10 @@ def _customer_facts_model(
         },
         {"Orders": orders_source} if orders_source else None,
     )
+    if signup_dates:
+        signup = {"code": "signup", "abstractType": "date"}
+        objects["Customers"]["columns"]["Customers Signup"] = signup
+    along = {"measure": "Ordered", "timeDimension": "Signup Date"}
     order_refunds_fixed = {**_refunds_per("Orders"), "filterContext": {"mode": "FIXED"}}
     refunds_excluding = {
         **_summed("Returns"),
@@ -7605,6 +7619,17 @@ def _customer_facts_model(
                     "column": "Shipments ID",
                     "resultType": "int",
                 },
+                **(
+                    {
+                        "Signup Date": {
+                            "dataObject": "Customers",
+                            "column": "Customers Signup",
+                            "resultType": "date",
+                        }
+                    }
+                    if signup_dates
+                    else {}
+                ),
             },
             "metrics": {
                 "Largest Shipment": {
@@ -7638,6 +7663,60 @@ def _customer_facts_model(
                     }
                     for measure in ("Refunds Excluding", "Refunds Of Customers")
                 },
+                "Double Fixed": {"type": "derived", "expression": "{[Shipped Fixed]} * 2"},
+                "Largest Shipment Per Return": {
+                    "type": "reaggregate",
+                    "measure": "Shipped",
+                    "per": ["Return ID"],
+                    "aggregation": "max",
+                },
+                "Most Big Returns Per Customer": {
+                    "type": "reaggregate",
+                    "measure": "Most Big Returns",
+                    "per": ["Customer"],
+                    "aggregation": "max",
+                },
+                "Most Big Returns Again": {
+                    "type": "derived",
+                    "expression": "{[Most Big Returns]} + 0",
+                },
+                "Every Customer": {
+                    "type": "reaggregate",
+                    "measure": "Ordered",
+                    "per": ["Customer"],
+                    "aggregation": "count",
+                    "population": "dimension",
+                },
+                **(
+                    {
+                        "Prior Ordered": {
+                            "type": "window",
+                            "windowFunction": "lag",
+                            "offset": 1,
+                            **along,
+                        },
+                        "Running Ordered": {"type": "cumulative", **along},
+                        "Best Ordered": {
+                            "type": "reaggregate",
+                            "measure": "Ordered",
+                            "per": ["Customer"],
+                            "aggregation": "max",
+                        },
+                        "Previous Best": {
+                            "type": "window",
+                            "windowFunction": "lag",
+                            "offset": 1,
+                            "measure": "Best Ordered",
+                            "timeDimension": "Signup Date",
+                        },
+                        "Adjusted Prior": {
+                            "type": "derived",
+                            "expression": "{[Previous Best]} + 1",
+                        },
+                    }
+                    if signup_dates
+                    else {}
+                ),
                 "Most Shipped To A Buyer": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -7652,6 +7731,10 @@ def _customer_facts_model(
                 "Customer Total Fixed": _summed("Customers", "FIXED"),
                 "Customer Total Relative": _summed("Customers", "RELATIVE"),
                 "Customer Total Of All": {**_summed("Customers", "FIXED"), "total": True},
+                "Refunds Without Order": {
+                    **_summed("Returns"),
+                    "grain": {"mode": "RELATIVE", "exclude": ["Order ID"]},
+                },
                 "Customer Total Without Order": {
                     **_summed("Customers", "FIXED"),
                     "grain": {"mode": "RELATIVE", "exclude": ["Order ID"]},
@@ -7739,6 +7822,13 @@ CREATE TABLE shipments AS SELECT * FROM (VALUES (1, 1, 20), (2, 4, 70), (3, 1, 5
 CREATE TABLE returns AS SELECT * FROM (VALUES (1, 1, 1, 100), (2, 3, NULL, 400), (3, 4, 2, 100))
   t(id, customers_id, shipments_id, amount);
 """
+# The customers signed up one a month, January to April: customer 3, of
+# March, has a return alone.
+_SIGNUP_SETUP = _CUSTOMER_FACTS_SETUP.replace(
+    "(VALUES (1, 2), (2, 2), (3, 2), (4, 2)) t(id, amount)",
+    "(VALUES (1, 2, DATE '2024-01-10'), (2, 2, DATE '2024-02-10'), (3, 2, DATE '2024-03-10'),"
+    " (4, 2, DATE '2024-04-10')) t(id, amount, signup)",
+)
 
 
 @pytest.mark.parametrize("apart", ["Refunds Fixed", "Refunds Excluding"])
@@ -8680,6 +8770,403 @@ def test_a_reaggregate_over_a_filter_context_keeps_or_drops_a_filter_group_whole
     assert _outcome(one, setup, query) == expected
     two = _customer_facts_model(return_shipments=True, orders_source="crm")
     assert _combined(two, query, {"shop": setup, "crm": setup}) == expected
+
+
+_BY_REFUNDS = [(1, 10, 25), (4, None, 70), (2, 50, None)]
+
+
+@pytest.mark.parametrize("key", ["Refunds", "Most Refunds Excluding"])
+@pytest.mark.parametrize(
+    ("direction", "limit", "expected"),
+    [
+        ("desc", None, _BY_REFUNDS),
+        ("asc", None, [_BY_REFUNDS[1], _BY_REFUNDS[0], _BY_REFUNDS[2]]),
+        ("desc", 2, _BY_REFUNDS[:2]),
+    ],
+    ids=["desc", "asc", "desc-limit"],
+)
+def test_a_measure_the_query_only_sorts_by_adds_no_row_over_two_sources(
+    key: str, direction: str, limit: int | None, expected: list[tuple[Any, ...]]
+) -> None:
+    """The orders on another data source; customer 1 has a second return,
+    of 200. Ordered and shipped per customer, sorted by the customers'
+    refunds, or their sum per customer, neither selected: one database
+    joins the query with the key selected to the query's rows, and adds
+    none, customer 3's returns without an order or a shipment included.
+    Over two sources the returns' refunds were refused, as of a fact no
+    selected measure is of, and the metric, in the shipments' part through
+    the return each shipment has, brought customer 3 in as a row."""
+    setup = _CUSTOMER_FACTS_SETUP + "INSERT INTO returns VALUES (4, 1, 3, 200);\n"
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": key, "direction": direction}],
+        **({"limit": limit} if limit else {}),
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, setup, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    assert _combined(two, query, {"shop": setup, "crm": setup}, sort=False) == expected
+
+
+@pytest.mark.parametrize("key", ["Customers Counted", "Customer Total Fixed"])
+def test_a_measure_the_query_only_sorts_by_through_another_fact_is_refused(key: str) -> None:
+    """The orders on another data source, by customer and return: one
+    database counts the customers through the returns, which reach both
+    dimensions, or computes their total from them, as no customers' part
+    does. Sorted by one, the query is refused, as when it is selected."""
+    query = {
+        "select": {"dimensions": ["Customer", "Return ID"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": key, "direction": "desc"}],
+    }
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "measures", "order", "where", "expected"),
+    [
+        (
+            ["Customer"],
+            ["Ordered", "Double Fixed"],
+            {"field": "Shipped Fixed", "direction": "desc"},
+            [],
+            [(4, None, Decimal("140.00")), (1, 10, Decimal("50.00")), (2, 50, None)],
+        ),
+        (
+            ["Customer"],
+            ["Ordered", "Shipped"],
+            {"field": "Shipped Fixed", "direction": "asc"},
+            [_is("Shipments.Shipments Amount", 70)],
+            [(1, 10, None), (4, None, 70), (2, 50, None)],
+        ),
+        ([], ["Ordered", "Shipped"], {"field": "Shipments Count"}, [], [(60, 95)]),
+    ],
+    ids=["selected-metric-reads-it", "fixed-outside-the-filter", "no-dimensions"],
+)
+def test_a_measure_the_query_sorts_by_whose_fact_has_a_part_is_computed_there(
+    dimensions: list[str],
+    measures: list[str],
+    order: dict[str, Any],
+    where: list[dict[str, Any]],
+    expected: list[tuple[Any, ...]],
+) -> None:
+    """The orders on another data source. A measure the query sorts by, of
+    a fact with a part of its own, is computed in that part, as before: a
+    component of a selected metric (the shipments' total, doubled) brought
+    customer 3, who has no shipment, as a row of a part of values; a
+    ``FIXED`` total there, under a filter on the shipments' amount, lost
+    customer 1's 25, which the part's other scans keep; and without
+    dimensions its matching was empty SQL."""
+    query = {
+        "select": {"dimensions": dimensions, "measures": measures},
+        "orderBy": [order],
+        "where": where,
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources, sort=False) == expected
+
+
+def test_a_metric_the_query_only_sorts_by_over_a_measure_it_selects_nothing_for_is_refused() -> (
+    None
+):
+    """The orders on another data source. A derived metric is computed in
+    the combine step from the columns of what it reads: sorted by and not
+    selected, twice the shipments' fixed total read a measure the query
+    computes for nothing it selects, no column there (an unknown measure).
+    Refused: selected, it is computed as such."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": "Double Fixed", "direction": "desc"}],
+    }
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert "reads 'Shipped Fixed'" in raised.value.errors[0].message
+    assert raised.value.errors[0].hint == "Select 'Double Fixed' to order by it."
+
+
+@pytest.mark.parametrize("metric", ["Most Big Returns Again", "Every Customer"])
+def test_a_metric_the_query_only_sorts_by_over_two_sources_adds_no_row(metric: str) -> None:
+    """The orders on another data source, three customers ordered by a
+    metric the query does not select. A derived metric over a reaggregate
+    one reads it from a part of values of the returns, which gives each
+    customer its value, NULL but customer 3's, which no other part holds. A
+    reaggregate metric over every customer (``population: dimension``), its
+    own fact's or not, is computed in a part of values too: in the orders'
+    part, customer 3, without an order, came in, sorted first."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": metric, "direction": "desc"}, {"field": "Customer"}],
+        "limit": 3,
+    }
+    expected = [(1, 10, 25), (2, 50, None), (4, None, 70)]
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources, sort=False) == expected
+
+
+@pytest.mark.parametrize(
+    ("metric", "key"),
+    [
+        ("Prior Ordered", "Refunds"),
+        ("Running Ordered", "Refunds"),
+        ("Prior Ordered", "Every Customer"),
+    ],
+)
+def test_a_window_sorted_by_beside_a_sort_key_of_a_part_of_values_is_refused(
+    metric: str, key: str
+) -> None:
+    """The orders on another data source, by signup month, sorted by the
+    orders' lag and by the refunds, neither selected. One database computes
+    both in one query with them selected, whose union has March, of customer
+    3's return alone: April's lag read March, NULL, and February came first.
+    The refunds' part of values adds no month, and the lag of April read
+    February: April came first. Refused, with a running total too, and
+    beside every customer, a member of no other part; the lag alone, or
+    selected, sorts as on one database."""
+    one = _customer_facts_model(return_shipments=True, signup_dates=True)
+    two = _customer_facts_model(return_shipments=True, signup_dates=True, orders_source="crm")
+    sources = {"shop": _SIGNUP_SETUP, "crm": _SIGNUP_SETUP}
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Signup Date:month"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [
+            {"field": metric, "direction": "desc"},
+            {"field": key, "direction": "desc"},
+            {"field": "Signup Date"},
+        ],
+        "limit": 1,
+    }
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert raised.value.errors[0].hint == f"Select '{metric}' or '{key}' to order by them."
+    if (metric, key) == ("Prior Ordered", "Refunds"):
+        assert _outcome(one, _SIGNUP_SETUP, query) == [(date(2024, 2, 1), 50, None)]
+    for shown in (
+        {**query, "orderBy": [query["orderBy"][0], query["orderBy"][2]]},
+        {**query, "select": {**query["select"], "measures": ["Ordered", "Shipped", metric]}},
+    ):
+        expected = _outcome(one, _SIGNUP_SETUP, shown)
+        assert _combined(two, shown, sources, sort=False) == expected
+
+
+@pytest.mark.parametrize("shown", [[], ["Previous Best"]], ids=["alone", "beside_the_lag"])
+def test_a_derived_metric_around_a_window_sorted_by_beside_a_sort_key_is_refused(
+    shown: list[str],
+) -> None:
+    """The largest order per customer, by signup month, sorted by one more
+    than its lag and by the refunds. The combine step computes the derived
+    metric, and the lag in it, over the months the parts hold: April's lag
+    read February, not the refunds' March, which one database's sort query
+    has. Refused, as sorting by the lag itself is, whether the lag is
+    selected or not; sorted by the derived metric alone, as on one database."""
+    one = _customer_facts_model(return_shipments=True, signup_dates=True)
+    two = _customer_facts_model(return_shipments=True, signup_dates=True, orders_source="crm")
+    sources = {"shop": _SIGNUP_SETUP, "crm": _SIGNUP_SETUP}
+    by_month = ["Signup Date:month"]
+    query: dict[str, Any] = {
+        "select": {"dimensions": by_month, "measures": ["Best Ordered", "Shipped", *shown]},
+        "orderBy": [
+            {"field": "Adjusted Prior", "direction": "desc"},
+            {"field": "Refunds", "direction": "desc"},
+            {"field": "Signup Date"},
+        ],
+        "limit": 1,
+    }
+    assert _outcome(one, _SIGNUP_SETUP, query)[0][:2] == (date(2024, 2, 1), 50)
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert "ordered by metric 'Adjusted Prior' and by 'Refunds'" in raised.value.errors[0].message
+    alone = {**query, "orderBy": [query["orderBy"][0], query["orderBy"][2]]}
+    assert _combined(two, alone, sources, sort=False) == _outcome(one, _SIGNUP_SETUP, alone)
+
+
+_CUSTOMER_5 = "INSERT INTO customers VALUES (5, 2);\nINSERT INTO shipments VALUES (4, 5, 600);\n"
+
+
+@pytest.mark.parametrize(
+    ("setup", "measures", "order", "where", "limit", "expected"),
+    [
+        (
+            "",
+            ["Ordered", "Refunds"],
+            [{"field": "Shipped Fixed"}, {"field": "Customer", "direction": "desc"}],
+            [_is("Shipments.Shipments Amount", 70)],
+            1,
+            [(1, 10, None)],
+        ),
+        (
+            _CUSTOMER_5,
+            ["Ordered", "Refunds"],
+            [{"field": "Largest Shipment Per Return", "direction": "desc"}, {"field": "Customer"}],
+            [],
+            None,
+            [(4, None, 100), (1, 10, 100), (2, 50, None), (3, None, 400)],
+        ),
+    ],
+    ids=["fixed-of-a-third-fact", "reaggregate-of-another-fact"],
+)
+def test_a_sort_key_over_two_sources_sorts_as_on_one(
+    setup: str,
+    measures: list[str],
+    order: list[dict[str, Any]],
+    where: list[dict[str, Any]],
+    limit: int | None,
+    expected: list[tuple[Any, ...]],
+) -> None:
+    """The orders on another data source. The shipments' ``FIXED`` total,
+    in a part of values beside the orders and the returns, keeps customer
+    1's 25 outside a filter on the shipments' amount, as its scan does on
+    one database; a reaggregate of the shipments per return is computed in
+    a part of values of its own, not in the returns' part, where customer
+    5, with a shipment alone, became a row."""
+    data = _CUSTOMER_FACTS_SETUP + setup
+    query: dict[str, Any] = {
+        "select": {"dimensions": ["Customer"], "measures": measures},
+        "orderBy": order,
+        "where": where,
+        **({"limit": limit} if limit else {}),
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, data, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    assert _combined(two, query, {"shop": data, "crm": data}, sort=False) == expected
+
+
+def test_a_reaggregate_over_a_reaggregate_only_a_sort_key_reads_adds_no_row() -> None:
+    """The orders on another data source. Sorted by the most big returns per
+    customer, itself a reaggregate of a reaggregate, the inner one was
+    computed in a part of rows, which brought customer 3 in."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": "Most Big Returns Per Customer", "direction": "desc"}],
+    }
+    one = _customer_facts_model(return_shipments=True)
+    single = sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str)
+    assert single == [(1, 10, 25), (2, 50, None), (4, None, 70)]
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == single
+
+
+def test_a_sort_key_of_a_fact_with_a_part_is_refused_where_selecting_it_is() -> None:
+    """The orders on another data source, by customer and order. The
+    shipments' FIXED total, sorted by, is refused as when it is selected:
+    its filter context groups it by the order, which the shipments do not
+    reach (one database refuses it too)."""
+    query = {
+        "select": {"dimensions": ["Customer", "Order ID"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": "Shipped Fixed", "direction": "desc"}],
+    }
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+
+
+def test_a_federated_result_depends_on_every_table_its_parts_read() -> None:
+    """The returns reach their customers through accounts; the orders are on
+    another data source. Sorted by the refunds, not selected, the returns'
+    part joins the accounts, which the query's resolution does not: the
+    result cache depended on the query's tables alone, so a changed account
+    left the cached order standing."""
+    objects = _objects(
+        {
+            "Customers": [],
+            "Accounts": [_join("Accounts", "Customers")],
+            "Orders": [_join("Orders", "Customers")],
+            "Shipments": [_join("Shipments", "Customers")],
+            "Returns": [_join("Returns", "Accounts")],
+        },
+        {"Orders": "crm"},
+    )
+    model = _yaml_model(
+        {
+            "version": "1.0",
+            "settings": {"defaultDataSource": "shop"},
+            "dataObjects": objects,
+            "dimensions": {
+                "Customer": {
+                    "dataObject": "Customers",
+                    "column": "Customers ID",
+                    "resultType": "int",
+                }
+            },
+            "measures": {
+                "Ordered": _summed("Orders"),
+                "Shipped": _summed("Shipments"),
+                "Refunds": _summed("Returns"),
+            },
+        }
+    )
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": "Refunds", "direction": "desc"}],
+        "limit": 1,
+    }
+    compiled = CompilationPipeline().compile(QueryObject.model_validate(query), model, "duckdb")
+    assert compiled.federation is not None
+    read = {t for leg in compiled.federation.legs for t in leg.physical_tables}
+    assert "accounts" in {t.rsplit(".", 1)[-1] for t in read}
+    assert read <= set(compiled.physical_tables)
+
+
+def test_a_measure_a_selected_reaggregate_reads_is_a_sort_key_of_its_own() -> None:
+    """The orders on another data source; customer 1 has a second return,
+    of 200. A reaggregate metric reads its measure in a first stage of its
+    own, as no column: sorted by the refunds it reaggregates, the query had
+    no column to sort by, and the combine step read a table no part made.
+    The refunds are a sort key all the same."""
+    setup = _CUSTOMER_FACTS_SETUP + "INSERT INTO returns VALUES (4, 1, 3, 200);\n"
+    measures = ["Ordered", "Shipped", "Refunds Where Refunds Excluding Over 250"]
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": measures},
+        "orderBy": [{"field": "Refunds", "direction": "desc"}],
+    }
+    expected = [(3, None, None, 400), (1, 10, 25, 300), (4, None, 70, None), (2, 50, None, None)]
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, setup, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    assert _combined(two, query, {"shop": setup, "crm": setup}, sort=False) == expected
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "measures", "key"),
+    [
+        (["Customer", "Order ID"], ["Ordered", "Shipments Count"], "Refunds Without Order"),
+        (
+            ["Customer", "Order ID", "Shipment ID"],
+            ["Ordered", "Shipped"],
+            "Customer Total Without Order",
+        ),
+    ],
+    ids=["grain-of-another-fact", "context-grain"],
+)
+def test_a_sort_key_at_a_grain_of_its_own_and_of_no_selected_fact_is_refused(
+    dimensions: list[str], measures: list[str], key: str
+) -> None:
+    """The orders on another data source. A measure with a ``grain`` gives
+    its value to every group sharing it, which a part of values, giving it
+    only to the groups it holds, would not: the refunds per customer reached
+    no order's row. Of a fact no selected measure is of, it is refused, as
+    before such parts."""
+    query = {
+        "select": {"dimensions": dimensions, "measures": measures},
+        "orderBy": [{"field": key, "direction": "desc"}],
+    }
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
 
 
 _RETURN_NOT_SET = {"field": "Returns.Returns ID", "op": "notset"}

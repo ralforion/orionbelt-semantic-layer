@@ -250,13 +250,14 @@ def metric_measure_names(model: SemanticModel, name: str) -> set[str]:
     """Measure names a metric depends on.
 
     A reaggregate metric's ``having`` conditions count: their measures are
-    computed in its first stage like its own measure.
+    computed in its first stage like its own measure. A period-over-period
+    metric names its measure in its expression, as a derived one does.
     """
     met = model.metrics.get(name)
     if met is None:
         return set()
     names: set[str] = set()
-    if met.type == MetricType.DERIVED and met.expression:
+    if met.type in (MetricType.DERIVED, MetricType.PERIOD_OVER_PERIOD) and met.expression:
         names |= set(_METRIC_MEASURE_REF.findall(met.expression))
     if met.measure:
         names.add(met.measure)

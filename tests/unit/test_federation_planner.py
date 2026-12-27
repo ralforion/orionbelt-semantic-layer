@@ -5547,6 +5547,9 @@ INDEPENDENT_MEASURES = (
     " grain: {exclude: [Order Date]}}\n"
     "  All Tickets: {columns: [{dataObject: Tickets, column: Ticket ID}], aggregation: count,"
     " resultType: int, grain: {mode: FIXED}}\n"
+    "  High Tickets: {expression: '1', aggregation: sum, resultType: int, filters:"
+    " [{column: {dataObject: Tickets, column: Severity}, operator: equals,"
+    " values: [{dataType: string, valueString: high}]}]}\n"
 )
 INDEPENDENT_MODEL = {
     "extra": INDEPENDENT_MEASURES,
@@ -5585,7 +5588,12 @@ INDEPENDENT_MODEL = {
     "  Customers with Revenue as Text: {type: reaggregate, measure: Revenue,"
     " per: [Customer], aggregation: count, dataType: string}\n"
     "  Revenue of Ticketed: {type: reaggregate, measure: Revenue, per: [Customer],"
-    " aggregation: avg, having: [{field: Tickets Count, op: '>', value: 0}]}\n",
+    " aggregation: avg, having: [{field: Tickets Count, op: '>', value: 0}]}\n"
+    "  Peak Orders: {type: reaggregate, measure: Running Orders, per: [Order Date],"
+    " aggregation: max}\n"
+    "  Revenue Change: {type: period_over_period, expression: '{[Revenue]}',"
+    " periodOverPeriod: {timeDimension: Order Date, grain: month, offsetGrain: month,"
+    " comparison: difference}}\n",
     "dimension": "  Severity: {dataObject: Tickets, column: Severity, resultType: string}\n"
     "  Order Month: {dataObject: Orders, column: Order Date, resultType: date, timeGrain: month}\n"
     "  Order Day: {dataObject: Orders, column: Order Date, resultType: date}\n"
@@ -6612,13 +6620,225 @@ class TestMeasuresOfIndependentFacts:
         (error,) = caught.value.errors
         assert error.code == "FEDERATION_MULTI_FACT"
 
-    def test_ordered_by_a_measure_of_a_third_fact_is_refused(
+    @pytest.mark.parametrize("direction", ["desc", "asc"])
+    @pytest.mark.parametrize("limit", [None, 1])
+    def test_ordered_by_a_measure_of_a_third_fact(
+        self, independent_files: dict[str, dict[str, str]], direction: str, limit: int | None
+    ) -> None:
+        """The returns join the orders, which reach none of them: their count
+        is each region's sort key, as one database joins the query with it
+        selected to the query's rows, and adds no row. It is computed in a
+        part of values of the returns, which gives it to the groups the other
+        parts hold."""
+        query: dict[str, Any] = {
+            "select": BY_REGION_BOTH,
+            "orderBy": [{"field": "Returns Count", "direction": direction}],
+            **({"limit": limit} if limit else {}),
+        }
+
+        paths = independent_files["crm"]
+        single = _run_on(paths, independent_model(False), query, sort=False)
+        assert _run_on(paths, independent_model(True), query, sort=False) == single
+        assert single
+
+    @pytest.mark.parametrize(
+        ("measures", "metric"),
+        [
+            (["Revenue"], "Revenue per Ticket"),
+            (["Orders Count"], "Revenue per Order"),
+            (["Revenue"], "Average per Ticket"),
+            (REVENUE_AND_TICKETS, "Revenue per Order"),
+            (REVENUE_AND_TICKETS, "Rolling Orders"),
+            (["Orders Count", "Tickets Count"], "Prior Revenue"),
+            (["Orders Count"], "Revenue Change"),
+            ([*REVENUE_AND_TICKETS, "Peak Orders"], "Running Orders"),
+        ],
+        ids=[
+            "a_ticket_ratio_beside_revenue",
+            "a_revenue_ratio_beside_the_count",
+            "a_ratio_over_a_reaggregate_beside_revenue",
+            "a_ratio_beside_both_facts",
+            "a_rolling_count",
+            "a_lag_beside_both_facts",
+            "a_change_over_a_month",
+            "a_running_count_a_selected_peak_reads",
+        ],
+    )
+    def test_ordered_by_a_metric_over_a_measure_it_selects_nothing_for_is_refused(
+        self, measures: list[str], metric: str
+    ) -> None:
+        """The combine step computes a metric from the columns of what it
+        reads: one the query only orders by, over a measure the query
+        computes for nothing it selects, found no column (an unknown
+        measure), or a column of a part of values, holding only the periods
+        the other parts hold. Refused, with the measure or the metric only
+        sorted by, of one fact or two; selected, it is computed as such."""
+        query = {
+            "select": {"dimensions": ["Region", "Order Date:month"], "measures": measures},
+            "orderBy": [{"field": metric, "direction": "desc"}, {"field": "Region"}],
+            "limit": 2,
+        }
+
+        with pytest.raises(ResolutionError) as caught:
+            _compile(independent_model(True), query)
+
+        (error,) = caught.value.errors
+        assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
+        assert f"ordered by metric '{metric}'" in error.message
+        assert error.hint == f"Select '{metric}' to order by it."
+        selected = {**query, "select": {**query["select"], "measures": [*measures, metric]}}
+        assert _compile(independent_model(True), selected).federation
+
+    @pytest.mark.parametrize(
+        ("select", "where", "metric", "limit"),
+        [
+            (BY_REGION_BOTH, [], "Revenue per Ticket", None),
+            (BY_REGION_BOTH, [], "Average per Ticket", None),
+            (BY_REGION_BOTH, [], "Revenue Rank", None),
+            (
+                {
+                    "dimensions": ["Order Date:month"],
+                    "measures": [*REVENUE_AND_TICKETS, "Orders Count"],
+                },
+                [],
+                "Rolling Orders",
+                None,
+            ),
+            (
+                {"dimensions": ["Order Date:month"], "measures": ["Orders Count"]},
+                [US],
+                "Rolling Orders",
+                1,
+            ),
+            (
+                {"dimensions": ["Order Date:month"], "measures": ["Orders Count"]},
+                [US],
+                "Running Orders",
+                None,
+            ),
+            (
+                {"dimensions": ["Order Date:month"], "measures": ["Revenue"]},
+                [US],
+                "Prior Revenue",
+                None,
+            ),
+        ],
+        ids=[
+            "a_ratio_of_both_facts",
+            "a_ratio_over_a_reaggregate",
+            "a_rank",
+            "a_monthly_rolling_count_beside_both_facts",
+            "a_monthly_rolling_count_of_one_fact",
+            "a_running_count_of_one_fact",
+            "a_lag_of_one_fact",
+        ],
+    )
+    def test_ordered_by_a_metric_over_measures_it_selects_sorts_as_on_one(
+        self,
+        independent_files: dict[str, dict[str, str]],
+        select: dict[str, Any],
+        where: list[dict[str, Any]],
+        metric: str,
+        limit: int | None,
+    ) -> None:
+        """The combine step computes a metric the query only orders by from
+        the columns of the measures it selects, as one database computes it
+        in a query of its own (``order_only``), over the periods at the grain
+        the query selects: a rolling count of two months, of one fact or
+        beside another, counted two days."""
+        query: dict[str, Any] = {
+            "select": select,
+            "where": where,
+            "orderBy": [
+                {"field": metric, "direction": "desc"},
+                {"field": select["dimensions"][0].split(":")[0]},
+            ],
+            **({"limit": limit} if limit else {}),
+        }
+
+        paths = independent_files["crm"]
+        single = _run_on(paths, independent_model(False), query, sort=False)
+        assert _run_on(paths, independent_model(True), query, sort=False) == single
+        assert single
+
+    @pytest.mark.parametrize(
+        ("measures", "field"),
+        [
+            (REVENUE_AND_TICKETS, "Peak Orders"),
+            ([*REVENUE_AND_TICKETS, "Peak Orders"], "Orders Count"),
+        ],
+        ids=["the_peak_sorted_by", "the_count_beside_the_selected_peak"],
+    )
+    def test_ordered_by_what_a_reaggregate_reads_sorts_as_on_one(
+        self, independent_files: dict[str, dict[str, str]], measures: list[str], field: str
+    ) -> None:
+        """A reaggregate metric's first stage computes what it reads inside
+        it: the peak of a running count of orders, and that count, are no
+        column of the combine step. Sorted by the peak, the running count was
+        refused as a metric only sorted by; beside the selected peak, the
+        count, sorted by, was taken for one the peak computes, and the
+        combine step read a column no part has."""
+        query = {
+            "select": {"dimensions": ["Region"], "measures": measures},
+            "orderBy": [{"field": field, "direction": "desc"}, {"field": "Region"}],
+        }
+
+        paths = independent_files["crm"]
+        single = _run_on(paths, independent_model(False), query, sort=False)
+        assert _run_on(paths, independent_model(True), query, sort=False) == single
+        assert single
+
+    @pytest.mark.parametrize("measures", [["Revenue"], ["Orders Count"]])
+    def test_ordered_by_a_reaggregate_of_another_fact_beside_one_fact_is_refused(
+        self, measures: list[str]
+    ) -> None:
+        """Revenue by region, sorted by the tickets per customer: the orders'
+        query read no ticket, and the NULL region came first. The tickets are
+        read to sort by them, as by their count, and two facts of two data
+        sources are refused, as then."""
+        query = {
+            "select": {"dimensions": ["Region"], "measures": measures},
+            "orderBy": [{"field": "Tickets per Customer", "direction": "desc"}],
+        }
+
+        with pytest.raises(ResolutionError) as caught:
+            _compile(independent_model(True), query)
+
+        (error,) = caught.value.errors
+        assert error.code == "FEDERATION_MULTI_FACT"
+
+    def test_ordered_by_a_measure_known_by_its_filters_beside_another_fact_is_refused(
         self, independent_files: dict[str, dict[str, str]]
     ) -> None:
-        """The returns join the orders, which reach none of them: their count,
-        selected, is a part of its own."""
+        """Revenue by region, sorted by a count of high tickets written as
+        ``1`` under a filter on the tickets: the tickets are its rows, read to
+        sort by it, as a count of their IDs is. Not read, the plan referred to
+        them anyway (an unknown data object). Selected, it sorts as on one
+        database."""
+        query: dict[str, Any] = {
+            "select": {"dimensions": ["Region"], "measures": ["Revenue"]},
+            "orderBy": [{"field": "High Tickets", "direction": "desc"}, {"field": "Region"}],
+        }
+
+        with pytest.raises(ResolutionError) as caught:
+            _compile(independent_model(True), query)
+
+        (error,) = caught.value.errors
+        assert error.code == "FEDERATION_UNSUPPORTED_JOIN"
+        assert "Tickets" in error.message
+        paths = independent_files["crm"]
+        query["select"] = {"dimensions": ["Region"], "measures": ["Revenue", "High Tickets"]}
+        single = _run_on(paths, independent_model(False), query, sort=False)
+        assert _run_on(paths, independent_model(True), query, sort=False) == single
+
+    def test_ordered_by_a_measure_of_a_third_fact_under_fill_is_refused(self) -> None:
+        """A part of values gives the returns' count to the groups the other
+        parts hold, and a period ``fill`` adds after the union holds none:
+        filled months would lose their sort key. Refused, as before such
+        parts."""
         query = {
-            "select": BY_REGION_BOTH,
+            "select": {"dimensions": ["Order Date:month"], "measures": REVENUE_AND_TICKETS},
+            "fill": True,
             "orderBy": [{"field": "Returns Count", "direction": "desc"}],
         }
 
@@ -6627,17 +6847,8 @@ class TestMeasuresOfIndependentFacts:
 
         (error,) = caught.value.errors
         assert error.code == "FEDERATION_UNSUPPORTED_QUERY"
-        assert error.hint == "Select the measure, or order by a measure of a selected fact."
-        paths = independent_files["crm"]
-        selected = {
-            "select": {
-                "dimensions": ["Region"],
-                "measures": [*REVENUE_AND_TICKETS, "Returns Count"],
-            }
-        }
-        single = _run_on(paths, independent_model(False), selected)
-        assert _run_on(paths, independent_model(True), selected) == single
-        assert single
+        assert "under fill" in error.message
+        assert _compile(independent_model(True), {**query, "fill": False}).federation
 
 
 # Customers 14 and 15 have no orders: one database counts them in the

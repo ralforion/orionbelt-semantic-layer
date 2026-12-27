@@ -509,8 +509,22 @@ GROUP BY ALL
   month) returns its row only where its fact has rows the filters keep: no
   tickets add no group of NULLs, as on one database.
 - Metrics across the facts (revenue per ticket), `having`, `orderBy` and
-  `limit` run in the combine query, after the union. A measure the query only
-  orders by is computed in the part of its fact.
+  `limit` run in the combine query, after the union. A measure, or a
+  `reaggregate` metric, the query only orders by gives each row its sort
+  key and adds no row, as on one database: it is computed in its fact's
+  part, or, where its fact has none, in a part of its own fact, which gives
+  its value to the groups the other parts hold. Where one database computes
+  it through another fact, the query is refused, as when the measure is
+  selected; so is one of a fact without a part that has a `grain` or
+  `total`, or under `fill`, whose value reaches groups no part holds. A
+  `reaggregate` metric over every member of a dimension adds no member as a
+  row. A derived, cumulative, window or period-over-period metric the query
+  only orders by is computed in the combine query from the measures the
+  query selects, as a selected one is, at the grain the query selects. One
+  that reads a measure the query does not select is refused: select the
+  metric to order by it. So is a window or a running total the query only
+  orders by beside a measure of a fact no selected measure is of: one
+  database computes it over the periods that fact adds too.
 - `rollup` and `cube`: each part rolls up the dimensions its fact reaches,
   and the combine query puts each of its rows in every grouping set of the
   query it belongs to. The tickets per region are a region's tickets of no
@@ -1178,7 +1192,11 @@ These cases are refused:
 | Revenue per region and a measure of a table the customers are joined to, such as the number of their tenants | Ask for that measure in its own query | `FEDERATION_MULTI_FACT` |
 | Revenue per region and a customer measure over MySQL text: its distinct count, `min`, `max`, or a filter on it. MySQL treats `'a'` and `'A'` as equal, DuckDB does not | Ask for the customer measure in its own query | `FEDERATION_UNSUPPORTED_AGGREGATION` |
 | Revenue per region, sorted by the number of tickets, without selecting the number of tickets | Add the number of tickets to the query | `FEDERATION_MULTI_FACT` |
-| Revenue and the number of tickets per region, sorted by the number of returns, without selecting the number of returns | Add the number of returns to the query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue and the number of tickets per month with `fill`, sorted by the number of returns, without selecting the number of returns | Add the number of returns to the query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue per region, sorted by revenue per ticket, without selecting the number of tickets | Add revenue per ticket, or the number of tickets, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue per region, sorted by the average number of tickets per customer, without selecting it | Add the average to the query | `FEDERATION_MULTI_FACT` |
+| Revenue and the number of tickets per month, sorted by the previous month's revenue and by the number of returns, selecting neither | Add the previous month's revenue, or the number of returns, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue and the number of tickets per month, sorted by a rolling count of orders, without selecting it or the number of orders | Add the metric, or the number of orders, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and a customer measure in a `RELATIVE` `filterContext`, with a filter on the customers' returns, which the customers' part cannot apply | Ask for the customer measure in its own query, or drop the filter from its `filterContext` | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer, or by ticket and customer. The customers reach no order and no ticket | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | A customer measure whose `filterContext` excludes the order amount, filtered by the group `Order Amount > 0 and Customer = 1`. The customers' part cannot read the order amount | Write the group's conditions as filters of their own, or ask for the measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
