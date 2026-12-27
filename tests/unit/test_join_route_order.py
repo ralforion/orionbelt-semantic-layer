@@ -7660,6 +7660,13 @@ def _customer_facts_model(
                     "type": "derived",
                     "expression": "{[Most Big Returns]} + 0",
                 },
+                "Every Customer": {
+                    "type": "reaggregate",
+                    "measure": "Ordered",
+                    "per": ["Customer"],
+                    "aggregation": "count",
+                    "population": "dimension",
+                },
                 "Most Shipped To A Buyer": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -8807,22 +8814,46 @@ def test_a_measure_the_query_sorts_by_whose_fact_has_a_part_is_computed_there(
     assert _combined(two, query, sources, sort=False) == expected
 
 
-@pytest.mark.parametrize("metric", ["Most Big Returns Again", "Double Fixed"])
-def test_a_metric_the_query_only_sorts_by_is_refused_over_two_sources(metric: str) -> None:
+def test_a_metric_the_query_only_sorts_by_over_a_measure_it_selects_nothing_for_is_refused() -> (
+    None
+):
     """The orders on another data source. A derived metric is computed in
-    the combine step from the union's columns: sorted by and not selected,
-    its measures were no column there (an unknown measure), or the
-    reaggregate it reads was computed in a part of rows, which brought
-    customer 3 in. Refused: selected, it is computed as such."""
+    the combine step from the columns of what it reads: sorted by and not
+    selected, twice the shipments' fixed total read a measure the query
+    computes for nothing it selects, no column there (an unknown measure).
+    Refused: selected, it is computed as such."""
     query = {
         "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
-        "orderBy": [{"field": metric, "direction": "desc"}],
+        "orderBy": [{"field": "Double Fixed", "direction": "desc"}],
     }
     two = _customer_facts_model(return_shipments=True, orders_source="crm")
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
     assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
-    assert raised.value.errors[0].hint == "Select the metric to order by it."
+    assert "reads 'Shipped Fixed'" in raised.value.errors[0].message
+    assert raised.value.errors[0].hint == "Select 'Double Fixed' to order by it."
+
+
+@pytest.mark.parametrize("metric", ["Most Big Returns Again", "Every Customer"])
+def test_a_metric_the_query_only_sorts_by_over_two_sources_adds_no_row(metric: str) -> None:
+    """The orders on another data source, three customers ordered by a
+    metric the query does not select. A derived metric over a reaggregate
+    one reads it from a part of values of the returns, which gives each
+    customer its value, NULL but customer 3's, which no other part holds. A
+    reaggregate metric over every customer (``population: dimension``), its
+    own fact's or not, is computed in a part of values too: in the orders'
+    part, customer 3, without an order, came in, sorted first."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped"]},
+        "orderBy": [{"field": metric, "direction": "desc"}, {"field": "Customer"}],
+        "limit": 3,
+    }
+    expected = [(1, 10, 25), (2, 50, None), (4, None, 70)]
+    one = _customer_facts_model(return_shipments=True)
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == expected
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources, sort=False) == expected
 
 
 _CUSTOMER_5 = "INSERT INTO customers VALUES (5, 2);\nINSERT INTO shipments VALUES (4, 5, 600);\n"

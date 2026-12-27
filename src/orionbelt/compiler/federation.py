@@ -790,15 +790,65 @@ def _joined_objects(resolved: ResolvedQuery) -> set[str]:
     return objects
 
 
+@dataclass(frozen=True)
+class _AcrossPeriods:
+    """A cumulative, period-over-period or window metric the query reads.
+
+    ``looks_back``: a cumulative or period-over-period one, whose earlier
+    periods a filter on its time dimension does not remove
+    (``compiler.time_lookback``). ``span_of``: the measure a cumulative one
+    over a span of time reads, over its rows.
+    """
+
+    name: str
+    time_dimension: str | None
+    cumulative: bool
+    looks_back: bool
+    span_of: str | None
+
+
+def _across_periods(resolved: ResolvedQuery, model: SemanticModel) -> list[_AcrossPeriods]:
+    """The metrics across periods the query reads: selected, and only sorted by.
+
+    One database computes one the query only orders by in a query of its own
+    with it selected (``order_only``), over the periods at the grain the query
+    selects, and those before a filter on its time dimension: so does the
+    combine step, from the column of the measure it reads.
+    """
+    found = [
+        _AcrossPeriods(
+            m.name,
+            m.cumulative_time_dimension or m.pop_time_dimension or m.window_time_dimension,
+            m.is_cumulative,
+            m.is_cumulative or m.is_pop,
+            m.cumulative_measure if m.cumulative_window_span is not None else None,
+        )
+        for m in resolved.measures
+        if m.is_cumulative or m.is_pop or m.is_window
+    ]
+    for name in sorted(resolved.order_only_measures):
+        metric = model.metrics.get(name)
+        if metric is None:
+            continue
+        if metric.type in (MetricType.CUMULATIVE, MetricType.WINDOW):
+            cumulative = metric.type == MetricType.CUMULATIVE
+            span_of = metric.measure if metric.window_span is not None else None
+            found.append(
+                _AcrossPeriods(name, metric.time_dimension, cumulative, cumulative, span_of)
+            )
+        elif metric.type == MetricType.PERIOD_OVER_PERIOD and metric.period_over_period:
+            dimension = metric.period_over_period.time_dimension
+            found.append(_AcrossPeriods(name, dimension, False, True, None))
+    return found
+
+
 def _period_dates(resolved: ResolvedQuery, model: SemanticModel) -> dict[str, str]:
     """Each metric across periods by name, with the data object of its time dimension."""
-    dates: dict[str, str] = {}
-    for m in resolved.measures:
-        if m.is_cumulative or m.is_pop or m.is_window:
-            name = m.cumulative_time_dimension or m.pop_time_dimension or m.window_time_dimension
-            if name in model.dimensions:
-                dates[m.name] = model.dimensions[name].view
-    return dates
+    return {
+        m.name: model.dimensions[m.time_dimension].view
+        for m in _across_periods(resolved, model)
+        if m.time_dimension in model.dimensions
+    }
 
 
 def is_federated(resolved: ResolvedQuery, query: QueryObject, model: SemanticModel) -> bool:
@@ -953,6 +1003,7 @@ def plan_federated(
     planner = _Planner(query, model, resolved, dialect_name, source_dialect, source_timezone)
     leg_limit = leg_row_limit + 1 if leg_row_limit is not None else None
     planner.check_query_shape()
+    planner.check_sort_metrics()
     planner.check_period_dates()
     islands = planner.islands()
     planner.check_computed_columns(islands)
@@ -3300,7 +3351,6 @@ class _Planner:
         # as on main: its filter context's values outside the query's filters
         # too (:meth:`context_parts`). A measure the query computes anyway,
         # for a metric it selects, is placed as such.
-        self.check_sort_metrics()
         sort_only = self.sort_only()
         sort_keys: dict[str, list[str]] = {}
         for name in sorted(sort_only & effective.keys()):
@@ -3373,9 +3423,11 @@ class _Planner:
                 )
             # A sort key goes to a part of rows only where its measures are of
             # that part's fact: a reaggregate of the shipments per return, in
-            # the returns' part, brought a customer with a shipment alone.
+            # the returns' part, brought a customer with a shipment alone. Nor
+            # where its groups are the members of a dimension (``population``),
+            # its own or a metric's it reads: every customer was a row.
             own = {fact_of(leaf) for leaf in leaves if leaf in effective} == {stage_root}
-            if sort_key and not (stage_root in roots and own):
+            if sort_key and not (stage_root in roots and own and not self.takes_members(name)):
                 self.check_sort_key(name, stage_root)
                 sort_keys.setdefault(stage_root, []).append(name)
             elif name not in placed:
@@ -3569,27 +3621,55 @@ class _Planner:
         return read(self.resolved.order_only_measures) - needed
 
     def check_sort_metrics(self) -> None:
-        """Raise where the query orders by a metric it does not select, other
-        than a ``reaggregate`` metric, which a part computes.
+        """Raise where the query orders by a metric it does not select that
+        reads a measure it computes for nothing it selects.
 
-        A derived, cumulative, window or period-over-period metric is
-        computed in the combine step from the union's columns: one the query
-        only orders by needs its measures as columns, of facts no part may
-        read (revenue per ticket, beside revenue alone, read no ticket), its
-        periods at the grain the query selects (a rolling window counted
-        days), the rows its window looks back to (the day before a filter on
-        the date) and the periods only another fact has (a lag over the
-        refunds' months). Refused: selected, it is computed as such.
+        The combine step computes a derived, cumulative, window or
+        period-over-period metric from the columns of what it reads, as it
+        does a selected one: revenue per ticket, beside revenue and the
+        tickets' count. Beside revenue alone, no leg read the tickets (an
+        unknown measure), and a part of values of the tickets, giving each
+        group its count (:meth:`parts`), would give a window or a running
+        total only the periods the other parts hold: a lag of the refunds
+        skipped March, which only the refunds have. Refused: selected, the
+        metric is computed as such. A ``reaggregate`` metric the query only
+        orders by is computed in a part (:meth:`parts`): a derived metric
+        over it reads its value of each group; a window or a running total
+        over it, reading periods, is refused.
         """
-        for name in sorted(self.resolved.order_only_measures):
+        sort_only = self.sort_only()
+        for name in sorted(sort_only):
             metric = self.model.metrics.get(name)
-            if metric is not None and metric.type != MetricType.REAGGREGATE:
+            if metric is None or metric.type == MetricType.REAGGREGATE:
+                continue
+            unread = sorted(
+                n
+                for n in metric_measure_names(self.model, name)
+                if n in sort_only
+                and (n not in self.model.metrics or metric.type != MetricType.DERIVED)
+            )
+            if unread:
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
-                    f"Measures of independent facts on several data sources are combined, "
-                    f"and the query is ordered by metric '{name}', which it does not select",
-                    hint="Select the metric to order by it.",
+                    f"The query is ordered by metric '{name}', which it does not select, "
+                    f"and reads '{unread[0]}', which the query computes for nothing it selects",
+                    hint=f"Select '{name}' to order by it.",
                 )
+
+    def takes_members(self, name: str) -> bool:
+        """Whether reaggregate metric *name*, or one it reads, groups its first
+        stage by every member of its ``per`` dimensions (``population``)."""
+        pending, seen = [name], set()
+        while pending:
+            current = pending.pop()
+            metric = self.model.metrics.get(current)
+            if metric is None or current in seen:
+                continue
+            seen.add(current)
+            if metric.population == ReaggregatePopulation.DIMENSION:
+                return True
+            pending += metric_measure_names(self.model, current)
+        return False
 
     def check_sort_key(self, name: str, fact: str | None) -> None:
         """Raise where measure or metric *name*, which the query only orders
@@ -3809,11 +3889,11 @@ class _Planner:
         two_grains = len(set(refs)) != len(names)
         periods = self.reads_periods()
         time_dimensions = self._metric_time_dimensions()
+        across_periods = _across_periods(self.resolved, self.model)
         looked_back = {
             (dimension.view, dimension.column)
-            for m in self.resolved.measures
-            if m.is_cumulative
-            and (dimension := self.model.dimensions.get(m.cumulative_time_dimension or ""))
+            for m in across_periods
+            if m.cumulative and (dimension := self.model.dimensions.get(m.time_dimension or ""))
         }
         filtered = {
             (dimension.view, dimension.column)
@@ -3839,7 +3919,7 @@ class _Planner:
                 "which it reads before the filter's first period",
             ),
             (
-                any(m.is_cumulative and m.cumulative_window_span for m in self.resolved.measures),
+                any(m.span_of for m in across_periods),
                 "a cumulative metric reads a span of rows",
             ),
             (
@@ -4288,13 +4368,14 @@ class _Planner:
     def reads_periods(self) -> bool:
         """Whether a metric of the query reads its values across periods.
 
-        A cumulative, period-over-period or window metric orders, offsets or
-        frames the periods of its time dimension at the grain the query
-        selects. The combine step computes it, as one database does, over
+        A cumulative, period-over-period or window metric, selected or only
+        sorted by (:func:`_across_periods`), orders, offsets or frames the
+        periods of its time dimension at the grain the query selects. The
+        combine step computes it, as one database does, over
         the combined values: the legs return each dimension at its own grain,
         and the combine step applies the query's grains.
         """
-        return any(rm.is_cumulative or rm.is_pop or rm.is_window for rm in self.resolved.measures)
+        return bool(_across_periods(self.resolved, self.model))
 
     def stores_dates(self) -> bool:
         """Whether the legs return date dimensions as stored, the combine step their grains.
@@ -4450,11 +4531,7 @@ class _Planner:
 
     def _metric_time_dimensions(self) -> list[str]:
         """The time dimensions of the query's metrics across periods, in the model."""
-        names = {
-            m.cumulative_time_dimension or m.pop_time_dimension or m.window_time_dimension
-            for m in self.resolved.measures
-            if m.is_cumulative or m.is_pop or m.is_window
-        }
+        names = {m.time_dimension for m in _across_periods(self.resolved, self.model)}
         return sorted(n for n in names if n in self.model.dimensions)
 
     def lookback_axes(self) -> set[tuple[str, str]]:
@@ -4469,9 +4546,7 @@ class _Planner:
         a member without a row in February takes its January value.
         """
         names = {
-            m.cumulative_time_dimension if m.is_cumulative else m.pop_time_dimension
-            for m in self.resolved.measures
-            if m.is_cumulative or m.is_pop
+            m.time_dimension for m in _across_periods(self.resolved, self.model) if m.looks_back
         }
         if self.query.fill:
             names |= {
@@ -4600,11 +4675,7 @@ class _Planner:
         # A time span reads the measure over the rows in the span, not over
         # periods: only a measure the leg's groups add up to there, a sum, a
         # count, a minimum or a maximum, combines; any other from rows.
-        spans = {
-            m.cumulative_measure
-            for m in self.resolved.measures
-            if m.is_cumulative and m.cumulative_window_span is not None
-        }
+        spans = {m.span_of for m in _across_periods(self.resolved, self.model) if m.span_of}
         # A measure of another island's object is computed from its own leg's
         # rows (:meth:`check_leg_parents`); one allowing fan-out, as one
         # database does, once per fact row its row joins, from those rows.
