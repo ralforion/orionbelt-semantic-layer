@@ -7570,7 +7570,8 @@ def _customer_facts_model(
     (*customer_lookups*), the shipments (the customers) also join a region
     and a carrier (a segment and a tier), which no query reads. With
     *signup_dates*, each customer has a signup date (``_SIGNUP_SETUP``), a
-    dimension, and the orders a lag and a running total along it."""
+    dimension, and the orders a lag and a running total along it, and a
+    lag of their largest order per customer, also inside a derived metric."""
     returns = [_join("Returns", "Customers")]
     if return_shipments:
         returns.append(_join("Returns", "Shipments", "one-to-one"))
@@ -7695,6 +7696,23 @@ def _customer_facts_model(
                             **along,
                         },
                         "Running Ordered": {"type": "cumulative", **along},
+                        "Best Ordered": {
+                            "type": "reaggregate",
+                            "measure": "Ordered",
+                            "per": ["Customer"],
+                            "aggregation": "max",
+                        },
+                        "Previous Best": {
+                            "type": "window",
+                            "windowFunction": "lag",
+                            "offset": 1,
+                            "measure": "Best Ordered",
+                            "timeDimension": "Signup Date",
+                        },
+                        "Adjusted Prior": {
+                            "type": "derived",
+                            "expression": "{[Previous Best]} + 1",
+                        },
                     }
                     if signup_dates
                     else {}
@@ -8938,6 +8956,38 @@ def test_a_window_sorted_by_beside_a_sort_key_of_a_part_of_values_is_refused(
     ):
         expected = _outcome(one, _SIGNUP_SETUP, shown)
         assert _combined(two, shown, sources, sort=False) == expected
+
+
+@pytest.mark.parametrize("shown", [[], ["Previous Best"]], ids=["alone", "beside_the_lag"])
+def test_a_derived_metric_around_a_window_sorted_by_beside_a_sort_key_is_refused(
+    shown: list[str],
+) -> None:
+    """The largest order per customer, by signup month, sorted by one more
+    than its lag and by the refunds. The combine step computes the derived
+    metric, and the lag in it, over the months the parts hold: April's lag
+    read February, not the refunds' March, which one database's sort query
+    has. Refused, as sorting by the lag itself is, whether the lag is
+    selected or not; sorted by the derived metric alone, as on one database."""
+    one = _customer_facts_model(return_shipments=True, signup_dates=True)
+    two = _customer_facts_model(return_shipments=True, signup_dates=True, orders_source="crm")
+    sources = {"shop": _SIGNUP_SETUP, "crm": _SIGNUP_SETUP}
+    by_month = ["Signup Date:month"]
+    query: dict[str, Any] = {
+        "select": {"dimensions": by_month, "measures": ["Best Ordered", "Shipped", *shown]},
+        "orderBy": [
+            {"field": "Adjusted Prior", "direction": "desc"},
+            {"field": "Refunds", "direction": "desc"},
+            {"field": "Signup Date"},
+        ],
+        "limit": 1,
+    }
+    assert _outcome(one, _SIGNUP_SETUP, query)[0][:2] == (date(2024, 2, 1), 50)
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert "ordered by metric 'Adjusted Prior' and by 'Refunds'" in raised.value.errors[0].message
+    alone = {**query, "orderBy": [query["orderBy"][0], query["orderBy"][2]]}
+    assert _combined(two, alone, sources, sort=False) == _outcome(one, _SIGNUP_SETUP, alone)
 
 
 _CUSTOMER_5 = "INSERT INTO customers VALUES (5, 2);\nINSERT INTO shipments VALUES (4, 5, 600);\n"

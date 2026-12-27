@@ -679,7 +679,7 @@ def _outer_objects(resolved: ResolvedQuery, model: SemanticModel) -> set[str]:
         obj
         for name in computed_measures(model, resolved.order_only_measures)
         if name in effective
-        for obj in effective[name].source_objects
+        for obj in measure_row_objects(effective[name])
     }
     objects |= _per_objects(resolved, model) | _step_objects(_per_steps(resolved, model))
     unjoined = (set(_period_dates(resolved, model).values()) | ordered) - objects
@@ -809,13 +809,39 @@ class _AcrossPeriods:
     span_of: str | None
 
 
+def _combine_reads(model: SemanticModel, name: str) -> set[str]:
+    """*name* and the metrics it reads up to a ``reaggregate`` one: what the
+    combine step computes, from the columns of the parts, to give it.
+
+    A reaggregate metric is a column of its own part, its first stage
+    computed there: what it reads is not the combine step's. A derived
+    metric around a lag of the largest order per customer is computed there,
+    and so is the lag, over the reaggregate's column.
+    """
+    found: set[str] = set()
+    pending = [name]
+    while pending:
+        current = pending.pop()
+        metric = model.metrics.get(current)
+        if current in found or metric is None:
+            continue
+        found.add(current)
+        if metric.type != MetricType.REAGGREGATE:
+            pending += metric_measure_names(model, current)
+    return found
+
+
+_PERIOD_TYPES = (MetricType.CUMULATIVE, MetricType.WINDOW, MetricType.PERIOD_OVER_PERIOD)
+
+
 def _across_periods(resolved: ResolvedQuery, model: SemanticModel) -> list[_AcrossPeriods]:
     """The metrics across periods the query reads: selected, and only sorted by.
 
     One database computes one the query only orders by in a query of its own
     with it selected (``order_only``), over the periods at the grain the query
     selects, and those before a filter on its time dimension: so does the
-    combine step, from the column of the measure it reads.
+    combine step, from the column of the measure it reads. So it does one a
+    derived metric the query only orders by reads (:func:`_combine_reads`).
     """
     found = [
         _AcrossPeriods(
@@ -828,10 +854,9 @@ def _across_periods(resolved: ResolvedQuery, model: SemanticModel) -> list[_Acro
         for m in resolved.measures
         if m.is_cumulative or m.is_pop or m.is_window
     ]
-    for name in sorted(resolved.order_only_measures):
-        metric = model.metrics.get(name)
-        if metric is None:
-            continue
+    sorted_by = {n for name in resolved.order_only_measures for n in _combine_reads(model, name)}
+    for name in sorted(sorted_by - {m.name for m in found}):
+        metric = model.metrics[name]
         if metric.type in (MetricType.CUMULATIVE, MetricType.WINDOW):
             cumulative = metric.type == MetricType.CUMULATIVE
             span_of = metric.measure if metric.window_span is not None else None
@@ -3672,16 +3697,21 @@ class _Planner:
 
         One database computes every sort key in one query with all of them
         selected (``order_only``): a window or a running total the query only
-        orders by runs over the groups the other sort keys' facts bring too.
-        Sorted by the orders' lag and by the refunds, the lag of April read
-        March, which only the refunds have. A part of values adds no group,
-        so the combine step's lag read February. Refused: selected, the
-        metric runs over the query's own groups on one database too.
+        orders by runs over the groups the other sort keys' facts bring too,
+        and so does one inside a derived metric it only orders by, selected
+        or not (:func:`_combine_reads`). Sorted by the orders' lag and by the
+        refunds, the lag of April read March, which only the refunds have. A
+        part of values adds no group, so the combine step's lag read
+        February. Refused: selected, the metric runs over the query's own
+        groups on one database too.
         """
         periods = sorted(
-            m.name
-            for m in _across_periods(self.resolved, self.model)
-            if m.name in self.resolved.order_only_measures
+            name
+            for name in self.resolved.order_only_measures
+            if any(
+                self.model.metrics[n].type in _PERIOD_TYPES
+                for n in _combine_reads(self.model, name)
+            )
         )
         if keys and periods:
             raise self.refuse(

@@ -5547,6 +5547,9 @@ INDEPENDENT_MEASURES = (
     " grain: {exclude: [Order Date]}}\n"
     "  All Tickets: {columns: [{dataObject: Tickets, column: Ticket ID}], aggregation: count,"
     " resultType: int, grain: {mode: FIXED}}\n"
+    "  High Tickets: {expression: '1', aggregation: sum, resultType: int, filters:"
+    " [{column: {dataObject: Tickets, column: Severity}, operator: equals,"
+    " values: [{dataType: string, valueString: high}]}]}\n"
 )
 INDEPENDENT_MODEL = {
     "extra": INDEPENDENT_MEASURES,
@@ -6803,6 +6806,30 @@ class TestMeasuresOfIndependentFacts:
 
         (error,) = caught.value.errors
         assert error.code == "FEDERATION_MULTI_FACT"
+
+    def test_ordered_by_a_measure_known_by_its_filters_beside_another_fact_is_refused(
+        self, independent_files: dict[str, dict[str, str]]
+    ) -> None:
+        """Revenue by region, sorted by a count of high tickets written as
+        ``1`` under a filter on the tickets: the tickets are its rows, read to
+        sort by it, as a count of their IDs is. Not read, the plan referred to
+        them anyway (an unknown data object). Selected, it sorts as on one
+        database."""
+        query: dict[str, Any] = {
+            "select": {"dimensions": ["Region"], "measures": ["Revenue"]},
+            "orderBy": [{"field": "High Tickets", "direction": "desc"}, {"field": "Region"}],
+        }
+
+        with pytest.raises(ResolutionError) as caught:
+            _compile(independent_model(True), query)
+
+        (error,) = caught.value.errors
+        assert error.code == "FEDERATION_UNSUPPORTED_JOIN"
+        assert "Tickets" in error.message
+        paths = independent_files["crm"]
+        query["select"] = {"dimensions": ["Region"], "measures": ["Revenue", "High Tickets"]}
+        single = _run_on(paths, independent_model(False), query, sort=False)
+        assert _run_on(paths, independent_model(True), query, sort=False) == single
 
     def test_ordered_by_a_measure_of_a_third_fact_under_fill_is_refused(self) -> None:
         """A part of values gives the returns' count to the groups the other
