@@ -3273,13 +3273,19 @@ class _Planner:
         # It stays at the object where the object reaches them itself, or
         # where that one is one of its one-to-one extensions
         # (``JoinGraph.leg_reach``): one database's leg is never widened there.
-        def check_lead(start: str, names: list[str]) -> None:
+        def led(start: str) -> str | None:
+            """The object one database's leg of *start* starts at instead, if any."""
             own = part_reach(start)
             if wanted <= own:
-                return
+                return None
             lead = graph.find_common_root(wanted | {start})
             extension = lead in own - graph.descendants(start)
-            if names and lead and lead != start and start in reach(lead) and not extension:
+            return (
+                lead if lead and lead != start and start in reach(lead) and not extension else None
+            )
+
+        def check_lead(start: str, names: list[str]) -> None:
+            if names and (lead := led(start)):
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measures of independent facts on several data sources are combined, "
@@ -3403,13 +3409,39 @@ class _Planner:
         # A measure with a filter context is a scan of its own on one database,
         # in no union leg: it is computed in the part of the fact it reads.
         grouped = {name for names in [*roots.values(), *sort_keys.values()] for name in names}
+        # Under dimensions, one database groups such a measure's scan by all
+        # of them, planned in its own right, and joins it to the union's
+        # groups, adding none (``filter_wrap``): where everything that scan
+        # reads is on its fact's data source, a part of values computes it so
+        # (:meth:`scanned_apart`). In a part of another fact it was computed on
+        # that fact's groups, which no scan has, or refused.
+        scans: dict[tuple[str, tuple[int, ...], tuple[int, ...]], list[str]] = {}
         for name in sorted(contexts - grouped):
+            if roots and (scan_fact := fact_of(name)) and self.scanned_apart(name, scan_fact):
+                key = (scan_fact, self.kept_by(name), self.static_dropped_by(name))
+                scans.setdefault(key, []).append(name)
+                continue
             root = context_home(name)
             grain_reach = part_reach(root)
             if measure_fact := fact_of(name):
                 grain_reach &= part_reach(measure_fact)
             self.check_context_grain(name, grain_reach)
             roots[root].append(name)
+        # The groups such a measure is given are the other parts': a part of
+        # no measures carrying them (its fact's leg) starts where one database's
+        # leg does, which filters them. Rooted at the customers, under a filter
+        # on their returns, it showed every customer.
+        scanned = sorted(name for names in scans.values() for name in names)
+        for start in sorted(r for r, measures in roots.items() if scanned and not measures):
+            if lead := led(start):
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measures of independent facts on several data sources are combined, "
+                    f"but the groups of measure '{scanned[0]}' are those of '{start}', which "
+                    f"one database reads through '{lead}', the fact reaching the query's "
+                    "dimensions and filters",
+                    hint="Query the measure separately, or beside a measure of its fact.",
+                )
         # A reaggregate metric is a query of its own on one database, whose
         # groups it joins to the union's (``reaggregate_wrap``): it is computed
         # in the part of the fact whose measures it reads, which joins it to
@@ -3559,10 +3591,15 @@ class _Planner:
                 update["grouping"] = None
             fact_parts = []
             if root in roots:
+                # A part of no measures (a fact's leg carrying the groups of
+                # a measure computed apart) counts its fact's rows: planned
+                # without one, it was based at a dimension's object, from
+                # which a filter on its fact's extension was out of reach.
+                main = _Part(
+                    self.query.model_copy(update={"select": select, **update}), self.model, root
+                )
                 fact_parts += [
-                    _Part(
-                        self.query.model_copy(update={"select": select, **update}), self.model, root
-                    ),
+                    main if measures else main.counting(),
                     *self.context_parts(root, select, where, static, update),
                 ]
             # A sort key in a filter context of its own is computed under the
@@ -3611,8 +3648,11 @@ class _Planner:
             if (not select.dimensions and _dimension_refs(self.query)) or (
                 self.query.grouping is not None
             ):
-                fact_parts = [part.counting() for part in fact_parts]
+                fact_parts = [part if part.present else part.counting() for part in fact_parts]
             parts += fact_parts
+        for (scan_fact, kept_at, dropped_at), names in sorted(scans.items()):
+            scan = self.scan_part(scan_fact, names, kept_at, dropped_at)
+            parts.append(scan.counting() if self.query.grouping is not None else scan)
         return parts
 
     def sort_only(self) -> set[str]:
@@ -3757,6 +3797,88 @@ class _Planner:
             "of, at a grain of its own, under fill, or of no one fact",
             hint="Select the measure, or order by a measure of a selected fact.",
         )
+
+    def kept_by(self, name: str) -> tuple[int, ...]:
+        """The positions of the query's filters measure *name*'s filter context keeps."""
+        context = self.model.effective_measures[name].filter_context
+        assert context is not None
+        kept = kept_by_context(context, list(self.query.where), query_item_fields)
+        return tuple(n for n, item in enumerate(self.query.where) if item in kept)
+
+    def static_dropped_by(self, name: str) -> tuple[int, ...]:
+        """The positions of the model's static filters measure *name*'s filter
+        context drops: those applied where relevant that it does not keep,
+        never an ``enforce: always`` one, as on one database."""
+        context = self.model.effective_measures[name].filter_context
+        assert context is not None
+        return tuple(
+            n
+            for n, f in enumerate(self.model.filters)
+            if f.enforce == FilterEnforcement.RELEVANT
+            and not kept_by_context(context, [frozenset({f.column})], lambda fields: fields)
+        )
+
+    def scanned_apart(self, name: str, fact: str) -> bool:
+        """Whether filter-context measure *name*, of *fact*, is computed in a
+        part of values of its own (:meth:`scan_part`), as one database's scan.
+
+        Under dimensions, one database groups the scan by every dimension of
+        the query, under the filters its context keeps, planned as a query of
+        its own, and joins it to the union's groups (``filter_wrap``). A part
+        of the measure alone by those dimensions, under those filters, is that
+        scan where everything it reads is on *fact*'s data source: the
+        measure's tables, the dimensions' and the kept filters'. A measure
+        with a ``total`` or a ``grain`` groups its scan by others, and its
+        value reaches groups the combine step gives it to (:func:`_every_grain`).
+        """
+        measure = self.model.effective_measures[name]
+        context = measure.filter_context
+        if not _dimension_refs(self.query) or context is None or context.include:
+            return False
+        if measure.total or measure.grain is not None:
+            return False
+        objects = set(measure_row_objects(measure))
+        for d in _dimension_refs(self.query):
+            objects |= self._dimension_objects(DimensionRef.parse(d).name)
+        for n in self.kept_by(name):
+            objects |= self._item_objects(self.query.where[n])
+        source = self.sources.get(fact)
+        return all(self.sources.get(o) == source for o in objects)
+
+    def scan_part(
+        self, fact: str, names: list[str], kept: tuple[int, ...], dropped: tuple[int, ...]
+    ) -> _Part:
+        """The part of values computing filter-context measures *names* of
+        *fact* as one database's scan (:meth:`scanned_apart`): by every
+        dimension of the query, under the query's filters their contexts
+        keep (by position, *kept*), whole, and the model's static filters
+        but those they drop (*dropped*), the measures without their context,
+        as one database plans its scan (``filter_wrap``). Planned with the
+        context, the part was based at the customers, from which a filter on
+        the returns, which a shipments' measure keeps, was out of reach; and
+        a filter a context drops is no reason to refuse the scan."""
+        effective = self.model.effective_measures
+        model = self.model.model_copy(
+            update={
+                "measures": {
+                    **self.model.measures,
+                    **{n: effective[n].model_copy(update={"filter_context": None}) for n in names},
+                },
+                "filters": [f for n, f in enumerate(self.model.filters) if n not in dropped],
+            }
+        )
+        where = [self.query.where[n] for n in kept]
+        select = QuerySelect(dimensions=list(_dimension_refs(self.query)), measures=names)
+        update = {
+            "select": select,
+            "where": where,
+            "having": [],
+            "order_by": [],
+            "limit": None,
+            "offset": None,
+            "fill": False,
+        }
+        return _Part(self.query.model_copy(update=update), model, fact, values=True)
 
     def check_context_grain(self, name: str, reached: set[str]) -> None:
         """Raise where filter-context measure *name* is computed under a

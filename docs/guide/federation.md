@@ -547,13 +547,18 @@ GROUP BY ALL
   `filterContext` measure grouped by a dimension where its fact's part,
   which shows its groups, cannot apply every filter of the query to them,
   as one database does. One database adds no group for a `filterContext`
-  measure: it joins the measure's own scan to the query's groups. The part
-  computing it adds its rows as groups, so that part must reach every
-  dimension of the query, whatever the measure's `grain` or `total`, and so
-  must the measure's own table: by order and customer, a total of the
-  customers, whose part reaches no order, is refused, and so is one by
-  shipment and customer, which one database computes from the shipments,
-  beside the customers without a shipment, as no part does. A
+  measure: it groups the measure's own scan by every dimension of the
+  query, under the filters its context keeps, and joins it to the query's
+  groups. Where everything that scan reads (the measure's tables, the
+  dimensions' and those filters') is on the measure's data source, a part
+  computes it the same way and gives its value to the groups the other
+  parts hold, adding none: a total of the customers by shipment and
+  customer, with the orders elsewhere, comes from the shipments, beside the
+  customers without a shipment, as on one database. Otherwise, and for a
+  measure with a `grain` or `total`, the part computing it adds its rows as
+  groups, so that part must reach every dimension of the query, and so must
+  the measure's own table: by order and customer, a total of the customers,
+  whose scan reads the orders on their other source, is refused. A
   `filterContext` keeps or drops an `and` group of the query's filters
   whole, as on one database: where a measure's context would keep or drop
   one of the group's conditions otherwise than the group, its part applies
@@ -1198,7 +1203,7 @@ These cases are refused:
 | Revenue and the number of tickets per month, sorted by the previous month's revenue and by the number of returns, selecting neither | Add the previous month's revenue, or the number of returns, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per month, sorted by a rolling count of orders, without selecting it or the number of orders | Add the metric, or the number of orders, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and a customer measure in a `RELATIVE` `filterContext`, with a filter on the customers' returns, which the customers' part cannot apply | Ask for the customer measure in its own query, or drop the filter from its `filterContext` | `FEDERATION_UNSUPPORTED_QUERY` |
-| Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer, or by ticket and customer. The customers reach no order and no ticket | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer. The customers reach no order, which is on another source | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | A customer measure whose `filterContext` excludes the order amount, filtered by the group `Order Amount > 0 and Customer = 1`. The customers' part cannot read the order amount | Write the group's conditions as filters of their own, or ask for the measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue, the number of tickets and the number of customers per order month. The customers are counted through the orders here, on one database | Ask for the number of customers beside the revenue alone | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per region, with one of the options listed below the table | Ask for each table's measures in its own query, or leave out the option | `FEDERATION_UNSUPPORTED_QUERY` |

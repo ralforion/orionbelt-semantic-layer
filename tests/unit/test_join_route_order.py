@@ -8558,29 +8558,6 @@ _BY_ORDER = [
         (["Order ID", "Customer"], ["Ordered", "Shipped", "Customer Total Fixed"], _BY_ORDER),
         (["Order ID", "Customer"], ["Ordered", "Shipped", "Customer Total Relative"], _BY_ORDER),
         (
-            ["Shipment ID", "Customer"],
-            ["Ordered", "Refunds", "Customer Total Fixed"],
-            [
-                (1, 1, None, 100, 2),
-                (2, 4, None, 100, 2),
-                (3, 1, None, None, 2),
-                (None, 1, 10, None, None),
-                (None, 2, 50, None, 2),
-                (None, 3, None, 400, 2),
-            ],
-        ),
-        (
-            ["Shipment ID", "Customer"],
-            ["Ordered", "Shipped Unreturned", "Customer Total Fixed"],
-            [
-                (1, 1, None, None, 2),
-                (2, 4, None, None, 2),
-                (3, 1, None, 5, 2),
-                (None, 1, 10, None, None),
-                (None, 2, 50, None, 2),
-            ],
-        ),
-        (
             ["Order ID", "Customer"],
             ["Ordered", "Shipped", "Customer Total Of All"],
             [
@@ -8615,8 +8592,6 @@ _BY_ORDER = [
     ids=[
         "fixed-by-order",
         "relative-by-order",
-        "beside-returns",
-        "beside-shipments",
         "total-by-order",
         "grain-without-order",
         "total-by-shipment",
@@ -8629,14 +8604,10 @@ def test_a_measure_computed_apart_by_dimensions_its_part_does_not_reach_is_refus
     customers' total by every dimension of the query, and joins it to each
     group on all of them. By order and customer, the customers' part reaches
     no order: it computed the total by customer alone, on four rows without
-    an order, the orders' two left without it. By shipment and customer, one
-    database computes it from the shipments, beside the customers without a
-    shipment: in the returns' part, shipment 3, which has no return, was
-    left without it, and in the shipments' part customer 3, who has no
-    shipment, came back as a row of its own. The part adds its rows to the
-    union whatever the measure's ``total`` or ``grain``: a total of all
-    customers, or one per customer, came back on rows without an order too.
-    Refused."""
+    an order, the orders' two left without it; its scan reads the orders
+    and the customers, of two sources. The part adds its rows to the union
+    whatever the measure's ``total`` or ``grain``: a total of all customers,
+    or one per customer, came back on rows without an order too. Refused."""
     query = {"select": {"dimensions": dimensions, "measures": measures}}
     one = _customer_facts_model(return_shipments=True)
     assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == one_database
@@ -8645,6 +8616,56 @@ def test_a_measure_computed_apart_by_dimensions_its_part_does_not_reach_is_refus
         CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
     assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
     assert "only some of the query's dimensions" in raised.value.errors[0].message
+
+
+@pytest.mark.parametrize(
+    ("beside", "one_database"),
+    [
+        (
+            "Refunds",
+            [
+                (1, 1, None, 100, 2),
+                (2, 4, None, 100, 2),
+                (3, 1, None, None, 2),
+                (None, 1, 10, None, None),
+                (None, 2, 50, None, 2),
+                (None, 3, None, 400, 2),
+            ],
+        ),
+        (
+            "Shipped Unreturned",
+            [
+                (1, 1, None, None, 2),
+                (2, 4, None, None, 2),
+                (3, 1, None, 5, 2),
+                (None, 1, 10, None, None),
+                (None, 2, 50, None, 2),
+            ],
+        ),
+    ],
+)
+def test_a_measure_computed_apart_by_dimensions_of_one_source_is_its_scan(
+    beside: str, one_database: list[tuple[Any, ...]]
+) -> None:
+    """The orders on another data source, by shipment and customer. One
+    database computes the customers' total from the shipments, beside the
+    customers without a shipment, and joins it to each group on both
+    dimensions, adding none. All it reads is on the shop: a part of values
+    computes it so, and gives it to the groups the other parts hold. In the
+    returns' part, shipment 3, which has no return, was left without it; in
+    the shipments' part customer 3, who has no shipment, came back as a row
+    of its own; then both were refused."""
+    query = {
+        "select": {
+            "dimensions": ["Shipment ID", "Customer"],
+            "measures": ["Ordered", beside, "Customer Total Fixed"],
+        }
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str) == one_database
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == one_database
 
 
 @pytest.mark.parametrize("measure", ["Customer Total Of All", "Customer Total Without Order"])
