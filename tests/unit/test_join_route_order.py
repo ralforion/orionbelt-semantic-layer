@@ -7675,6 +7675,10 @@ def _customer_facts_model(
                     for measure in ("Refunds Excluding", "Refunds Of Customers")
                 },
                 "Double Fixed": {"type": "derived", "expression": "{[Shipped Fixed]} * 2"},
+                "Largest Shipment Plus Customers": {
+                    "type": "derived",
+                    "expression": "{[Largest Shipment]} + {[Customer Total Fixed]}",
+                },
                 "Largest Shipment Per Return": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -8981,6 +8985,37 @@ def test_a_part_carrying_groups_alone_reports_a_static_filter_for_their_measures
     compiled = CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
     assert [w.code for w in compiled.warnings] == ["STATIC_FILTER_NOT_APPLIED"]
     assert "'Shipped Relative'" in compiled.warnings[0].message
+
+
+def test_a_formula_over_a_reaggregate_and_a_filter_context_measure_is_refused() -> None:
+    """The largest shipment, a reaggregate, plus the customers' fixed total,
+    in a filter context of its own, in one formula, by shipment and customer,
+    beside the orders on another data source. One database refuses it: the
+    formula reads that total at the query grain, before its scan runs. So
+    does the combine step, though a part computed the total apart: it gave
+    five rows. Side by side, the three are answered on both."""
+    formula = {
+        "select": {
+            "dimensions": ["Shipment ID", "Customer"],
+            "measures": ["Ordered", "Largest Shipment Plus Customers"],
+        }
+    }
+    side_by_side = {
+        "select": {
+            "dimensions": ["Shipment ID", "Customer"],
+            "measures": ["Ordered", "Largest Shipment", "Customer Total Fixed"],
+        }
+    }
+    one = _customer_facts_model(return_shipments=True)
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    refused = ["REAGGREGATE_COMBINATION_NOT_SUPPORTED"]
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, formula) == refused
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(formula), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == refused
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    expected = sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, side_by_side), key=str)
+    assert _combined(two, side_by_side, sources) == expected
 
 
 @pytest.mark.parametrize("measure", ["Customer Total Of All", "Customer Total Without Order"])

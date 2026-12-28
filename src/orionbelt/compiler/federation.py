@@ -105,7 +105,7 @@ from orionbelt.compiler.grain_dedup import (
 from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint, query_route
 from orionbelt.compiler.metric_resolution import reaggregate_per_ref
 from orionbelt.compiler.null_rejection import is_null_without
-from orionbelt.compiler.passes import refuse_grain_under_grouping
+from orionbelt.compiler.passes import refuse_grain_under_grouping, refuse_reaggregate_combinations
 from orionbelt.compiler.period_literals import dimension_is_date_bearing
 from orionbelt.compiler.raw_resolution import raw_field_aliases
 from orionbelt.compiler.resolution import (
@@ -3034,6 +3034,12 @@ class _Planner:
                 f"{names} reads another fact, whose rows are totalled per shared key first",
                 hint="Query it over data objects of one data source.",
             )
+        if self.resolved.has_reaggregate:
+            # One database refuses a formula over a reaggregate metric and a
+            # component a wrapper of its own computes, such as a filter
+            # context. A part may compute that component apart, but the
+            # combine step gives what one database gives: the refusal.
+            refuse_reaggregate_combinations(self.resolved)
 
     # -- islands and edges --------------------------------------------------
 

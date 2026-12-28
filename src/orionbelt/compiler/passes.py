@@ -733,7 +733,7 @@ def _refuse_totals_over_rewritten_rows(resolved: ResolvedQuery) -> None:
         )
 
 
-def _refuse_reaggregate_combinations(resolved: ResolvedQuery) -> None:
+def refuse_reaggregate_combinations(resolved: ResolvedQuery) -> None:
     """Refuse a derived metric over a reaggregate metric whose other components
     a wrapper computes.
 
@@ -877,7 +877,7 @@ def apply_aggregate_passes(ast: Select, ctx: CompileContext) -> Select:
         )
 
     if ctx.resolved.has_reaggregate:
-        _refuse_reaggregate_combinations(ctx.resolved)
+        refuse_reaggregate_combinations(ctx.resolved)
 
     if not ctx.resolved.allow_fan_out:
         flagged = mixed_grain_measures(ctx.resolved, ctx.model)

@@ -566,6 +566,9 @@ GROUP BY ALL
   groups, so that part must reach every dimension of the query, and so must
   the measure's own table: by order and customer, a total of the customers,
   whose scan reads the orders on their other source, is refused. A
+  derived metric adding a `reaggregate` metric and such a measure in one
+  formula is refused, as on one database; selected side by side, both are
+  answered. A
   `filterContext` keeps or drops an `and` group of the query's filters
   whole, as on one database: where a measure's context would keep or drop
   one of the group's conditions otherwise than the group, its part applies
