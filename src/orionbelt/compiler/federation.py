@@ -163,6 +163,7 @@ from orionbelt.models.semantic import (
     DATE_BEARING_TYPES,
     AggregationType,
     Cardinality,
+    CumulativeAggType,
     DataColumnRef,
     DataObject,
     DataObjectColumn,
@@ -178,6 +179,7 @@ from orionbelt.models.semantic import (
     MeasureFilter,
     MeasureFilterGroup,
     MeasureFilterItem,
+    Metric,
     MetricType,
     ModelFilter,
     ModelSettings,
@@ -3040,6 +3042,26 @@ class _Planner:
             # context. A part may compute that component apart, but the
             # combine step gives what one database gives: the refusal.
             refuse_reaggregate_combinations(self.resolved)
+        for name in _reaggregates(self.resolved, self.model):
+            # One database gives a member without rows a count's own
+            # ``defaultValue``; the combine step's count is a ``SUM`` of the
+            # legs' counts, which falls back to 0 (:func:`_combine_measure`).
+            metric = self.model.metrics[name]
+            measure = metric.measure or ""
+            default = self.model.effective_measures.get(measure, None)
+            if (
+                metric.population == ReaggregatePopulation.DIMENSION
+                and default is not None
+                and _counts(self.model, [measure])
+                and default.default_value not in (None, 0)
+            ):
+                raise self.refuse(
+                    "UNSUPPORTED_METRIC",
+                    f"Metric '{name}' takes every member of its 'per' dimensions, and a "
+                    f"member without rows reads the defaultValue of count '{measure}' on one "
+                    f"database, where the combined legs count 0",
+                    hint=f"Give '{measure}' no defaultValue, or query it on one data source.",
+                )
 
     # -- islands and edges --------------------------------------------------
 
@@ -4256,8 +4278,12 @@ class _Planner:
             seen.add(name)
             metric = self.model.metrics.get(name)
             if metric is not None:
-                if metric.type in (MetricType.WINDOW, MetricType.PERIOD_OVER_PERIOD):
+                if metric.type == MetricType.PERIOD_OVER_PERIOD or (
+                    metric.type == MetricType.WINDOW and not self.over_reaggregate(metric)
+                ):
                     found[name] = "is a window or period-over-period metric"
+                elif metric.type == MetricType.CUMULATIVE and self.adds_empty_values(metric):
+                    found[name] = "is a cumulative metric over a measure with a value over no rows"
                 if metric.type != MetricType.REAGGREGATE:
                     pending += metric_measure_names(self.model, name)
                 continue
@@ -4265,6 +4291,29 @@ class _Planner:
             if measure is not None and (why := self.member_row_difference(name, measure)):
                 found[name] = why
         return found
+
+    def over_reaggregate(self, metric: Metric) -> bool:
+        """Whether window *metric* runs over a ``reaggregate`` metric's values,
+        which one database computes after the members are rows (``late_window``),
+        as the parts do."""
+        inner = self.model.metrics.get(metric.measure or "")
+        return inner is not None and inner.type == MetricType.REAGGREGATE
+
+    def adds_empty_values(self, metric: Metric) -> bool:
+        """Whether cumulative *metric* would take a member's row only the
+        population adds into its window with a value: its measure's
+        ``defaultValue``, or 0 for a count, which one database leaves out.
+        A running sum of 0 adds nothing; an average, a minimum or a count of
+        values reads it."""
+        measure = self.model.effective_measures.get(metric.measure or "")
+        if measure is None:
+            return False
+        empty = measure.default_value
+        if empty is None and _counts(self.model, [metric.measure or ""]):
+            empty = 0
+        if empty is None:
+            return False
+        return not (metric.cumulative_type == CumulativeAggType.SUM and empty == 0)
 
     def member_row_difference(self, name: str, measure: Measure) -> str | None:
         """Why one database gives measure *name* another value than the parts
