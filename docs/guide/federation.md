@@ -524,7 +524,11 @@ GROUP BY ALL
   that reads a measure the query does not select is refused: select the
   metric to order by it. So is a window or a running total the query only
   orders by beside a measure of a fact no selected measure is of: one
-  database computes it over the periods that fact adds too.
+  database computes it over the periods that fact adds too. A metric the
+  query only orders by is refused wherever one database refuses it
+  selected beside the query's measures, as one database computes it that
+  way: a derived metric adding a `reaggregate` metric and a measure in a
+  filter context, or one over a window metric beside measures of two facts.
 - `rollup` and `cube`: each part rolls up the dimensions its fact reaches,
   and the combine query puts each of its rows in every grouping set of the
   query it belongs to. The tickets per region are a region's tickets of no

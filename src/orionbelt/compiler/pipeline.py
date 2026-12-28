@@ -26,6 +26,7 @@ from orionbelt.compiler.federation import (
 from orionbelt.compiler.grain_dedup import detect_dedup_measures, split_grain_components
 from orionbelt.compiler.graph import JoinStep, reuse_join_graphs
 from orionbelt.compiler.model_table import MODEL_TABLE, asks_for_every_column
+from orionbelt.compiler.order_only import sort_query
 from orionbelt.compiler.passes import CompileContext, apply_aggregate_passes
 from orionbelt.compiler.period_offset import with_period_offsets
 from orionbelt.compiler.perspectives import check_query, scoped_suggestions
@@ -646,6 +647,19 @@ class CompilationPipeline:
         with_columns = columns_as_dimensions(query, declared)
         if with_columns is not None:
             return self._compile(query, with_columns, dialect_name)
+        if resolved.order_only_measures:
+            # One database computes the measures the query sorts by without
+            # selecting them in a query of their own, with them selected
+            # (``order_only``), and refuses the query where it refuses that
+            # one: a derived metric over a reaggregate metric and a measure in
+            # a filter context, or over a window metric beside two facts. The
+            # parts compute such a metric otherwise, so that query is planned
+            # here as one database plans it, for its refusals alone, in the
+            # dialect of the combine step, which computes the metric.
+            dialect = DialectRegistry.get("duckdb")
+            plan_in_own_right(
+                sort_query(query, resolved), model, dialect, _table_qualifier(dialect)
+            )
         plan = self._plan_federated(query, model, dialect_name, resolved)
         validation_errors = validate_sql(plan.combine_sql, plan.combine_dialect)
         # Each leg's tables too: a part planned in its own right may join a

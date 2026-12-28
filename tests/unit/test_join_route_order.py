@@ -7580,7 +7580,8 @@ def _customer_facts_model(
     by a required join where *segments_required* (``_SEGMENTS_SETUP``). With
     *signup_dates*, each customer has a signup date (``_SIGNUP_SETUP``), a
     dimension, and the orders a lag and a running total along it, and a
-    lag of their largest order per customer, also inside a derived metric."""
+    lag of their largest order per customer, each lag also inside a derived
+    metric."""
     returns = [_join("Returns", "Customers")]
     if return_shipments:
         returns.append(_join("Returns", "Shipments", "one-to-one"))
@@ -7727,6 +7728,10 @@ def _customer_facts_model(
                         "Adjusted Prior": {
                             "type": "derived",
                             "expression": "{[Previous Best]} + 1",
+                        },
+                        "Prior Ordered Plus One": {
+                            "type": "derived",
+                            "expression": "{[Prior Ordered]} + 1",
                         },
                     }
                     if signup_dates
@@ -9018,6 +9023,67 @@ def test_a_formula_over_a_reaggregate_and_a_filter_context_measure_is_refused() 
     assert _combined(two, side_by_side, sources) == expected
 
 
+@pytest.mark.parametrize(
+    ("signup_dates", "dimensions", "measures", "key", "code"),
+    [
+        (
+            False,
+            ["Shipment ID", "Customer"],
+            ["Ordered", "Largest Shipment", "Customer Total Fixed"],
+            "Largest Shipment Plus Customers",
+            "REAGGREGATE_COMBINATION_NOT_SUPPORTED",
+        ),
+        (
+            True,
+            ["Signup Date"],
+            ["Ordered", "Shipped"],
+            "Prior Ordered Plus One",
+            "INCOMPATIBLE_COMBINATION",
+        ),
+    ],
+)
+def test_a_sort_key_one_database_refuses_selected_is_refused(
+    signup_dates: bool, dimensions: list[str], measures: list[str], key: str, code: str
+) -> None:
+    """Sorted by a derived metric it does not select, over a reaggregate and
+    a measure in a filter context, or over a window metric beside two facts,
+    a query over two sources returned rows. One database computes the sort
+    key in a query of its own, with it selected, and refuses that query as
+    it refuses the metric selected: so does the combine step now."""
+    query = {
+        "select": {"dimensions": dimensions, "measures": measures},
+        "orderBy": [{"field": key, "direction": "desc"}],
+        "limit": 1,
+    }
+    setup = _SIGNUP_SETUP if signup_dates else _CUSTOMER_FACTS_SETUP
+    kw = {"return_shipments": True, "signup_dates": signup_dates}
+    assert _outcome(_customer_facts_model(**kw), setup, query) == [code]
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(
+            QueryObject.model_validate(query),
+            _customer_facts_model(**kw, orders_source="crm"),
+            "duckdb",
+        )
+    assert [e.code for e in raised.value.errors] == [code]
+
+
+def test_a_sort_key_one_database_takes_is_still_answered() -> None:
+    """Sorted by the orders' lag along the signup date, which the query does
+    not select, beside the orders alone: one database's sort query takes
+    it, and the combine step sorts the rows as one database does."""
+    query = {
+        "select": {"dimensions": ["Signup Date"], "measures": ["Ordered"]},
+        "orderBy": [{"field": "Prior Ordered Plus One", "direction": "desc"}],
+        "limit": 2,
+    }
+    one = _customer_facts_model(return_shipments=True, signup_dates=True)
+    two = _customer_facts_model(return_shipments=True, signup_dates=True, orders_source="crm")
+    sources = {"shop": _SIGNUP_SETUP, "crm": _SIGNUP_SETUP}
+    expected = _outcome(one, _SIGNUP_SETUP, query)
+    assert len(expected) == 2
+    assert _combined(two, query, sources, sort=False) == expected
+
+
 @pytest.mark.parametrize("measure", ["Customer Total Of All", "Customer Total Without Order"])
 def test_a_measure_computed_apart_by_dimensions_its_fact_reaches_is_answered(
     measure: str,
@@ -9433,15 +9499,18 @@ def test_a_sort_key_of_a_fact_with_a_part_is_refused_where_selecting_it_is() -> 
     """The orders on another data source, by customer and order. The
     shipments' FIXED total, sorted by, is refused as when it is selected:
     its filter context groups it by the order, which the shipments do not
-    reach (one database refuses it too)."""
+    reach (one database refuses it too, and so its error is one database's)."""
     query = {
         "select": {"dimensions": ["Customer", "Order ID"], "measures": ["Ordered", "Shipped"]},
         "orderBy": [{"field": "Shipped Fixed", "direction": "desc"}],
     }
+    one = _customer_facts_model(return_shipments=True)
+    refused = ["UNREACHABLE_REQUIRED_OBJECT"]
+    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query) == refused
     two = _customer_facts_model(return_shipments=True, orders_source="crm")
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
-    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert [e.code for e in raised.value.errors] == refused
 
 
 def test_a_federated_result_depends_on_every_table_its_parts_read() -> None:
