@@ -7764,6 +7764,12 @@ def _customer_facts_model(
                             "cumulativeType": "avg",
                             "timeDimension": "Signup Date",
                         },
+                        "Recent Ordered Or Zero": {
+                            "type": "cumulative",
+                            "measure": "Ordered Or Zero",
+                            "window": 1,
+                            "timeDimension": "Signup Date",
+                        },
                     }
                     if signup_dates
                     else {}
@@ -9076,7 +9082,9 @@ def test_a_member_only_the_population_adds_reads_what_the_parts_give_it() -> Non
     assert _combined(two, query, sources) == expected
 
 
-@pytest.mark.parametrize("measure", ["Shipped Relative Or Zero", "Shipped Total Or Zero"])
+@pytest.mark.parametrize(
+    "measure", ["Shipped Relative Or Zero", "Shipped Total Or Zero", "Shipments Count"]
+)
 def test_a_member_only_the_population_adds_over_one_fact_is_answered(measure: str) -> None:
     """The customers on another data source than the shipments, by customer,
     the customers shipping counted over every customer beside a measure of
@@ -9099,8 +9107,6 @@ _SHIPMENT_1 = {"field": "Shipment ID", "op": "equals", "value": 1}
     ("measure", "where", "row"),
     [
         ("Shipped Fixed", [_SHIPMENT_1], (4, 0, None, None)),
-        ("Shipments Or Seven", [], (3, 0, None, 7)),
-        ("Distinct Shipments Or Seven", [], (3, 0, None, 7)),
     ],
 )
 def test_a_member_row_a_measure_reads_otherwise_is_refused(
@@ -9109,10 +9115,9 @@ def test_a_member_row_a_measure_reads_otherwise_is_refused(
     """By customer, the customers shipping counted over every customer, beside
     the orders, the shipments on another data source. On a member's row that
     only the population adds, one database gives the shipments' FIXED total
-    under a filter on shipment 1 NULL: customer 4 has no such shipment. It
-    gives a count with a ``defaultValue`` of 7 that default. The parts gave
-    the total of customer 4's other shipments, 70, which a sort by it put
-    first, and counted 0. Refused (#978)."""
+    under a filter on shipment 1 NULL: customer 4 has no such shipment. The
+    parts gave the total of customer 4's other shipments, 70, which a sort by
+    it put first. Refused (#978)."""
     query = {
         "select": {"dimensions": ["Customer"], "measures": ["Every Shipper", "Ordered", measure]},
         "where": where,
@@ -9153,6 +9158,7 @@ def test_a_member_row_a_measure_reads_alike_is_answered(
     [
         ("Prior Ordered", [None, 10, None, 50]),
         ("Average Ordered Or Zero", [10, 30, 30, 20]),
+        ("Recent Ordered Or Zero", [10, 50, None, 0]),
         ("Running Ordered", None),
         ("Previous Best", None),
     ],
@@ -9164,10 +9170,11 @@ def test_a_metric_across_periods_beside_member_rows(metric: str, values: list[An
     0, over the rows of the facts and leaves out March, a member's row only
     the population adds: April's lag read February's orders, 50, and the
     average stayed 30 in March. The parts took March as a period of the lag
-    (April read NULL), and its 0 into the average (20 in March). Refused,
-    with the *values* one database gives. A running total adds nothing for
-    March, and a lag of the largest order runs over the reaggregate's rows,
-    as on one database: both are answered."""
+    (April read NULL), and its 0 into the average (20 in March) and into
+    March's sum of one period, NULL on one database, of no rows. Refused,
+    with the *values* one database gives. A running total of the orders,
+    without a default, adds nothing for March, and a lag of the largest order
+    runs over the reaggregate's rows, as on one database: both are answered."""
     query = {
         "select": {
             "dimensions": ["Signup Date"],
@@ -9187,17 +9194,34 @@ def test_a_metric_across_periods_beside_member_rows(metric: str, values: list[An
     assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
 
 
-@pytest.mark.parametrize("beside", [[], ["Ordered"]])
-def test_a_population_over_a_count_with_a_default_is_refused(beside: list[str]) -> None:
-    """The shipments' count with a ``defaultValue`` of 7, summed over every
-    customer (``population: dimension``). One database gives the customers
-    without shipments the default, 17 in all; the combined legs count 0, 3.
-    The shipments on another data source, refused, beside the orders' part
-    or alone."""
-    query = {"select": {"measures": ["All Shipments", *beside]}}
+@pytest.mark.parametrize(
+    ("dimensions", "measures", "source"),
+    [
+        ([], ["All Shipments"], "shipments"),
+        ([], ["All Shipments", "Ordered"], "shipments"),
+        (["Customer"], ["Every Shipper", "Shipments Or Seven"], "customers"),
+        (["Customer"], ["Every Shipper", "Distinct Shipments Or Seven"], "customers"),
+        (["Customer"], ["Every Shipper", "Ordered", "Shipments Or Seven"], "shipments"),
+    ],
+)
+def test_a_population_beside_a_count_with_a_default_is_refused(
+    dimensions: list[str], measures: list[str], source: str
+) -> None:
+    """The shipments' count, or distinct count, with a ``defaultValue`` of 7,
+    beside a metric over every customer (``population: dimension``). One
+    database gives a customer without shipments the default: summed over
+    every customer, 17 in all, and 7 on the row of customer 3, which only
+    the population adds. The combined legs count 0: 3 in all, and 0 on that
+    row. Refused, with the customers or the shipments on another data
+    source, over one fact or several (#978)."""
+    query = {"select": {"dimensions": dimensions, "measures": measures}}
     one = _customer_facts_model(return_shipments=True)
-    assert _outcome(one, _CUSTOMER_FACTS_SETUP, query)[0][0] == 17
-    two = _customer_facts_model(return_shipments=True, shipments_source="crm")
+    rows = _outcome(one, _CUSTOMER_FACTS_SETUP, query)
+    if dimensions:
+        assert [row[-1] for row in rows if row[0] == 3] == [7]
+    else:
+        assert rows[0][0] == 17
+    two = _customer_facts_model(return_shipments=True, **{f"{source}_source": "crm"})
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
     assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_METRIC"]
