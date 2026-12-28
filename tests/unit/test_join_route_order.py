@@ -7566,6 +7566,7 @@ def _customer_facts_model(
     return_shipments: bool = False,
     orders_source: str | None = None,
     customers_source: str | None = None,
+    shipments_source: str | None = None,
     shipment_lookups: bool = False,
     customer_lookups: bool = False,
     signup_dates: bool = False,
@@ -7574,8 +7575,10 @@ def _customer_facts_model(
     """The orders, the shipments and the returns of four customers, the
     customer as a dimension; measures in a filter context of their own beside
     the anchored ``Order Refunds``. Where *return_shipments*, each return
-    belongs to a shipment, one to one; with *orders_source* (*customers_source*),
-    the orders (the customers) are on that data source and the rest on ``shop``;
+    belongs to a shipment, one to one; with *orders_source* (*customers_source*,
+    *shipments_source*), the orders (the customers, the shipments) are on that
+    data source and the rest on ``shop``; the shipments' counts ``Or Seven``
+    report 7 over no rows;
     ``Every Customer`` (``Every Shipper``) counts the customers ordering
     (shipping) over every customer; with *shipment_lookups*
     (*customer_lookups*), the shipments (the customers) also join a region
@@ -7607,7 +7610,11 @@ def _customer_facts_model(
         },
         {
             name: source
-            for name, source in (("Orders", orders_source), ("Customers", customers_source))
+            for name, source in (
+                ("Orders", orders_source),
+                ("Customers", customers_source),
+                ("Shipments", shipments_source),
+            )
             if source
         }
         or None,
@@ -7626,7 +7633,7 @@ def _customer_facts_model(
             "version": "1.0",
             **(
                 {"settings": {"defaultDataSource": "shop"}}
-                if orders_source or customers_source
+                if orders_source or customers_source or shipments_source
                 else {}
             ),
             "dataObjects": objects,
@@ -7772,6 +7779,23 @@ def _customer_facts_model(
                     "defaultValue": 0,
                 },
                 "Shipped Relative Or Zero": {**_summed("Shipments", "RELATIVE"), "defaultValue": 0},
+                **{
+                    name: {
+                        "columns": [{"dataObject": "Shipments", "column": "Shipments ID"}],
+                        "aggregation": aggregation,
+                        "resultType": "int",
+                        "defaultValue": 7,
+                        **context,
+                    }
+                    for name, aggregation, context in (
+                        ("Shipments Or Seven", "count", {}),
+                        (
+                            "Distinct Shipments Or Seven",
+                            "count_distinct",
+                            {"filterContext": {"mode": "RELATIVE"}},
+                        ),
+                    )
+                },
                 "Shipped Total Or Zero": {
                     **_summed("Shipments", "RELATIVE"),
                     "defaultValue": 0,
@@ -9052,6 +9076,92 @@ def test_a_member_only_the_population_adds_over_one_fact_is_answered(measure: st
     two = _customer_facts_model(return_shipments=True, customers_source="crm")
     sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
     assert _combined(two, query, sources) == expected
+
+
+_SHIPMENT_1 = {"field": "Shipment ID", "op": "equals", "value": 1}
+
+
+@pytest.mark.parametrize(
+    ("measure", "where", "row"),
+    [
+        ("Shipped Fixed", [_SHIPMENT_1], (4, 0, None, None)),
+        ("Shipments Or Seven", [], (3, 0, None, 7)),
+        ("Distinct Shipments Or Seven", [], (3, 0, None, 7)),
+    ],
+)
+def test_a_member_row_a_measure_reads_otherwise_is_refused(
+    measure: str, where: list[dict[str, Any]], row: tuple[Any, ...]
+) -> None:
+    """By customer, the customers shipping counted over every customer, beside
+    the orders, the shipments on another data source. On a member's row that
+    only the population adds, one database gives the shipments' FIXED total
+    under a filter on shipment 1 NULL: customer 4 has no such shipment. It
+    gives a count with a ``defaultValue`` of 7 that default. The parts gave
+    the total of customer 4's other shipments, 70, which a sort by it put
+    first, and counted 0. Refused (#978)."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Every Shipper", "Ordered", measure]},
+        "where": where,
+    }
+    one = _customer_facts_model(return_shipments=True)
+    assert row in _outcome(one, _CUSTOMER_FACTS_SETUP, query)
+    two = _customer_facts_model(return_shipments=True, shipments_source="crm")
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
+    assert f"'{measure}'" in raised.value.errors[0].message
+
+
+@pytest.mark.parametrize(
+    ("measure", "where"),
+    [("Shipped Fixed", []), ("Shipped Relative", [_SHIPMENT_1]), ("Shipments Count", [])],
+)
+def test_a_member_row_a_measure_reads_alike_is_answered(
+    measure: str, where: list[dict[str, Any]]
+) -> None:
+    """The same, beside the shipments' FIXED total without a filter, their
+    relative total under one, which it keeps, and their count: on a member's
+    row only the population adds, the parts give them what one database
+    does, NULL and 0."""
+    query = {
+        "select": {"dimensions": ["Customer"], "measures": ["Every Shipper", "Ordered", measure]},
+        "where": where,
+    }
+    one = _customer_facts_model(return_shipments=True)
+    expected = sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str)
+    two = _customer_facts_model(return_shipments=True, shipments_source="crm")
+    sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
+    assert _combined(two, query, sources) == expected
+
+
+@pytest.mark.parametrize(
+    ("metric", "refused"), [("Prior Ordered", True), ("Running Ordered", False)]
+)
+def test_a_metric_across_periods_beside_member_rows(metric: str, refused: bool) -> None:
+    """By signup date, the customers ordering counted over every customer
+    beside the shipments, the orders on another data source. One database
+    computes the orders' lag over the rows of the facts and leaves it NULL
+    on March, a member's row only the population adds: April read
+    February's orders, 50. The parts took March as a period of the lag, and
+    April read NULL. Refused; a running total reads March as one database
+    does, and is answered."""
+    query = {
+        "select": {
+            "dimensions": ["Signup Date"],
+            "measures": ["Every Customer", "Shipped", metric],
+        }
+    }
+    one = _customer_facts_model(return_shipments=True, signup_dates=True)
+    expected = sorted(_outcome(one, _SIGNUP_SETUP, query), key=str)
+    two = _customer_facts_model(return_shipments=True, signup_dates=True, orders_source="crm")
+    if not refused:
+        sources = {"shop": _SIGNUP_SETUP, "crm": _SIGNUP_SETUP}
+        assert _combined(two, query, sources) == expected
+        return
+    assert [row[-1] for row in expected] == [None, 10, None, 50]
+    with pytest.raises(ResolutionError) as raised:
+        CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_QUERY"]
 
 
 def test_a_part_carrying_groups_alone_reports_a_static_filter_for_their_measures() -> None:

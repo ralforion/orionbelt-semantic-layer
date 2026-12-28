@@ -4151,19 +4151,19 @@ class _Planner:
         A grain beside a rollup or cube is refused as on one database, before
         the parts: a part of no dimension does not group at all.
 
-        So is a measure that reads another value than one database on a row
+        So is a measure or metric that reads another value than one database on a row
         only a ``population: dimension`` metric adds (:meth:`member_row_measures`).
         """
         refuse_grain_under_grouping(self.resolved)
         if member := self.member_row_measures():
+            name, why = min(member.items())
             raise self.refuse(
                 "UNSUPPORTED_QUERY",
                 f"Measures of independent facts on several data sources are combined "
                 f"beside a metric over every member of a dimension (population: dimension), "
-                f"but measure '{member[0]}' has a total, a grain, or a filter context and a "
-                f"defaultValue: one database gives it, on a member only the population adds, "
-                f"its value over no rows, which the combined parts cannot tell apart",
-                hint=f"Query '{member[0]}' apart from the population metric.",
+                f"but '{name}' {why}: one database gives a member's row only the population "
+                f"adds the value over no rows, which the combined parts cannot tell apart",
+                hint=f"Query '{name}' apart from the population metric.",
             )
         refs = _dimension_refs(self.query)
         names = {DimensionRef.parse(d).name for d in refs}
@@ -4218,25 +4218,28 @@ class _Planner:
                     hint="Query each fact's measures separately, or leave out this option.",
                 )
 
-    def member_row_measures(self) -> list[str]:
-        """The measures the query reads that one database gives another value on
-        a row only a ``population: dimension`` metric adds than a query split
-        by fact does.
+    def member_row_measures(self) -> dict[str, str]:
+        """The measures and metrics the query reads that one database gives
+        another value on a row only a ``population: dimension`` metric adds
+        than a query split by fact does, each with why.
 
         One database gives such a row each measure's value over no rows: its
-        ``defaultValue``, 0 for a count, otherwise NULL, also for a ``total``
-        or a ``grain``, where the parts' union holds the value of every row, as
-        one database does on a row of the facts: the total of all shipments
-        for a customer without any. A measure in a filter context reads NULL
-        on a row of the facts its scan has none for, where the parts give it
-        the measure's ``defaultValue``, as one database does on a member's row.
-        The parts' union cannot tell such a row from a row of the facts, so
-        those measures, selected, read by a metric, ``having`` or ``orderBy``,
-        are refused; a ``reaggregate`` metric's own measures are read in its
-        first stage, not on the rows.
+        ``defaultValue``, else 0 for a count, otherwise NULL, also for a
+        ``total`` or a ``grain``, and a window or period-over-period metric
+        NULL, computed over the rows of the facts alone. The parts' union
+        cannot tell such a row from a row of the facts: it held the total of
+        all shipments there, counted 0 for a count's ``defaultValue``, gave a
+        measure whose filter context leaves out a filter of the query, or of
+        the model, the rows that filter dropped, and took the row as a period
+        of a lag. A measure in a filter context with a ``defaultValue`` reads
+        NULL on a row of the facts its scan has none for, where the parts give
+        it the default. Those measures and metrics, selected, read by a
+        metric, ``having`` or ``orderBy``, are refused (:meth:`check_parts`);
+        a ``reaggregate`` metric's own measures are read in its first stage,
+        not on the rows.
         """
         if not self.resolved.member_rows:
-            return []
+            return {}
         effective = self.model.effective_measures
         pending = [
             *(m.name for m in self.resolved.measures),
@@ -4245,7 +4248,7 @@ class _Planner:
             *self.sort_only(),
         ]
         seen: set[str] = set()
-        found: set[str] = set()
+        found: dict[str, str] = {}
         while pending:
             name = pending.pop()
             if name in seen:
@@ -4253,20 +4256,32 @@ class _Planner:
             seen.add(name)
             metric = self.model.metrics.get(name)
             if metric is not None:
+                if metric.type in (MetricType.WINDOW, MetricType.PERIOD_OVER_PERIOD):
+                    found[name] = "is a window or period-over-period metric"
                 if metric.type != MetricType.REAGGREGATE:
                     pending += metric_measure_names(self.model, name)
                 continue
             measure = effective.get(name)
-            if measure is None:
-                continue
-            defaulted = measure.default_value is not None and not _counts(self.model, [name])
-            if (
-                measure.total
-                or measure.grain is not None
-                or (measure.filter_context is not None and defaulted)
-            ):
-                found.add(name)
-        return sorted(found)
+            if measure is not None and (why := self.member_row_difference(name, measure)):
+                found[name] = why
+        return found
+
+    def member_row_difference(self, name: str, measure: Measure) -> str | None:
+        """Why one database gives measure *name* another value than the parts
+        on a row only a ``population: dimension`` metric adds, or ``None``
+        (:meth:`member_row_measures`)."""
+        counts = bool(_counts(self.model, [name]))
+        if measure.total or measure.grain is not None:
+            return "has a total or a grain"
+        if counts and measure.default_value not in (None, 0):
+            return "is a count with a defaultValue other than 0"
+        if measure.filter_context is None:
+            return None
+        if measure.default_value is not None and not counts:
+            return "is in a filter context and has a defaultValue"
+        if self.kept_by(name) != list(self.query.where) or self.drops_static(name):
+            return "is in a filter context that leaves out a filter"
+        return None
 
     def _item_objects(self, item: QueryFilterItem) -> set[str]:
         """The data objects filter *item* reads: a dimension's and those it joins."""
