@@ -7793,6 +7793,12 @@ def _customer_facts_model(
                     "aggregation": "sum",
                     "population": "dimension",
                 },
+                "Peak Shipments": {
+                    "type": "reaggregate",
+                    "measure": "Shipments Or Seven",
+                    "per": ["Customer"],
+                    "aggregation": "max",
+                },
                 "Most Shipped To A Buyer": {
                     "type": "reaggregate",
                     "measure": "Shipped",
@@ -9261,6 +9267,29 @@ def test_a_count_with_a_default_beside_a_population_without_dimensions_is_answer
     assert expected == [(0, 0)] if empty else expected == [(2, 3)]
     two = _customer_facts_model(return_shipments=True, **{f"{source}_source": "crm"})
     assert _combined(two, query, {"shop": setup, "crm": setup}) == expected
+
+
+@pytest.mark.parametrize("source", ["customers", "shipments"])
+def test_a_count_with_a_default_another_reaggregate_reads_is_answered(source: str) -> None:
+    """By signup date, the customers shipping counted over every customer,
+    beside the most shipments of a customer, a reaggregate of the count with
+    a ``defaultValue`` of 7 over the shipments' own groups. That count is
+    read before the population adds members, so the months without shipments
+    read NULL, as on one database: answered, with the customers or the
+    shipments on another data source."""
+    query = {
+        "select": {
+            "dimensions": ["Signup Date"],
+            "measures": ["Every Shipper", "Peak Shipments"],
+        }
+    }
+    one = _customer_facts_model(return_shipments=True, signup_dates=True)
+    expected = sorted(_outcome(one, _SIGNUP_SETUP, query), key=str)
+    assert [row[-1] for row in expected] == [2, None, None, 1]
+    two = _customer_facts_model(
+        return_shipments=True, signup_dates=True, **{f"{source}_source": "crm"}
+    )
+    assert _combined(two, query, {"shop": _SIGNUP_SETUP, "crm": _SIGNUP_SETUP}) == expected
 
 
 def test_a_part_carrying_groups_alone_reports_a_static_filter_for_their_measures() -> None:

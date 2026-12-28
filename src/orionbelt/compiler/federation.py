@@ -3047,7 +3047,6 @@ class _Planner:
             for name in _reaggregates(self.resolved, self.model)
             if self.model.metrics[name].population == ReaggregatePopulation.DIMENSION
         ]
-        defaulted = self.defaulted_counts() if populations else []
         # One database gives a member without rows a count's own
         # ``defaultValue``: in the population's first stage, where the metric
         # reads the count, and on a row only the members add, where the query
@@ -3058,10 +3057,10 @@ class _Planner:
         read = [
             (name, measure)
             for name in populations
-            if (measure := self.model.metrics[name].measure or "") in defaulted
+            if self.defaulted_count(measure := self.model.metrics[name].measure or "")
         ]
-        if not read and self.resolved.member_rows:
-            read = [(name, measure) for name in populations[:1] for measure in defaulted[:1]]
+        if populations and not read and self.resolved.member_rows:
+            read = [(populations[0], measure) for measure in self.defaulted_counts()[:1]]
         if read:
             name, measure = read[0]
             raise self.refuse(
@@ -4249,11 +4248,21 @@ class _Planner:
                     hint="Query each fact's measures separately, or leave out this option.",
                 )
 
+    def defaulted_count(self, name: str) -> bool:
+        """Whether measure *name* is a count with a ``defaultValue`` other than 0."""
+        measure = self.model.effective_measures.get(name)
+        return (
+            measure is not None
+            and bool(_counts(self.model, [name]))
+            and measure.default_value not in (None, 0)
+        )
+
     def defaulted_counts(self) -> list[str]:
-        """The counts with a ``defaultValue`` other than 0 the query reads:
-        selected, through a metric, a ``reaggregate`` metric's first stage
-        included, ``having`` or ``orderBy``."""
-        effective = self.model.effective_measures
+        """The counts with a ``defaultValue`` other than 0 the query reads on
+        its rows: selected, through a metric, ``having`` or ``orderBy``. Not
+        one a ``reaggregate`` metric reads in its first stage, over its own
+        groups, before a population adds members: the largest count of
+        shipments per customer reads the shipments' groups alone."""
         pending = [
             *(m.name for m in self.resolved.measures),
             *self.resolved.metric_components,
@@ -4265,15 +4274,10 @@ class _Planner:
             name = pending.pop()
             if name not in seen:
                 seen.add(name)
-                if name in self.model.metrics:
+                metric = self.model.metrics.get(name)
+                if metric is not None and metric.type != MetricType.REAGGREGATE:
                     pending += metric_measure_names(self.model, name)
-        return sorted(
-            name
-            for name in seen
-            if name in effective
-            and _counts(self.model, [name])
-            and effective[name].default_value not in (None, 0)
-        )
+        return sorted(name for name in seen if self.defaulted_count(name))
 
     def member_row_measures(self) -> dict[str, str]:
         """The measures and metrics the query reads that one database gives

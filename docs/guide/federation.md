@@ -976,8 +976,9 @@ first stage groups by it:
   several data sources (`FEDERATION_UNSUPPORTED_METRIC`): one database gives
   a member without rows that default, where the combined legs count 0.
   Without dimensions the members add no row, and a count beside the metric
-  is answered. Give the count no default, or query the metric on one data
-  source.
+  is answered; so is one another `reaggregate` metric reads over its own
+  groups (the most shipments of a customer). Give the count no default, or
+  query the metric on one data source.
 
 ### Objects the joins repeat
 
