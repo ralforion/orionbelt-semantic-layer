@@ -68,6 +68,7 @@ from orionbelt.compiler.cfl import CFLPlanner
 from orionbelt.compiler.cfl_projection import (
     collect_correlated_tables,
     collect_table_refs,
+    filter_context_measures_of_leg,
     group_measures_by_object,
 )
 from orionbelt.compiler.composability import metric_leaf_measures, metric_measure_names
@@ -79,7 +80,12 @@ from orionbelt.compiler.filter_resolution import (
     report_unapplied_query_filter,
     report_unapplied_static_filter,
 )
-from orionbelt.compiler.filter_wrap import filter_context_key, kept_by_context, query_item_fields
+from orionbelt.compiler.filter_wrap import (
+    effective_grain_dims,
+    filter_context_key,
+    kept_by_context,
+    query_item_fields,
+)
 from orionbelt.compiler.filters import (
     ShownIn,
     _resolve_subquery_filter_field,
@@ -3426,12 +3432,33 @@ class _Planner:
         # groups, adding none (``filter_wrap``): where everything that scan
         # reads is on its fact's data source, a part of values computes it so
         # (:meth:`scanned_apart`). In a part of another fact it was computed on
-        # that fact's groups, which no scan has, or refused.
+        # that fact's groups, which no scan has, or refused. One database scans
+        # together the measures of one filter context, grain and tables
+        # (:meth:`scan_key`): such a scan is a part of values whole, where each
+        # of its measures is one, or not at all. A measure with a grain of the
+        # query's dimensions, not scanned apart, scanned the customers' total
+        # with a lookup's required join on one database; apart, the total read
+        # the customers without a lookup too. Nor where the query sorts by a
+        # measure in a filter context, which one database's sort query scans
+        # with the selected ones (``order_only``), or adds the members of a
+        # dimension as groups, whose measures read their default there.
+        by_scan: dict[tuple[str, ...], list[str]] = {}
+        for name in sorted(contexts):
+            by_scan.setdefault(self.scan_key(name), []).append(name)
+        sorted_contexts = any(effective[n].filter_context for n in sort_only & effective.keys())
         scans: dict[tuple[str, ...], list[str]] = {}
-        for name in sorted(contexts - grouped):
-            if roots and (scan_fact := fact_of(name)) and self.scanned_apart(name, scan_fact):
-                scans.setdefault(self.scan_key(name, scan_fact), []).append(name)
-                continue
+        if roots and not sorted_contexts and not self.resolved.member_rows:
+            for key, names in by_scan.items():
+                scan_fact = fact_of(names[0])
+                if all(
+                    n not in grouped
+                    and fact_of(n) == scan_fact
+                    and self.scanned_apart(n, scan_fact)
+                    for n in names
+                ):
+                    scans[key] = names
+        self.scanned = {name for names in scans.values() for name in names}
+        for name in sorted(contexts - grouped - self.scanned):
             root = context_home(name)
             grain_reach = part_reach(root)
             if measure_fact := fact_of(name):
@@ -3548,9 +3575,14 @@ class _Planner:
                 fc for name in computed if (fc := effective[name].filter_context) is not None
             ]
             # A filter or a static filter the part cannot apply is reported
-            # for its measures; a part carrying groups alone has none, and
-            # one database reports nothing for its leg.
+            # for its measures. A part carrying groups alone has none: one
+            # database reports nothing for its leg, but a static filter, for
+            # the filter-context measures it carries the groups of.
             named = ", ".join(f"'{m}'" for m in [*measures, *keys])
+            carried = ", ".join(
+                f"'{m.name}'"
+                for m in filter_context_measures_of_leg(planner, self.resolved, self.model, root)
+            )
             where: list[QueryFilterItem] = []
             applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]] = []
             for item in self.query.where:
@@ -3582,9 +3614,13 @@ class _Planner:
                 missing = self._column_objects(f.data_object, f.column) - fact
                 if not missing:
                     static.append(f)
-                elif f.enforce == FilterEnforcement.RELEVANT and named:
+                elif f.enforce == FilterEnforcement.RELEVANT and (named or carried):
                     report_unapplied_static_filter(
-                        [], self.resolved.warnings, None, ", ".join(sorted(missing)), named
+                        [],
+                        self.resolved.warnings,
+                        None,
+                        ", ".join(sorted(missing)),
+                        named or carried,
                     )
             # The combine step fills the periods of the union, as one database
             # fills its query's (``fill_wrap``).
@@ -3659,9 +3695,8 @@ class _Planner:
             ):
                 fact_parts = [part if part.present else part.counting() for part in fact_parts]
             parts += fact_parts
-        self.scanned = {name for names in scans.values() for name in names}
-        for key, names in sorted(scans.items()):
-            scan = self.scan_part(key[0], names)
+        for _, names in sorted(scans.items()):
+            scan = self.scan_part(fact_of(names[0]), names)
             parts.append(scan.counting() if self.query.grouping is not None else scan)
         return parts
 
@@ -3826,20 +3861,29 @@ class _Planner:
             for f in self.model.filters
         )
 
-    def scan_key(self, name: str, fact: str) -> tuple[str, ...]:
-        """The scan filter-context measure *name*, of *fact*, shares with others.
+    def scan_key(self, name: str) -> tuple[str, ...]:
+        """The scan filter-context measure *name* shares with others.
 
         One database scans together the measures of one filter context and
-        grain that read the same tables (``filter_wrap``), and so does a part
-        of values: the scan of a measure filtered on a lookup the customers
-        join by a required join keeps only the customers with one, and a
-        fixed total of all customers in it lost customer 4, who has none.
+        effective grain that read the same tables (``filter_wrap``), and so
+        does a part of values: the scan of a measure filtered on a lookup the
+        customers join by a required join keeps only the customers with one,
+        and a fixed total of all customers in it lost customer 4, who has
+        none.
         """
-        measure = self.model.effective_measures[name]
+        measure = next(
+            m
+            for m in [*self.resolved.measures, *self.resolved.metric_components.values()]
+            if m.name == name
+        )
         assert measure.filter_context is not None
-        dims = [DimensionRef.parse(d).name for d in _dimension_refs(self.query)]
-        context = filter_context_key(measure.filter_context, dims)
-        return (fact, *context, *sorted(measure.source_objects))
+        dims = [d.name for d in self.resolved.dimensions]
+        grain = effective_grain_dims(measure, dims)
+        sources = self.model.effective_measures[name].source_objects
+        return (
+            *filter_context_key(measure.filter_context, grain),
+            "fact:" + ",".join(sorted(sources)),
+        )
 
     def scanned_apart(self, name: str, fact: str) -> bool:
         """Whether filter-context measure *name*, of *fact*, is computed in a

@@ -7760,7 +7760,12 @@ def _customer_facts_model(
                         "Segmented Total Relative": {
                             **_summed("Customers", "RELATIVE"),
                             "filters": [_SEGMENTED],
-                        }
+                        },
+                        "Segmented Total By Customer": {
+                            **_summed("Customers", "RELATIVE"),
+                            "filters": [_SEGMENTED],
+                            "grain": {"mode": "FIXED", "keepOnly": ["Customer"]},
+                        },
                     }
                     if customer_lookups
                     else {}
@@ -8883,6 +8888,99 @@ def test_a_part_carrying_groups_alone_reports_no_filter() -> None:
     sources = {"shop": _CUSTOMER_FACTS_SETUP, "crm": _CUSTOMER_FACTS_SETUP}
     expected = sorted(_outcome(one, _CUSTOMER_FACTS_SETUP, query), key=str)
     assert _combined(two, query, sources) == expected
+
+
+def test_a_scan_one_database_shares_with_a_measure_of_another_grain_spec_is_not_apart() -> None:
+    """By customer, the customers' relative total beside a relative total of
+    the customers with a segment, whose grain keeps the customer: the query's
+    grain. One database scans the two together, with the segment's required
+    join, and customer 4, without a segment, reads NULL for both. The second,
+    with a grain, is not scanned apart, so neither is the first: alone, it
+    read 2 for customer 4, which a filter above 0 kept."""
+    query: dict[str, Any] = {
+        "select": {
+            "dimensions": ["Customer"],
+            "measures": [
+                "Customer Total Relative",
+                "Segmented Total By Customer",
+                "Ordered",
+                "Refunds",
+            ],
+        }
+    }
+    kw = {"return_shipments": True, "customer_lookups": True, "segments_required": True}
+    one = _customer_facts_model(**kw)
+    two = _customer_facts_model(**kw, orders_source="crm")
+    sources = {"shop": _SEGMENTS_SETUP, "crm": _SEGMENTS_SETUP}
+    rows = sorted(_outcome(one, _SEGMENTS_SETUP, query), key=str)
+    assert (4, None, None, None, 100) in rows
+    assert _combined(two, query, sources) == rows
+    above = {**query, "having": [{"field": "Customer Total Relative", "op": ">", "value": 0}]}
+    assert _combined(two, above, sources) == [row for row in rows if row[0] != 4]
+
+
+def test_a_scan_a_sort_key_shares_is_not_apart() -> None:
+    """By customer, with a relative total of the customers with a segment,
+    sorted by the customers' relative total, which the query does not
+    select. One database's sort query scans the two together, with the
+    segment's required join: customer 4 has no sort key, and customer 3 comes
+    first. Scanned apart, the selected measure left the sort key a part of
+    its own, where customer 4 read 2 and came first."""
+    query = {
+        "select": {
+            "dimensions": ["Customer"],
+            "measures": ["Ordered", "Refunds", "Segmented Total Relative"],
+        },
+        "orderBy": [
+            {"field": "Customer Total Relative", "direction": "desc"},
+            {"field": "Customer", "direction": "desc"},
+        ],
+        "limit": 1,
+    }
+    kw = {"return_shipments": True, "customer_lookups": True, "segments_required": True}
+    one = _customer_facts_model(**kw)
+    two = _customer_facts_model(**kw, orders_source="crm")
+    sources = {"shop": _SEGMENTS_SETUP, "crm": _SEGMENTS_SETUP}
+    assert _outcome(one, _SEGMENTS_SETUP, query) == [(3, None, 400, 2)]
+    assert _combined(two, query, sources, sort=False) == [(3, None, 400, 2)]
+
+
+def test_a_population_of_a_dimension_keeps_a_scanned_measures_default() -> None:
+    """By customer, the customers ordering counted over every customer
+    (``population: dimension``), beside the shipments' relative total, 0
+    where no shipment adds to it. One database gives customer 3, a member
+    with neither, the total's default, 0. Scanned apart, the total read NULL
+    for a group its scan has none for: with such a population, no measure is
+    scanned apart."""
+    query: dict[str, Any] = {
+        "select": {
+            "dimensions": ["Customer"],
+            "measures": ["Every Customer", "Shipped Relative Or Zero"],
+        }
+    }
+    setup = _CUSTOMER_FACTS_SETUP + "INSERT INTO shipments VALUES (4, 2, 0);\n"
+    one = _customer_facts_model(return_shipments=True)
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    sources = {"shop": setup, "crm": setup}
+    zero = {**query, "having": [{"field": "Shipped Relative Or Zero", "op": "=", "value": 0}]}
+    for shown in (query, zero):
+        expected = sorted(_outcome(one, setup, shown), key=str)
+        assert (3, 0, 0) in expected
+        assert _combined(two, shown, sources) == expected
+
+
+def test_a_part_carrying_groups_alone_reports_a_static_filter_for_their_measures() -> None:
+    """A static filter on the orders, which the shipments do not reach, by
+    customer, with the shipments' relative total scanned apart. One database
+    reports it not applied to that total, for the leg carrying its groups;
+    so does the part carrying them, which has no measure of its own."""
+    query = {"select": {"dimensions": ["Customer"], "measures": ["Ordered", "Shipped Relative"]}}
+    first = ModelFilter(data_object="Orders", column="Orders ID", operator="equals", value=1)
+    two = _customer_facts_model(return_shipments=True, orders_source="crm")
+    two = two.model_copy(update={"filters": [first]})
+    compiled = CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
+    assert [w.code for w in compiled.warnings] == ["STATIC_FILTER_NOT_APPLIED"]
+    assert "'Shipped Relative'" in compiled.warnings[0].message
 
 
 @pytest.mark.parametrize("measure", ["Customer Total Of All", "Customer Total Without Order"])
