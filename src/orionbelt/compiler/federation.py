@@ -163,6 +163,7 @@ from orionbelt.models.semantic import (
     DATE_BEARING_TYPES,
     AggregationType,
     Cardinality,
+    CumulativeAggType,
     DataColumnRef,
     DataObject,
     DataObjectColumn,
@@ -178,6 +179,7 @@ from orionbelt.models.semantic import (
     MeasureFilter,
     MeasureFilterGroup,
     MeasureFilterItem,
+    Metric,
     MetricType,
     ModelFilter,
     ModelSettings,
@@ -3040,6 +3042,34 @@ class _Planner:
             # context. A part may compute that component apart, but the
             # combine step gives what one database gives: the refusal.
             refuse_reaggregate_combinations(self.resolved)
+        populations = [
+            name
+            for name in _reaggregates(self.resolved, self.model)
+            if self.model.metrics[name].population == ReaggregatePopulation.DIMENSION
+        ]
+        # One database gives a member without rows a count's own
+        # ``defaultValue``: in the population's first stage, where the metric
+        # reads the count, and on a row only the members add, where the query
+        # has dimensions; the combine step's count is a ``SUM`` of the legs'
+        # counts, which falls back to 0 (:func:`_combine_measure`). Without
+        # dimensions, the members add no row, and a count beside the metric
+        # reads the query's rows alone.
+        read = [
+            (name, measure)
+            for name in populations
+            if self.defaulted_count(measure := self.model.metrics[name].measure or "")
+        ]
+        if populations and not read and self.resolved.member_rows:
+            read = [(populations[0], measure) for measure in self.defaulted_counts()[:1]]
+        if read:
+            name, measure = read[0]
+            raise self.refuse(
+                "UNSUPPORTED_METRIC",
+                f"Metric '{name}' takes every member of its 'per' dimensions, and a member "
+                f"without rows reads the defaultValue of count '{measure}' on one database, "
+                f"where the combined legs count 0",
+                hint=f"Give '{measure}' no defaultValue, or query it on one data source.",
+            )
 
     # -- islands and edges --------------------------------------------------
 
@@ -4150,8 +4180,21 @@ class _Planner:
 
         A grain beside a rollup or cube is refused as on one database, before
         the parts: a part of no dimension does not group at all.
+
+        So is a measure or metric that reads another value than one database on a row
+        only a ``population: dimension`` metric adds (:meth:`member_row_measures`).
         """
         refuse_grain_under_grouping(self.resolved)
+        if member := self.member_row_measures():
+            name, why = min(member.items())
+            raise self.refuse(
+                "UNSUPPORTED_QUERY",
+                f"Measures of independent facts on several data sources are combined "
+                f"beside a metric over every member of a dimension (population: dimension), "
+                f"but '{name}' {why}: one database gives a member's row only the population "
+                f"adds the value over no rows, which the combined parts cannot tell apart",
+                hint=f"Query '{name}' apart from the population metric.",
+            )
         refs = _dimension_refs(self.query)
         names = {DimensionRef.parse(d).name for d in refs}
         two_grains = len(set(refs)) != len(names)
@@ -4204,6 +4247,128 @@ class _Planner:
                     f"but {why}, which is not supported yet",
                     hint="Query each fact's measures separately, or leave out this option.",
                 )
+
+    def defaulted_count(self, name: str) -> bool:
+        """Whether measure *name* is a count with a ``defaultValue`` other than 0."""
+        measure = self.model.effective_measures.get(name)
+        return (
+            measure is not None
+            and bool(_counts(self.model, [name]))
+            and measure.default_value not in (None, 0)
+        )
+
+    def defaulted_counts(self) -> list[str]:
+        """The counts with a ``defaultValue`` other than 0 the query reads on
+        its rows: selected, through a metric, ``having`` or ``orderBy``. Not
+        one a ``reaggregate`` metric reads in its first stage, over its own
+        groups, before a population adds members: the largest count of
+        shipments per customer reads the shipments' groups alone."""
+        pending = [
+            *(m.name for m in self.resolved.measures),
+            *self.resolved.metric_components,
+            *self.resolved.having_only_measures,
+            *self.resolved.order_only_measures,
+        ]
+        seen: set[str] = set()
+        while pending:
+            name = pending.pop()
+            if name not in seen:
+                seen.add(name)
+                metric = self.model.metrics.get(name)
+                if metric is not None and metric.type != MetricType.REAGGREGATE:
+                    pending += metric_measure_names(self.model, name)
+        return sorted(name for name in seen if self.defaulted_count(name))
+
+    def member_row_measures(self) -> dict[str, str]:
+        """The measures and metrics the query reads that one database gives
+        another value on a row only a ``population: dimension`` metric adds
+        than a query split by fact does, each with why.
+
+        One database gives such a row each measure's value over no rows: its
+        ``defaultValue``, else 0 for a count, otherwise NULL, also for a
+        ``total`` or a ``grain``, and a window or period-over-period metric
+        NULL, computed over the rows of the facts alone. The parts' union
+        cannot tell such a row from a row of the facts: it held the total of
+        all shipments there, gave a measure whose filter context leaves out a
+        filter of the query, or of the model, the rows that filter dropped,
+        took the row as a period of a lag, and its value into a cumulative
+        metric's frame. A measure in a filter context with a ``defaultValue``
+        reads NULL on a row of the facts its scan has none for, where the
+        parts give it the default. Those measures and metrics, selected, read
+        by a metric, ``having`` or ``orderBy``, are refused (:meth:`check_parts`);
+        a ``reaggregate`` metric's own measures are read in its first stage,
+        not on the rows. A count with a ``defaultValue`` other than 0 is refused
+        on every plan beside such a metric (:meth:`check_query_shape`).
+        """
+        if not self.resolved.member_rows:
+            return {}
+        effective = self.model.effective_measures
+        pending = [
+            *(m.name for m in self.resolved.measures),
+            *self.resolved.metric_components,
+            *self.resolved.having_only_measures,
+            *self.sort_only(),
+        ]
+        seen: set[str] = set()
+        found: dict[str, str] = {}
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            metric = self.model.metrics.get(name)
+            if metric is not None:
+                if metric.type == MetricType.PERIOD_OVER_PERIOD or (
+                    metric.type == MetricType.WINDOW and not self.over_reaggregate(metric)
+                ):
+                    found[name] = "is a window or period-over-period metric"
+                elif metric.type == MetricType.CUMULATIVE and self.adds_empty_values(metric):
+                    found[name] = "is a cumulative metric over a measure with a value over no rows"
+                if metric.type != MetricType.REAGGREGATE:
+                    pending += metric_measure_names(self.model, name)
+                continue
+            measure = effective.get(name)
+            if measure is not None and (why := self.member_row_difference(name, measure)):
+                found[name] = why
+        return found
+
+    def over_reaggregate(self, metric: Metric) -> bool:
+        """Whether window *metric* runs over a ``reaggregate`` metric's values,
+        which one database computes after the members are rows (``late_window``),
+        as the parts do."""
+        inner = self.model.metrics.get(metric.measure or "")
+        return inner is not None and inner.type == MetricType.REAGGREGATE
+
+    def adds_empty_values(self, metric: Metric) -> bool:
+        """Whether cumulative *metric* would take a member's row only the
+        population adds into its window with a value: its measure's
+        ``defaultValue``, or 0 for a count, which one database leaves out.
+        A sum of 0 is no sum of nothing either: a frame holding only such
+        rows sums to NULL on one database, to 0 over the parts. But a running
+        sum of a count is a count, 0 over an empty frame on one database too
+        (``count_zero``); its ``defaultValue``, if not 0, is refused beside
+        member rows (:meth:`check_query_shape`)."""
+        measure = self.model.effective_measures.get(metric.measure or "")
+        if measure is None:
+            return False
+        if _counts(self.model, [metric.measure or ""]):
+            return metric.cumulative_type != CumulativeAggType.SUM
+        return measure.default_value is not None
+
+    def member_row_difference(self, name: str, measure: Measure) -> str | None:
+        """Why one database gives measure *name* another value than the parts
+        on a row only a ``population: dimension`` metric adds, or ``None``
+        (:meth:`member_row_measures`)."""
+        counts = bool(_counts(self.model, [name]))
+        if measure.total or measure.grain is not None:
+            return "has a total or a grain"
+        if measure.filter_context is None:
+            return None
+        if measure.default_value is not None and not counts:
+            return "is in a filter context and has a defaultValue"
+        if self.kept_by(name) != list(self.query.where) or self.drops_static(name):
+            return "is in a filter context that leaves out a filter"
+        return None
 
     def _item_objects(self, item: QueryFilterItem) -> set[str]:
         """The data objects filter *item* reads: a dimension's and those it joins."""
