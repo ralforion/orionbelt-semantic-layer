@@ -941,7 +941,18 @@ first stage groups by it:
 - with `population: dimension`, one whose source's leg reads anything else:
   the fact leg holds only the members with rows, and a leg reaching them
   through another object only those its rows reach. The `per` dimensions'
-  data objects have to be alone on their source in the query.
+  data objects have to be alone on their source in the query;
+- with `population: dimension`, in a query over measures of several facts,
+  beside a measure with a `total` or a `grain`, or one in a filter context
+  with a `defaultValue`, selected or read by a metric, `having` or `orderBy`.
+  On a member's row that only the population adds (a customer with no order
+  and no shipment), one database gives such a measure its value over no
+  rows: its `defaultValue`, else NULL. It also gives a customer with an order
+  and no shipment a filter context's NULL. The parts of a query over several
+  facts cannot tell those rows apart: they gave the total of all shipments,
+  and the default for the NULL. Query the measure apart from the population
+  metric. Beside measures of one fact, the combine step computes the
+  population itself, as one database does, and such a query is answered.
 
 ### Objects the joins repeat
 
@@ -1289,6 +1300,7 @@ DuckDB compares values differently than the source database.
 |---|---|---|
 | A running total, period comparison or window metric whose date is in a table the query does not use: a running total by region, dated by a calendar table you do not select | Add the metric's date dimension to the query | `FEDERATION_UNSUPPORTED_METRIC` |
 | A reaggregate metric whose `per` dimension cannot be reached from its measure's table by many-to-one joins (customers counted per order date), and two rarer cases: a required join on the way, or `population: dimension` sharing its database with other tables | Keep the tables in one database | `FEDERATION_UNSUPPORTED_METRIC` |
+| A reaggregate metric with `population: dimension` (customers ordering, counted over every customer) beside measures of several tables, one of them a total, a measure with a `grain`, or a filter-context measure with a `defaultValue`. One database shows a customer without orders or shipments that measure's empty value (0), across databases it would show the total | Ask for that measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | A timestamp with a time zone, grouped by day, month or another period, together with a running total, period comparison, window metric, a reaggregate metric per date, `fill`, or the same dimension at two grains | Select the timestamp itself, without a period | `FEDERATION_UNSUPPORTED_METRIC`, `FEDERATION_UNSUPPORTED_QUERY` |
 
 ### Filters

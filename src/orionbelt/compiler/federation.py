@@ -4150,8 +4150,21 @@ class _Planner:
 
         A grain beside a rollup or cube is refused as on one database, before
         the parts: a part of no dimension does not group at all.
+
+        So is a measure that reads another value than one database on a row
+        only a ``population: dimension`` metric adds (:meth:`member_row_measures`).
         """
         refuse_grain_under_grouping(self.resolved)
+        if member := self.member_row_measures():
+            raise self.refuse(
+                "UNSUPPORTED_QUERY",
+                f"Measures of independent facts on several data sources are combined "
+                f"beside a metric over every member of a dimension (population: dimension), "
+                f"but measure '{member[0]}' has a total, a grain, or a filter context and a "
+                f"defaultValue: one database gives it, on a member only the population adds, "
+                f"its value over no rows, which the combined parts cannot tell apart",
+                hint=f"Query '{member[0]}' apart from the population metric.",
+            )
         refs = _dimension_refs(self.query)
         names = {DimensionRef.parse(d).name for d in refs}
         two_grains = len(set(refs)) != len(names)
@@ -4204,6 +4217,56 @@ class _Planner:
                     f"but {why}, which is not supported yet",
                     hint="Query each fact's measures separately, or leave out this option.",
                 )
+
+    def member_row_measures(self) -> list[str]:
+        """The measures the query reads that one database gives another value on
+        a row only a ``population: dimension`` metric adds than a query split
+        by fact does.
+
+        One database gives such a row each measure's value over no rows: its
+        ``defaultValue``, 0 for a count, otherwise NULL, also for a ``total``
+        or a ``grain``, where the parts' union holds the value of every row, as
+        one database does on a row of the facts: the total of all shipments
+        for a customer without any. A measure in a filter context reads NULL
+        on a row of the facts its scan has none for, where the parts give it
+        the measure's ``defaultValue``, as one database does on a member's row.
+        The parts' union cannot tell such a row from a row of the facts, so
+        those measures, selected, read by a metric, ``having`` or ``orderBy``,
+        are refused; a ``reaggregate`` metric's own measures are read in its
+        first stage, not on the rows.
+        """
+        if not self.resolved.member_rows:
+            return []
+        effective = self.model.effective_measures
+        pending = [
+            *(m.name for m in self.resolved.measures),
+            *self.resolved.metric_components,
+            *self.resolved.having_only_measures,
+            *self.sort_only(),
+        ]
+        seen: set[str] = set()
+        found: set[str] = set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            metric = self.model.metrics.get(name)
+            if metric is not None:
+                if metric.type != MetricType.REAGGREGATE:
+                    pending += metric_measure_names(self.model, name)
+                continue
+            measure = effective.get(name)
+            if measure is None:
+                continue
+            defaulted = measure.default_value is not None and not _counts(self.model, [name])
+            if (
+                measure.total
+                or measure.grain is not None
+                or (measure.filter_context is not None and defaulted)
+            ):
+                found.add(name)
+        return sorted(found)
 
     def _item_objects(self, item: QueryFilterItem) -> set[str]:
         """The data objects filter *item* reads: a dimension's and those it joins."""
