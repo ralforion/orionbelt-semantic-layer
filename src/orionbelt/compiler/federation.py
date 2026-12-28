@@ -2427,7 +2427,10 @@ def _plan_parts(
             },
         },
         measures={
-            **{m: _every_grain(_part_measure(model, m), inner, shown) for m in measures},
+            **{
+                m: _every_grain(_part_measure(model, m, scanned=m in planner.scanned), inner, shown)
+                for m in measures
+            },
             **reaggregates,
         },
         metrics={
@@ -2804,17 +2807,18 @@ def _counts(model: SemanticModel, names: Iterable[str]) -> set[str]:
     }
 
 
-def _part_measure(model: SemanticModel, name: str) -> Measure:
+def _part_measure(model: SemanticModel, name: str, *, scanned: bool = False) -> Measure:
     """Measure *name* as the combine step takes it from the union of the parts.
 
     The part computing it gave each of its groups the finished value, typed
     and cast; a group of the union holds it once at most, so its ``MAX`` is
     that value. A group no row of its fact reaches holds none: a count reads
     0, as one database's count over no rows does, any other its default. One
-    in a filter context of its own is a scan of its own on one database,
-    joined to the groups (``filter_wrap``): a group the scan has none for
-    reads NULL there, a count 0, and its default only where the scan has
-    the group and no row adds to it, which the part computing it gives. A
+    a part of values scans apart (*scanned*, :meth:`_Planner.scan_part`) is
+    one database's filter-context scan, joined to the groups
+    (``filter_wrap``): a group the scan has none for reads NULL there, a
+    count 0, and its default only where the scan has the group and no row
+    adds to it, which the part gives. A
     total, or a value at a coarser grain, is the same in each group of its
     fact that shares it, and one database gives it to every group that does,
     the other facts' too: the ``MAX`` over those groups, as a total or grain
@@ -2822,7 +2826,7 @@ def _part_measure(model: SemanticModel, name: str) -> Measure:
     """
     measure = model.effective_measures[name]
     counts = measure.aggregation in (AggregationType.COUNT, AggregationType.COUNT_DISTINCT)
-    default = None if measure.filter_context is not None else measure.default_value
+    default = None if scanned else measure.default_value
     return Measure(
         name=name,
         columns=[DataColumnRef(view=_PARTS_RELATION, column=name)],
@@ -2980,6 +2984,9 @@ class _Planner:
         # The measures of an object of another island the fact rows join
         # many-to-one, each with that object (:meth:`fact_island`).
         self.leg_parents: dict[str, str] = {}
+        # The filter-context measures parts of values scan apart, as one
+        # database's scans (:meth:`scan_part`), once the parts are planned.
+        self.scanned: set[str] = set()
 
     # -- refusals -----------------------------------------------------------
 
@@ -3540,6 +3547,10 @@ class _Planner:
             part_contexts = [
                 fc for name in computed if (fc := effective[name].filter_context) is not None
             ]
+            # A filter or a static filter the part cannot apply is reported
+            # for its measures; a part carrying groups alone has none, and
+            # one database reports nothing for its leg.
+            named = ", ".join(f"'{m}'" for m in [*measures, *keys])
             where: list[QueryFilterItem] = []
             applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]] = []
             for item in self.query.where:
@@ -3560,11 +3571,9 @@ class _Planner:
                 where += applied
                 applied_of.append((item, applied, complete))
                 missing = set().union(*(self._item_objects(c) - fact for c in conditions))
-                if missing:
+                if missing and named:
                     report_unapplied_query_filter(
-                        self.resolved.warnings,
-                        ", ".join(sorted(missing)),
-                        ", ".join(f"'{m}'" for m in [*measures, *keys]),
+                        self.resolved.warnings, ", ".join(sorted(missing)), named
                     )
             self.check_contexts_apply(computed, applied_of)
             # The static filters the fact reaches, which its part applies.
@@ -3573,13 +3582,9 @@ class _Planner:
                 missing = self._column_objects(f.data_object, f.column) - fact
                 if not missing:
                     static.append(f)
-                elif f.enforce == FilterEnforcement.RELEVANT:
+                elif f.enforce == FilterEnforcement.RELEVANT and named:
                     report_unapplied_static_filter(
-                        [],
-                        self.resolved.warnings,
-                        None,
-                        ", ".join(sorted(missing)),
-                        ", ".join(f"'{m}'" for m in [*measures, *keys]),
+                        [], self.resolved.warnings, None, ", ".join(sorted(missing)), named
                     )
             # The combine step fills the periods of the union, as one database
             # fills its query's (``fill_wrap``).
@@ -3654,6 +3659,7 @@ class _Planner:
             ):
                 fact_parts = [part if part.present else part.counting() for part in fact_parts]
             parts += fact_parts
+        self.scanned = {name for names in scans.values() for name in names}
         for key, names in sorted(scans.items()):
             scan = self.scan_part(key[0], names)
             parts.append(scan.counting() if self.query.grouping is not None else scan)
@@ -3850,13 +3856,20 @@ class _Planner:
         One whose context drops a static filter is not: one database resolves
         its scan with the filter, which decides the scan's rows (no customer
         without a shipment under a filter on the shipments' amount), and
-        drops it only then, as a part of its own cannot.
+        drops it only then, as a part of its own cannot. Nor under ``fill``,
+        whose periods read the measure's default, which a group the scan has
+        none for does not (:func:`_part_measure`); nor one of no columns of
+        its own (``1`` under a filter): one database scans it with the other
+        measures of no columns in its context, whatever their facts, as no
+        part of one fact does.
         """
         measure = self.model.effective_measures[name]
         context = measure.filter_context
         if not _dimension_refs(self.query) or context is None or context.include:
             return False
         if measure.total or measure.grain is not None or self.drops_static(name):
+            return False
+        if self.query.fill or not measure.source_objects:
             return False
         objects = set(measure_row_objects(measure))
         for d in _dimension_refs(self.query):
