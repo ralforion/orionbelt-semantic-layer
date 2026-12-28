@@ -953,9 +953,11 @@ first stage groups by it:
       the model;
     - a window or period-over-period metric, but a window over a
       `reaggregate` metric, which runs over that metric's rows;
-    - a cumulative metric over a measure with a `defaultValue`, or over a
-      count: one database sums no value for such a row, NULL where the frame
-      holds no other, where the parts add its 0.
+    - a cumulative metric over a measure with a `defaultValue`: one database
+      sums no value for such a row, NULL where the frame holds no other,
+      where the parts add its default; or a cumulative metric over a count
+      other than a running sum, which is a count, 0 over no rows on one
+      database too.
 
     On a member's row that only the population adds (a customer with no order
     and no shipment), one database gives each measure its value over no rows:
@@ -969,11 +971,13 @@ first stage groups by it:
     one fact, the combine step computes the population itself, as one database
     does, and such a query is answered;
 
-- with `population: dimension`, beside a count with a `defaultValue` other
-  than 0, or over one, in any query over several data sources
-  (`FEDERATION_UNSUPPORTED_METRIC`): one database gives a member without
-  rows that default, where the combined legs count 0. Give the count no
-  default, or query the metric on one data source.
+- with `population: dimension` over a count with a `defaultValue` other
+  than 0, or beside one in a query with dimensions, in any query over
+  several data sources (`FEDERATION_UNSUPPORTED_METRIC`): one database gives
+  a member without rows that default, where the combined legs count 0.
+  Without dimensions the members add no row, and a count beside the metric
+  is answered. Give the count no default, or query the metric on one data
+  source.
 
 ### Objects the joins repeat
 
@@ -1321,8 +1325,8 @@ DuckDB compares values differently than the source database.
 |---|---|---|
 | A running total, period comparison or window metric whose date is in a table the query does not use: a running total by region, dated by a calendar table you do not select | Add the metric's date dimension to the query | `FEDERATION_UNSUPPORTED_METRIC` |
 | A reaggregate metric whose `per` dimension cannot be reached from its measure's table by many-to-one joins (customers counted per order date), and two rarer cases: a required join on the way, or `population: dimension` sharing its database with other tables | Keep the tables in one database | `FEDERATION_UNSUPPORTED_METRIC` |
-| A reaggregate metric with `population: dimension` (customers ordering, counted over every customer) beside measures of several tables, one of them a total, a measure with a `grain`, a count with a `defaultValue` other than 0, a filter-context measure with a `defaultValue` or one that leaves out a filter, a window or period-over-period metric, or a running total, average, minimum, maximum or count over a measure with a default or a count. One database shows a customer without orders or shipments that measure's empty value (0), across databases it would show the total | Ask for that measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
-| A reaggregate metric with `population: dimension` beside a count with a `defaultValue` other than 0, or over one, also with one table per database. One database shows a customer without shipments that default (7), across databases the count would be 0 | Give the count no `defaultValue`, or keep the tables in one database | `FEDERATION_UNSUPPORTED_METRIC` |
+| A reaggregate metric with `population: dimension` (customers ordering, counted over every customer) beside measures of several tables, one of them a total, a measure with a `grain`, a filter-context measure with a `defaultValue` or one that leaves out a filter, a window or period-over-period metric, a running total, average, minimum, maximum or count over a measure with a default, or a running average, minimum, maximum or count over a count. One database shows a customer without orders or shipments that measure's empty value (0), across databases it would show the total | Ask for that measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
+| A reaggregate metric with `population: dimension` over a count with a `defaultValue` other than 0, or beside one in a query with dimensions, also with one table per database. One database shows a customer without shipments that default (7), across databases the count would be 0 | Give the count no `defaultValue`, or keep the tables in one database | `FEDERATION_UNSUPPORTED_METRIC` |
 | A timestamp with a time zone, grouped by day, month or another period, together with a running total, period comparison, window metric, a reaggregate metric per date, `fill`, or the same dimension at two grains | Select the timestamp itself, without a period | `FEDERATION_UNSUPPORTED_METRIC`, `FEDERATION_UNSUPPORTED_QUERY` |
 
 ### Filters

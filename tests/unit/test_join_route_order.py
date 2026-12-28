@@ -7770,6 +7770,18 @@ def _customer_facts_model(
                             "window": 1,
                             "timeDimension": "Signup Date",
                         },
+                        **{
+                            name: {
+                                "type": "cumulative",
+                                "measure": "Orders Count",
+                                "timeDimension": "Signup Date",
+                                **frame,
+                            }
+                            for name, frame in (
+                                ("Running Orders Count", {}),
+                                ("Recent Orders Count", {"window": 1}),
+                            )
+                        },
                     }
                     if signup_dates
                     else {}
@@ -9160,6 +9172,8 @@ def test_a_member_row_a_measure_reads_alike_is_answered(
         ("Average Ordered Or Zero", [10, 30, 30, 20]),
         ("Recent Ordered Or Zero", [10, 50, None, 0]),
         ("Running Ordered", None),
+        ("Running Orders Count", None),
+        ("Recent Orders Count", None),
         ("Previous Best", None),
     ],
 )
@@ -9173,8 +9187,10 @@ def test_a_metric_across_periods_beside_member_rows(metric: str, values: list[An
     (April read NULL), and its 0 into the average (20 in March) and into
     March's sum of one period, NULL on one database, of no rows. Refused,
     with the *values* one database gives. A running total of the orders,
-    without a default, adds nothing for March, and a lag of the largest order
-    runs over the reaggregate's rows, as on one database: both are answered."""
+    without a default, adds nothing for March; a running or rolling count of
+    them is a count, 0 over no rows on one database too; and a lag of the
+    largest order runs over the reaggregate's rows, as on one database: those
+    are answered."""
     query = {
         "select": {
             "dimensions": ["Signup Date"],
@@ -9225,6 +9241,26 @@ def test_a_population_beside_a_count_with_a_default_is_refused(
     with pytest.raises(ResolutionError) as raised:
         CompilationPipeline().compile(QueryObject.model_validate(query), two, "duckdb")
     assert [e.code for e in raised.value.errors] == ["FEDERATION_UNSUPPORTED_METRIC"]
+
+
+@pytest.mark.parametrize("source", ["customers", "shipments"])
+@pytest.mark.parametrize("measure", ["Shipments Or Seven", "Distinct Shipments Or Seven"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_a_count_with_a_default_beside_a_population_without_dimensions_is_answered(
+    source: str, measure: str, empty: bool
+) -> None:
+    """Without dimensions, the customers shipping counted over every customer
+    add no row: the shipments' count with a ``defaultValue`` of 7 beside them
+    reads the query's one row, 3 shipments, or 0 without any, as on one
+    database. Answered, with the customers or the shipments on another data
+    source."""
+    query = {"select": {"measures": ["Every Shipper", measure]}}
+    setup = _CUSTOMER_FACTS_SETUP + ("DELETE FROM shipments;\n" if empty else "")
+    one = _customer_facts_model(return_shipments=True)
+    expected = _outcome(one, setup, query)
+    assert expected == [(0, 0)] if empty else expected == [(2, 3)]
+    two = _customer_facts_model(return_shipments=True, **{f"{source}_source": "crm"})
+    assert _combined(two, query, {"shop": setup, "crm": setup}) == expected
 
 
 def test_a_part_carrying_groups_alone_reports_a_static_filter_for_their_measures() -> None:

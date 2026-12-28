@@ -163,6 +163,7 @@ from orionbelt.models.semantic import (
     DATE_BEARING_TYPES,
     AggregationType,
     Cardinality,
+    CumulativeAggType,
     DataColumnRef,
     DataObject,
     DataObjectColumn,
@@ -3046,17 +3047,29 @@ class _Planner:
             for name in _reaggregates(self.resolved, self.model)
             if self.model.metrics[name].population == ReaggregatePopulation.DIMENSION
         ]
-        if populations and (defaulted := self.defaulted_counts()):
-            # One database gives a member without rows a count's own
-            # ``defaultValue``, in the population's first stage and on a row
-            # only the members add; the combine step's count is a ``SUM`` of
-            # the legs' counts, which falls back to 0 (:func:`_combine_measure`).
+        defaulted = self.defaulted_counts() if populations else []
+        # One database gives a member without rows a count's own
+        # ``defaultValue``: in the population's first stage, where the metric
+        # reads the count, and on a row only the members add, where the query
+        # has dimensions; the combine step's count is a ``SUM`` of the legs'
+        # counts, which falls back to 0 (:func:`_combine_measure`). Without
+        # dimensions, the members add no row, and a count beside the metric
+        # reads the query's rows alone.
+        read = [
+            (name, measure)
+            for name in populations
+            if (measure := self.model.metrics[name].measure or "") in defaulted
+        ]
+        if not read and self.resolved.member_rows:
+            read = [(name, measure) for name in populations[:1] for measure in defaulted[:1]]
+        if read:
+            name, measure = read[0]
             raise self.refuse(
                 "UNSUPPORTED_METRIC",
-                f"Metric '{populations[0]}' takes every member of its 'per' dimensions, "
-                f"and a member without rows reads the defaultValue of count "
-                f"'{defaulted[0]}' on one database, where the combined legs count 0",
-                hint=f"Give '{defaulted[0]}' no defaultValue, or query it on one data source.",
+                f"Metric '{name}' takes every member of its 'per' dimensions, and a member "
+                f"without rows reads the defaultValue of count '{measure}' on one database, "
+                f"where the combined legs count 0",
+                hint=f"Give '{measure}' no defaultValue, or query it on one data source.",
             )
 
     # -- islands and edges --------------------------------------------------
@@ -4327,13 +4340,16 @@ class _Planner:
         population adds into its window with a value: its measure's
         ``defaultValue``, or 0 for a count, which one database leaves out.
         A sum of 0 is no sum of nothing either: a frame holding only such
-        rows sums to NULL on one database, to 0 over the parts."""
+        rows sums to NULL on one database, to 0 over the parts. But a running
+        sum of a count is a count, 0 over an empty frame on one database too
+        (``count_zero``); its ``defaultValue``, if not 0, is refused beside
+        member rows (:meth:`check_query_shape`)."""
         measure = self.model.effective_measures.get(metric.measure or "")
         if measure is None:
             return False
-        return measure.default_value is not None or bool(
-            _counts(self.model, [metric.measure or ""])
-        )
+        if _counts(self.model, [metric.measure or ""]):
+            return metric.cumulative_type != CumulativeAggType.SUM
+        return measure.default_value is not None
 
     def member_row_difference(self, name: str, measure: Measure) -> str | None:
         """Why one database gives measure *name* another value than the parts
