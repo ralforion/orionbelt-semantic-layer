@@ -216,7 +216,7 @@ def _effective_grain_dims(measure: ResolvedMeasure, query_dims: list[str]) -> li
     return query_dims
 
 
-def _filter_key(
+def filter_context_key(
     fc: FilterContext,
     effective_grain: list[str],
 ) -> tuple[str, ...]:
@@ -448,7 +448,7 @@ def wrap_with_filter_context(
     for m in isolated:
         assert m.filter_context is not None
         grain = _effective_grain_dims(m, query_dim_names)
-        key = _filter_key(m.filter_context, grain)
+        key = filter_context_key(m.filter_context, grain)
         key = (*key, "fact:" + ",".join(sorted(_measure_source_objects(m, model))))
         groups.setdefault(key, []).append(m)
 

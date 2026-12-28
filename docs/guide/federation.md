@@ -554,8 +554,11 @@ GROUP BY ALL
   computes it the same way and gives its value to the groups the other
   parts hold, adding none: a total of the customers by shipment and
   customer, with the orders elsewhere, comes from the shipments, beside the
-  customers without a shipment, as on one database. Otherwise, and for a
-  measure with a `grain` or `total`, the part computing it adds its rows as
+  customers without a shipment, as on one database. A group the scan has
+  no row for reads NULL, or 0 for a count, not the measure's
+  `defaultValue`. Otherwise, for a measure with a `grain` or `total`, and
+  for one whose `filterContext` leaves out a static filter of the model,
+  the part computing it adds its rows as
   groups, so that part must reach every dimension of the query, and so must
   the measure's own table: by order and customer, a total of the customers,
   whose scan reads the orders on their other source, is refused. A
