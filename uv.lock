@@ -46,18 +46,18 @@ wheels = [
 
 [[package]]
 name = "adbc-driver-hardcharger"
-version = "2.7.2"
+version = "2.7.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "adbc-driver-manager" },
     { name = "pyarrow" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/49/f650b726f775d2e7c1783afd1f8a8b0d02193a0a8c72e54529d021eb0bc7/adbc_driver_hardcharger-2.7.2-py3-none-macosx_13_0_arm64.whl", hash = "sha256:24585fa451a951e863c81d337a3912119ca0cb2da0660b7db8650406dbb889b3", size = 10219280, upload-time = "2026-11-20T17:59:01.351Z" },
-    { url = "https://files.pythonhosted.org/packages/7e/75/63879add9f871783e57b187155c876db2235cc3f0810439503a591e7af70/adbc_driver_hardcharger-2.7.2-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:dde87006be4fc4a36f07b90023a679b1e54239023c4fd5d4fdc57ffa18f950aa", size = 11569380, upload-time = "2026-11-20T17:59:03.787Z" },
-    { url = "https://files.pythonhosted.org/packages/14/6d/e1a9dc19ac1fa5b6f731652f68f05aafcbb14566c3417a77751bbb5c51d2/adbc_driver_hardcharger-2.7.2-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:da1e95355df24eba5474b7eed708f1ccc8b53a3711cb02931a087064f22dc0e3", size = 12631291, upload-time = "2026-11-20T17:59:06.384Z" },
-    { url = "https://files.pythonhosted.org/packages/b8/7c/e3aeda298df35d8a78fe1b13d3e7ea14be931bd0d10f086972455b1b93e7/adbc_driver_hardcharger-2.7.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6c97067043440a640a34aac91c32374e990efef568bdad2d92cc1c5d496e24e3", size = 11200783, upload-time = "2026-11-20T17:59:09.495Z" },
-    { url = "https://files.pythonhosted.org/packages/3f/17/f358fac0bf70a63bbc4abdca07e1fc383c41d49ccbffd87884c209057d41/adbc_driver_hardcharger-2.7.2-py3-none-win_amd64.whl", hash = "sha256:2bc795d77a7d06268267377c999de4c6f4e723034b016703eabfddc697d7cf63", size = 11756747, upload-time = "2026-11-20T17:59:12.117Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/c6/f79cac22654935a054730409065c0bdc7a7342987d7f6782c16a831b9298/adbc_driver_hardcharger-2.7.3-py3-none-macosx_13_0_arm64.whl", hash = "sha256:a0010dcabc1b36392bcd961af30e582a0424f7e3ba219a859e108c923df02569", size = 10221028, upload-time = "2026-12-25T01:28:00.929Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/6e/d9efa431275f77b319ece479c81079a719da01540d9630bde755f4756c66/adbc_driver_hardcharger-2.7.3-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:445040938acb30a5e27ec20ab05b2a339480d1ec54790edb753e23a13a52f7fa", size = 11572775, upload-time = "2026-12-25T01:28:03.227Z" },
+    { url = "https://files.pythonhosted.org/packages/20/d9/a523e60f60ac6423f2299c8fc6278f47c398ac5f57334269188cb5317697/adbc_driver_hardcharger-2.7.3-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:c3537d02b2ecece814d5fdeb69e55b5bf012ccdddf717c4b4273f81a23605078", size = 12632691, upload-time = "2026-12-25T01:28:05.094Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/b7/51b22abefd8181680059df030a645e8b468e40e9b6a91595e2a6082f8f7b/adbc_driver_hardcharger-2.7.3-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4c1d310b35475748f0009b4093a2c9ccae901a14edb58764fe4e55cc8f94d1fa", size = 11202927, upload-time = "2026-12-25T01:28:06.874Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/2f/66d025fad5b9f1bf853d53b16d8906e2fe90049e42cb9ab7512120aaa1fd/adbc_driver_hardcharger-2.7.3-py3-none-win_amd64.whl", hash = "sha256:52c31802eddbb94bf829c90933f3385928e86bbce94dfe50cacc8bad3292a5cd", size = 11759115, upload-time = "2026-12-25T01:28:08.749Z" },
 ]
 
 [[package]]
@@ -995,7 +995,7 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.168.3"
+version = "0.168.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -1006,9 +1006,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/10/90/26e35edac22d795c259f9c54dc97c28a08b53ec03c35225bfc5426974341/fastapi-0.168.3.tar.gz", hash = "sha256:cf94ae7ed632d1aefcd67c57367eef87550e553be913298775648f731fcc6c02", size = 569014, upload-time = "2026-12-17T21:44:07.009Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/af/d7/01905eb5767d515e69ba920cb0d498ec5d7d496840b16a6a9619caa042a2/fastapi-0.168.5.tar.gz", hash = "sha256:7d3b4f4377ac398b9e5ccb4bce7aa51f59151b871c6589cb09d5f6ec13e49706", size = 574327, upload-time = "2026-12-25T15:27:15.002Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/96/f77bb3a0a3fdaa6877bbe4cebf2b9792e495a267c3ded1483fe73f296b58/fastapi-0.168.3-py3-none-any.whl", hash = "sha256:8e53f25ff06f116f30b2478938bce798b8456b2c0ae0d3ef91939ae423226fcb", size = 165471, upload-time = "2026-12-17T21:44:05.508Z" },
+    { url = "https://files.pythonhosted.org/packages/53/a8/a3e5c64bf73a47ed5dcaebffa8f870e141cb764cc77315a99f88cf3e2962/fastapi-0.168.5-py3-none-any.whl", hash = "sha256:2abdef5085a70245d5e87ba742ef791abf14417879a9cd4471192712b967df64", size = 167103, upload-time = "2026-12-25T15:27:13.228Z" },
 ]
 
 [[package]]
@@ -4348,15 +4348,15 @@ wheels = [
 
 [[package]]
 name = "starlette"
-version = "1.11.0"
+version = "1.11.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0d/e7/b4198ec92a1126496adac10adad7b7dbfdd89177adc8d836d0c920113676/starlette-1.11.0.tar.gz", hash = "sha256:ca68fc7a0d5d20a43b12f006f184b6a4d92f4b02dbf0c5a473b17ab3535758fa", size = 2750348, upload-time = "2026-12-18T15:14:34.332Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/87/250059077b15ef8892c054aa12a5cf4c7dc9e546c5d91bc07ccfb04c6e56/starlette-1.11.2.tar.gz", hash = "sha256:1b1fea89bb142be4c71d5f5570ad4f113a418c5909c5bb351a69a041a4cd89dc", size = 2752172, upload-time = "2026-12-19T14:19:32.972Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f5/7c/92b0be7eacda6dc3203ae60091364d0ef3413cf7741c9ce039e3c413f142/starlette-1.11.0-py3-none-any.whl", hash = "sha256:8cb07cbf96149c297a2fd9221b9c1e37e4d1e5a2878945ce86f8bf97ef5b1c5b", size = 81078, upload-time = "2026-12-18T15:14:32.927Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/c5/fe416a5a1e7666ad242bfe3fc875a3e0bc41636d0dbe55392ea6cabdda36/starlette-1.11.2-py3-none-any.whl", hash = "sha256:90b90d0111f9dee1411d613b4a57efb31e6cd8c3f506efddd5f7b15dd32e1aa1", size = 81601, upload-time = "2026-12-19T14:19:31.431Z" },
 ]
 
 [[package]]
@@ -4370,7 +4370,7 @@ wheels = [
 
 [[package]]
 name = "testcontainers"
-version = "4.15.0"
+version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docker" },
@@ -4379,9 +4379,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4b/13/2cc466bddf26d0085f30a2b2bd56b7f8708b54a54db833eec97c5c69129b/testcontainers-4.15.0.tar.gz", hash = "sha256:085cde086337632e19002719460b7b80bbab2bdd51bb3ea04f77d0de96504706", size = 95340, upload-time = "2026-07-24T23:08:01.731Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/e4/05d173ff005f3300b23e137219ac212c9ad5c876847fbc86b4e031af1807/testcontainers-4.16.0.tar.gz", hash = "sha256:9de5b02fd5267732fcfd07b3ef7aaef88f269cfededf018469979032135c3918", size = 99544, upload-time = "2026-12-23T19:22:01.116Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/7e/424aac8b355597835deb333e757a0e94b5ccf38ad00f07fe6ed1f4e17c88/testcontainers-4.15.0-py3-none-any.whl", hash = "sha256:8796c14e76604031ad39cf0ed3b8e9806283a1fbf5270965c2b1c594caa31b74", size = 160771, upload-time = "2026-07-24T23:08:00.13Z" },
+    { url = "https://files.pythonhosted.org/packages/06/4d/74c04dac8aa3358d922d109159b59368db391e2b74d6f95d13fc130f4662/testcontainers-4.16.0-py3-none-any.whl", hash = "sha256:c94137e015d578c87d987286cd1a0d7a77c66f5f172796390fa04fab92cb23c5", size = 165852, upload-time = "2026-12-23T19:21:59.626Z" },
 ]
 
 [[package]]
