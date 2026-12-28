@@ -53,9 +53,9 @@ _NON_SQL_DIALECTS = frozenset(
 # underscore so numeric literals (``1.5``) are never treated as references.
 _COLUMN_REF_RE = re.compile(
     r'(?<![\w."`\]])'
-    r'(?P<ds>[A-Za-z_]\w*|"[^"]+"|`[^`]+`|\[[^\[\]]+\])'
+    r'(?P<ds>[A-Za-z_]\w*|"[^"]+"|`[^`]+`|\[[^\]]+\])'
     r"\s*\.\s*"
-    r'(?P<col>[A-Za-z_]\w*|"[^"]+"|`[^`]+`|\[[^\[\]]+\])'
+    r'(?P<col>[A-Za-z_]\w*|"[^"]+"|`[^`]+`|\[[^\]]+\])'
 )
 # Vendor identities for custom_extensions.
 #   ORIONBELT - OrionBelt/OBML-proprietary payloads we author on OBML -> OSI.

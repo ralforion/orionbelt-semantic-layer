@@ -31,10 +31,9 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot.tokens import TokenType
 
+from osi_orionbelt._scan import MEASURE_REF, QUALIFIED_REF
 from osi_orionbelt._sql_reserved import DUCKDB_REJECTED_WORDS, SQL_RESERVED_WORDS
 
-_MEASURE_REF = re.compile(r"\{\[([^\]{]+)\]\}")
-_COLUMN_REF = re.compile(r"\{\[([^\]{]+)\]\.\[([^\]{]+)\]\}")
 # OBML catalog calls Ossie's language spells otherwise, with the same arguments
 # in the same order: DATEADD(part, n, d), DATEDIFF(part, start, end),
 # DATE_PART('part', d) for OBML's extract('part', d), and CHARINDEX(substr, str),
@@ -532,7 +531,7 @@ class PortableRenderer:
         return f"DATEADD(month, {shift}, DATE_TRUNC({_string_literal(calendar)}, {back}))"
 
     def _expression(self, template: str) -> str:
-        sql = _sql_casts(_COLUMN_REF.sub(lambda m: self.column(m.group(1), m.group(2)), template))
+        sql = _sql_casts(QUALIFIED_REF.sub(lambda m: self.column(m.group(1), m.group(2)), template))
         return _ossie_calls(sql) if self.ossie else _ansi_calls(sql)
 
     # ── measures ──────────────────────────────────────────────────────
@@ -724,7 +723,7 @@ class PortableRenderer:
             return set()
         if met.get("type") == "cumulative":
             return {frozenset([met.get("timeDimension", ""), *(met.get("partitionBy") or [])])}
-        refs = _MEASURE_REF.findall(met.get("expression") or "")
+        refs = [m[1] for m in MEASURE_REF.finditer(met.get("expression") or "")]
         return set().union(*(self._groupings(r) for r in refs))
 
     def _has_window(self, name: str, visiting: frozenset[str] = frozenset()) -> bool:
@@ -738,7 +737,7 @@ class PortableRenderer:
             met = self.metrics[name]
             if met.get("type") in ("cumulative", "window"):
                 return True
-            refs = _MEASURE_REF.findall(met.get("expression") or "")
+            refs = [m[1] for m in MEASURE_REF.finditer(met.get("expression") or "")]
             return any(self._has_window(r, visiting | {name}) for r in refs)
         return bool(self.measures.get(name, {}).get("total"))
 
@@ -780,7 +779,7 @@ class PortableRenderer:
         template = met.get("expression")
         if not template:
             raise NotPortableError(f"metric '{name}' has no expression")
-        formula = _sql_casts(_MEASURE_REF.sub(lambda m: self._reference(m.group(1)), template))
+        formula = _sql_casts(MEASURE_REF.sub(lambda m: self._reference(m.group(1)), template))
         # A formula calls catalog functions too: YEAR(MAX(d)) imports as
         # extract('year', {[_max]}).
         return _ossie_calls(formula) if self.ossie else _ansi_calls(formula)

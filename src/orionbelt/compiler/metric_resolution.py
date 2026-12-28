@@ -21,7 +21,7 @@ from orionbelt.compiler.expr_parser import (
     tokenize_metric_formula,
 )
 from orionbelt.models.errors import SemanticError
-from orionbelt.models.expressions import MEASURE_REF
+from orionbelt.models.expressions import find_measure_refs
 from orionbelt.models.query import DimensionRef
 from orionbelt.models.semantic import (
     Metric,
@@ -340,7 +340,7 @@ def resolve_derived_metric(
     formula = metric.expression
 
     # Extract and resolve each component measure
-    component_names = MEASURE_REF.findall(formula or "")
+    component_names = find_measure_refs(formula or "")
     for comp_name in component_names:
         if comp_name not in ctx.result.metric_components:
             comp = resolver._resolve_measure(ctx, comp_name)
@@ -682,7 +682,7 @@ def resolve_pop_metric(
         return None
 
     # Resolve the expression (same as derived — parse {[Measure Name]} refs)
-    component_names = MEASURE_REF.findall(metric.expression)
+    component_names = find_measure_refs(metric.expression)
 
     # PoP comparison logic only supports single-measure expressions
     if len(component_names) > 1:

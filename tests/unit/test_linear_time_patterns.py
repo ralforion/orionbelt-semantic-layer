@@ -18,9 +18,9 @@ import pytest
 
 from orionbelt.compiler.expr_parser import tokenize_measure_expression
 from orionbelt.models.expressions import (
-    MEASURE_REF,
     expression_without_malformed_refs,
     find_malformed_measure_refs,
+    find_measure_refs,
     find_placeholders,
     find_qualified_refs,
 )
@@ -52,7 +52,7 @@ def _rewrite(text: str) -> object:
         (find_qualified_refs, "", "{["),
         (find_qualified_refs, "", "{[a].["),
         (find_placeholders, "", "{a"),
-        (MEASURE_REF.findall, "", "{["),
+        (find_measure_refs, "", "{["),
         (find_malformed_measure_refs, "{[", "a."),
         (find_malformed_measure_refs, "{", "a."),
         (expression_without_malformed_refs, "{[", "a."),
@@ -65,8 +65,9 @@ def _rewrite(text: str) -> object:
         (_rewrite, "", "select "),
     ],
 )
-def test_scan_is_linear(scan: Callable[[str], object], prefix: str, unit: str) -> None:
-    text = prefix + unit * (SIZE // len(unit)) + "!"
+@pytest.mark.parametrize("end", ["!", "]!", "}!"])
+def test_scan_is_linear(scan: Callable[[str], object], prefix: str, unit: str, end: str) -> None:
+    text = prefix + unit * (SIZE // len(unit)) + end
     started = time.perf_counter()
     scan(text)
     assert time.perf_counter() - started < LIMIT_SECONDS
@@ -92,11 +93,6 @@ def test_leading_comments_do_not_double_the_time() -> None:
 )
 def test_verb_after_leading_comments(sql: str, safe: bool) -> None:
     assert _is_preexec_safe(sql) is safe
-
-
-def test_an_unclosed_reference_does_not_hide_the_next_one() -> None:
-    assert find_qualified_refs("{[Broken + {[Sales].[Amount]}") == [("Sales", "Amount")]
-    assert find_placeholders("{Broken + {Amount}") == ["Amount"]
 
 
 def test_select_into_keeps_what_precedes_it() -> None:

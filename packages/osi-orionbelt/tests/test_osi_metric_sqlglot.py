@@ -43,7 +43,7 @@ def _model(expression: str, dialect: str = "ANSI_SQL") -> dict[str, Any]:
                         "name": c,
                         "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": c}]},
                     }
-                    for c in ("amount", "tax", "id", "region")
+                    for c in ("amount", "tax", "id", "region", "net[amount")
                 ],
             }
         ],
@@ -146,6 +146,12 @@ class TestBracketIdentifiers:
         assert not lossy
         (measure,) = obml["measures"].values()
         assert measure["columns"] == [{"dataObject": "Orders", "column": "amount"}]
+
+    def test_a_bracket_quoted_name_may_hold_an_opening_bracket(self) -> None:
+        obml, lossy = _convert("SUM([Orders].[net[amount])")
+        assert not lossy
+        (measure,) = obml["measures"].values()
+        assert measure["columns"] == [{"dataObject": "Orders", "column": "net[amount"}]
 
 
 class TestDecomposedLeavesAreTypedByTheLoader:

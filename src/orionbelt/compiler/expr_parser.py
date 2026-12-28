@@ -274,14 +274,18 @@ def tokenize_measure_expression(
     single token and its ``(data object, column)`` is appended to the list, once
     per reference. The validator adds up sizes that way before it expands any.
 
-    Raises ``ValueError`` past :data:`MAX_EXPANDED_TOKENS`.
+    Raises ``ValueError`` past :data:`MAX_EXPANDED_TOKENS`, unless *inlined* is
+    given.
     """
     tokens: list[_Token] = []
     i = 0
+    # Where an opening is no reference, neither is one before the ``]`` its name
+    # runs to. Reading each of them that far would take quadratic time.
+    no_ref_before = 0
     while i < len(formula):
         ch = formula[i]
         if ch == "{" and i + 1 < len(formula) and formula[i + 1] == "[":
-            m = QUALIFIED_COLUMN_REF.match(formula, i)
+            m = QUALIFIED_COLUMN_REF.match(formula, i) if i >= no_ref_before else None
             if m:
                 # Stripped, because the scanners that discover dependencies and
                 # validate references strip too. Leaving the padding on here
@@ -332,11 +336,6 @@ def tokenize_measure_expression(
                     tokens.append(_Token(kind="lparen", value="("))
                     tokens.extend(inner_tokens)
                     tokens.append(_Token(kind="rparen", value=")"))
-                    if len(tokens) > MAX_EXPANDED_TOKENS:
-                        raise ValueError(
-                            f"it expands to more than {MAX_EXPANDED_TOKENS:,} tokens "
-                            f"with the computed columns it names"
-                        )
                 elif obj is not None and obj.is_nested:
                     # A nested object's column is not a column reference at all
                     # on every engine - Snowflake reads a VARIANT path - and the
@@ -358,9 +357,18 @@ def tokenize_measure_expression(
                     tokens.append(_Token(kind="colref", value=f"{obj_name}\0{source}\0{abstract}"))
                 i = m.end()
             else:
+                if i >= no_ref_before:
+                    end = formula.find("]", i)
+                    no_ref_before = len(formula) if end == -1 else end
                 i += 1
         else:
             i = _tokenize_common(formula, tokens, i)
+        # The validator, which passes *inlined*, compares the sizes itself.
+        if inlined is None and len(tokens) > MAX_EXPANDED_TOKENS:
+            raise ValueError(
+                f"it comes to more than {MAX_EXPANDED_TOKENS:,} tokens "
+                f"with the computed columns it names"
+            )
     return tokens
 
 

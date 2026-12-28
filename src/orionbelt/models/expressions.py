@@ -30,22 +30,53 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 
-# A pattern here never lets a name run over the ``{`` that opens the next
-# reference. If it could, a body of repeated unclosed openings would be read to
-# its end once per opening, which takes quadratic time.
 
-COMPUTED_PLACEHOLDER = re.compile(r"\{(\w[^{}]*)\}")
+class ReferencePattern:
+    """A reference regex whose scans take time proportional to the text.
+
+    A plain regex reads from each opening to where the name ends. Where the
+    reference then fails, every further opening inside that stretch is read to
+    the same end and fails the same way, so repeated unclosed openings take
+    quadratic time. *failed* matches that stretch, and the scan steps over it.
+    It finds exactly what *pattern* alone finds.
+    """
+
+    def __init__(self, pattern: str, failed: str) -> None:
+        self._pattern = re.compile(pattern)
+        # The last group is set only where *pattern* did not match.
+        self._scan = re.compile(f"{pattern}|({failed})")
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        return (m for m in self._scan.finditer(text) if m[m.re.groups] is None)
+
+    def sub(self, repl: Callable[[re.Match[str]], str], text: str) -> str:
+        return self._scan.sub(lambda m: repl(m) if m[m.re.groups] is None else m[0], text)
+
+    def match(self, text: str, pos: int = 0) -> re.Match[str] | None:
+        return self._pattern.match(text, pos)
+
+    def fullmatch(self, text: str) -> re.Match[str] | None:
+        return self._pattern.fullmatch(text)
+
+
+COMPUTED_PLACEHOLDER = ReferencePattern(r"\{(\w[^}]*)\}", failed=r"\{\w[^}]*+")
 """``{ColumnName}`` placeholder inside a computed-column expression body.
 
 Requires a word character after the brace, so the qualified
 :data:`QUALIFIED_COLUMN_REF` form passes through untouched.
 """
 
-QUALIFIED_COLUMN_REF = re.compile(r"\{\[([^\]{]+)\]\.\[([^\]{]+)\]\}")
+QUALIFIED_COLUMN_REF = ReferencePattern(r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}", failed=r"\{\[[^\]]*+")
 """``{[Data Object].[Column]}`` — a column named together with its object."""
 
-MEASURE_REF = re.compile(r"\{\[([^\]{]+)\]\}")
+_MEASURE_REF = ReferencePattern(r"\{\[([^\]]+)\]\}", failed=r"\{\[[^\]]*+")
 """``{[Measure]}`` - a measure or metric named in a metric formula."""
+
+
+def find_measure_refs(formula: str) -> list[str]:
+    """The measures and metrics *formula* names, in order of appearance."""
+    return [match[1] for match in _MEASURE_REF.finditer(formula)]
+
 
 SQL_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
 """A single-quoted SQL string literal, ``''`` being the escaped quote."""
@@ -128,8 +159,8 @@ def find_placeholders(expression: str) -> list[str]:
     for text, is_literal in _segments(expression):
         if is_literal:
             continue
-        for raw in COMPUTED_PLACEHOLDER.findall(text):
-            name = raw.strip()
+        for match in COMPUTED_PLACEHOLDER.finditer(text):
+            name = match[1].strip()
             if not _REGEX_QUANTIFIER.match(name):
                 names.append(name)
     return names
@@ -290,7 +321,7 @@ def find_qualified_refs(expression: str) -> list[tuple[str, str]]:
     for text, is_literal in _segments(expression):
         if is_literal:
             continue
-        refs.extend((obj.strip(), col.strip()) for obj, col in QUALIFIED_COLUMN_REF.findall(text))
+        refs.extend((m[1].strip(), m[2].strip()) for m in QUALIFIED_COLUMN_REF.finditer(text))
     return refs
 
 

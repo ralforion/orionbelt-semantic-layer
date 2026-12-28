@@ -91,9 +91,21 @@ def test_a_measure_past_the_limit_is_named() -> None:
 def test_the_compiler_refuses_what_was_never_validated() -> None:
     model = _model(_doubling(40))
     started = time.perf_counter()
-    with pytest.raises(ValueError, match="expands to more than"):
+    with pytest.raises(ValueError, match="comes to more than"):
         tokenize_measure_expression("{[T].[c39]}", model)
     assert time.perf_counter() - started < 3.0
+
+
+@pytest.mark.parametrize("body", ["{[T].[c]} + 1", "1 + {[T].[c]}", "1 + 2 + 3 + 4"])
+def test_the_compiler_limit_holds_wherever_the_tokens_are(
+    monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    model = _model({"c": "{base} + 1"})
+    monkeypatch.setattr(expr_parser, "MAX_EXPANDED_TOKENS", 7)
+    assert len(tokenize_measure_expression(body, model)) == 7
+    monkeypatch.setattr(expr_parser, "MAX_EXPANDED_TOKENS", 6)
+    with pytest.raises(ValueError, match="more than 6 tokens"):
+        tokenize_measure_expression(body, model)
 
 
 @pytest.mark.parametrize("abstract_type", ["int", "date"])

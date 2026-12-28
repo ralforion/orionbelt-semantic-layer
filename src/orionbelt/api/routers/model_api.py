@@ -53,7 +53,7 @@ from orionbelt.auth import current_caller, current_principal
 from orionbelt.compiler.perspectives import perspective_view
 from orionbelt.compiler.resolution import ResolutionError
 from orionbelt.models.concept_links import ConceptIriError
-from orionbelt.models.expressions import MEASURE_REF, find_qualified_refs
+from orionbelt.models.expressions import find_measure_refs, find_qualified_refs
 from orionbelt.models.semantic import (
     ExternalConceptMapping,
     ExternalConceptRelation,
@@ -237,7 +237,7 @@ def _build_schema(
 
     metrics = []
     for name, met in model.metrics.items():
-        component_names = MEASURE_REF.findall(met.expression or "")
+        component_names = find_measure_refs(met.expression or "")
         metrics.append(
             MetricDetail(
                 name=name,
@@ -361,7 +361,7 @@ def _build_explain(name: str, model: SemanticModel) -> ExplainResponse:
                 detail="metric formula",
             ),
         ]
-        component_names = MEASURE_REF.findall(met.expression or "")
+        component_names = find_measure_refs(met.expression or "")
         for comp_name in component_names:
             comp = model.effective_measures.get(comp_name)
             if comp:
@@ -672,7 +672,7 @@ async def get_metric(
     met = model.metrics.get(name)
     if not met:
         raise HTTPException(status_code=404, detail=f"Metric '{name}' not found")
-    component_names = MEASURE_REF.findall(met.expression or "")
+    component_names = find_measure_refs(met.expression or "")
     return MetricDetail(
         name=name,
         type=met.type.value,

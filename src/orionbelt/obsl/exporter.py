@@ -21,7 +21,7 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import OWL, RDF, RDFS, SKOS, XSD
 
 from orionbelt.models.concept_links import effective_prefixes, expand_concept
-from orionbelt.models.expressions import MEASURE_REF, find_placeholders, find_qualified_refs
+from orionbelt.models.expressions import find_measure_refs, find_placeholders, find_qualified_refs
 from orionbelt.models.rules import (
     condition_rule_refs,
     rule_level,
@@ -812,7 +812,7 @@ def export_obsl(model: SemanticModel, model_id: str) -> Graph:
         if met.expression:
             g.add((met_uri, OBSL.expressionSource, Literal(met.expression)))
             # Derive referencesMeasure links from expression
-            measure_refs = MEASURE_REF.findall(met.expression)
+            measure_refs = find_measure_refs(met.expression)
             for ref_name in measure_refs:
                 if ref_name in model.effective_measures:
                     ref_uri = _measure_uri(model_id, ref_name)

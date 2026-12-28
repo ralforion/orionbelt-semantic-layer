@@ -70,7 +70,11 @@ from orionbelt.compiler.type_resolver import (
     resolve_measure_data_type,
 )
 from orionbelt.models.errors import SemanticError
-from orionbelt.models.expressions import MEASURE_REF, find_qualified_refs, substitute_placeholders
+from orionbelt.models.expressions import (
+    find_measure_refs,
+    find_qualified_refs,
+    substitute_placeholders,
+)
 from orionbelt.models.query import (
     CoalesceDimension,
     DimensionRef,
@@ -1350,7 +1354,7 @@ def aggregated_facts(model: SemanticModel, graph: JoinGraph, name: str) -> set[s
         MetricType.REAGGREGATE,
     ):
         return aggregated_facts(model, graph, metric.measure)
-    refs = MEASURE_REF.findall(metric.expression or "")
+    refs = find_measure_refs(metric.expression or "")
     return set().union(*(aggregated_facts(model, graph, ref) for ref in refs))
 
 
@@ -3898,7 +3902,7 @@ class QueryResolver:
             if metric.measure:
                 result.update(self._get_measure_join_objects(ctx, metric.measure))
             if metric.expression:
-                for ref_name in MEASURE_REF.findall(metric.expression):
+                for ref_name in find_measure_refs(metric.expression):
                     result.update(self._get_measure_join_objects(ctx, ref_name))
         return result
 
@@ -4726,7 +4730,7 @@ class QueryResolver:
                 result.update(self._get_measure_source_objects(ctx, metric.measure))
             elif metric.expression:
                 # Derived or PoP metric: parse expression for measure references
-                measure_refs = MEASURE_REF.findall(metric.expression)
+                measure_refs = find_measure_refs(metric.expression)
                 for ref_name in measure_refs:
                     result.update(self._get_measure_source_objects(ctx, ref_name))
 

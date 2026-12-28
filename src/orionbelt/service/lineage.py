@@ -34,7 +34,7 @@ from dataclasses import dataclass, field, replace
 
 from orionbelt.compiler.federation import source_name
 from orionbelt.compiler.pipeline import CompilationResult
-from orionbelt.models.expressions import MEASURE_REF, find_placeholders, find_qualified_refs
+from orionbelt.models.expressions import find_measure_refs, find_placeholders, find_qualified_refs
 from orionbelt.models.query import (
     CoalesceDimension,
     QueryFilter,
@@ -431,7 +431,7 @@ class LineageBuilder:
         node = self._node("metric", name, met.type.value if met.type else None)
         if not self._once(node):
             return node
-        refs = MEASURE_REF.findall(met.expression or "")
+        refs = find_measure_refs(met.expression or "")
         if met.measure:
             refs.append(met.measure)
         for ref in refs:

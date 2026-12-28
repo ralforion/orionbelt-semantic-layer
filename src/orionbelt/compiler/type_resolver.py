@@ -1153,7 +1153,7 @@ def _reads_integer_columns(measure: Measure, model: SemanticModel | None) -> boo
         return False
     if measure.expression:
         refs = find_qualified_refs(measure.expression)
-        residue = QUALIFIED_COLUMN_REF.sub("", measure.expression)
+        residue = QUALIFIED_COLUMN_REF.sub(lambda _: "", measure.expression)
         if not refs or not _INTEGER_ARITHMETIC.fullmatch(residue):
             return False
         pairs = refs

@@ -33,7 +33,7 @@ from orionbelt.compiler.grain_dedup import (
     auxiliary_references,
 )
 from orionbelt.compiler.graph import JoinGraph
-from orionbelt.models.expressions import MEASURE_REF, find_qualified_refs
+from orionbelt.models.expressions import find_measure_refs, find_qualified_refs
 from orionbelt.models.query import CoalesceDimension, QueryObject, UsePathName
 from orionbelt.models.roles import expand_role_objects, role_targets
 from orionbelt.models.semantic import Metric, MetricType, SemanticModel
@@ -253,7 +253,7 @@ def metric_measure_names(model: SemanticModel, name: str) -> set[str]:
         return set()
     names: set[str] = set()
     if met.type in (MetricType.DERIVED, MetricType.PERIOD_OVER_PERIOD) and met.expression:
-        names |= set(MEASURE_REF.findall(met.expression))
+        names |= set(find_measure_refs(met.expression))
     if met.measure:
         names.add(met.measure)
     names |= {condition.field for condition in met.having}

@@ -27,8 +27,6 @@ from osi_orionbelt._common import (
     physical_code,
 )
 from osi_orionbelt._field_expressions import (
-    QUALIFIED_REF,
-    SIBLING_REF,
     SQL_STRING_LITERAL,
     substitute_outside_strings,
 )
@@ -52,6 +50,7 @@ from osi_orionbelt._portable import (
     query_dependent,
     sql_ident,
 )
+from osi_orionbelt._scan import QUALIFIED_REF, SIBLING_REF
 
 
 def _referenced_columns(obml: dict[str, Any]) -> set[tuple[str, str]]:
@@ -74,7 +73,7 @@ def _referenced_columns(obml: dict[str, Any]) -> set[tuple[str, str]]:
             for value in node:
                 walk(value)
         elif isinstance(node, str):
-            for match in _QUALIFIED_PARTS.finditer(node):
+            for match in QUALIFIED_REF.finditer(node):
                 found.add((match.group(1), match.group(2)))
 
     walk(obml)
@@ -114,7 +113,6 @@ def _engine_measure_columns(obml: dict[str, Any]) -> set[tuple[str, str]]:
     return found
 
 
-_QUALIFIED_PARTS = re.compile(r"\{\[([^\]{]+)\]\.\[([^\]{]+)\]\}")
 # OBML join type -> Ossie relationship cardinality (apache/ossie#794). An OBML
 # join goes from ``from`` to ``to``; Ossie has no many-to-many.
 _JOIN_TYPE_TO_CARDINALITY = {"many-to-one": "ManyToOne", "one-to-one": "OneToOne"}
@@ -624,7 +622,7 @@ class OBMLtoOSI:
 
     def _render_computed(self, do_name: str, expression: str, seen: frozenset[str]) -> str | None:
         """An OBML computed column as field SQL, or ``None`` when it has none."""
-        if QUALIFIED_REF.search(SQL_STRING_LITERAL.sub("''", expression)):
+        if any(QUALIFIED_REF.finditer(SQL_STRING_LITERAL.sub("''", expression))):
             return None
         columns = self._columns_of(do_name)
         missing: list[str] = []
