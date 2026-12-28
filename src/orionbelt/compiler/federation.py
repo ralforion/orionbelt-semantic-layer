@@ -68,6 +68,7 @@ from orionbelt.compiler.cfl import CFLPlanner
 from orionbelt.compiler.cfl_projection import (
     collect_correlated_tables,
     collect_table_refs,
+    filter_context_measures_of_leg,
     group_measures_by_object,
 )
 from orionbelt.compiler.composability import metric_leaf_measures, metric_measure_names
@@ -79,7 +80,12 @@ from orionbelt.compiler.filter_resolution import (
     report_unapplied_query_filter,
     report_unapplied_static_filter,
 )
-from orionbelt.compiler.filter_wrap import kept_by_context, query_item_fields
+from orionbelt.compiler.filter_wrap import (
+    effective_grain_dims,
+    filter_context_key,
+    kept_by_context,
+    query_item_fields,
+)
 from orionbelt.compiler.filters import (
     ShownIn,
     _resolve_subquery_filter_field,
@@ -99,7 +105,7 @@ from orionbelt.compiler.grain_dedup import (
 from orionbelt.compiler.graph import JoinGraph, JoinStep, Waypoint, query_route
 from orionbelt.compiler.metric_resolution import reaggregate_per_ref
 from orionbelt.compiler.null_rejection import is_null_without
-from orionbelt.compiler.passes import refuse_grain_under_grouping
+from orionbelt.compiler.passes import refuse_grain_under_grouping, refuse_reaggregate_combinations
 from orionbelt.compiler.period_literals import dimension_is_date_bearing
 from orionbelt.compiler.raw_resolution import raw_field_aliases
 from orionbelt.compiler.resolution import (
@@ -2427,7 +2433,10 @@ def _plan_parts(
             },
         },
         measures={
-            **{m: _every_grain(_part_measure(model, m), inner, shown) for m in measures},
+            **{
+                m: _every_grain(_part_measure(model, m, scanned=m in planner.scanned), inner, shown)
+                for m in measures
+            },
             **reaggregates,
         },
         metrics={
@@ -2804,13 +2813,18 @@ def _counts(model: SemanticModel, names: Iterable[str]) -> set[str]:
     }
 
 
-def _part_measure(model: SemanticModel, name: str) -> Measure:
+def _part_measure(model: SemanticModel, name: str, *, scanned: bool = False) -> Measure:
     """Measure *name* as the combine step takes it from the union of the parts.
 
     The part computing it gave each of its groups the finished value, typed
     and cast; a group of the union holds it once at most, so its ``MAX`` is
     that value. A group no row of its fact reaches holds none: a count reads
-    0, as one database's count over no rows does, any other its default. A
+    0, as one database's count over no rows does, any other its default. One
+    a part of values scans apart (*scanned*, :meth:`_Planner.scan_part`) is
+    one database's filter-context scan, joined to the groups
+    (``filter_wrap``): a group the scan has none for reads NULL there, a
+    count 0, and its default only where the scan has the group and no row
+    adds to it, which the part gives. A
     total, or a value at a coarser grain, is the same in each group of its
     fact that shares it, and one database gives it to every group that does,
     the other facts' too: the ``MAX`` over those groups, as a total or grain
@@ -2818,13 +2832,14 @@ def _part_measure(model: SemanticModel, name: str) -> Measure:
     """
     measure = model.effective_measures[name]
     counts = measure.aggregation in (AggregationType.COUNT, AggregationType.COUNT_DISTINCT)
+    default = None if scanned else measure.default_value
     return Measure(
         name=name,
         columns=[DataColumnRef(view=_PARTS_RELATION, column=name)],
         aggregation=AggregationType.MAX,
         result_type=measure.result_type,
         data_type=measure.data_type,
-        default_value=0 if counts else measure.default_value,
+        default_value=0 if counts else default,
         format=measure.format,
         total=measure.total,
         grain=measure.grain,
@@ -2975,6 +2990,9 @@ class _Planner:
         # The measures of an object of another island the fact rows join
         # many-to-one, each with that object (:meth:`fact_island`).
         self.leg_parents: dict[str, str] = {}
+        # The filter-context measures parts of values scan apart, as one
+        # database's scans (:meth:`scan_part`), once the parts are planned.
+        self.scanned: set[str] = set()
 
     # -- refusals -----------------------------------------------------------
 
@@ -3016,6 +3034,12 @@ class _Planner:
                 f"{names} reads another fact, whose rows are totalled per shared key first",
                 hint="Query it over data objects of one data source.",
             )
+        if self.resolved.has_reaggregate:
+            # One database refuses a formula over a reaggregate metric and a
+            # component a wrapper of its own computes, such as a filter
+            # context. A part may compute that component apart, but the
+            # combine step gives what one database gives: the refusal.
+            refuse_reaggregate_combinations(self.resolved)
 
     # -- islands and edges --------------------------------------------------
 
@@ -3273,13 +3297,19 @@ class _Planner:
         # It stays at the object where the object reaches them itself, or
         # where that one is one of its one-to-one extensions
         # (``JoinGraph.leg_reach``): one database's leg is never widened there.
-        def check_lead(start: str, names: list[str]) -> None:
+        def led(start: str) -> str | None:
+            """The object one database's leg of *start* starts at instead, if any."""
             own = part_reach(start)
             if wanted <= own:
-                return
+                return None
             lead = graph.find_common_root(wanted | {start})
             extension = lead in own - graph.descendants(start)
-            if names and lead and lead != start and start in reach(lead) and not extension:
+            return (
+                lead if lead and lead != start and start in reach(lead) and not extension else None
+            )
+
+        def check_lead(start: str, names: list[str]) -> None:
+            if names and (lead := led(start)):
                 raise self.refuse(
                     "UNSUPPORTED_QUERY",
                     f"Measures of independent facts on several data sources are combined, "
@@ -3403,13 +3433,59 @@ class _Planner:
         # A measure with a filter context is a scan of its own on one database,
         # in no union leg: it is computed in the part of the fact it reads.
         grouped = {name for names in [*roots.values(), *sort_keys.values()] for name in names}
-        for name in sorted(contexts - grouped):
+        # Under dimensions, one database groups such a measure's scan by all
+        # of them, planned in its own right, and joins it to the union's
+        # groups, adding none (``filter_wrap``): where everything that scan
+        # reads is on its fact's data source, a part of values computes it so
+        # (:meth:`scanned_apart`). In a part of another fact it was computed on
+        # that fact's groups, which no scan has, or refused. One database scans
+        # together the measures of one filter context, grain and tables
+        # (:meth:`scan_key`): such a scan is a part of values whole, where each
+        # of its measures is one, or not at all. A measure with a grain of the
+        # query's dimensions, not scanned apart, scanned the customers' total
+        # with a lookup's required join on one database; apart, the total read
+        # the customers without a lookup too. Nor where the query sorts by a
+        # measure in a filter context, which one database's sort query scans
+        # with the selected ones (``order_only``), or adds the members of a
+        # dimension as groups, whose measures read their default there.
+        by_scan: dict[tuple[str, ...], list[str]] = {}
+        for name in sorted(contexts):
+            by_scan.setdefault(self.scan_key(name), []).append(name)
+        sorted_contexts = any(effective[n].filter_context for n in sort_only & effective.keys())
+        scans: dict[tuple[str, ...], list[str]] = {}
+        if roots and not sorted_contexts and not self.resolved.member_rows:
+            for key, names in by_scan.items():
+                scan_fact = fact_of(names[0])
+                if all(
+                    n not in grouped
+                    and fact_of(n) == scan_fact
+                    and self.scanned_apart(n, scan_fact)
+                    for n in names
+                ):
+                    scans[key] = names
+        self.scanned = {name for names in scans.values() for name in names}
+        for name in sorted(contexts - grouped - self.scanned):
             root = context_home(name)
             grain_reach = part_reach(root)
             if measure_fact := fact_of(name):
                 grain_reach &= part_reach(measure_fact)
             self.check_context_grain(name, grain_reach)
             roots[root].append(name)
+        # The groups such a measure is given are the other parts': a part of
+        # no measures carrying them (its fact's leg) starts where one database's
+        # leg does, which filters them. Rooted at the customers, under a filter
+        # on their returns, it showed every customer.
+        scanned = sorted(name for names in scans.values() for name in names)
+        for start in sorted(r for r, measures in roots.items() if scanned and not measures):
+            if lead := led(start):
+                raise self.refuse(
+                    "UNSUPPORTED_QUERY",
+                    f"Measures of independent facts on several data sources are combined, "
+                    f"but the groups of measure '{scanned[0]}' are those of '{start}', which "
+                    f"one database reads through '{lead}', the fact reaching the query's "
+                    "dimensions and filters",
+                    hint="Query the measure separately, or beside a measure of its fact.",
+                )
         # A reaggregate metric is a query of its own on one database, whose
         # groups it joins to the union's (``reaggregate_wrap``): it is computed
         # in the part of the fact whose measures it reads, which joins it to
@@ -3504,6 +3580,15 @@ class _Planner:
             part_contexts = [
                 fc for name in computed if (fc := effective[name].filter_context) is not None
             ]
+            # A filter or a static filter the part cannot apply is reported
+            # for its measures. A part carrying groups alone has none: one
+            # database reports nothing for its leg, but a static filter, for
+            # the filter-context measures it carries the groups of.
+            named = ", ".join(f"'{m}'" for m in [*measures, *keys])
+            carried = ", ".join(
+                f"'{m.name}'"
+                for m in filter_context_measures_of_leg(planner, self.resolved, self.model, root)
+            )
             where: list[QueryFilterItem] = []
             applied_of: list[tuple[QueryFilterItem, list[QueryFilterItem], bool]] = []
             for item in self.query.where:
@@ -3524,11 +3609,9 @@ class _Planner:
                 where += applied
                 applied_of.append((item, applied, complete))
                 missing = set().union(*(self._item_objects(c) - fact for c in conditions))
-                if missing:
+                if missing and named:
                     report_unapplied_query_filter(
-                        self.resolved.warnings,
-                        ", ".join(sorted(missing)),
-                        ", ".join(f"'{m}'" for m in [*measures, *keys]),
+                        self.resolved.warnings, ", ".join(sorted(missing)), named
                     )
             self.check_contexts_apply(computed, applied_of)
             # The static filters the fact reaches, which its part applies.
@@ -3537,13 +3620,13 @@ class _Planner:
                 missing = self._column_objects(f.data_object, f.column) - fact
                 if not missing:
                     static.append(f)
-                elif f.enforce == FilterEnforcement.RELEVANT:
+                elif f.enforce == FilterEnforcement.RELEVANT and (named or carried):
                     report_unapplied_static_filter(
                         [],
                         self.resolved.warnings,
                         None,
                         ", ".join(sorted(missing)),
-                        ", ".join(f"'{m}'" for m in [*measures, *keys]),
+                        named or carried,
                     )
             # The combine step fills the periods of the union, as one database
             # fills its query's (``fill_wrap``).
@@ -3559,10 +3642,15 @@ class _Planner:
                 update["grouping"] = None
             fact_parts = []
             if root in roots:
+                # A part of no measures (a fact's leg carrying the groups of
+                # a measure computed apart) counts its fact's rows: planned
+                # without one, it was based at a dimension's object, from
+                # which a filter on its fact's extension was out of reach.
+                main = _Part(
+                    self.query.model_copy(update={"select": select, **update}), self.model, root
+                )
                 fact_parts += [
-                    _Part(
-                        self.query.model_copy(update={"select": select, **update}), self.model, root
-                    ),
+                    main if measures else main.counting(),
                     *self.context_parts(root, select, where, static, update),
                 ]
             # A sort key in a filter context of its own is computed under the
@@ -3611,8 +3699,11 @@ class _Planner:
             if (not select.dimensions and _dimension_refs(self.query)) or (
                 self.query.grouping is not None
             ):
-                fact_parts = [part.counting() for part in fact_parts]
+                fact_parts = [part if part.present else part.counting() for part in fact_parts]
             parts += fact_parts
+        for _, names in sorted(scans.items()):
+            scan = self.scan_part(fact_of(names[0]), names)
+            parts.append(scan.counting() if self.query.grouping is not None else scan)
         return parts
 
     def sort_only(self) -> set[str]:
@@ -3757,6 +3848,117 @@ class _Planner:
             "of, at a grain of its own, under fill, or of no one fact",
             hint="Select the measure, or order by a measure of a selected fact.",
         )
+
+    def kept_by(self, name: str) -> list[QueryFilterItem]:
+        """The query's filters measure *name*'s filter context keeps."""
+        context = self.model.effective_measures[name].filter_context
+        assert context is not None
+        return kept_by_context(context, list(self.query.where), query_item_fields)
+
+    def drops_static(self, name: str) -> bool:
+        """Whether measure *name*'s filter context drops a static filter of the
+        model: one applied where relevant that it does not keep, never an
+        ``enforce: always`` one, as on one database."""
+        context = self.model.effective_measures[name].filter_context
+        assert context is not None
+        return any(
+            f.enforce == FilterEnforcement.RELEVANT
+            and not kept_by_context(context, [frozenset({f.column})], lambda fields: fields)
+            for f in self.model.filters
+        )
+
+    def scan_key(self, name: str) -> tuple[str, ...]:
+        """The scan filter-context measure *name* shares with others.
+
+        One database scans together the measures of one filter context and
+        effective grain that read the same tables (``filter_wrap``), and so
+        does a part of values: the scan of a measure filtered on a lookup the
+        customers join by a required join keeps only the customers with one,
+        and a fixed total of all customers in it lost customer 4, who has
+        none.
+        """
+        measure = next(
+            m
+            for m in [*self.resolved.measures, *self.resolved.metric_components.values()]
+            if m.name == name
+        )
+        assert measure.filter_context is not None
+        dims = [d.name for d in self.resolved.dimensions]
+        grain = effective_grain_dims(measure, dims)
+        sources = self.model.effective_measures[name].source_objects
+        return (
+            *filter_context_key(measure.filter_context, grain),
+            "fact:" + ",".join(sorted(sources)),
+        )
+
+    def scanned_apart(self, name: str, fact: str) -> bool:
+        """Whether filter-context measure *name*, of *fact*, is computed in a
+        part of values of its own (:meth:`scan_part`), as one database's scan.
+
+        Under dimensions, one database groups the scan by every dimension of
+        the query, under the filters its context keeps, planned as a query of
+        its own, and joins it to the union's groups (``filter_wrap``). A part
+        of the measure alone by those dimensions, under those filters, is that
+        scan where everything it reads is on *fact*'s data source: the
+        measure's tables, the dimensions' and the kept filters'. A measure
+        with a ``total`` or a ``grain`` groups its scan by others, and its
+        value reaches groups the combine step gives it to (:func:`_every_grain`).
+        One whose context drops a static filter is not: one database resolves
+        its scan with the filter, which decides the scan's rows (no customer
+        without a shipment under a filter on the shipments' amount), and
+        drops it only then, as a part of its own cannot. Nor under ``fill``,
+        whose periods read the measure's default, which a group the scan has
+        none for does not (:func:`_part_measure`); nor one of no columns of
+        its own (``1`` under a filter): one database scans it with the other
+        measures of no columns in its context, whatever their facts, as no
+        part of one fact does.
+        """
+        measure = self.model.effective_measures[name]
+        context = measure.filter_context
+        if not _dimension_refs(self.query) or context is None or context.include:
+            return False
+        if measure.total or measure.grain is not None or self.drops_static(name):
+            return False
+        if self.query.fill or not measure.source_objects:
+            return False
+        objects = set(measure_row_objects(measure))
+        for d in _dimension_refs(self.query):
+            objects |= self._dimension_objects(DimensionRef.parse(d).name)
+        for item in self.kept_by(name):
+            objects |= self._item_objects(item)
+        source = self.sources.get(fact)
+        return all(self.sources.get(o) == source for o in objects)
+
+    def scan_part(self, fact: str, names: list[str]) -> _Part:
+        """The part of values computing filter-context measures *names* of
+        *fact*, one scan (:meth:`scan_key`), as one database's
+        (:meth:`scanned_apart`): by every dimension of the query, under the
+        query's filters their context keeps, whole, the measures without
+        their context, as one database plans its scan (``filter_wrap``).
+        Planned with the context, the part was based at the customers, from
+        which a filter on the returns, which a shipments' measure keeps, was
+        out of reach; and a filter the context drops is no reason to refuse
+        the scan."""
+        effective = self.model.effective_measures
+        model = self.model.model_copy(
+            update={
+                "measures": {
+                    **self.model.measures,
+                    **{n: effective[n].model_copy(update={"filter_context": None}) for n in names},
+                }
+            }
+        )
+        select = QuerySelect(dimensions=list(_dimension_refs(self.query)), measures=names)
+        update = {
+            "select": select,
+            "where": self.kept_by(names[0]),
+            "having": [],
+            "order_by": [],
+            "limit": None,
+            "offset": None,
+            "fill": False,
+        }
+        return _Part(self.query.model_copy(update=update), model, fact, values=True)
 
     def check_context_grain(self, name: str, reached: set[str]) -> None:
         """Raise where filter-context measure *name* is computed under a
