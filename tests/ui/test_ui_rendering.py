@@ -342,6 +342,14 @@ class TestTheDiagramZoom:
                 timeout=15_000,
             )
             assert page.evaluate(_CUT_OFF_JS) == []
+
+            # Drawn again once: the next visit leaves it, and its scroll, alone.
+            page.wait_for_timeout(1_000)
+            first = page.locator(f"{box} .mermaid svg").get_attribute("id")
+            page.get_by_role("tab", name="SQL Compiler").click()
+            page.get_by_role("tab", name=tab).click()
+            page.wait_for_timeout(2_000)
+            assert page.locator(f"{box} .mermaid svg").get_attribute("id") == first
         finally:
             browser.close()
 
@@ -358,18 +366,33 @@ class TestTheDiagramZoom:
         assert page.evaluate("() => document.querySelector('#er-diagram').scrollTop") == 200
         assert svg.get_attribute("id") == first
 
-    def test_a_missing_renderer_is_explained(self, playwright: Any, embedded_ui_url: str) -> None:
+    @pytest.mark.parametrize("missing", ["mermaid.core", "erDiagram"])
+    def test_a_missing_renderer_is_explained(
+        self, playwright: Any, embedded_ui_url: str, missing: str
+    ) -> None:
+        """Without the file for ER diagrams, mermaid draws a syntax error."""
         browser, page = _open_page(playwright, embedded_ui_url, "ER Diagram")
         try:
             note = """() => {
                 const node = document.querySelector('#er-diagram .mermaid');
                 return node ? getComputedStyle(node, '::before').content : 'none';
             }"""
-            page.route("**/assets/mermaid*.js", lambda route: route.abort())
+            files = f"**/assets/{missing}*.js"
+            page.route(files, lambda route: route.abort())
             page.get_by_role("tab", name="ER Diagram").click()
             page.wait_for_function(f"() => ({note})() !== 'none'", timeout=15_000)
+            page.wait_for_timeout(1_000)
             assert "The diagram renderer could not be loaded" in page.evaluate(note)
-            assert "erDiagram" in page.locator("#er-diagram .mermaid").inner_text()
+            assert page.locator("#er-diagram .mermaid svg:visible").count() == 0
+            if missing == "mermaid.core":
+                assert "erDiagram" in page.locator("#er-diagram .mermaid").inner_text()
+
+            page.unroute(files)
+            page.get_by_role("button", name="Refresh Diagram").click()
+            drawn = page.locator("#er-diagram .mermaid svg:not([aria-roledescription='error'])")
+            drawn.wait_for(timeout=15_000)
+            assert page.evaluate(note) == "none"
+            assert page.evaluate(_CUT_OFF_JS) == []
         finally:
             browser.close()
 

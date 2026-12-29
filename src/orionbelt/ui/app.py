@@ -532,13 +532,19 @@ _CSS = """\
 /* The zoom slider needs little room; capped, it leaves the width to the
    dropdowns and keeps the downloads on one row on normal windows. */
 .lineage-zoom { max-width: 320px !important; }
-/* Gradio's diagram renderer did not load (see _diagram_head). */
-.ob-asset-failed .mermaid:not(:has(svg))::before {
+/* A file of Gradio's diagram renderer did not load (see _diagram_head): the
+   diagram is left as its source, or as mermaid's drawing of a syntax error. */
+.mermaid.ob-asset-failed:not(:has(svg))::before,
+.mermaid.ob-asset-failed:has(svg[aria-roledescription="error"])::before {
   content: "The diagram renderer could not be loaded; showing the diagram source.";
   display: block;
   margin-bottom: 8px;
   font-weight: 600;
 }
+.mermaid.ob-asset-failed:has(svg[aria-roledescription="error"])::before {
+  content: "The diagram renderer could not be loaded. Open the tab again to retry.";
+}
+.mermaid.ob-asset-failed svg[aria-roledescription="error"] { display: none; }
 /* ── Lineage tab ── */
 #lineage-diagram {
   overflow: auto;
@@ -1499,9 +1505,10 @@ def _diagram_head() -> str:
 
     Gradio renders a ```mermaid fence itself, some time after the event that
     sent it: the first diagram waits for the renderer to load. So the zoom is
-    remembered and applied to each ``svg`` as it arrives, and a diagram drawn
-    in a tab that was left meanwhile, where text measures as nothing, is drawn
-    again when the tab is back.
+    remembered and applied to each ``svg`` as it arrives. A broken diagram is
+    drawn again the next time it is shown: one drawn in a tab that was left
+    meanwhile, where text measures as nothing, or without a renderer file that
+    did not load.
     """
     return """
 <script>
@@ -1520,7 +1527,8 @@ def _diagram_head() -> str:
   };
   var drawn = new WeakSet();
   var drawnHidden = new WeakSet();
-  var redraws = 0;
+  var texts = {};
+  var away = {};
   function find(id) {
     return document.querySelector("#" + id + " .mermaid");
   }
@@ -1540,22 +1548,40 @@ def _diagram_head() -> str:
     zooms[id] = zoom;
     apply(id);
   };
-  // Returns the Markdown to show: *markdown*, or where its diagram was drawn
-  // hidden, the same diagram as a new text, which Gradio draws again.
-  window.__obShowDiagram = function (id, zoom, markdown) {
-    window.__obZoomDiagram(id, zoom);
+  function broken(node) {
+    var failed = node.classList.contains("ob-asset-failed")
+      && !node.querySelector("svg:not([aria-roledescription='error'])");
+    return failed || drawnHidden.has(node);
+  }
+  // Gradio draws a text only when it changes. So a broken diagram is taken
+  // away here, and __obShowDiagram, the next step, brings the same text back.
+  // The text is kept: two of these pairs can overlap.
+  window.__obClearDiagram = function (id, markdown) {
     var node = find(id);
-    if (!node || !drawnHidden.has(node)) return markdown;
-    var end = "\\n%% redraw " + ++redraws + "\\n```";
-    return markdown.replace(/(\\n%% redraw \\d+)?\\n```\\s*$/, end);
+    if (markdown || !away[id]) texts[id] = markdown;
+    if (!node || !broken(node)) return markdown;
+    away[id] = true;
+    return "";
+  };
+  window.__obShowDiagram = async function (id, zoom, markdown) {
+    window.__obZoomDiagram(id, zoom);
+    if (markdown) return markdown;
+    for (var i = 0; i < 50 && find(id); i++) {
+      await new Promise(function (resolve) { setTimeout(resolve, 20); });
+    }
+    away[id] = false;
+    return texts[id];
   };
   new MutationObserver(function () {
     Object.keys(size).forEach(apply);
   }).observe(document.documentElement, { childList: true, subtree: true });
-  // Gradio's bundler reports an asset it could not load. The styles then
-  // explain a diagram left as its source.
+  // Gradio's bundler reports a file it could not load. The styles then
+  // explain the diagrams left without a drawing.
   window.addEventListener("vite:preloadError", function () {
-    document.documentElement.classList.add("ob-asset-failed");
+    Object.keys(size).forEach(function (id) {
+      var node = find(id);
+      if (node) node.classList.add("ob-asset-failed");
+    });
   });
 })();
 </script>
@@ -2726,6 +2752,7 @@ def create_blocks(
                 )
 
                 _er_zoom_js = "(zoom) => window.__obZoomDiagram('er-diagram', zoom)"
+                _er_clear_js = "(md) => window.__obClearDiagram('er-diagram', md)"
                 _er_show_js = "(zoom, md) => window.__obShowDiagram('er-diagram', zoom, md)"
 
                 er_btn.click(
@@ -2740,6 +2767,11 @@ def create_blocks(
                     ],
                     outputs=[mermaid_output, mermaid_raw, session_state, model_state],
                     js=_DETECT_THEME_JS,
+                ).then(
+                    fn=None,
+                    inputs=[mermaid_output],
+                    outputs=[mermaid_output],
+                    js=_er_clear_js,
                 ).then(
                     fn=None,
                     inputs=[zoom_slider, mermaid_output],
@@ -2761,6 +2793,11 @@ def create_blocks(
                     js=_DETECT_THEME_JS,
                 ).then(
                     fn=None,
+                    inputs=[mermaid_output],
+                    outputs=[mermaid_output],
+                    js=_er_clear_js,
+                ).then(
+                    fn=None,
                     inputs=[zoom_slider, mermaid_output],
                     outputs=[mermaid_output],
                     js=_er_show_js,
@@ -2778,6 +2815,11 @@ def create_blocks(
                     ],
                     outputs=[mermaid_output, mermaid_raw, session_state, model_state],
                     js=_DETECT_THEME_JS,
+                ).then(
+                    fn=None,
+                    inputs=[mermaid_output],
+                    outputs=[mermaid_output],
+                    js=_er_clear_js,
                 ).then(
                     fn=None,
                     inputs=[zoom_slider, mermaid_output],
@@ -2951,6 +2993,7 @@ def create_blocks(
                 )
 
                 _lineage_zoom_js = "(zoom) => window.__obZoomDiagram('lineage-diagram', zoom)"
+                _lineage_clear_js = "(md) => window.__obClearDiagram('lineage-diagram', md)"
                 _lineage_show_js = (
                     "(zoom, md) => window.__obShowDiagram('lineage-diagram', zoom, md)"
                 )
@@ -2975,6 +3018,11 @@ def create_blocks(
                         js=_DETECT_THEME_JS,
                     ).then(
                         fn=None,
+                        inputs=[lineage_output],
+                        outputs=[lineage_output],
+                        js=_lineage_clear_js,
+                    ).then(
+                        fn=None,
                         inputs=[lineage_zoom, lineage_output],
                         outputs=[lineage_output],
                         js=_lineage_show_js,
@@ -2991,6 +3039,11 @@ def create_blocks(
                     inputs=_lineage_inputs,
                     outputs=_lineage_outputs,
                     js=_DETECT_THEME_JS,
+                ).then(
+                    fn=None,
+                    inputs=[lineage_output],
+                    outputs=[lineage_output],
+                    js=_lineage_clear_js,
                 ).then(
                     fn=None,
                     inputs=[lineage_zoom, lineage_output],
