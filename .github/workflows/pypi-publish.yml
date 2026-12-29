@@ -10,8 +10,8 @@ name: Publish to PyPI
 # the converter is there. osi-orionbelt has an independent version, so
 # skip-existing lets an unchanged version pass without failing the run.
 #
-# The ten packages under drivers/ (ob-driver-core, ob-flight-extension and the
-# eight database drivers) carry the main package's version and are published
+# The eleven packages under drivers/ (ob-driver-core, ob-flight-extension and the
+# nine database drivers) carry the main package's version and are published
 # with it. Until 2.36.0 nothing published them, so `pip install
 # "orionbelt-semantic-layer[flight]"` installed driver code from 2.6.1 / 2.1.0.
 #
