@@ -384,6 +384,13 @@ class TestTheDiagramZoom:
             page.wait_for_timeout(1_000)
             assert "The diagram renderer could not be loaded" in page.evaluate(note)
             assert page.locator("#er-diagram .mermaid svg:visible").count() == 0
+            alerts: list[str] = []
+            downloads: list[Any] = []
+            page.on("dialog", lambda dialog: (alerts.append(dialog.message), dialog.dismiss()))
+            page.on("download", lambda download: downloads.append(download))
+            page.get_by_role("button", name=".png").locator("visible=true").click()
+            page.wait_for_timeout(1_500)
+            assert alerts and not downloads  # nothing drawn to download
             if missing == "mermaid.core":
                 assert "erDiagram" in page.locator("#er-diagram .mermaid").inner_text()
 
