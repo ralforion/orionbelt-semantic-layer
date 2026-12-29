@@ -239,8 +239,8 @@ OrionBelt reaches Dremio via Flight using the `DREMIO_HOST` / `DREMIO_PORT` /
 - **Metrics are defined once and stay consistent across tools.** "Total Sales"
   lives in the model; join-path selection, fan-trap handling, and dialect
   translation are the engine's job.
-- **One model, eight dialects.** The same model runs on Snowflake, BigQuery,
-  Databricks, Postgres, etc. - here it's Dremio.
+- **One model, nine dialects.** The same model runs on Snowflake, BigQuery,
+  Databricks, Oracle, Postgres, etc. - here it's Dremio.
 - **Freshness-driven result cache.** Enabled via `CACHE_BACKEND=file`. Repeated
   queries are served from cache over both the REST/playground path and the
   pgwire surface (run a query twice, then `curl localhost:18080/v1/cache/stats`).

@@ -2096,8 +2096,8 @@ schema is read in one query per kind of fact, not one per table.
 ```
 
 `kind` is `table`, `view` or `materialized_view`. Keys come from declared constraints:
-PostgreSQL, MySQL, DuckDB, Snowflake (`SHOW PRIMARY KEYS` / `SHOW IMPORTED KEYS`), Databricks
-and BigQuery have primary and foreign keys; ClickHouse has its primary key only (the sorting
+PostgreSQL, MySQL, DuckDB, Snowflake (`SHOW PRIMARY KEYS` / `SHOW IMPORTED KEYS`), Databricks,
+BigQuery and Oracle (`ALL_CONSTRAINTS`) have primary and foreign keys; ClickHouse has its primary key only (the sorting
 key's index prefix, not a uniqueness constraint), in the order the table declares it, where a
 key expression such as `toDate(ts)` stands for the columns it reads; Dremio has neither, nor
 comments. Dremio lists a table of a file source (such as `$scratch`) once it has been queried

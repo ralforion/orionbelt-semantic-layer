@@ -47,6 +47,7 @@ ROUND(x)                                              -- DuckDB, BigQuery, Snowf
 ROUND(CAST(x AS numeric))                             -- PostgreSQL
 TRUNCATE(x + SIGN(x) * 0.5, 0)                        -- MySQL
 truncate(x + SIGN(x) * toDecimal256('0.5', 1), 0)     -- ClickHouse
+CASE WHEN ABS(x) >= 1E126D THEN x ELSE ROUND(x, 0) END -- Oracle
 ```
 
 Two shapes, and which one an engine gets depends on whether it has a decimal
@@ -95,6 +96,15 @@ digits force the scale to `n` or less, and a value already at that scale is
 unchanged by rounding to `n` places — so every value this can spoil is one it
 had no work to do on. Wherever the rounding is real, the rewrite agrees with
 ClickHouse's own `ROUND`, and a test pins that up to the width of the type.
+
+**Oracle needs only its places written.** Its `ROUND` takes ties away from
+zero for a `BINARY_DOUBLE` as for a `NUMBER` once the places are given:
+`ROUND(2.5D, 0)` is 3, where a bare `ROUND(2.5D)` is 2, ties to even. So the
+places are always written. With them, Oracle converts a double to `NUMBER`,
+which holds values below 1e126, so a larger double, an infinity or NaN is
+returned as it is. A place written in the model that is coarser than any
+`NUMBER` has, more than 125 digits left of the point, is rounded in doubles
+instead: `round(5e200, -201)` is 1e201.
 
 One consequence is deliberate: on PostgreSQL `round` gives back `numeric`
 rather than a float.
@@ -225,7 +235,7 @@ rather than a footnote on it. A cast over a number is portable. A cast over
 
 | `cast('abc', 'double')` | answer |
 |---|---|
-| DuckDB, PostgreSQL, BigQuery, Snowflake, Databricks | error |
+| DuckDB, PostgreSQL, BigQuery, Snowflake, Databricks, Oracle | error |
 | ClickHouse | NULL |
 | MySQL | **0** |
 
