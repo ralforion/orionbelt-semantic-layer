@@ -59,12 +59,6 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2011-2017 Almende B.V.", "2017-2019 visjs contributors"]
 SPDX-License-Identifier = "MIT"
 
-[[annotations]]
-path = ["src/orionbelt/ui/static/mermaid.min.js", "src/orionbelt/ui/static/mermaid.LICENSE.txt"]
-precedence = "override"
-SPDX-FileCopyrightText = "2014-2022 Knut Sveidqvist"
-SPDX-License-Identifier = "MIT"
-
 # The docs site's theme override: Material for MkDocs' toc partial, with the
 # OBML and OrionBelt version badge added.
 [[annotations]]

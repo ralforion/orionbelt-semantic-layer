@@ -6,7 +6,7 @@
 
 The deployed ``/ui/`` page was 16 MB of HTML, uncompressed: Gradio inlined a
 10 MB client-API schema (every event, with generated code snippets) and the
-vendored mermaid/ACE bundles travel in the page head. Scanners replaying
+vendored bundles travelled in the page head. Scanners replaying
 domain lists against the load balancer's IP fetched it in full each time.
 """
 
@@ -85,7 +85,7 @@ def test_vendored_bundles_are_not_inlined() -> None:
     assert "atob(" not in head
 
 
-@pytest.mark.parametrize("name", ["mermaid.min.js", "ace-sparql.min.js"])
+@pytest.mark.parametrize("name", sorted(ui_app._VENDORED_JS))
 async def test_vendored_bundles_are_served(demo: object, tmp_path: Path, name: str) -> None:
     """The head points at the app's vendor route, under the mount path."""
     app = ui_app._proxied_app(demo, "/ui", tmp_path / "favicon.png")
@@ -97,7 +97,7 @@ async def test_vendored_bundles_are_served(demo: object, tmp_path: Path, name: s
     assert str(ui_app._STATIC_DIR) not in ui_app._vendored_src(name)
 
 
-@pytest.mark.parametrize("name", ["mermaid.min.js", "ace-sparql.min.js"])
+@pytest.mark.parametrize("name", sorted(ui_app._VENDORED_JS))
 def test_bundle_urls_pass_exploit_probe_filters(name: str) -> None:
     """Firewalls deny paths that exploit scanners probe, ``/vendor/`` among
     them (``/vendor/phpunit/...``). Served under ``/ui/vendor/`` the bundles
@@ -119,7 +119,7 @@ async def test_vendored_bundles_are_compressed(demo: object, tmp_path: Path, mod
         app = create_app()
     else:
         app = ui_app._proxied_app(demo, "/ui", tmp_path / "favicon.png")
-    name = "mermaid.min.js"
+    name = "ace-sparql.min.js"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.get(
             f"/ui/{ui_app._vendored_src(name)}", headers={"Accept-Encoding": "gzip"}
@@ -131,7 +131,7 @@ async def test_vendored_bundles_are_compressed(demo: object, tmp_path: Path, mod
     assert resp.content == ui_app._VENDORED_JS[name].read_bytes()
 
 
-@pytest.mark.parametrize("name", ["mermaid.min.js", "ace-sparql.min.js"])
+@pytest.mark.parametrize("name", sorted(ui_app._VENDORED_JS))
 @pytest.mark.parametrize(
     ("validator", "condition"),
     [("etag", "If-None-Match"), ("last-modified", "If-Modified-Since")],
@@ -139,7 +139,7 @@ async def test_vendored_bundles_are_compressed(demo: object, tmp_path: Path, mod
 async def test_a_revalidated_bundle_is_not_sent_again(
     demo: object, tmp_path: Path, name: str, validator: str, condition: str
 ) -> None:
-    """A reload that revalidates gets 304, not the multi-MB bundle again."""
+    """A reload that revalidates gets 304, not the whole bundle again."""
     app = ui_app._proxied_app(demo, "/ui", tmp_path / "favicon.png")
     url = f"/ui/{ui_app._vendored_src(name)}"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

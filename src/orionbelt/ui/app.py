@@ -1103,7 +1103,7 @@ _DOWNLOAD_MD_JS = _download_md_js("mermaid.md", "ER diagram")
 def _download_png_js(container: str, filename: str, what: str) -> str:
     """JS: render the Mermaid SVG inside *container* to a PNG named *filename*."""
     js = """() => {
-    var svgEl = document.querySelector('__CONTAINER__ svg');
+    var svgEl = document.querySelector('__CONTAINER__ .mermaid svg');
     if (!svgEl) { alert('No diagram available. Generate the __WHAT__ first.'); return; }
     var clone = svgEl.cloneNode(true);
     clone.style.transform = 'none';
@@ -1447,20 +1447,15 @@ _IMPORT_OSI_JS = """
 """
 
 
-#: Gradio 6 parses a ```mermaid fence into ``<div class="mermaid">`` and stops
-#: there - it no longer runs mermaid over the markup the way Gradio 5 did. So
-#: the ER diagram rendered as its own source text, and the zoom control was
-#: silently dead with it, polling for an ``svg`` nothing would ever produce.
-#:
-#: The vendored bundles the page head loads. They ship under ``ui/static``, so
+#: The vendored bundle the page head loads. It ships under ``ui/static``, so
 #: the UI loads no external asset and an air-gapped deployment needs nothing it
-#: does not already have in the wheel. They are fetched as files from the
-#: app's own ``bundles/`` route (see ``_vendor_routes``) rather than inlined:
-#: inlined as base64 they were 5.4 MB of every page load, uncacheable. Not
-#: ``vendor/``: firewalls deny it as a PHP exploit probe (``/vendor/phpunit``),
-#: which kept both bundles off the page behind the demo's load balancer.
+#: does not already have in the wheel. It is fetched as a file from the app's
+#: own ``bundles/`` route (see ``_vendor_routes``) rather than inlined, which
+#: would be part of every page load, uncacheable. Not ``vendor/``: firewalls
+#: deny it as a PHP exploit probe (``/vendor/phpunit``), which kept the bundle
+#: off the page behind the demo's load balancer.
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-_VENDORED_JS = {name: _STATIC_DIR / name for name in ("mermaid.min.js", "ace-sparql.min.js")}
+_VENDORED_JS = {name: _STATIC_DIR / name for name in ("ace-sparql.min.js",)}
 
 
 def _vendored_src(name: str) -> str:
@@ -1492,60 +1487,44 @@ def _vendor_routes() -> list[Any]:
     return [Mount("/bundles", app=static, name="ob-bundles")]
 
 
-def _mermaid_head() -> str:
-    """A ``<head>`` fragment that installs mermaid and a render hook."""
-    return f"""
+def _diagram_zoom_head() -> str:
+    """A ``<head>`` fragment that keeps the diagrams at the zoom their slider shows.
+
+    Gradio renders a ```mermaid fence itself, some time after the event that
+    sent it: the first diagram waits for the renderer to load. So the zoom is
+    remembered and applied to each ``svg`` as it arrives.
+    """
+    return """
 <script>
-(function () {{
-  var PENDING = "#er-diagram .mermaid:not([data-processed]), "
-    + "#lineage-diagram .mermaid:not([data-processed])";
-  var src = "{_vendored_src("mermaid.min.js")}";
-  // Resolves true once mermaid is installed, false if the bundle failed to load.
-  var ready = new Promise(function (resolve) {{
-    var el = document.createElement("script");
-    el.src = src;
-    el.onload = function () {{
-      window.mermaid.initialize({{ startOnLoad: false }});
-      resolve(true);
-    }};
-    el.onerror = function () {{
-      console.error("Diagram renderer could not be loaded from " + src);
-      resolve(false);
-    }};
-    document.head.appendChild(el);
-  }});
-  // Without the renderer a diagram stays as its source: say why, once per
-  // diagram, and mark it processed so later calls leave it alone. Returns
-  // whether there was a diagram to explain (its markup may not be there yet).
-  function explainFailure() {{
-    var nodes = document.querySelectorAll(PENDING);
-    nodes.forEach(function (node) {{
-      var note = document.createElement("p");
-      note.textContent = "The diagram renderer could not be loaded; showing the diagram source.";
-      node.parentNode.insertBefore(note, node);
-      node.setAttribute("data-processed", "failed");
-    }});
-    return nodes.length > 0;
-  }}
-  // The tabs poll this until their diagram is an svg. Polls that arrive while
-  // a render is running (or while the bundle is still downloading) share it,
-  // so one diagram is rendered once. Returns the number of rendered diagrams,
-  // or -1 once a diagram was explained as unrenderable and polling can stop.
-  var running = null;
-  window.__obRenderMermaid = function () {{
-    if (!running) {{
-      running = ready.then(function (loaded) {{
-        if (!loaded) return explainFailure() ? -1 : 0;
-        var nodes = document.querySelectorAll(PENDING);
-        return (nodes.length ? window.mermaid.run({{ nodes: nodes }}) : Promise.resolve())
-          .then(function () {{
-            return document.querySelectorAll("#er-diagram svg, #lineage-diagram svg").length;
-          }});
-      }}).finally(function () {{ running = null; }});
-    }}
-    return running;
-  }};
-}})();
+(function () {
+  var zooms = {};
+  var size = {
+    "er-diagram": function (svg, box, zoom) {
+      svg.style.transform = "scale(" + zoom / 100 + ")";
+    },
+    // Sized from the viewBox rather than with a transform, so the scroll area
+    // always matches what is drawn.
+    "lineage-diagram": function (svg, box, zoom) {
+      svg.style.width = (box.width * zoom / 100) + "px";
+      svg.style.height = (box.height * zoom / 100) + "px";
+    },
+  };
+  function apply(id) {
+    // Not just any svg: Gradio's loading spinner is one too.
+    var svg = document.querySelector("#" + id + " .mermaid svg");
+    // Mermaid draws in place, measuring its text as it goes, and sets the
+    // viewBox last. Scaled before that, the boxes come out too small for it.
+    var box = svg && svg.viewBox.baseVal;
+    if (box && box.width) size[id](svg, box, zooms[id]);
+  }
+  window.__obZoomDiagram = function (id, zoom) {
+    zooms[id] = zoom;
+    apply(id);
+  };
+  new MutationObserver(function () {
+    Object.keys(zooms).forEach(apply);
+  }).observe(document.documentElement, { childList: true, subtree: true });
+})();
 </script>
 """
 
@@ -1554,7 +1533,7 @@ def _mermaid_head() -> str:
 #: languages and no way to add one, so the SPARQL tab hosts an ACE editor (the
 #: one the ontology builder uses) in a plain div and bridges its text into a
 #: hidden Gradio textbox that the Run button reads. ACE comes from the
-#: vendored bundle, loaded the same way mermaid is.
+#: vendored bundle.
 def _ace_head() -> str:
     """A ``<head>`` fragment that installs ACE and the SPARQL editor glue."""
     return f"""
@@ -1747,16 +1726,16 @@ def frontend_assets(head_html: str | None = None) -> dict[str, Any]:
     Gradio 6 takes these on ``launch()`` and ``mount_gradio_app()`` rather than
     on the ``Blocks`` constructor, so this is the single place all three
     serving modes agree on: standalone ``launch``, the standalone mount, and
-    the API's ``/ui``. The mermaid loader belongs here for that reason - put on
-    the constructor it reaches only whichever mode happens to look there - and
-    so does the route that serves the bundles, passed as the Gradio app's own
+    the API's ``/ui``. The head scripts belong here for that reason - put on
+    the constructor they reach only whichever mode happens to look there - and
+    so does the route that serves the bundle, passed as the Gradio app's own
     routes (``app_kwargs``), which both ``launch`` and ``mount_gradio_app`` take.
     """
-    vendored = _mermaid_head() + _ace_head() + _fit_head()
+    scripts = _diagram_zoom_head() + _ace_head() + _fit_head()
     return {
         "css": _CSS,
         "js": _DARK_MODE_INIT_JS,
-        "head": f"{head_html}\n{vendored}" if head_html else vendored,
+        "head": f"{head_html}\n{scripts}" if head_html else scripts,
         "app_kwargs": {"routes": _vendor_routes()},
     }
 
@@ -2713,32 +2692,7 @@ def create_blocks(
                     elem_classes=["ob-fit-box"],
                 )
 
-                _apply_zoom_js = """(zoom) => {
-                    const el = document.querySelector('#er-diagram svg');
-                    if (el) el.style.transform = 'scale(' + (zoom / 100) + ')';
-                }"""
-
-                # After diagram generation, Mermaid renders the SVG asynchronously.
-                # Poll until the SVG appears, then apply the zoom transform.
-                # Render, then scale. The markup arrives from Gradio
-                # unprocessed (see ``mermaid_head``), so the poll has to run
-                # mermaid itself rather than wait for an ``svg`` that nothing
-                # else will produce.
-                _apply_zoom_deferred_js = """(zoom) => {
-                    let tries = 0;
-                    const t = setInterval(async () => {
-                        if (window.__obRenderMermaid && await window.__obRenderMermaid() < 0) {
-                            clearInterval(t);
-                            return;
-                        }
-                        const el = document.querySelector('#er-diagram svg');
-                        if (el) {
-                            el.style.transform = 'scale(' + (zoom / 100) + ')';
-                            clearInterval(t);
-                        }
-                        if (++tries > 30) clearInterval(t);
-                    }, 100);
-                }"""
+                _er_zoom_js = "(zoom) => window.__obZoomDiagram('er-diagram', zoom)"
 
                 er_btn.click(
                     fn=_fetch_diagram_er,
@@ -2755,7 +2709,7 @@ def create_blocks(
                 ).then(
                     fn=None,
                     inputs=[zoom_slider],
-                    js=_apply_zoom_deferred_js,
+                    js=_er_zoom_js,
                 )
 
                 er_tab.select(
@@ -2773,7 +2727,7 @@ def create_blocks(
                 ).then(
                     fn=None,
                     inputs=[zoom_slider],
-                    js=_apply_zoom_deferred_js,
+                    js=_er_zoom_js,
                 )
 
                 show_columns_cb.change(
@@ -2791,13 +2745,13 @@ def create_blocks(
                 ).then(
                     fn=None,
                     inputs=[zoom_slider],
-                    js=_apply_zoom_deferred_js,
+                    js=_er_zoom_js,
                 )
 
                 zoom_slider.change(
                     fn=None,
                     inputs=[zoom_slider],
-                    js=_apply_zoom_js,
+                    js=_er_zoom_js,
                 )
 
                 dl_md_btn.click(
@@ -2959,35 +2913,7 @@ def create_blocks(
                     elem_classes=["ob-fit-box"],
                 )
 
-                # Zoom by sizing the SVG from its viewBox rather than with a
-                # transform, so the scroll area always matches what is drawn.
-                _lineage_zoom_js = """(zoom) => {
-                    const el = document.querySelector('#lineage-diagram svg');
-                    const vb = el && el.viewBox && el.viewBox.baseVal;
-                    if (!vb || !vb.width) return;
-                    el.style.width = (vb.width * zoom / 100) + 'px';
-                    el.style.height = (vb.height * zoom / 100) + 'px';
-                }"""
-                # Render once the markup arrives, then size it to the zoom.
-                _render_lineage_js = (
-                    """(zoom) => {
-                    const size = """
-                    + _lineage_zoom_js
-                    + """;
-                    let tries = 0;
-                    const t = setInterval(async () => {
-                        if (window.__obRenderMermaid && await window.__obRenderMermaid() < 0) {
-                            clearInterval(t);
-                            return;
-                        }
-                        if (document.querySelector('#lineage-diagram svg')) {
-                            size(zoom);
-                            clearInterval(t);
-                        }
-                        if (++tries > 30) clearInterval(t);
-                    }, 100);
-                }"""
-                )
+                _lineage_zoom_js = "(zoom) => window.__obZoomDiagram('lineage-diagram', zoom)"
                 _lineage_inputs = [
                     model_input,
                     query_input,
@@ -3007,7 +2933,7 @@ def create_blocks(
                         inputs=_lineage_inputs,
                         outputs=_lineage_outputs,
                         js=_DETECT_THEME_JS,
-                    ).then(fn=None, inputs=[lineage_zoom], js=_render_lineage_js)
+                    ).then(fn=None, inputs=[lineage_zoom], js=_lineage_zoom_js)
 
                 _render_on(lineage_tab.select)
                 _render_on(lineage_name.input)
@@ -3020,7 +2946,7 @@ def create_blocks(
                     inputs=_lineage_inputs,
                     outputs=_lineage_outputs,
                     js=_DETECT_THEME_JS,
-                ).then(fn=None, inputs=[lineage_zoom], js=_render_lineage_js)
+                ).then(fn=None, inputs=[lineage_zoom], js=_lineage_zoom_js)
                 lineage_zoom.change(fn=None, inputs=[lineage_zoom], js=_lineage_zoom_js)
                 lineage_md_btn.click(
                     fn=None,
@@ -3750,10 +3676,9 @@ def _proxied_app(demo: Any, root_path: str, favicon_file: Path) -> FastAPI:
         # API host), serve a disallow-all so crawlers skip it.
         return PlainTextResponse("User-agent: *\nDisallow: /\n")
 
-    # The page and the vendored mermaid and ACE bundles are several MB
-    # uncompressed. Starlette >=0.46 (the floor in pyproject.toml) leaves
-    # text/event-stream uncompressed, so the Gradio queue's SSE stream is not
-    # buffered.
+    # The page and Gradio's assets are several MB uncompressed. Starlette
+    # >=0.46 (the floor in pyproject.toml) leaves text/event-stream
+    # uncompressed, so the Gradio queue's SSE stream is not buffered.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     _reject_unknown_pages(app, root_path, set(demo.config.get("page", {})))
