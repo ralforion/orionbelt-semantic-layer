@@ -102,7 +102,9 @@ zero for a `BINARY_DOUBLE` as for a `NUMBER` once the places are given:
 `ROUND(2.5D, 0)` is 3, where a bare `ROUND(2.5D)` is 2, ties to even. So the
 places are always written. With them, Oracle converts a double to `NUMBER`,
 which holds values below 1e126, so a larger double, an infinity or NaN is
-returned as it is.
+returned as it is. A place written in the model that is coarser than any
+`NUMBER` has, more than 125 digits left of the point, is rounded in doubles
+instead: `round(5e200, -201)` is 1e201.
 
 One consequence is deliberate: on PostgreSQL `round` gives back `numeric`
 rather than a float.

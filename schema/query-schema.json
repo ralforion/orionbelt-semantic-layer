@@ -85,7 +85,7 @@
       ]
     },
     "nullsPosition": {
-      "description": "Position of NULL values in an ORDER BY clause. Omit to use the dialect default (Postgres / Snowflake / DuckDB / Dremio / Oracle: NULLs last on ASC, first on DESC; MySQL / ClickHouse / BigQuery / Databricks the opposite).",
+      "description": "Position of NULL values in an ORDER BY clause. Omit to use the dialect default (Postgres / Snowflake / Dremio / Oracle: NULLs last on ASC, first on DESC; DuckDB / ClickHouse: NULLs last on both; MySQL / BigQuery / Databricks: NULLs first on ASC, last on DESC).",
       "enum": [
         "first",
         "last"
