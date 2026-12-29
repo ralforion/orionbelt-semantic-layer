@@ -7,7 +7,7 @@ discussion for them.
 
 Email **info@ralforion.com** with "Security" in the subject line. Please include:
 
-- the component and its version, for example `orionbelt-semantic-layer 3.3.1`, a driver such as
+- the component and its version, for example `orionbelt-semantic-layer 3.4.0`, a driver such as
   `ob-postgres`, or a Docker image tag;
 - how it is configured, in particular `AUTH_MODE`;
 - the steps to reproduce the problem;
