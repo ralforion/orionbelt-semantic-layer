@@ -60,6 +60,8 @@ def _rewrite(text: str) -> object:
         (_is_preexec_safe, "", " "),
         (_is_preexec_safe, "", "\n"),
         (_is_preexec_safe, "", "/* "),
+        (_is_preexec_safe, "", "/* a */ "),
+        (_is_preexec_safe, "", "-- a\n"),
         (lambda text: _RE_COLLATE_ANNOTATION.sub("", text), "", " "),
         (_rewrite, "", "a"),
         (_rewrite, "", "select "),
@@ -87,7 +89,10 @@ def test_leading_comments_do_not_double_the_time() -> None:
         ("/**/ /* x */ DROP TABLE t", False),
         ("/* a */ EXPLAIN ANALYZE SELECT 1", False),
         ("/* a */ EXPLAIN (VERBOSE, ANALYZE) SELECT 1", False),
-        # The comment ends at the first ``*/``, so DROP is the verb.
+        ("/* sales /* filters */ report */ SELECT 1", True),
+        ("/* a /* b */ c */ EXPLAIN ANALYZE SELECT 1", False),
+        ("/* a /* b */ SELECT 1", False),
+        # The comment ends at its own ``*/``, so DROP is the verb.
         ("/* a */ DROP TABLE t /* b */ SELECT 1", False),
     ],
 )

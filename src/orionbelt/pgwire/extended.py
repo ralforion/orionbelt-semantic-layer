@@ -52,6 +52,7 @@ from sqlglot.dialects.postgres import Postgres
 
 from orionbelt.pgwire import protocol
 from orionbelt.pgwire.session import connection_settings
+from orionbelt.pgwire.statements import without_leading_comments
 
 logger = logging.getLogger(__name__)
 
@@ -67,14 +68,9 @@ SQLSTATE_INVALID_PARAM = "22023"
 # Describe('S')-needs-a-real-RowDescription preexec shortcut. The list
 # is intentionally narrow; widening it requires a "this verb cannot
 # mutate anything observable from another session" justification.
-#
-# The leading comments and spaces are read once and never re-split (``(?>...)``,
-# ``*+``). A plain ``/\*.*?\*/`` in a repeated group may end at any later ``*/``,
-# so each further comment doubled the time before the pattern gave up.
-_LEADING_TRIVIA = r"\s*+(?>--[^\n]*\n|/\*.*?\*/|\s)*+"
 _RE_PREEXEC_SAFE_VERB = re.compile(
-    rf"^{_LEADING_TRIVIA}(select|show|values|with|table|explain)\b",
-    re.IGNORECASE | re.DOTALL,
+    r"(select|show|values|with|table|explain)\b",
+    re.IGNORECASE,
 )
 
 
@@ -93,7 +89,8 @@ def _is_preexec_safe(sql: str) -> bool:
     fix.
     """
 
-    if _RE_PREEXEC_SAFE_VERB.match(sql) is None or _RE_EXPLAIN_ANALYZE.match(sql):
+    statement = without_leading_comments(sql)
+    if _RE_PREEXEC_SAFE_VERB.match(statement) is None or _RE_EXPLAIN_ANALYZE.match(statement):
         return False
     # A read verb can still write: ``SELECT ... INTO [TEMP] t``, a data-
     # modifying CTE (``WITH d AS (DELETE ...) SELECT ...``). The tokenizer
@@ -108,8 +105,8 @@ def _is_preexec_safe(sql: str) -> bool:
 
 
 _RE_EXPLAIN_ANALYZE = re.compile(
-    rf"^{_LEADING_TRIVIA}explain\s*(?:\([^)]*\banalyze\b|analyze\b)",
-    re.IGNORECASE | re.DOTALL,
+    r"explain\s*(?:\([^)]*\banalyze\b|analyze\b)",
+    re.IGNORECASE,
 )
 _TOKENIZER = Postgres.tokenizer_class()
 _WRITE_TOKENS = frozenset(
