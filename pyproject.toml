@@ -136,7 +136,11 @@ ui = [
     # the shipped UI venv. A Dependabot group update silently resolved gradio
     # down to 5.23.1 under the old >=5.0 floor and shipped a UI image that
     # could not start (2.22.0).
-    "gradio>=6.15.1,<7.0",
+    #
+    # 6.33.1 replaced orjson, which has unpatched memory-safety bugs up to its
+    # latest release 3.13.0 (CVE-2026-120506, CVE-2026-111186), with
+    # meteorjson, a fork with the fixes.
+    "gradio>=6.33.1,<7.0",
     # The playground fetches query results over the self-contained Arrow IPC
     # transport (format=arrow) and decodes them client-side, so the UI image
     # needs pyarrow even though it proxies execution to the API.
@@ -321,7 +325,7 @@ dev = [
     "mkdocstrings[python]>=1.0",
     "mkdocs-git-revision-date-localized-plugin>=1.2",
     # Keep in step with the `ui` extra floor (see the note there).
-    "gradio>=6.15.1,<7.0",
+    "gradio>=6.33.1,<7.0",
     "pyarrow>=16.0,<28.0",
     "ob-flight-extension>=3.3.1",
     "ob-driver-core>=3.0.0",
@@ -338,12 +342,6 @@ dev = [
     "adbc-driver-flightsql>=1.0",
     "adbc-driver-hardcharger>=2.5.1,<2.8",
 ]
-
-[tool.uv]
-# gradio 6.x caps pillow<13, which leaves the lock on Pillow 12 and its
-# advisories. The UI uses no images, and Gradio 7 (unreleased) lifts the cap
-# after adapting only to I-mode PNG encoding. Remove with the move to Gradio 7.
-override-dependencies = ["pillow>=13.0.0"]
 
 [tool.uv.workspace]
 members = [

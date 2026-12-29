@@ -58,7 +58,7 @@ def test_create_blocks_with_embedded_settings() -> None:
 
 
 def test_frontend_head_installs_ace_for_the_sparql_editor() -> None:
-    """The SPARQL editor is ACE, loaded from the vendored bundle like mermaid.
+    """The SPARQL editor is ACE, loaded from the vendored bundle.
 
     Every serving mode gets the head from ``frontend_assets``; a loader put
     anywhere else reaches only the mode that happens to look there.

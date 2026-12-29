@@ -6,9 +6,10 @@
 
 Every other test in this repo asserts what the server *sends*. That was
 enough until a dependency bump changed what the browser *does* with it:
-Gradio 6 parses a ```mermaid fence into ``<div class="mermaid">`` and stops,
-where Gradio 5 rendered it, so the ER diagram tab showed its own source text
-and the zoom control was silently dead alongside it. No server-side assertion
+early releases of Gradio 6 parsed a ```mermaid fence into
+``<div class="mermaid">`` and stopped, where Gradio 5 rendered it, so the ER
+diagram tab showed its own source text and the zoom control was silently dead
+alongside it. No server-side assertion
 could have seen that - the markup was correct at every layer we test.
 
 So these drive a real browser against a real Gradio app. Two things they
@@ -64,8 +65,8 @@ def _launch_ui(demo: Any) -> str:
 
     port = _free_port()
     # ``frontend_assets`` is the contract under test as much as the markup is:
-    # it is where the mermaid loader has to live for every serving mode to get
-    # it. Launching without it would test a page production never serves.
+    # it is where the head scripts have to live for every serving mode to get
+    # them. Launching without it would test a page production never serves.
     threading.Thread(
         target=lambda: demo.launch(
             server_name="127.0.0.1",
@@ -151,11 +152,9 @@ def embedded_ui_url() -> Iterator[str]:
     """The UI as the API serves it, at ``/ui``, with the CSP middleware on.
 
     The standalone fixture above launches bare Gradio, which no middleware
-    touches. That is the mode the mermaid loader was first written against,
-    and it hid a real problem: ``/ui``'s CSP allows scripts from ``'self'``
-    and inline only, so a loader importing from a CDN would have been blocked
-    here while passing there. Vendoring removed the CDN, and this makes the
-    stricter of the two modes the one under test.
+    touches. ``/ui``'s CSP allows scripts from ``'self'`` and inline only, so
+    a diagram renderer loaded from a CDN would be blocked here while passing
+    there. This makes the stricter of the two modes the one under test.
     """
     yield from _serve_embedded_ui()
 
@@ -202,7 +201,6 @@ class TestTheEmbeddedUI:
                 page.wait_for_selector("role=tab[name='ER Diagram']", timeout=60_000)
                 page.get_by_role("tab", name="ER Diagram").click()
                 page.wait_for_selector("#er-diagram svg", timeout=30_000)
-                assert page.evaluate("() => typeof window.__obRenderMermaid") == "function"
                 assert not violations, f"CSP blocked something: {violations}"
             finally:
                 browser.close()
@@ -217,7 +215,7 @@ class TestTheERDiagramRenders:
         # CodeMirror rather than a textarea, and driving it would test the
         # editor rather than the diagram.
         page.get_by_role("tab", name="ER Diagram").click()
-        # The diagram is fetched, then rendered by the deferred poll.
+        # The diagram is fetched, then rendered by Gradio.
         page.wait_for_selector("#er-diagram svg", timeout=30_000)
 
         state = page.evaluate(
@@ -232,81 +230,175 @@ class TestTheERDiagramRenders:
         assert state["svgs"] >= 1, "the mermaid source rendered as text, not a diagram"
         assert state["processed"] == "true"
 
-    def test_the_loader_reaches_the_page(self, page: Any) -> None:
-        """``frontend_assets`` is where it has to live, not the Blocks call.
+    def test_the_head_scripts_reach_the_page(self, page: Any) -> None:
+        """``frontend_assets`` is where the head scripts have to live, not the Blocks call.
 
         Gradio 6 takes ``head`` on ``launch()`` / ``mount_gradio_app()``, so a
-        loader attached to the ``Blocks`` constructor reaches only whichever
+        script attached to the ``Blocks`` constructor reaches only whichever
         serving mode happens to read it.
         """
-        assert page.evaluate("() => typeof window.__obRenderMermaid") == "function"
+        assert page.evaluate("() => typeof window.__obZoomDiagram") == "function"
 
 
-class TestTheVendoredBundlesLoadLate:
-    """mermaid and ACE arrive as files after the page, not inlined in it."""
+#: The labels of the ER diagram wider than the space it gives them.
+_CUT_OFF_JS = """() => [...document.querySelectorAll('#er-diagram .mermaid foreignObject')]
+    .filter(box => box.firstElementChild
+        && box.firstElementChild.scrollWidth > box.width.baseVal.value + 1)
+    .map(box => box.textContent.trim())"""
 
-    def test_polls_during_a_slow_download_render_the_diagram_once(
-        self, playwright: Any, ui_url: str
+
+class TestTheDiagramZoom:
+    """Gradio draws a diagram some time after the event that sent it."""
+
+    def test_a_slow_renderer_still_gives_a_zoomed_diagram(
+        self, playwright: Any, embedded_ui_url: str
     ) -> None:
+        from playwright.sync_api import expect
+
+        browser, page = _open_page(playwright, embedded_ui_url, "ER Diagram")
         try:
-            browser = playwright.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 - browser binary not installed
-            pytest.skip(f"no chromium available: {exc}")
-        try:
-            page = browser.new_page()
-            # Count mermaid.run calls: wrap it as the bundle installs mermaid.
-            page.add_init_script(
-                """window.__runs = 0;
-                Object.defineProperty(window, 'mermaid', {
-                    configurable: true,
-                    set(m) {
-                        const run = m.run.bind(m);
-                        m.run = (opts) => { window.__runs += 1; return run(opts); };
-                        Object.defineProperty(window, 'mermaid', {value: m, writable: true});
-                    },
-                });"""
-            )
-            # Hold the bundle back until the tab's polls have piled up behind it.
             held: list[Any] = []
-            page.route("**/mermaid.min.js", lambda route: held.append(route))
-            page.goto(ui_url, wait_until="domcontentloaded")
-            page.wait_for_selector("role=tab[name='ER Diagram']", timeout=60_000)
+            page.route("**/assets/mermaid*.js", lambda route: held.append(route))
             page.get_by_role("tab", name="ER Diagram").click()
-            page.wait_for_selector("#er-diagram .mermaid", state="attached", timeout=30_000)
-            page.wait_for_timeout(1_000)
-            assert held, "the bundle was not requested"
+            page.wait_for_timeout(5_000)
+            assert held, "the renderer was not requested"
+            assert page.locator("#er-diagram .mermaid svg").count() == 0
             for route in held:
                 route.continue_()
-            page.wait_for_selector("#er-diagram svg", timeout=30_000)
-            page.wait_for_timeout(1_000)
-            assert page.locator("#er-diagram svg").count() == 1
-            assert page.evaluate("() => window.__runs") == 1
+            page.unroute("**/assets/mermaid*.js")
+            svg = page.locator("#er-diagram .mermaid svg")
+            expect(svg).to_have_count(1, timeout=30_000)
+            expect(svg).to_have_css("transform", "matrix(0.6, 0, 0, 0.6, 0, 0)")
+            assert page.locator("#er-diagram foreignObject").count() > 0
+            assert page.evaluate(_CUT_OFF_JS) == []
         finally:
             browser.close()
 
-    def test_a_missing_renderer_is_explained_once(self, playwright: Any, ui_url: str) -> None:
+    def test_a_redrawn_er_diagram_keeps_the_zoom(self, embedded_page: Any) -> None:
+        from playwright.sync_api import expect
+
+        page = embedded_page
+        page.get_by_role("tab", name="ER Diagram").click()
+        svg = page.locator("#er-diagram .mermaid svg")
+        expect(svg).to_have_count(1, timeout=30_000)
+        zoom = page.get_by_role("spinbutton", name="Zoom %").locator("visible=true")
+        zoom.fill("80")
+        zoom.press("Enter")
+        expect(svg).to_have_css("transform", "matrix(0.8, 0, 0, 0.8, 0, 0)")
+        first = svg.get_attribute("id")
+        page.get_by_label("Show columns").uncheck()
+        expect(svg).not_to_have_id(first or "", timeout=30_000)
+        expect(svg).to_have_css("transform", "matrix(0.8, 0, 0, 0.8, 0, 0)")
+        assert page.evaluate(_CUT_OFF_JS) == []
+
+    def test_the_er_diagram_downloads_as_png(self, embedded_page: Any) -> None:
+        page = embedded_page
+        page.get_by_role("tab", name="ER Diagram").click()
+        page.wait_for_selector("#er-diagram .mermaid svg", timeout=30_000)
+        with page.expect_download(timeout=15_000) as download:
+            page.get_by_role("button", name=".png").locator("visible=true").click()
+        assert download.value.suggested_filename == "mermaid.png"
+        assert Path(download.value.path()).read_bytes().startswith(b"\x89PNG")
+
+    def test_the_lineage_is_sized_to_its_zoom(self, embedded_page: Any) -> None:
+        page = embedded_page
+        page.get_by_role("tab", name="Lineage").click()
+        page.wait_for_selector("#lineage-diagram .mermaid svg", timeout=30_000)
+        zoom = page.get_by_role("spinbutton", name="Zoom %").locator("visible=true")
+        zoom.fill("50")
+        zoom.press("Enter")
+        page.wait_for_function(
+            """() => {
+                const svg = document.querySelector('#lineage-diagram .mermaid svg');
+                const ratio = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+                return Math.abs(ratio - 0.5) < 0.01;
+            }""",
+            timeout=10_000,
+        )
+
+    @pytest.mark.parametrize("tab", ["ER Diagram", "Lineage"])
+    def test_a_diagram_drawn_in_a_left_tab_is_drawn_again(
+        self, playwright: Any, embedded_ui_url: str, tab: str
+    ) -> None:
+        """Hidden, its text measures as nothing: it came out 16 by 16, labels
+        cut off, and stayed so when the tab was back."""
+        browser, page = _open_page(playwright, embedded_ui_url, tab)
         try:
-            browser = playwright.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 - browser binary not installed
-            pytest.skip(f"no chromium available: {exc}")
-        try:
-            page = browser.new_page()
-            errors: list[str] = []
-            page.on("console", lambda m: m.type == "error" and errors.append(m.text))
-            page.route("**/mermaid.min.js", lambda route: route.abort())
-            page.goto(ui_url, wait_until="domcontentloaded")
-            page.wait_for_selector("role=tab[name='ER Diagram']", timeout=60_000)
-            page.get_by_role("tab", name="ER Diagram").click()
-            page.wait_for_selector(
-                "#er-diagram .mermaid[data-processed='failed']", state="attached", timeout=30_000
+            box = "#er-diagram" if tab == "ER Diagram" else "#lineage-diagram"
+            held: list[Any] = []
+            page.route("**/assets/mermaid*.js", lambda route: held.append(route))
+            page.get_by_role("tab", name=tab).click()
+            page.wait_for_selector(f"{box} .mermaid", timeout=30_000)
+            page.wait_for_timeout(1_000)
+            assert held, "the renderer was not requested"
+            page.get_by_role("tab", name="SQL Compiler").click()
+            page.wait_for_selector(box, state="hidden")
+            for route in held:
+                route.continue_()
+            page.wait_for_selector(f"{box} .mermaid svg[viewBox]", state="attached")
+            page.get_by_role("tab", name=tab).click()
+            page.wait_for_function(
+                f"() => document.querySelector('{box} .mermaid svg')?.viewBox.baseVal?.width > 500",
+                timeout=15_000,
             )
-            page.wait_for_timeout(1_500)  # past the next polls
-            assert page.get_by_text("The diagram renderer could not be loaded").count() == 1
-            assert page.locator("#er-diagram svg").count() == 0
-            assert len([e for e in errors if "Diagram renderer" in e]) == 1
-            assert not [e for e in errors if "Diagram renderer" not in e and "mermaid" in e]
+            assert page.evaluate(_CUT_OFF_JS) == []
+
+            # Drawn again once: the next visit leaves it, and its scroll, alone.
+            page.wait_for_timeout(1_000)
+            first = page.locator(f"{box} .mermaid svg").get_attribute("id")
+            page.get_by_role("tab", name="SQL Compiler").click()
+            page.get_by_role("tab", name=tab).click()
+            page.wait_for_timeout(2_000)
+            assert page.locator(f"{box} .mermaid svg").get_attribute("id") == first
         finally:
             browser.close()
+
+    def test_a_drawn_diagram_stays_where_it_was_scrolled(self, embedded_page: Any) -> None:
+        page = embedded_page
+        page.get_by_role("tab", name="ER Diagram").click()
+        svg = page.locator("#er-diagram .mermaid svg")
+        svg.wait_for(timeout=30_000)
+        first = svg.get_attribute("id")
+        page.evaluate("() => { document.querySelector('#er-diagram').scrollTop = 200; }")
+        page.get_by_role("tab", name="SQL Compiler").click()
+        page.get_by_role("tab", name="ER Diagram").click()
+        page.wait_for_timeout(2_000)
+        assert page.evaluate("() => document.querySelector('#er-diagram').scrollTop") == 200
+        assert svg.get_attribute("id") == first
+
+    @pytest.mark.parametrize("missing", ["mermaid.core", "erDiagram"])
+    def test_a_missing_renderer_is_explained(
+        self, playwright: Any, embedded_ui_url: str, missing: str
+    ) -> None:
+        """Without the file for ER diagrams, mermaid draws a syntax error."""
+        browser, page = _open_page(playwright, embedded_ui_url, "ER Diagram")
+        try:
+            note = """() => {
+                const node = document.querySelector('#er-diagram .mermaid');
+                return node ? getComputedStyle(node, '::before').content : 'none';
+            }"""
+            files = f"**/assets/{missing}*.js"
+            page.route(files, lambda route: route.abort())
+            page.get_by_role("tab", name="ER Diagram").click()
+            page.wait_for_function(f"() => ({note})() !== 'none'", timeout=15_000)
+            page.wait_for_timeout(1_000)
+            assert "The diagram renderer could not be loaded" in page.evaluate(note)
+            assert page.locator("#er-diagram .mermaid svg:visible").count() == 0
+            if missing == "mermaid.core":
+                assert "erDiagram" in page.locator("#er-diagram .mermaid").inner_text()
+
+            page.unroute(files)
+            page.get_by_role("button", name="Refresh Diagram").click()
+            drawn = page.locator("#er-diagram .mermaid svg:not([aria-roledescription='error'])")
+            drawn.wait_for(timeout=15_000)
+            assert page.evaluate(note) == "none"
+            assert page.evaluate(_CUT_OFF_JS) == []
+        finally:
+            browser.close()
+
+
+class TestTheVendoredBundleLoadsLate:
+    """ACE arrives as a file after the page, not inlined in it."""
 
     def test_the_sparql_editor_waits_for_its_tab(self, playwright: Any, ui_url: str) -> None:
         """ACE measures its container; created in a hidden tab it would be 0x0.
@@ -589,8 +681,7 @@ def curated_page(playwright: Any, tmp_path_factory: pytest.TempPathFactory) -> I
     url = next(served)
     browser, page = _open_page(playwright, url, "SQL Compiler")
     page.set_viewport_size(_WINDOW)
-    # The page load fetches the model; the dropdown shows once it has.
-    page.wait_for_selector("input[aria-label='Model']", state="visible", timeout=30_000)
+    _wait_for_load(page)
     try:
         yield page
     finally:
@@ -599,9 +690,11 @@ def curated_page(playwright: Any, tmp_path_factory: pytest.TempPathFactory) -> I
 
 
 def _open_list(page: Any, label: str) -> Any:
-    """Open the dropdown *label*; return its list (a closed one stays, inert)."""
-    page.locator(f"input[aria-label='{label}']").click()
-    options = page.locator("ul[role='listbox']:not([inert])")
+    """Open the dropdown *label*; return its own list: that of a dropdown just
+    left stays in the page while it closes."""
+    field = page.locator(f"input[aria-label='{label}']")
+    field.click()
+    options = page.locator(f"ul[role='listbox']#{field.get_attribute('aria-controls')}")
     options.wait_for()
     return options
 
@@ -686,8 +779,8 @@ class TestTheModelDropdown:
         _pick(page, "Dimensions", "Customer Country")
         query = page.locator("#ob-query .cm-content")
         expect(query).to_contain_text("Customer Country")
-        page.get_by_role("button", name="Light / Dark").click()
-        page.wait_for_url(lambda url: "__theme=" in url)
+        with page.expect_navigation():  # the URL has a theme already
+            page.get_by_role("button", name="Light / Dark").click()
         _wait_for_load(page)
         _wait_for_model(page, "sales")
         expect(query).to_contain_text("Customer Country")  # the toggle kept it
