@@ -25,6 +25,7 @@ keywords = [
     "databricks",
     "duckdb",
     "mysql",
+    "oracle",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",

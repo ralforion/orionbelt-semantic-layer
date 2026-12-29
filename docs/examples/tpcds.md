@@ -559,7 +559,9 @@ from orionbelt.compiler.pipeline import CompilationPipeline
 
 pipeline = CompilationPipeline()
 
-for dialect in ["bigquery", "clickhouse", "databricks", "dremio", "duckdb", "postgres", "snowflake"]:
+for dialect in [
+    "bigquery", "clickhouse", "databricks", "dremio", "duckdb", "mysql", "oracle", "postgres", "snowflake"
+]:
     result = pipeline.compile(query, model, dialect)
     print(f"--- {dialect} ---")
     print(result.sql)
