@@ -532,6 +532,13 @@ _CSS = """\
 /* The zoom slider needs little room; capped, it leaves the width to the
    dropdowns and keeps the downloads on one row on normal windows. */
 .lineage-zoom { max-width: 320px !important; }
+/* Gradio's diagram renderer did not load (see _diagram_head). */
+.ob-asset-failed .mermaid:not(:has(svg))::before {
+  content: "The diagram renderer could not be loaded; showing the diagram source.";
+  display: block;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
 /* ── Lineage tab ── */
 #lineage-diagram {
   overflow: auto;
@@ -1487,12 +1494,14 @@ def _vendor_routes() -> list[Any]:
     return [Mount("/bundles", app=static, name="ob-bundles")]
 
 
-def _diagram_zoom_head() -> str:
-    """A ``<head>`` fragment that keeps the diagrams at the zoom their slider shows.
+def _diagram_head() -> str:
+    """A ``<head>`` fragment that looks after the diagrams Gradio draws.
 
     Gradio renders a ```mermaid fence itself, some time after the event that
     sent it: the first diagram waits for the renderer to load. So the zoom is
-    remembered and applied to each ``svg`` as it arrives.
+    remembered and applied to each ``svg`` as it arrives, and a diagram drawn
+    in a tab that was left meanwhile, where text measures as nothing, is drawn
+    again when the tab is back.
     """
     return """
 <script>
@@ -1509,21 +1518,45 @@ def _diagram_zoom_head() -> str:
       svg.style.height = (box.height * zoom / 100) + "px";
     },
   };
+  var drawn = new WeakSet();
+  var drawnHidden = new WeakSet();
+  var redraws = 0;
+  function find(id) {
+    return document.querySelector("#" + id + " .mermaid");
+  }
   function apply(id) {
-    // Not just any svg: Gradio's loading spinner is one too.
-    var svg = document.querySelector("#" + id + " .mermaid svg");
+    var node = find(id);
+    var svg = node && node.querySelector("svg");
+    if (!svg) return;
+    if (!drawn.has(node) && !node.getClientRects().length) drawnHidden.add(node);
     // Mermaid draws in place, measuring its text as it goes, and sets the
     // viewBox last. Scaled before that, the boxes come out too small for it.
-    var box = svg && svg.viewBox.baseVal;
-    if (box && box.width) size[id](svg, box, zooms[id]);
+    var box = svg.viewBox.baseVal;
+    if (!box || !box.width) return;
+    drawn.add(node);
+    if (id in zooms) size[id](svg, box, zooms[id]);
   }
   window.__obZoomDiagram = function (id, zoom) {
     zooms[id] = zoom;
     apply(id);
   };
+  // Returns the Markdown to show: *markdown*, or where its diagram was drawn
+  // hidden, the same diagram as a new text, which Gradio draws again.
+  window.__obShowDiagram = function (id, zoom, markdown) {
+    window.__obZoomDiagram(id, zoom);
+    var node = find(id);
+    if (!node || !drawnHidden.has(node)) return markdown;
+    var end = "\\n%% redraw " + ++redraws + "\\n```";
+    return markdown.replace(/(\\n%% redraw \\d+)?\\n```\\s*$/, end);
+  };
   new MutationObserver(function () {
-    Object.keys(zooms).forEach(apply);
+    Object.keys(size).forEach(apply);
   }).observe(document.documentElement, { childList: true, subtree: true });
+  // Gradio's bundler reports an asset it could not load. The styles then
+  // explain a diagram left as its source.
+  window.addEventListener("vite:preloadError", function () {
+    document.documentElement.classList.add("ob-asset-failed");
+  });
 })();
 </script>
 """
@@ -1731,7 +1764,7 @@ def frontend_assets(head_html: str | None = None) -> dict[str, Any]:
     so does the route that serves the bundle, passed as the Gradio app's own
     routes (``app_kwargs``), which both ``launch`` and ``mount_gradio_app`` take.
     """
-    scripts = _diagram_zoom_head() + _ace_head() + _fit_head()
+    scripts = _diagram_head() + _ace_head() + _fit_head()
     return {
         "css": _CSS,
         "js": _DARK_MODE_INIT_JS,
@@ -2693,6 +2726,7 @@ def create_blocks(
                 )
 
                 _er_zoom_js = "(zoom) => window.__obZoomDiagram('er-diagram', zoom)"
+                _er_show_js = "(zoom, md) => window.__obShowDiagram('er-diagram', zoom, md)"
 
                 er_btn.click(
                     fn=_fetch_diagram_er,
@@ -2708,8 +2742,9 @@ def create_blocks(
                     js=_DETECT_THEME_JS,
                 ).then(
                     fn=None,
-                    inputs=[zoom_slider],
-                    js=_er_zoom_js,
+                    inputs=[zoom_slider, mermaid_output],
+                    outputs=[mermaid_output],
+                    js=_er_show_js,
                 )
 
                 er_tab.select(
@@ -2726,8 +2761,9 @@ def create_blocks(
                     js=_DETECT_THEME_JS,
                 ).then(
                     fn=None,
-                    inputs=[zoom_slider],
-                    js=_er_zoom_js,
+                    inputs=[zoom_slider, mermaid_output],
+                    outputs=[mermaid_output],
+                    js=_er_show_js,
                 )
 
                 show_columns_cb.change(
@@ -2744,8 +2780,9 @@ def create_blocks(
                     js=_DETECT_THEME_JS,
                 ).then(
                     fn=None,
-                    inputs=[zoom_slider],
-                    js=_er_zoom_js,
+                    inputs=[zoom_slider, mermaid_output],
+                    outputs=[mermaid_output],
+                    js=_er_show_js,
                 )
 
                 zoom_slider.change(
@@ -2914,6 +2951,9 @@ def create_blocks(
                 )
 
                 _lineage_zoom_js = "(zoom) => window.__obZoomDiagram('lineage-diagram', zoom)"
+                _lineage_show_js = (
+                    "(zoom, md) => window.__obShowDiagram('lineage-diagram', zoom, md)"
+                )
                 _lineage_inputs = [
                     model_input,
                     query_input,
@@ -2933,7 +2973,12 @@ def create_blocks(
                         inputs=_lineage_inputs,
                         outputs=_lineage_outputs,
                         js=_DETECT_THEME_JS,
-                    ).then(fn=None, inputs=[lineage_zoom], js=_lineage_zoom_js)
+                    ).then(
+                        fn=None,
+                        inputs=[lineage_zoom, lineage_output],
+                        outputs=[lineage_output],
+                        js=_lineage_show_js,
+                    )
 
                 _render_on(lineage_tab.select)
                 _render_on(lineage_name.input)
@@ -2946,7 +2991,12 @@ def create_blocks(
                     inputs=_lineage_inputs,
                     outputs=_lineage_outputs,
                     js=_DETECT_THEME_JS,
-                ).then(fn=None, inputs=[lineage_zoom], js=_lineage_zoom_js)
+                ).then(
+                    fn=None,
+                    inputs=[lineage_zoom, lineage_output],
+                    outputs=[lineage_output],
+                    js=_lineage_show_js,
+                )
                 lineage_zoom.change(fn=None, inputs=[lineage_zoom], js=_lineage_zoom_js)
                 lineage_md_btn.click(
                     fn=None,

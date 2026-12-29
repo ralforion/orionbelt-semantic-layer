@@ -316,6 +316,102 @@ class TestTheDiagramZoom:
             timeout=10_000,
         )
 
+    @pytest.mark.parametrize("tab", ["ER Diagram", "Lineage"])
+    def test_a_diagram_drawn_in_a_left_tab_is_drawn_again(
+        self, playwright: Any, embedded_ui_url: str, tab: str
+    ) -> None:
+        """Hidden, its text measures as nothing: it came out 16 by 16, labels
+        cut off, and stayed so when the tab was back."""
+        browser, page = _open_page(playwright, embedded_ui_url, tab)
+        try:
+            box = "#er-diagram" if tab == "ER Diagram" else "#lineage-diagram"
+            held: list[Any] = []
+            page.route("**/assets/mermaid*.js", lambda route: held.append(route))
+            page.get_by_role("tab", name=tab).click()
+            page.wait_for_selector(f"{box} .mermaid", timeout=30_000)
+            page.wait_for_timeout(1_000)
+            assert held, "the renderer was not requested"
+            page.get_by_role("tab", name="SQL Compiler").click()
+            page.wait_for_selector(box, state="hidden")
+            for route in held:
+                route.continue_()
+            page.wait_for_selector(f"{box} .mermaid svg[viewBox]", state="attached")
+            page.get_by_role("tab", name=tab).click()
+            page.wait_for_function(
+                f"() => document.querySelector('{box} .mermaid svg')?.viewBox.baseVal?.width > 500",
+                timeout=15_000,
+            )
+            assert page.evaluate(_CUT_OFF_JS) == []
+        finally:
+            browser.close()
+
+    def test_a_drawn_diagram_stays_where_it_was_scrolled(self, embedded_page: Any) -> None:
+        page = embedded_page
+        page.get_by_role("tab", name="ER Diagram").click()
+        svg = page.locator("#er-diagram .mermaid svg")
+        svg.wait_for(timeout=30_000)
+        first = svg.get_attribute("id")
+        page.evaluate("() => { document.querySelector('#er-diagram').scrollTop = 200; }")
+        page.get_by_role("tab", name="SQL Compiler").click()
+        page.get_by_role("tab", name="ER Diagram").click()
+        page.wait_for_timeout(2_000)
+        assert page.evaluate("() => document.querySelector('#er-diagram').scrollTop") == 200
+        assert svg.get_attribute("id") == first
+
+    def test_a_missing_renderer_is_explained(self, playwright: Any, embedded_ui_url: str) -> None:
+        browser, page = _open_page(playwright, embedded_ui_url, "ER Diagram")
+        try:
+            note = """() => {
+                const node = document.querySelector('#er-diagram .mermaid');
+                return node ? getComputedStyle(node, '::before').content : 'none';
+            }"""
+            page.route("**/assets/mermaid*.js", lambda route: route.abort())
+            page.get_by_role("tab", name="ER Diagram").click()
+            page.wait_for_function(f"() => ({note})() !== 'none'", timeout=15_000)
+            assert "The diagram renderer could not be loaded" in page.evaluate(note)
+            assert "erDiagram" in page.locator("#er-diagram .mermaid").inner_text()
+        finally:
+            browser.close()
+
+
+class TestTheVendoredBundleLoadsLate:
+    """ACE arrives as a file after the page, not inlined in it."""
+
+    def test_the_sparql_editor_waits_for_its_tab(self, playwright: Any, ui_url: str) -> None:
+        """ACE measures its container; created in a hidden tab it would be 0x0.
+
+        The tab is opened before the bundle arrives, then left, so the bundle
+        lands while the editor's container is rendered but hidden.
+        """
+        try:
+            browser = playwright.chromium.launch()
+        except Exception as exc:  # noqa: BLE001 - browser binary not installed
+            pytest.skip(f"no chromium available: {exc}")
+        try:
+            page = browser.new_page()
+            held: list[Any] = []
+            page.route("**/ace-sparql.min.js", lambda route: held.append(route))
+            page.goto(ui_url, wait_until="domcontentloaded")
+            page.wait_for_selector("role=tab[name='SPARQL']", timeout=60_000)
+            page.get_by_role("tab", name="SPARQL").click()
+            page.wait_for_selector("#ob-sparql-ace", state="attached", timeout=30_000)
+            page.get_by_role("tab", name="ER Diagram").click()
+            page.wait_for_selector("#ob-sparql-ace", state="hidden", timeout=30_000)
+            assert held, "the bundle was not requested"
+            for route in held:
+                route.continue_()
+            page.wait_for_function("() => !!window.ace", timeout=30_000)
+            page.wait_for_timeout(500)
+            assert page.locator("#ob-sparql-ace.ace_editor").count() == 0
+            page.get_by_role("tab", name="SPARQL").click()
+            page.wait_for_selector("#ob-sparql-ace.ace_editor", timeout=30_000)
+            box = page.locator("#ob-sparql-ace .ace_content").bounding_box()
+            assert box is not None
+            assert box["width"] > 0
+            assert box["height"] > 0
+        finally:
+            browser.close()
+
 
 class TestTheActionButtons:
     """Compact, one line each. They were full-width and wrapping."""
@@ -598,18 +694,8 @@ def _wait_for_model(page: Any, name: str) -> None:
 
 
 def _wait_for_load(page: Any) -> None:
-    """Wait until a (re)loaded page has fetched its model and its load events
-    are over: they set the dropdowns, and undo a pick made meanwhile."""
+    """Wait until a (re)loaded page has fetched its model."""
     page.wait_for_selector("input[aria-label='Model']", state="visible", timeout=30_000)
-    page.wait_for_function(
-        """() => {
-            const events = performance.getEntriesByType('resource')
-                .filter(e => e.name.includes('/queue/'));
-            return events.length > 0
-                && performance.now() - Math.max(...events.map(e => e.responseEnd)) > 500;
-        }""",
-        timeout=30_000,
-    )
 
 
 class TestTheModelDropdown:
@@ -670,8 +756,8 @@ class TestTheModelDropdown:
         _pick(page, "Dimensions", "Customer Country")
         query = page.locator("#ob-query .cm-content")
         expect(query).to_contain_text("Customer Country")
-        page.get_by_role("button", name="Light / Dark").click()
-        page.wait_for_url(lambda url: "__theme=" in url)
+        with page.expect_navigation():  # the URL has a theme already
+            page.get_by_role("button", name="Light / Dark").click()
         _wait_for_load(page)
         _wait_for_model(page, "sales")
         expect(query).to_contain_text("Customer Country")  # the toggle kept it
