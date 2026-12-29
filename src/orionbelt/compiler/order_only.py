@@ -47,6 +47,7 @@ from orionbelt.models.query import QueryObject, QuerySelect
 
 if TYPE_CHECKING:
     from orionbelt.compiler.passes import CompileContext
+    from orionbelt.compiler.resolution import ResolvedQuery
 
 SORTED_ROWS = "sorted_rows"
 SORT_KEYS = "sort_keys"
@@ -58,27 +59,26 @@ def _aliases(select: Select) -> list[str] | None:
     return names if len(names) == len(select.columns) else None
 
 
-def wrap_order_only(ast: Select, ctx: CompileContext) -> Select:
-    """Sort the finished rows by measures computed over the query's dimensions."""
-    from orionbelt.compiler.pipeline import plan_in_own_right
-
-    query = ctx.query
-    hidden = list(
-        dict.fromkeys(
-            ob.field for ob in query.order_by if ob.field in ctx.resolved.order_only_measures
-        )
+def hidden_sort_keys(query: QueryObject, resolved: ResolvedQuery) -> list[str]:
+    """The measures and metrics *query* sorts by without selecting them."""
+    return list(
+        dict.fromkeys(ob.field for ob in query.order_by if ob.field in resolved.order_only_measures)
     )
-    aliases = _aliases(ast)
-    if aliases is None:
-        return ast
-    # The sort values are the ones the measures would show selected in this
-    # query: beside its selected and HAVING-only measures, so the same plan
-    # reads them (a filter one fact cannot reach is skipped there and said
-    # so), with the same filters and join paths, a cumulative metric as of
-    # the same date, and the filled periods carrying theirs.
-    having_only = sorted(ctx.resolved.having_only_measures)
+
+
+def sort_query(query: QueryObject, resolved: ResolvedQuery) -> QueryObject:
+    """The query computing the sort keys of *query*, *resolved*.
+
+    The sort values are the ones the measures would show selected in this
+    query: beside its selected and HAVING-only measures, so the same plan
+    reads them (a filter one fact cannot reach is skipped there and said
+    so), with the same filters and join paths, a cumulative metric as of
+    the same date, and the filled periods carrying theirs.
+    """
+    having_only = sorted(resolved.having_only_measures)
+    hidden = hidden_sort_keys(query, resolved)
     measures = list(dict.fromkeys([*query.select.measures, *having_only, *hidden]))
-    sort_query = QueryObject(
+    return QueryObject(
         select=QuerySelect(dimensions=list(query.select.dimensions), measures=measures),
         where=list(query.where),
         use_path_names=list(query.use_path_names),
@@ -86,8 +86,21 @@ def wrap_order_only(ast: Select, ctx: CompileContext) -> Select:
         as_of=query.as_of,
         fill=query.fill,
     )
+
+
+def wrap_order_only(ast: Select, ctx: CompileContext) -> Select:
+    """Sort the finished rows by measures computed over the query's dimensions."""
+    from orionbelt.compiler.pipeline import plan_in_own_right
+
+    query = ctx.query
+    hidden = hidden_sort_keys(query, ctx.resolved)
+    aliases = _aliases(ast)
+    if aliases is None:
+        return ast
+    keys_query = sort_query(query, ctx.resolved)
+    measures = keys_query.select.measures
     sort_ast, sort_resolved = plan_in_own_right(
-        sort_query, ctx.model, ctx.dialect, ctx.qualify_table
+        keys_query, ctx.model, ctx.dialect, ctx.qualify_table
     )
     # Every table the sort query reads is a cache dependency of this one.
     ctx.resolved.subquery_objects.update(

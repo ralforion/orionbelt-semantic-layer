@@ -524,7 +524,11 @@ GROUP BY ALL
   that reads a measure the query does not select is refused: select the
   metric to order by it. So is a window or a running total the query only
   orders by beside a measure of a fact no selected measure is of: one
-  database computes it over the periods that fact adds too.
+  database computes it over the periods that fact adds too. A metric the
+  query only orders by is refused wherever one database refuses it
+  selected beside the query's measures, as one database computes it that
+  way: a derived metric adding a `reaggregate` metric and a measure in a
+  filter context, or one over a window metric beside measures of two facts.
 - `rollup` and `cube`: each part rolls up the dimensions its fact reaches,
   and the combine query puts each of its rows in every grouping set of the
   query it belongs to. The tickets per region are a region's tickets of no
@@ -547,13 +551,28 @@ GROUP BY ALL
   `filterContext` measure grouped by a dimension where its fact's part,
   which shows its groups, cannot apply every filter of the query to them,
   as one database does. One database adds no group for a `filterContext`
-  measure: it joins the measure's own scan to the query's groups. The part
-  computing it adds its rows as groups, so that part must reach every
-  dimension of the query, whatever the measure's `grain` or `total`, and so
-  must the measure's own table: by order and customer, a total of the
-  customers, whose part reaches no order, is refused, and so is one by
-  shipment and customer, which one database computes from the shipments,
-  beside the customers without a shipment, as no part does. A
+  measure: it groups the measure's own scan by every dimension of the
+  query, under the filters its context keeps, and joins it to the query's
+  groups. Where everything that scan reads (the measure's tables, the
+  dimensions' and those filters') is on the measure's data source, a part
+  computes it the same way and gives its value to the groups the other
+  parts hold, adding none: a total of the customers by shipment and
+  customer, with the orders elsewhere, comes from the shipments, beside the
+  customers without a shipment, as on one database. A group the scan has
+  no row for reads NULL, or 0 for a count, not the measure's
+  `defaultValue`. Otherwise, for a measure with a `grain` or `total`, for
+  one whose `filterContext` leaves out a static filter of the model, for
+  one written without columns (`1` under a filter), for the measures one
+  database scans together with such a measure, where the query also sorts
+  by a filter-context measure it does not select or reads a
+  `population: dimension` metric, and under `fill`, the part computing it
+  adds its rows as
+  groups, so that part must reach every dimension of the query, and so must
+  the measure's own table: by order and customer, a total of the customers,
+  whose scan reads the orders on their other source, is refused. A
+  derived metric adding a `reaggregate` metric and such a measure in one
+  formula is refused, as on one database; selected side by side, both are
+  answered. A
   `filterContext` keeps or drops an `and` group of the query's filters
   whole, as on one database: where a measure's context would keep or drop
   one of the group's conditions otherwise than the group, its part applies
@@ -922,7 +941,44 @@ first stage groups by it:
 - with `population: dimension`, one whose source's leg reads anything else:
   the fact leg holds only the members with rows, and a leg reaching them
   through another object only those its rows reach. The `per` dimensions'
-  data objects have to be alone on their source in the query.
+  data objects have to be alone on their source in the query;
+
+- with `population: dimension`, in a query over measures of several facts
+    that reads, selected or through a metric, `having` or `orderBy`, any of
+    these:
+
+    - a measure with a `total` or a `grain`;
+    - a measure in a filter context with a `defaultValue`;
+    - a measure whose filter context leaves out a filter of the query or of
+      the model;
+    - a window or period-over-period metric, but a window over a
+      `reaggregate` metric, which runs over that metric's rows;
+    - a cumulative metric over a measure with a `defaultValue`: one database
+      sums no value for such a row, NULL where the frame holds no other,
+      where the parts add its default; or a cumulative metric over a count
+      other than a running sum, which is a count, 0 over no rows on one
+      database too.
+
+    On a member's row that only the population adds (a customer with no order
+    and no shipment), one database gives each measure its value over no rows:
+    its `defaultValue`, else 0 for a count, otherwise NULL. It gives a window
+    or period-over-period metric NULL there and computes it over the rows of
+    the facts alone. It also gives a customer with an order and no shipment a
+    filter context's NULL. The parts of a query over several facts cannot tell
+    those rows apart. They gave the total of all shipments, counted 0, gave the
+    shipments a filter left out, and took the row as a period of a lag. Query
+    the measure or metric apart from the population metric. Beside measures of
+    one fact, the combine step computes the population itself, as one database
+    does, and such a query is answered;
+
+- with `population: dimension` over a count with a `defaultValue` other
+  than 0, or beside one in a query with dimensions, in any query over
+  several data sources (`FEDERATION_UNSUPPORTED_METRIC`): one database gives
+  a member without rows that default, where the combined legs count 0.
+  Without dimensions the members add no row, and a count beside the metric
+  is answered; so is one another `reaggregate` metric reads over its own
+  groups (the most shipments of a customer). Give the count no default, or
+  query the metric on one data source.
 
 ### Objects the joins repeat
 
@@ -1198,7 +1254,7 @@ These cases are refused:
 | Revenue and the number of tickets per month, sorted by the previous month's revenue and by the number of returns, selecting neither | Add the previous month's revenue, or the number of returns, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per month, sorted by a rolling count of orders, without selecting it or the number of orders | Add the metric, or the number of orders, to the query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and a customer measure in a `RELATIVE` `filterContext`, with a filter on the customers' returns, which the customers' part cannot apply | Ask for the customer measure in its own query, or drop the filter from its `filterContext` | `FEDERATION_UNSUPPORTED_QUERY` |
-| Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer, or by ticket and customer. The customers reach no order and no ticket | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
+| Revenue, the number of tickets and a customer measure with a `filterContext`, by order and customer. The customers reach no order, which is on another source | Ask for the customer measure by customer alone, or in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | A customer measure whose `filterContext` excludes the order amount, filtered by the group `Order Amount > 0 and Customer = 1`. The customers' part cannot read the order amount | Write the group's conditions as filters of their own, or ask for the measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue, the number of tickets and the number of customers per order month. The customers are counted through the orders here, on one database | Ask for the number of customers beside the revenue alone | `FEDERATION_UNSUPPORTED_QUERY` |
 | Revenue and the number of tickets per region, with one of the options listed below the table | Ask for each table's measures in its own query, or leave out the option | `FEDERATION_UNSUPPORTED_QUERY` |
@@ -1270,6 +1326,8 @@ DuckDB compares values differently than the source database.
 |---|---|---|
 | A running total, period comparison or window metric whose date is in a table the query does not use: a running total by region, dated by a calendar table you do not select | Add the metric's date dimension to the query | `FEDERATION_UNSUPPORTED_METRIC` |
 | A reaggregate metric whose `per` dimension cannot be reached from its measure's table by many-to-one joins (customers counted per order date), and two rarer cases: a required join on the way, or `population: dimension` sharing its database with other tables | Keep the tables in one database | `FEDERATION_UNSUPPORTED_METRIC` |
+| A reaggregate metric with `population: dimension` (customers ordering, counted over every customer) beside measures of several tables, one of them a total, a measure with a `grain`, a filter-context measure with a `defaultValue` or one that leaves out a filter, a window or period-over-period metric, a running total, average, minimum, maximum or count over a measure with a default, or a running average, minimum, maximum or count over a count. One database shows a customer without orders or shipments that measure's empty value (0), across databases it would show the total | Ask for that measure in its own query | `FEDERATION_UNSUPPORTED_QUERY` |
+| A reaggregate metric with `population: dimension` over a count with a `defaultValue` other than 0, or beside one in a query with dimensions, also with one table per database. One database shows a customer without shipments that default (7), across databases the count would be 0 | Give the count no `defaultValue`, or keep the tables in one database | `FEDERATION_UNSUPPORTED_METRIC` |
 | A timestamp with a time zone, grouped by day, month or another period, together with a running total, period comparison, window metric, a reaggregate metric per date, `fill`, or the same dimension at two grains | Select the timestamp itself, without a period | `FEDERATION_UNSUPPORTED_METRIC`, `FEDERATION_UNSUPPORTED_QUERY` |
 
 ### Filters
