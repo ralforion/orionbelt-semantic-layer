@@ -62,6 +62,11 @@ _TARGET_INTEGER_DIGITS: dict[str, int] = {"integer": 10, "bigint": 19}
 #: depend on the compiler, and this is a property of the format, not the planner.
 _INT64_DIGITS = 19
 
+#: The most tokens all expressions of a model may come to, computed columns
+#: inlined. Loading a model parses each one, so many that are just small enough
+#: on their own would add up.
+_MAX_MODEL_TOKENS = 1_000_000
+
 #: Aggregations whose values per period add up to the value over the periods.
 _PERIOD_ADDITIVE = frozenset({AggregationType.SUM, AggregationType.COUNT})
 
@@ -353,17 +358,24 @@ class SemanticValidator:
         # "unknown column 'X'" is the useful half of that pair.
         reference_errors = self._check_computed_column_refs(model)
         errors.extend(reference_errors)
-        # Parsed once, for both checks that have to know: the column's own, and
-        # the measure check, which stays quiet on a body whose only fault is a
-        # column already reported here.
-        refused_columns = self._refused_computed_columns(model)
-        errors.extend(
-            self._check_computed_column_expressions(
-                model, refused_columns, {e.path for e in reference_errors if e.path}
+        # The checks below inline every computed column, so they run only on a
+        # model whose expressions stay a size that can be built.
+        size_errors = self._check_expanded_sizes(model)
+        errors.extend(size_errors)
+        if not size_errors:
+            # Parsed once, for both checks that have to know: the column's own,
+            # and the measure check, which stays quiet on a body whose only
+            # fault is a column already reported here.
+            refused_columns = self._refused_computed_columns(model)
+            errors.extend(
+                self._check_computed_column_expressions(
+                    model, refused_columns, {e.path for e in reference_errors if e.path}
+                )
             )
-        )
-        errors.extend(self._check_no_aggregates_in_computed_columns(model, set(refused_columns)))
-        errors.extend(self._check_measure_expressions(model, set(refused_columns)))
+            errors.extend(
+                self._check_no_aggregates_in_computed_columns(model, set(refused_columns))
+            )
+            errors.extend(self._check_measure_expressions(model, set(refused_columns)))
         errors.extend(self._check_expression_functions(model))
         errors.extend(self._check_query_timezone_coverage(model))
         errors.extend(self._check_reference_name_collisions(model))
@@ -1587,6 +1599,113 @@ class SemanticValidator:
                     f"Metric '{metric_name}'",
                     metric.expression,
                 )
+
+    def _check_expanded_sizes(self, model: SemanticModel) -> list[SemanticError]:
+        """No expression, nor all of them together, may expand past what can be built.
+
+        A computed column is inlined wherever it is named, so one that names
+        another twice doubles it, and a chain of thirty such columns is a
+        billion tokens from a model of a few kilobytes. Sizes are added up from
+        the columns a body names, each tokenized once and none expanded.
+
+        Only the first expression of a chain to pass the limit is reported: what
+        reads it is too large for that reason. A cycle has no size and is
+        :meth:`_check_no_cyclic_computed_columns`'s to report.
+        """
+        from orionbelt.compiler.expr_parser import (
+            MAX_EXPANDED_TOKENS,
+            tokenize_measure_expression,
+        )
+        from orionbelt.compiler.resolution import qualified_column_expression
+
+        Key = tuple[str, str]  # noqa: N806 - a type alias
+        too_large = MAX_EXPANDED_TOKENS + 1
+        own: dict[Key, int] = {}
+        named: dict[Key, list[Key]] = {}
+        readers: dict[Key, list[Key]] = {}
+        for obj_name, obj in model.data_objects.items():
+            for col_name, column in obj.columns.items():
+                if not column.expression:
+                    continue
+                key = (obj_name, col_name)
+                named[key] = []
+                body = qualified_column_expression(column, obj)
+                own[key] = len(tokenize_measure_expression(body, model, inlined=named[key]))
+                for ref in set(named[key]):
+                    readers.setdefault(ref, []).append(key)
+
+        sizes: dict[Key, int] = {}
+
+        def expanded(count: int, refs: list[Key]) -> int:
+            """*count* tokens with each reference replaced by its column's, capped."""
+            for ref in refs:
+                column = model.data_objects[ref[0]].columns[ref[1]]
+                # In place of one token: the body, its parentheses and, for a
+                # declared date, the marker that reads it as one.
+                count += sizes[ref] + 1 + (column.abstract_type == DataType.DATE)
+            return min(count, too_large)
+
+        # Leaves first; a column on a cycle, or reading one, is never ready.
+        waiting = {key: len(set(refs)) for key, refs in named.items()}
+        ready = deque(key for key, count in waiting.items() if count == 0)
+        while ready:
+            key = ready.popleft()
+            sizes[key] = expanded(own[key], named[key])
+            for reader in readers.get(key, []):
+                waiting[reader] -= 1
+                if waiting[reader] == 0:
+                    ready.append(reader)
+
+        errors: list[SemanticError] = []
+        hint = (
+            "A computed column is written out wherever it is named, so naming one "
+            "twice doubles it. Compute the shared part in the source view."
+        )
+
+        def report(subject: str, path: str) -> None:
+            errors.append(
+                SemanticError(
+                    code="EXPRESSION_TOO_LARGE",
+                    message=(
+                        f"{subject} expands to more than {MAX_EXPANDED_TOKENS:,} tokens "
+                        f"with the computed columns it names."
+                    ),
+                    path=path,
+                    hint=hint,
+                )
+            )
+
+        for key, size in sizes.items():
+            if size == too_large and all(sizes[ref] < too_large for ref in named[key]):
+                report(
+                    f"Computed column '{key[1]}' in data object '{key[0]}'",
+                    f"dataObjects.{key[0]}.columns.{key[1]}.expression",
+                )
+        total = sum(sizes.values())
+        for name, measure in model.measures.items():
+            if not measure.expression:
+                continue
+            refs: list[Key] = []
+            count = len(tokenize_measure_expression(measure.expression, model, inlined=refs))
+            if any(ref not in sizes for ref in refs):
+                continue
+            size = expanded(count, refs)
+            total += size
+            if size == too_large and all(sizes[ref] < too_large for ref in refs):
+                report(f"Measure '{name}'", f"measures.{name}.expression")
+        if not errors and total > _MAX_MODEL_TOKENS:
+            errors.append(
+                SemanticError(
+                    code="EXPRESSION_TOO_LARGE",
+                    message=(
+                        f"The model's computed columns and measure expressions expand to "
+                        f"more than {_MAX_MODEL_TOKENS:,} tokens together."
+                    ),
+                    path="dataObjects",
+                    hint=hint,
+                )
+            )
+        return errors
 
     def _refused_computed_columns(self, model: SemanticModel) -> dict[tuple[str, str], Exception]:
         """Every computed column whose body the expression parser refuses.

@@ -967,7 +967,7 @@ def references_temp_table(sql: str) -> bool:
 # any ``COLLATE <quoted-or-bare-identifier>`` (optionally
 # schema-qualified) before the translator sees the SQL.
 _RE_COLLATE_ANNOTATION = re.compile(
-    r'\s+COLLATE\s+(?:"[^"]+"|[\w.]+)',
+    r'(?<!\s)\s+COLLATE\s+(?:"[^"]+"|[\w.]+)',
     re.IGNORECASE,
 )
 

@@ -26,7 +26,6 @@ invoke the compiler.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
 from orionbelt.compiler.grain_dedup import (
@@ -34,14 +33,10 @@ from orionbelt.compiler.grain_dedup import (
     auxiliary_references,
 )
 from orionbelt.compiler.graph import JoinGraph
-from orionbelt.models.expressions import find_qualified_refs
+from orionbelt.models.expressions import find_measure_refs, find_qualified_refs
 from orionbelt.models.query import CoalesceDimension, QueryObject, UsePathName
 from orionbelt.models.roles import expand_role_objects, role_targets
 from orionbelt.models.semantic import Metric, MetricType, SemanticModel
-
-# Measure expression column refs: ``{[DataObject].[Column]}``
-# Derived metric measure refs: ``{[Measure Name]}``
-_METRIC_MEASURE_REF = re.compile(r"\{\[([^\]]+)\]\}")
 
 
 @dataclass(frozen=True)
@@ -258,7 +253,7 @@ def metric_measure_names(model: SemanticModel, name: str) -> set[str]:
         return set()
     names: set[str] = set()
     if met.type in (MetricType.DERIVED, MetricType.PERIOD_OVER_PERIOD) and met.expression:
-        names |= set(_METRIC_MEASURE_REF.findall(met.expression))
+        names |= set(find_measure_refs(met.expression))
     if met.measure:
         names.add(met.measure)
     names |= {condition.field for condition in met.having}

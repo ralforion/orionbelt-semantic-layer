@@ -575,6 +575,17 @@ def test_parse_does_not_pre_run_a_select_into() -> None:
     assert seen == []
 
 
+@pytest.mark.parametrize(
+    ("condition", "oids"), [("", ()), (" WHERE col = $1", (protocol.OID_TEXT,))]
+)
+def test_describe_sees_the_verb_after_a_nested_comment(
+    condition: str, oids: tuple[int, ...]
+) -> None:
+    sess, _ = _recording_session({}, _two_row_reply())
+    _parse(sess, "s1", f"/* sales /* filters */ report */ SELECT col FROM t{condition}", oids)
+    assert _describe(sess, b"S", "s1") == [b"t", b"T"]
+
+
 def test_a_quoted_identifier_is_not_a_write() -> None:
     sess, seen = _recording_session({}, _two_row_reply())
     _parse(sess, "s1", 'SELECT "Insert Date" FROM m WHERE "Update" = $1', (protocol.OID_TEXT,))

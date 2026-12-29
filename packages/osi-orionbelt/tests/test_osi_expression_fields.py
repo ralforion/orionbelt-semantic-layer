@@ -93,6 +93,14 @@ class TestImport:
         assert columns["amount"]["expression"] == "{Order Total} * 2"
         assert columns["Order Total"]["code"] == "Order Total"
 
+    def test_a_source_column_with_an_opening_brace(self) -> None:
+        doc = _doc(_field("amount", '"raw{cost" * 2'))
+        columns, warnings = _columns(doc)
+        assert columns["amount"]["expression"] == "{raw{cost} * 2"
+        assert columns["raw{cost"]["code"] == "raw{cost"
+        assert not any("LOSSY" in w and "'orders." in w for w in warnings)
+        assert _export(conv.OSItoOBML(doc).convert())["amount"] == '"raw{cost" * 2'
+
     def test_an_added_column_does_not_take_a_field_name(self) -> None:
         # The field called amount_cents computes raw_cents, not the column.
         columns, _ = _columns(

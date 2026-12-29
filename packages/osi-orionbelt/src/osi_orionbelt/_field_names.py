@@ -19,7 +19,6 @@ alias.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Collection, Iterable
 from typing import Any
 
@@ -30,6 +29,7 @@ from sqlglot.tokens import Token, TokenType
 from osi_orionbelt._common import _NON_SQL_DIALECTS, _OSI_DIALECT_TO_SQLGLOT
 from osi_orionbelt._ossie_parse import parse_sql
 from osi_orionbelt._portable import case_collisions, quoted_name
+from osi_orionbelt._scan import BRACKETED_WITHOUT_QUOTE
 
 # Marks a payload whose field references are column names.
 FIELD_NAMES_KEY = "obml_field_names"
@@ -204,7 +204,7 @@ def _parse(sql: str, read: str | None) -> tuple[str, exp.Expr] | None:
         return sql, parse_sql(sql, read)
     except sqlglot.errors.SqlglotError:
         pass
-    normalized = re.sub(r"\[([^\]\"]+)\]", r'"\1"', sql)
+    normalized = BRACKETED_WITHOUT_QUOTE.sub(lambda m: f'"{m[1]}"', sql)
     if normalized == sql:
         return None
     try:

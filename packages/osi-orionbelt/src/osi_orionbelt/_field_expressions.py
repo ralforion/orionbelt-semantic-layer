@@ -44,6 +44,8 @@ from typing import Any
 
 from sqlglot import expressions as exp
 
+from osi_orionbelt._scan import MEASURE_REF, QUALIFIED_REF, SIBLING_REF, ReferencePattern
+
 
 class NotRepresentableError(Exception):
     """A construct OBML has no form for; the caller keeps what it had."""
@@ -427,13 +429,6 @@ def unreadable_operator(tree: exp.Expr) -> str | None:
 
 _EXPONENT = re.compile(r"[eE]")
 
-# ``{Sibling}`` and ``{[Data Object].[Column]}`` in an OBML computed column, as
-# OBML reads them (``models/expressions.py``): a sibling name starts with a word
-# character and holds no ``}``; a string literal holds no reference.
-SIBLING_REF = re.compile(r"\{(\w[^}]*)\}")
-QUALIFIED_REF = re.compile(r"\{\[[^\]]+\]\.\[[^\]]+\]\}")
-# ``{[Measure]}`` in a metric formula.
-MEASURE_REF = re.compile(r"\{\[[^\]]+\]\}")
 SQL_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
 # A name OBML resolves as itself: it strips the name and writes it into
 # ``{[Data Object].[name]}``, which ends at the first ``]``; a bare number is
@@ -457,6 +452,7 @@ _OBML_WORDS = frozenset(
 # An expression's tokens as OBML's call scanner sees them: a string literal or a
 # reference whole, a word, or one character.
 _TOKEN = re.compile(r"'(?:[^']|'')*'|\{[^}]*\}|[A-Za-z_]\w*|\S")
+_TOKEN_AFTER_LAST_BRACE = re.compile(r"'(?:[^']|'')*'|[A-Za-z_]\w*|\S")
 _FUNCTION_TABLE = Path(__file__).resolve().parent / "schemas" / "obml-functions.json"
 
 
@@ -471,9 +467,21 @@ def _obml_functions() -> dict[str, dict[str, Any]]:
     return table
 
 
+def _tokens(expression: str) -> list[str]:
+    """*expression* as :data:`_TOKEN` reads it."""
+    tokens: list[str] = []
+    for match in _TOKEN.finditer(expression):
+        if match[0] == "{":
+            # No ``}`` follows. Looking for one again from each further ``{``
+            # would take quadratic time.
+            return tokens + _TOKEN_AFTER_LAST_BRACE.findall(expression, match.start())
+        tokens.append(match[0])
+    return tokens
+
+
 def _calls(expression: str) -> list[tuple[str, list[str]]]:
     """Each function call in *expression*, with the text of each argument."""
-    tokens = _TOKEN.findall(expression)
+    tokens = _tokens(expression)
     calls: list[tuple[str, list[str]]] = []
     frames: list[tuple[str | None, list[list[str]]]] = []
     for index, token in enumerate(tokens):
@@ -526,7 +534,7 @@ def is_sibling_name(name: str) -> bool:
 
 
 def substitute_outside_strings(
-    text: str, pattern: re.Pattern[str], repl: Callable[[re.Match[str]], str]
+    text: str, pattern: ReferencePattern, repl: Callable[[re.Match[str]], str]
 ) -> str:
     """Apply *repl* to *pattern* outside SQL string literals, as OBML does."""
     out: list[str] = []
@@ -547,9 +555,9 @@ def obml_unreadable_text(expression: str) -> str | None:
     not stop loading because of an expression no query reads.
     """
     text = SQL_STRING_LITERAL.sub("''", expression)
-    text = QUALIFIED_REF.sub("0", text)
-    text = MEASURE_REF.sub("0", text)
-    text = SIBLING_REF.sub("0", text)
+    text = QUALIFIED_REF.sub(lambda _: "0", text)
+    text = MEASURE_REF.sub(lambda _: "0", text)
+    text = SIBLING_REF.sub(lambda _: "0", text)
     if _NUMBER_THEN_WORD.search(text):
         return "a number OBML reads as two tokens"
     for word in _WORD.finditer(text):

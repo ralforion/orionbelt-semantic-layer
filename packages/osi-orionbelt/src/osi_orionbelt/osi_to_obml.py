@@ -51,6 +51,7 @@ from osi_orionbelt._field_names import (
 from osi_orionbelt._ossie_parse import parse_sql
 from osi_orionbelt._ossie_v03 import SCOPE_KEY, SOURCE_MEASURE_KEY, UNREADABLE_KEY, to_internal
 from osi_orionbelt._portable import matching_names
+from osi_orionbelt._scan import BRACKETED, QUALIFIED_REF
 
 # sqlglot aggregate ``sql_name()`` -> OBML aggregation, for the aggregates OBML
 # models as a *single-column* measure. Multi-argument aggregates OBML also
@@ -636,8 +637,7 @@ class OSItoOBML:
             for ref in measure.get("columns", []) or []:
                 ref["column"] = rename(ref.get("dataObject", ""), ref.get("column", ""))
             if measure.get("expression"):
-                measure["expression"] = re.sub(
-                    r"\{\[([^\]]+)\]\.\[([^\]]+)\]\}",
+                measure["expression"] = QUALIFIED_REF.sub(
                     lambda m: "{[" + m.group(1) + "].[" + rename(m.group(1), m.group(2)) + "]}",
                     measure["expression"],
                 )
@@ -2392,8 +2392,7 @@ class OSItoOBML:
             return parse_sql(expr_text, read)
         except Exception:
             pass
-        normalized = re.sub(
-            r"\[([^\]]+)\]",
+        normalized = BRACKETED.sub(
             lambda mm: '"' + mm.group(1).replace('"', '""') + '"',
             expr_text,
         )
