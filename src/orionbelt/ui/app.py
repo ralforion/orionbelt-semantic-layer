@@ -1116,7 +1116,9 @@ _DOWNLOAD_MD_JS = _download_md_js("mermaid.md", "ER diagram")
 def _download_png_js(container: str, filename: str, what: str) -> str:
     """JS: render the Mermaid SVG inside *container* to a PNG named *filename*."""
     js = """() => {
-    var svgEl = document.querySelector('__CONTAINER__ .mermaid svg');
+    // Not mermaid's drawing of an error, which the styles hide.
+    var svgEl = document.querySelector(
+        '__CONTAINER__ .mermaid svg:not([aria-roledescription="error"])');
     if (!svgEl) { alert('No diagram available. Generate the __WHAT__ first.'); return; }
     var clone = svgEl.cloneNode(true);
     clone.style.transform = 'none';
