@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -59,6 +60,7 @@ from orionbelt.ast.nodes import (
 from orionbelt.dialect.base import (
     Dialect,
     DialectCapabilities,
+    IncompatibleListaggOrdersError,
     UnsupportedAggregationError,
     UnsupportedFunctionError,
     UnsupportedGroupingError,
@@ -91,8 +93,8 @@ _MAX_CUBE_KEYS = 12
 #: Units a ``date`` has none of: SQL Server refuses to cut, move or read one by them.
 _CLOCK_UNITS = frozenset({"hour", "minute", "second"})
 
-#: A character of the private use area, which stands for a delimiter.
-_FIELD_END = "NCHAR(57344)"
+#: U+FDD0, a character Unicode reserves for a program's own use: a delimiter here.
+_FIELD_END = "NCHAR(64976)"
 
 #: Catalog functions SQL Server computes in ``FLOAT``.
 _FLOAT_FUNCTIONS = frozenset({"sqrt", "ln", "exp", "power", "log", "to_number"})
@@ -127,6 +129,12 @@ def _is_null(expr: Expr) -> bool:
     return isinstance(expr, Literal) and expr.value is None
 
 
+def _case_values(case: CaseExpr) -> list[Expr]:
+    """What *case* may return."""
+    values = [then for _, then in case.when_clauses]
+    return values if case.else_clause is None else [*values, case.else_clause]
+
+
 def _reads_a_column(node: object) -> bool:
     """Whether *node* reads a column, or SQL text that may: anything else is a
     constant, which a ``GROUP BY`` refuses (error 164)."""
@@ -137,6 +145,18 @@ def _reads_a_column(node: object) -> bool:
     if dataclasses.is_dataclass(node) and not isinstance(node, type):
         return any(_reads_a_column(getattr(node, f.name)) for f in dataclasses.fields(node))
     return False
+
+
+def _calls(node: object) -> Iterator[FunctionCall]:
+    """The function calls in *node*, those of a nested query left out."""
+    if isinstance(node, FunctionCall):
+        yield node
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _calls(item)
+    elif dataclasses.is_dataclass(node) and not isinstance(node, Select):
+        for f in dataclasses.fields(node):
+            yield from _calls(getattr(node, f.name))
 
 
 def _with_values(node: Any, values: dict[str, Expr]) -> Any:
@@ -280,7 +300,20 @@ class MSSQLDialect(TypedTemporalLiterals):
         """The expressions: a position is a constant to SQL Server."""
         return ", ".join(sql for _, sql in keys)
 
+    def _check_listagg_orders(self, node: Select) -> None:
+        """Refuse lists in orders that no one sort gives: a ``SELECT`` sorts its
+        rows once for all of them (error 8711). An order may continue another."""
+        orders = {
+            tuple(map(self.compile_order_by, call.order_by))
+            for call in _calls([node.columns, node.having, node.order_by])
+            if call.name.upper() == "LISTAGG"
+        }
+        longest = max(orders, key=len, default=())
+        if any(order != longest[: len(order)] for order in orders):
+            raise IncompatibleListaggOrdersError(self.name)
+
     def _select_sql(self, node: Select, group_by: str) -> str:
+        self._check_listagg_orders(node)
         if node.distinct and any(map(self._needs_null_key, node.order_by)):
             return self._distinct_then_ordered(node)
         having = self.compile_condition(node.having) if node.having else ""
@@ -419,17 +452,30 @@ class MSSQLDialect(TypedTemporalLiterals):
         integer averaged as a decimal, whose average is not cut to a whole number.
         ``+ 0.0`` keeps a decimal's places and leaves a float one."""
         name = name.upper()
-        if (
-            name in _NO_BIT
-            and isinstance(arg, (ColumnRef, NestedField))
-            and arg.abstract_type == "boolean"
-        ):
+        if name in _NO_BIT and self._is_bit(arg):
             arg = Cast(expr=arg, type_name="INT")
         if name == "AVG" and not self._is_float(arg):
             exact = isinstance(arg, Cast) and arg.type_name.upper().startswith("DECIMAL")
             if not exact:
                 arg = BinaryOp(left=arg, op="+", right=Literal(value=0.0))
         return arg
+
+    def _is_bit(self, expr: Expr) -> bool:
+        """Whether *expr* is known to be a ``BIT``: a ``CASE`` or a ``COALESCE`` is
+        one where each of its values is, a measure's filter included."""
+        match expr:
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind == "boolean"
+            case Cast(type_name=type_name):
+                return self._resolve_type_name(type_name).upper() == "BIT"
+            case CaseExpr():
+                values = _case_values(expr)
+            case FunctionCall(name=name, args=args) if name.lower() in PASSING_FUNCTIONS:
+                values = value_arguments(name.lower(), args)
+            case _:
+                return False
+        values = [value for value in values if not _is_null(value)]
+        return bool(values) and all(map(self._is_bit, values))
 
     def _is_float(self, expr: Expr) -> bool:
         """Whether *expr* is known to be a ``FLOAT``."""
@@ -446,6 +492,8 @@ class MSSQLDialect(TypedTemporalLiterals):
                 )
             case UnaryOp(op="-", operand=operand):
                 return self._is_float(operand)
+            case CaseExpr():
+                return any(map(self._is_float, _case_values(expr)))
             case FunctionCall(name=name, args=args):
                 name = name.lower()
                 if name in _FLOAT_FUNCTIONS:
@@ -643,17 +691,24 @@ class MSSQLDialect(TypedTemporalLiterals):
     def _exactly(self, value: Expr) -> str:
         """*value* as a text looked for in another, matching case. Converted to
         ``NVARCHAR`` first: a collation of its own would read a ``VARCHAR`` in
-        another code page."""
+        another code page. To ``MAX``: ``CHARINDEX`` refuses a text of more than
+        4,000 characters (error 8152), where a shorter type cuts it."""
         if isinstance(value, Literal) and isinstance(value.value, str):
             return f"N{Dialect.quote_string_literal(self, value.value)} {_BINARY}"
-        return f"CAST({self.compile_expr(value)} AS NVARCHAR(4000)) {_BINARY}"
+        return f"CAST({self.compile_expr(value)} AS NVARCHAR(MAX)) {_BINARY}"
 
     def _render_concat(self, args: list[Expr]) -> str:
-        """``CONCAT``, which reads NULL as no text, so it is tested for."""
+        """``CONCAT``, which reads NULL as no text, so it is tested for. It cuts its
+        result at 4,000 characters unless an argument is a ``MAX`` type: the first
+        that is not written out."""
+        written = [isinstance(a, Literal) for a in args]
+        longest = written.index(False) if False in written else 0
         # RawSQL: the argument as text, which this dialect just rendered.
         parts = [
-            RawSQL(sql=self._text(a)) if self._is_float(a) or self._is_temporal(a) else a
-            for a in args
+            RawSQL(sql=self._text(a))
+            if i == longest or self._is_float(a) or self._is_temporal(a)
+            else a
+            for i, a in enumerate(args)
         ]
         return self._render_null_guard(self._render_named_function("concat", parts), args)
 
@@ -687,19 +742,32 @@ class MSSQLDialect(TypedTemporalLiterals):
 
     def _render_starts_with(self, args: list[Expr]) -> str:
         """By position: ``=`` leaves trailing spaces out."""
-        return f"({self._render_position([args[1], args[0]])} = 1)"
+        text, prefix = args
+        if not self._is_short(prefix):
+            return self._is_at_the_end("LEFT", text, prefix)
+        return f"({self._render_position([prefix, text])} = 1)"
 
     def _render_ends_with(self, args: list[Expr]) -> str:
         """As :meth:`_render_starts_with`, both read backwards."""
         text, suffix = args
-        found = (
-            f"CHARINDEX(REVERSE({self._exactly(suffix)}), REVERSE({self.compile_expr(text)})) = 1"
-        )
-        empty = self._is_empty(suffix)
-        if empty is None:
-            return f"({found})"
-        haystack = self.compile_expr(text, _parent_prec=self._PREC_CMP + 1)
-        return f"({found} OR {empty} AND {haystack} IS NOT NULL)"
+        if not self._is_short(suffix):
+            return self._is_at_the_end("RIGHT", text, suffix)
+        haystack = self.compile_expr(text)
+        return f"(CHARINDEX(REVERSE({self._exactly(suffix)}), REVERSE({haystack})) = 1)"
+
+    @staticmethod
+    def _is_short(value: Expr) -> bool:
+        """Whether *value* is a written text that ``CHARINDEX`` takes."""
+        text = value.value if isinstance(value, Literal) else None
+        return isinstance(text, str) and 0 < len(text.encode("utf-16-le")) <= 8000
+
+    def _is_at_the_end(self, side: str, text: Expr, part: Expr) -> str:
+        """Whether *text* has *part*, of any length, at its ``LEFT`` or ``RIGHT``.
+        ``=`` leaves trailing spaces out, so each side gets an ``x``."""
+        own = f"{self._text(text)} {_BINARY}"
+        wanted = f"{self._text(part)} {_BINARY}"
+        length = f"LEN({wanted} + N'x') - 1"
+        return f"({side}({own}, {length}) + N'x' = {wanted} + N'x')"
 
     def _render_replace(self, args: list[Expr]) -> str:
         """Matching case. The result takes the database's collation again."""
@@ -719,8 +787,9 @@ class MSSQLDialect(TypedTemporalLiterals):
         """The fields as a JSON array, and the n-th of it. ``STRING_SPLIT`` splits
         on one character only, and as a subquery it stands in no aggregate.
 
-        Each delimiter becomes a private character before the text is escaped, so
-        no part of an escape is taken for one. ``JSON_VALUE`` returns a field of
+        Each delimiter becomes U+FDD0 before the text is escaped, so no part of an
+        escape is taken for one. Unicode reserves it for use inside a program,
+        and no text holds it. ``JSON_VALUE`` returns a field of
         4,000 characters at most, and NULL for a longer one.
         """
         text, delimiter, n = args
@@ -814,7 +883,7 @@ class MSSQLDialect(TypedTemporalLiterals):
         if abstract_type != "string":
             return None
         value = self.compile_expr(column)
-        keys = [f"CAST({value} AS NVARCHAR(4000)) {_BINARY}", f"DATALENGTH({value})"]
+        keys = [f"CAST({value} AS NVARCHAR(MAX)) {_BINARY}", f"DATALENGTH({value})"]
         # RawSQL: the column just rendered, under a binary collation, and its length.
         return (
             WindowFunction(

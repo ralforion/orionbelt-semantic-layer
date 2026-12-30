@@ -119,6 +119,7 @@ These are refused with an error that names them:
 | `median`, `percentile_cont`, `percentile_disc`, `mode`, `first`, `last`, `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept` | Compute the value in a view, and read it as a column |
 | A filter with a regular expression (`regex`) | Filter with `contains`, `starts_with`, `ends_with` or `like` |
 | `listagg` with `distinct` | Leave `distinct` out |
+| Two `listagg` measures in one query whose `withinGroup` orders differ | Give them the same order, or ask for them in separate queries |
 
 The standard deviation or variance of a `FLOAT` column whose values are large and close together (10^9 + 0 to 9) can be 0, as SQL Server computes it. That of an integer or decimal column is exact: declare the column's type.
 

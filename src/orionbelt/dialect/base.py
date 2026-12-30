@@ -279,6 +279,19 @@ class CrossColumnOrderNotSupportedError(UnsupportedAggregationError):
         )
 
 
+class IncompatibleListaggOrdersError(UnsupportedAggregationError):
+    """Raised when one query lists values in orders the engine cannot give at once."""
+
+    def __init__(self, dialect: str) -> None:
+        self.dialect = dialect
+        self.aggregation = "listagg"
+        Exception.__init__(
+            self,
+            f"Dialect '{dialect}' cannot order two LISTAGG measures of one query "
+            f"differently. Give them the same order, or ask for them in separate queries.",
+        )
+
+
 class UnsupportedNestedAccessError(Exception):
     """A dialect cannot unnest an array column in its FROM clause."""
 

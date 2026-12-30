@@ -32,6 +32,7 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.base import (
+    IncompatibleListaggOrdersError,
     UnsupportedAggregationError,
     UnsupportedFunctionError,
     UnsupportedGroupingError,
@@ -181,6 +182,37 @@ class TestAggregates:
         call = FunctionCall(name=name, args=[ColumnRef(name="a", abstract_type=kind)])
         assert MSSQL.compile_expr(call) == sql
 
+    @pytest.mark.parametrize("name", ["MAX", "MIN", "SUM", "ANY_VALUE"])
+    def test_a_bit_in_a_measures_filter_is_an_integer(self, name: str) -> None:
+        """The filter wraps the column in a ``CASE``: a ``BIT`` still (error 8117)."""
+        flag = ColumnRef(name="flag", abstract_type="boolean")
+        case = CaseExpr(when_clauses=[(BinaryOp(left=A, op="=", right=B), flag)])
+        sql = MSSQL.compile_expr(FunctionCall(name=name, args=[case]))
+        assert sql.endswith("THEN [flag] END AS INT))"), sql
+
+    def test_a_case_of_a_bit_and_a_number_is_no_bit(self) -> None:
+        flag = ColumnRef(name="flag", abstract_type="boolean")
+        price = ColumnRef(name="price", abstract_type="decimal")
+        case = CaseExpr(when_clauses=[(BinaryOp(left=A, op="=", right=B), flag)], else_clause=price)
+        assert "AS INT" not in MSSQL.compile_expr(FunctionCall(name="MAX", args=[case]))
+
+    @pytest.mark.parametrize(
+        ("first", "second", "given"),
+        [("a", "a", True), ("a", "a,b", True), ("a", "", True), ("a", "b", False)],
+    )
+    def test_the_orders_of_two_lists(self, first: str, second: str, given: bool) -> None:
+        """One ``SELECT`` sorts its rows once (error 8711)."""
+
+        def listagg(keys: str) -> FunctionCall:
+            order = [OrderByItem(expr=ColumnRef(name=k)) for k in keys.split(",") if k]
+            return FunctionCall(name="LISTAGG", args=[A], order_by=order)
+
+        if given:
+            assert _select(listagg(first), listagg(second)).count("STRING_AGG") == 2
+        else:
+            with pytest.raises(IncompatibleListaggOrdersError, match="same order"):
+                _select(listagg(first), listagg(second))
+
     @pytest.mark.parametrize("name", ["median", "mode", "first", "last", "corr"])
     def test_what_it_has_no_aggregate_for_is_refused(self, name: str) -> None:
         with pytest.raises(UnsupportedAggregationError, match="mssql"):
@@ -228,6 +260,23 @@ class TestText:
     def test_replace_matches_case_and_keeps_the_collation(self) -> None:
         sql = _function("replace({[S].[T]}, 'a', 'b')")
         assert BIN in sql and sql.endswith("COLLATE DATABASE_DEFAULT)"), sql
+
+    def test_a_long_concatenation_is_not_cut(self) -> None:
+        """Without a ``MAX`` argument the result ends at 4,000 characters."""
+        sql = _function("concat('x', {[S].[T]}, {[S].[U]})")
+        assert "CONCAT('x', CAST([S].[T] AS NVARCHAR(MAX)), [S].[U])" in sql
+
+    @pytest.mark.parametrize(("formula", "side"), [("starts_with", "LEFT"), ("ends_with", "RIGHT")])
+    def test_a_long_text_looked_for_is_compared_whole(self, formula: str, side: str) -> None:
+        """``CHARINDEX`` takes 4,000 characters: a written text of as many."""
+        condition = parse_expression(
+            tokenize_metric_formula(f"{formula}({{[S].[T]}}, {{[S].[U]}})")
+        )
+        sql = MSSQL.compile_condition(condition)
+        assert sql.startswith(f"({side}(") and "NVARCHAR(4000)" not in sql, sql
+        for length, by_position in ((4000, True), (4001, False)):
+            call = FunctionCall(name=formula, args=[A, Literal.string("a" * length)])
+            assert ("CHARINDEX" in MSSQL.compile_condition(call)) == by_position
 
     def test_regex_is_refused(self) -> None:
         with pytest.raises(UnsupportedFunctionError, match="regex"):
