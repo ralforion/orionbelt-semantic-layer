@@ -41,6 +41,7 @@ from orionbelt.ast.nodes import (
     UnaryOp,
 )
 from orionbelt.compiler.pipeline import CompilationPipeline
+from orionbelt.dialect.base import NestedConditionError
 from orionbelt.dialect.duckdb import DuckDBDialect
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
@@ -59,12 +60,13 @@ BOOLEANS, NUMBERS = DuckDBDialect(), NoBooleans()
 A, B, FLAG, S = (ColumnRef(name=name) for name in ("a", "b", "flag", "s"))
 TRUE, FALSE, NULL = Literal(value=True), Literal(value=False), Literal(value=None)
 GREATER = BinaryOp(A, ">", B)
+NUMBERS_GREATER = 'CASE WHEN "a" > "b" THEN 1 WHEN NOT "a" > "b" THEN 0 END'
 
 
 @pytest.mark.parametrize(
     ("expr", "value", "condition"),
     [
-        (GREATER, 'CASE WHEN "a" > "b" THEN 1 WHEN NOT "a" > "b" THEN 0 END', '"a" > "b"'),
+        (GREATER, NUMBERS_GREATER, '"a" > "b"'),
         (FLAG, '"flag"', '"flag" = 1'),
         (TRUE, "1", "1 = 1"),
         (FALSE, "0", "1 = 0"),
@@ -74,6 +76,13 @@ GREATER = BinaryOp(A, ">", B)
             BinaryOp(A, "IS DISTINCT FROM", B),
             'CASE WHEN "a" IS DISTINCT FROM "b" THEN 1 ELSE 0 END',
             '"a" IS DISTINCT FROM "b"',
+        ),
+        (BinaryOp(GREATER, "=", TRUE), NUMBERS_GREATER, '"a" > "b"'),
+        (BinaryOp(FALSE, "<>", BinaryOp(GREATER, "=", TRUE)), NUMBERS_GREATER, '"a" > "b"'),
+        (
+            BinaryOp(GREATER, "=", FALSE),
+            'CASE WHEN NOT "a" > "b" THEN 1 WHEN NOT NOT "a" > "b" THEN 0 END',
+            'NOT "a" > "b"',
         ),
         (
             BinaryOp(FLAG, "=", TRUE),
@@ -118,6 +127,57 @@ def test_every_engine_so_far_writes_a_condition_as_a_value(name: str) -> None:
     assert dialect.has_boolean_values
     for expr in (GREATER, FLAG, TRUE, UnaryOp("NOT", GREATER), BinaryOp(FLAG, "OR", GREATER)):
         assert dialect.compile_condition(expr) == dialect.compile_expr(expr)
+
+
+@pytest.mark.parametrize("dialect", [*DialectRegistry.available(), "no booleans"])
+@pytest.mark.parametrize("op", ["AND", "OR"])
+def test_a_long_chain_takes_no_stack(op: str, dialect: str) -> None:
+    """A chain nests as deep as it is long: 2,000 conditions are past the
+    recursion limit, and rendered all the same, each without parentheses."""
+    own = NUMBERS if dialect == "no booleans" else DialectRegistry.get(dialect)
+    chain: Expr = GREATER
+    for _ in range(1999):
+        chain = BinaryOp(chain, op, GREATER)
+    one = own.compile_expr(GREATER) if own.has_boolean_values else own.compile_condition(GREATER)
+    assert own.compile_condition(chain) == f" {op} ".join([one] * 2000)
+
+
+@pytest.mark.parametrize("dialect", DialectRegistry.available())
+@pytest.mark.parametrize("logic", ["and", "or"])
+def test_a_query_with_300_filters_compiles(logic: str, dialect: str) -> None:
+    filters = [{"field": "Name", "op": "!=", "value": f"n{i}"} for i in range(300)]
+    query = {
+        "select": {"dimensions": ["Name"], "measures": ["Revenue"]},
+        "where": filters if logic == "and" else [{"logic": "or", "filters": filters}],
+    }
+    sql = CompilationPipeline().compile(QueryObject.model_validate(query), _model(), dialect).sql
+    assert all(f"'n{i}'" in sql for i in range(300))
+
+
+def test_a_condition_tested_for_true_again_and_again_is_written_once() -> None:
+    expr: Expr = GREATER
+    for n in range(50):
+        expr = BinaryOp(expr, "=", TRUE) if n % 3 else BinaryOp(expr, "<>", TRUE)
+    # 17 of the 50 negate it.
+    assert NUMBERS.compile_condition(expr) == 'NOT "a" > "b"'
+    assert len(NUMBERS.compile_expr(expr)) < 100
+
+
+def test_conditions_compared_with_each_other_too_deep_are_refused() -> None:
+    """Each is written twice as a value, so each level doubles the last."""
+
+    def nested(levels: int) -> Expr:
+        expr: Expr = GREATER
+        for _ in range(levels):
+            expr = BinaryOp(expr, "=", BinaryOp(FLAG, "=", FLAG))
+        return expr
+
+    assert len(NUMBERS.compile_condition(nested(5))) < 10_000
+    for levels in (6, 60):
+        with pytest.raises(NestedConditionError, match="AND, OR and NOT"):
+            NUMBERS.compile_condition(nested(levels))
+    # The next expression starts afresh.
+    assert NUMBERS.compile_expr(GREATER) == NUMBERS_GREATER
 
 
 def _boolean(rng: random.Random, depth: int) -> Expr:

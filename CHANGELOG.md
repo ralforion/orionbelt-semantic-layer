@@ -8,6 +8,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 - **Generated SQL has one `WITH`, at the top of the statement.** A `reaggregate` metric, a filter context's scan, and a sort by a measure the query does not select each brought a query with a `WITH` of its own, nested in a CTE or a derived table. Every such CTE now stands in the statement's one `WITH`, before the CTE that reads it, and takes a number where its name is in use (`base`, `base_2`). The rows are the same; the SQL is easier to read, and engines that refuse a nested `WITH` can take it. MySQL's date list of a period-over-period metric keeps its `WITH RECURSIVE`. The combining query over several data sources is unchanged. Cached results of the queries whose SQL changed are computed once more.
 
+### Fixed
+
+- **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long enough list ran out of stack: a query with 300 filters failed on Oracle. A list of any length is now written in one pass.
+
 ## [3.4.0] - 2026-12-29
 
 ### Upgrading from 3.3.1
