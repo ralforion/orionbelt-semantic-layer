@@ -38,6 +38,8 @@ what it declines to touch.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from orionbelt.compiler.pipeline import CompilationPipeline
@@ -90,7 +92,7 @@ metrics:
 
 # The two whose accumulator wraps. Every other engine either answers exactly or
 # refuses, so a rewrite there would be noise on eight dialects to fix two.
-WRAPS = ["clickhouse", "dremio"]
+WRAPS = ["clickhouse", "dremio", "mssql"]
 DIALECTS = sorted(DialectRegistry.available())
 UNAFFECTED = [d for d in DIALECTS if d not in WRAPS]
 
@@ -165,7 +167,7 @@ class TestWhatIsNotRewritten:
     @pytest.mark.parametrize("dialect", WRAPS)
     def test_a_count_is_untouched(self, dialect: str) -> None:
         sql = _sql("Qty Count", dialect)
-        assert "toDecimal128" not in sql and "COUNT(" in sql, sql
+        assert "toDecimal128" not in sql and re.search(r"COUNT(_BIG)?\(", sql), sql
 
     @pytest.mark.parametrize("dialect", WRAPS)
     def test_a_windowed_sum_keeps_todays_behaviour(self, dialect: str) -> None:

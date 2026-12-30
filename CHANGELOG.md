@@ -4,6 +4,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ## [Unreleased]
 
+### Added
+
+- **OrionBelt compiles queries for SQL Server.** The new `mssql` dialect writes SQL for SQL Server 2022 and later, and for Azure SQL Database. It compiles only: there is no driver yet, so a query cannot be executed. The SQL was run on SQL Server 2022 and not on Azure. A time zone is written by its IANA name, as for every engine, and translated to the Windows name SQL Server knows it by. Pattern filters and text functions match case, as on the other engines; `=`, sorting and grouping follow the column's collation. `median`, the percentiles, `mode`, `first`, `last`, `corr`, the covariances and the regression aggregates, regular expressions, `listagg` with `distinct` and a cube of more than 12 dimensions are refused. See [SQL Server](https://ralforion.com/orionbelt-semantic-layer/guide/dialects/#sql-server).
+
 ### Changed
 
 - **Generated SQL has one `WITH`, at the top of the statement.** A `reaggregate` metric, a filter context's scan, and a sort by a measure the query does not select each brought a query with a `WITH` of its own, nested in a CTE or a derived table. Every such CTE now stands in the statement's one `WITH`, before the CTE that reads it, and takes a number where its name is in use (`base`, `base_2`). The rows are the same; the SQL is easier to read, and engines that refuse a nested `WITH` can take it. MySQL's date list of a period-over-period metric keeps its `WITH RECURSIVE`. The combining query over several data sources is unchanged. Cached results of the queries whose SQL changed are computed once more.

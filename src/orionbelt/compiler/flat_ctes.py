@@ -54,11 +54,14 @@ def _reads_in_text(dialect: Dialect) -> re.Pattern[str]:
         backquoted = r"`(?:[^`\\]|\\.)*`"
     # MySQL reads ``5--3`` as a subtraction.
     line_comment = r"--(?=\s)[^\n]*" if dialect.name == "mysql" else r"--[^\n]*"
+    opens, closes, bracketed = '["`]', '["`]', []
+    if dialect.quote_identifier("a") == "[a]":  # elsewhere a subscript
+        opens, closes, bracketed = r"\[", r"\]", [r"\[(?:[^\]]|\]\])*\]"]
     read = (
-        r"""(?P<clause>\b(?:FROM|JOIN)\s+)(?P<quote>["`])(?P<name>[^"`\\]+)(?P=quote)"""
-        r"""(?!["`]|\s*\.)(?P<alias>\s+(?:AS\b|(?=["`])))?"""
+        rf"""(?P<clause>\b(?:FROM|JOIN)\s+){opens}(?P<name>[^"`\]\\]+){closes}"""
+        rf"""(?!{closes}|\s*\.)(?P<alias>\s+(?:AS\b|(?={opens})))?"""
     )
-    skipped = [string, r'"(?:[^"]|"")*"', backquoted, line_comment, r"/\*.*?\*/"]
+    skipped = [string, r'"(?:[^"]|"")*"', backquoted, *bracketed, line_comment, r"/\*.*?\*/"]
     return re.compile("|".join([read, *skipped]), re.IGNORECASE | re.DOTALL)
 
 
@@ -109,7 +112,7 @@ def _tables(node: Any, scope: frozenset[str], reads: re.Pattern[str]) -> Iterato
             and isinstance(node.source, str)
             and node.source not in scope
         ):
-            yield node.source.strip('"`')
+            yield node.source.strip('"`[]')
         for f in fields(node):
             yield from _tables(getattr(node, f.name), scope, reads)
 

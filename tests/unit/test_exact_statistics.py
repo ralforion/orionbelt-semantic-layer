@@ -210,11 +210,12 @@ def test_a_pair_is_computed_from_exact_moments(dialect: str, rewritten: tuple[st
 @pytest.mark.parametrize(
     "dialect",
     sorted(
-        set(DialectRegistry.available()) - {"snowflake", "dremio", "postgres", "mysql", "oracle"}
+        set(DialectRegistry.available())
+        - {"snowflake", "dremio", "postgres", "mysql", "oracle", "mssql"}
     ),
 )
 def test_the_other_engines_keep_their_own_covariance(dialect: str) -> None:
-    """MySQL has none to keep."""
+    """MySQL and SQL Server have none to keep."""
     assert EXACT not in _sql("Qty Price covar_samp", dialect)
 
 

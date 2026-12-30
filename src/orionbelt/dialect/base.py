@@ -331,6 +331,16 @@ class NestedConditionError(UnsupportedFunctionError):
         )
 
 
+class UnsupportedTimeZoneError(UnsupportedFunctionError):
+    """A time zone the engine has no name for. Surfaced as the other unsupported
+    cases are."""
+
+    def __init__(self, dialect: str, zone: str) -> None:
+        self.dialect = dialect
+        self.function = "time zone"
+        Exception.__init__(self, f"Dialect '{dialect}' does not know the time zone '{zone}'.")
+
+
 class UnsupportedGroupingError(Exception):
     """Raised when a dialect does not support a specific grouping modifier
     (``CUBE`` / ``ROLLUP`` / ``GROUPING SETS``). Routers translate this to

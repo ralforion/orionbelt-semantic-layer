@@ -1,0 +1,298 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
+"""The SQL Server dialect: the SQL it writes where SQL Server differs.
+
+Each rule here was measured on SQL Server 2022, with the error or the wrong
+value the other engines' SQL gives there.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from orionbelt.ast.nodes import (
+    AliasedExpr,
+    Between,
+    BinaryOp,
+    CaseExpr,
+    ColumnRef,
+    Expr,
+    From,
+    FunctionCall,
+    InTimeZone,
+    Literal,
+    OrderByItem,
+    Select,
+    Unnest,
+)
+from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
+from orionbelt.compiler.pipeline import CompilationPipeline
+from orionbelt.dialect.base import (
+    UnsupportedAggregationError,
+    UnsupportedFunctionError,
+    UnsupportedGroupingError,
+    UnsupportedTimeZoneError,
+)
+from orionbelt.dialect.mssql import MSSQLDialect
+from orionbelt.dialect.registry import DialectRegistry
+from orionbelt.models.query import QueryObject
+from orionbelt.models.semantic import SemanticModel
+
+MSSQL = MSSQLDialect()
+A = ColumnRef(name="a")
+B = ColumnRef(name="b")
+BIN = "COLLATE Latin1_General_100_BIN2"
+
+
+def _compile(query: dict[str, Any], model: SemanticModel) -> str:
+    return CompilationPipeline().compile(QueryObject.model_validate(query), model, "mssql").sql
+
+
+def _function(formula: str) -> str:
+    """*formula* rendered, over columns written ``{[S].[X]}``."""
+    sql = MSSQL.compile_expr(parse_expression(tokenize_metric_formula(formula)))
+    return sql.replace("[S]].[", "[S].[")
+
+
+def _select(*columns: Expr, **parts: Any) -> str:
+    named = [AliasedExpr(expr=column, alias=f"c{i}") for i, column in enumerate(columns)]
+    return MSSQL.compile(Select(columns=named, from_=From(source="[t]"), **parts))
+
+
+def test_registered() -> None:
+    assert isinstance(DialectRegistry.get("mssql"), MSSQLDialect)
+
+
+class TestNamesAndText:
+    def test_brackets_quote_a_name(self) -> None:
+        """They hold whatever ``QUOTED_IDENTIFIER`` is; ``sqlcmd`` turns it off."""
+        assert MSSQL.quote_identifier("Order]s") == "[Order]]s]"
+
+    @pytest.mark.parametrize(("text", "sql"), [("it's", "'it''s'"), ("日本", "N'日本'")])
+    def test_only_text_past_ascii_is_a_national_literal(self, text: str, sql: str) -> None:
+        """``'日'`` is ``'?'``, and ``N''`` against a ``varchar`` column reads no index."""
+        assert MSSQL.quote_string_literal(text) == sql
+
+    def test_a_pattern_matches_case_and_a_bracket_is_a_character(self) -> None:
+        """The server's collation ignores case, and ``[`` opens a set in ``LIKE``."""
+        sql = MSSQL.compile_like_match(A, "a[%", negated=False)
+        assert sql == f"[a] LIKE N'a\\[%' {BIN} ESCAPE '\\'"
+
+
+class TestRowsAndOrder:
+    def test_a_limit_is_top(self) -> None:
+        assert _select(A, limit=5) == "SELECT TOP (5) [a] AS [c0]\nFROM [t]"
+
+    def test_an_offset_needs_an_order(self) -> None:
+        sql = _select(A, limit=5, offset=2)
+        assert sql.endswith("ORDER BY (SELECT NULL)\nOFFSET 2 ROWS\nFETCH NEXT 5 ROWS ONLY")
+
+    def test_no_rows_past_an_offset(self) -> None:
+        """``FETCH NEXT 0 ROWS`` is refused (error 10744)."""
+        assert _select(A, limit=0, offset=2).startswith("SELECT TOP (0)")
+
+    @pytest.mark.parametrize(
+        ("desc", "nulls_last", "null_key"),
+        [
+            (False, False, None),
+            (False, True, "CASE WHEN [a] IS NULL THEN 1 ELSE 0 END"),
+            (True, False, "CASE WHEN [a] IS NULL THEN 0 ELSE 1 END"),
+            (True, True, None),
+        ],
+    )
+    def test_nulls_are_placed_by_a_key(
+        self, desc: bool, nulls_last: bool, null_key: str | None
+    ) -> None:
+        """There is no ``NULLS LAST``; an expression cannot read an output name."""
+        item = OrderByItem(expr=ColumnRef(name="c0"), desc=desc, nulls_last=nulls_last)
+        key = f"[c0] {'DESC' if desc else 'ASC'}"
+        if null_key:
+            key = f"{null_key}, [a] {'DESC' if desc else 'ASC'}"
+        assert _select(A, order_by=[item]).endswith(f"ORDER BY {key}")
+
+    def test_a_key_is_named_once(self) -> None:
+        """A second is refused (error 169)."""
+        item = OrderByItem(expr=ColumnRef(name="c0"))
+        assert _select(A, order_by=[item, item]).endswith("ORDER BY [c0] ASC")
+
+    def test_distinct_rows_are_sorted_outside(self) -> None:
+        item = OrderByItem(expr=ColumnRef(name="c0"), nulls_last=True)
+        sql = _select(A, distinct=True, order_by=[item])
+        assert "FROM (\nSELECT DISTINCT [a] AS [c0]\nFROM [t]\n) AS " in sql
+        assert sql.endswith("ORDER BY CASE WHEN [c0] IS NULL THEN 1 ELSE 0 END, [c0] ASC")
+
+    def test_a_nested_query_has_no_order(self) -> None:
+        """It is refused there without a limit (error 1033)."""
+        inner = Select(
+            columns=[AliasedExpr(expr=A, alias="a")],
+            from_=From(source="[t]"),
+            order_by=[OrderByItem(expr=A)],
+        )
+        sql = MSSQL.compile(Select(columns=[A], from_=From(source=inner, alias="q")))
+        assert "ORDER BY" not in sql
+
+    def test_groups_are_named_by_expression_and_not_by_a_constant(self) -> None:
+        sql = _select(A, Literal(value=1), group_by=[A, Literal(value=1)])
+        assert sql.endswith("GROUP BY [a]")
+
+    def test_grouped_by_constants_alone_no_rows_make_no_group(self) -> None:
+        sql = _select(Literal(value=1), group_by=[Literal(value=1)])
+        assert sql.endswith("HAVING COUNT_BIG(*) > 0")
+
+    def test_a_cube_has_at_most_twelve_keys(self) -> None:
+        keys: list[Expr] = [ColumnRef(name=f"k{i}") for i in range(13)]
+        assert "CUBE" in _select(A, group_by=keys[:12], grouping="cube").upper()
+        with pytest.raises(UnsupportedGroupingError, match="12"):
+            _select(A, group_by=keys, grouping="cube")
+
+
+class TestConditions:
+    def test_a_condition_as_a_value_is_1_or_0(self) -> None:
+        """There is no boolean value; the rewrite is
+        :attr:`Dialect.has_boolean_values`'s."""
+        condition = BinaryOp(left=A, op="=", right=B)
+        assert "THEN 1 WHEN NOT" in MSSQL.compile_expr(condition)
+        assert _select(A, where=condition).endswith("WHERE [a] = [b]")
+
+    def test_a_day_is_compared_as_a_date(self) -> None:
+        day = ColumnRef(name="d", abstract_type="date")
+        low, high = Literal.string("2024-01-01"), Literal.string("2024-01-31")
+        sql = MSSQL.compile_condition(Between(expr=day, low=low, high=high))
+        assert sql.count("AS DATE)") == 2, sql
+
+
+class TestAggregates:
+    @pytest.mark.parametrize(
+        ("name", "kind", "sql"),
+        [
+            ("COUNT", "int", "COUNT_BIG([a])"),
+            ("ANY_VALUE", "string", "MAX([a])"),
+            ("AVG", "int", "AVG([a] + 0.0)"),
+            ("AVG", "float", "AVG([a])"),
+            ("SUM", "boolean", "SUM(CAST([a] AS INT))"),
+        ],
+    )
+    def test_an_aggregate(self, name: str, kind: str, sql: str) -> None:
+        """``COUNT`` stops at 2^31, ``AVG`` of an integer is one, a ``BIT`` has no sum."""
+        call = FunctionCall(name=name, args=[ColumnRef(name="a", abstract_type=kind)])
+        assert MSSQL.compile_expr(call) == sql
+
+    @pytest.mark.parametrize("name", ["median", "mode", "first", "last", "corr"])
+    def test_what_it_has_no_aggregate_for_is_refused(self, name: str) -> None:
+        with pytest.raises(UnsupportedAggregationError, match="mssql"):
+            MSSQL.compile_expr(FunctionCall(name=name.upper(), args=[A]))
+
+
+class TestNumbers:
+    def test_a_quotient_is_a_float(self) -> None:
+        """A decimal one is cut at six places, an integer one at none."""
+        assert _function("{[S].[N]} / 2") == "CAST([S].[N] AS FLOAT) / 2"
+
+    def test_a_null_divisor_has_a_type(self) -> None:
+        """``NULLIF(NULL, 0)`` is refused (error 4151)."""
+        assert _function("{[S].[N]} / NULL").endswith("/ CAST(NULL AS FLOAT)")
+
+    def test_a_rounded_decimal_has_room_for_a_digit(self) -> None:
+        """9.5 as ``DECIMAL(2, 1)`` rounds to 10.0, which that type cannot hold."""
+        assert _function("round({[S].[N]}, 1)") == "ROUND([S].[N] + 0.0, 1)"
+
+    @pytest.mark.parametrize("formula", ["coalesce(NULL, NULL)", "nullif(NULL, 1)"])
+    def test_a_null_of_no_type(self, formula: str) -> None:
+        assert _function(formula) == "(NULL)"
+
+    def test_a_case_of_nulls(self) -> None:
+        """It is refused (error 8133)."""
+        null = Literal(value=None)
+        case = CaseExpr(when_clauses=[(BinaryOp(left=A, op="=", right=B), null)], else_clause=null)
+        assert MSSQL.compile_expr(case) == "NULL"
+
+
+class TestText:
+    @pytest.mark.parametrize(
+        ("formula", "sql"),
+        [
+            # LEN leaves trailing spaces out.
+            ("length({[S].[T]})", "(LEN(CAST([S].[T] AS NVARCHAR(MAX)) + 'x') - 1)"),
+            # SUBSTRING takes three arguments.
+            ("substring({[S].[T]}, 2)", "SUBSTRING([S].[T], 2, 2147483647)"),
+            ("position('a', {[S].[T]})", f"CHARINDEX(N'a' {BIN}, [S].[T])"),
+        ],
+    )
+    def test_a_text_function(self, formula: str, sql: str) -> None:
+        assert _function(formula) == sql
+
+    def test_replace_matches_case_and_keeps_the_collation(self) -> None:
+        sql = _function("replace({[S].[T]}, 'a', 'b')")
+        assert BIN in sql and sql.endswith("COLLATE DATABASE_DEFAULT)"), sql
+
+    def test_regex_is_refused(self) -> None:
+        with pytest.raises(UnsupportedFunctionError, match="regex"):
+            MSSQL.compile_regex_match(A, "^a", negated=False)
+
+
+class TestDates:
+    @pytest.mark.parametrize(
+        ("formula", "sql"),
+        [
+            ("date_trunc('month', {[S].[D]})", "DATETRUNC(month, [S].[D])"),
+            # A week of DATETRUNC(week) follows the session's DATEFIRST.
+            ("date_trunc('week', {[S].[D]})", "DATETRUNC(iso_week, [S].[D])"),
+            ("date_add('day', 2, {[S].[D]})", "DATEADD(day, 2, [S].[D])"),
+            ("date_diff('day', {[S].[D]}, {[S].[E]})", "DATEDIFF_BIG(day, [S].[D], [S].[E])"),
+            ("last_day({[S].[D]})", "EOMONTH([S].[D])"),
+        ],
+    )
+    def test_a_date_function(self, formula: str, sql: str) -> None:
+        assert _function(formula) == sql
+
+    def test_the_spine_of_a_range_the_wrong_way_round_is_empty(self) -> None:
+        """``DATEDIFF`` counts boundaries: March 1st to February 1st is no quarter,
+        so the series alone still gave one row."""
+        sql = MSSQL.render_date_spine_cte_sql("[lo]", "[hi]", "quarter", -1, "quarter")
+        assert "GENERATE_SERIES(0, " in sql
+        assert sql.endswith("WHERE [lo] <= [hi]")
+
+    def test_a_zone_has_its_windows_name(self) -> None:
+        """``AT TIME ZONE 'Europe/Berlin'`` is refused (error 9820)."""
+        clock = InTimeZone(
+            expr=ColumnRef(name="ts", abstract_type="timestamp"),
+            zone="Europe/Berlin",
+            from_zone="UTC",
+        )
+        sql = MSSQL.compile_expr(clock)
+        assert "'W. Europe Standard Time'" in sql and "Berlin" not in sql
+
+    def test_a_zone_without_one_is_refused(self) -> None:
+        with pytest.raises(UnsupportedTimeZoneError, match="Antarctica/Troll"):
+            MSSQL._quote_zone("Antarctica/Troll")
+
+
+def test_an_array_column_is_json() -> None:
+    node = Unnest(
+        parent_alias="C",
+        column="Labels",
+        alias="L",
+        columns=(("Key", "NVARCHAR(64)"),),
+        outer=True,
+    )
+    sql = MSSQL.render_unnest(node)
+    assert sql.startswith("OUTER APPLY") and "OPENJSON(" in sql, sql
+
+
+def test_a_compiled_query(sales_model: SemanticModel) -> None:
+    sql = _compile(
+        {
+            "select": {"dimensions": ["Customer Country"], "measures": ["Revenue"]},
+            "orderBy": [{"field": "Revenue", "direction": "desc"}],
+            "limit": 10,
+        },
+        sales_model,
+    )
+    assert sql.startswith("SELECT TOP (10) [Customers].[COUNTRY] AS [Customer Country]")
+    assert "[PUBLIC].[ORDERS] AS [Orders]" in sql
+    assert "GROUP BY [Customers].[COUNTRY]" in sql
+    assert '"' not in sql and "LIMIT" not in sql

@@ -169,9 +169,9 @@ def test_datasource_probe_limits_through_the_hook(sales_model: SemanticModel) ->
     assert sql.endswith(f"LIMIT 0{_LIMIT_TAG}")
 
 
-@pytest.mark.parametrize("name", [n for n in DialectRegistry.available() if n != "oracle"])
+@pytest.mark.parametrize("name", sorted(set(DialectRegistry.available()) - {"oracle", "mssql"}))
 def test_defaults_write_as_and_limit_offset(name: str) -> None:
-    """The eight engines but Oracle keep ``AS`` and ``LIMIT``/``OFFSET``."""
+    """Every engine but Oracle and SQL Server keeps ``AS`` and ``LIMIT``/``OFFSET``."""
     dialect = DialectRegistry.get(name)
     assert dialect.alias_relation('"t"', '"a"') == '"t" AS "a"'
     assert dialect.limit_clauses(10, 5) == ["LIMIT 10", "OFFSET 5"]
@@ -179,10 +179,10 @@ def test_defaults_write_as_and_limit_offset(name: str) -> None:
     assert dialect.limit_clauses(None, None) == []
 
 
-@pytest.mark.parametrize("name", [n for n in DialectRegistry.available() if n != "oracle"])
+@pytest.mark.parametrize("name", sorted(set(DialectRegistry.available()) - {"oracle", "mssql"}))
 def test_defaults_group_by_position_and_keep_a_scalar_subquery(name: str) -> None:
-    """The eight engines but Oracle group by position and take a scalar subquery
-    beside aggregates as it is."""
+    """Every engine but Oracle and SQL Server groups by position and takes a
+    scalar subquery beside aggregates as it is."""
     dialect = DialectRegistry.get(name)
     assert dialect.group_by_keys([(1, '"a"'), (2, "TRUNC(b)")]) == "1, 2"
     assert dialect.ungrouped_value("(SELECT 1)") == "(SELECT 1)"

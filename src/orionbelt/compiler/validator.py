@@ -39,6 +39,7 @@ _DIALECT_MAP: dict[str, str] = {
     "databricks": "databricks",
     "dremio": "obsldremio",
     "duckdb": "duckdb",
+    "mssql": "tsql",
     "mysql": "mysql",
     "oracle": "oracle",
     "postgres": "postgres",
@@ -99,7 +100,7 @@ def _without_settings(sql: str, dialect_name: str) -> tuple[str, str]:
 
 #: The dialects whose SQL is laid out (:func:`_laid_out`), never written again
 #: by sqlglot, which would change what it computes.
-_LAID_OUT = frozenset({"obsldremio", "oracle"})
+_LAID_OUT = frozenset({"obsldremio", "oracle", "tsql"})
 
 
 def _pretty(sql: str, sg_dialect: str) -> str:

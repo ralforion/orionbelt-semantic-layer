@@ -51,6 +51,10 @@ _NONDETERMINISTIC_FNS: frozenset[str] = frozenset(
         "GETUTCDATE",
         "SYSDATE",
         "SYSTIMESTAMP",
+        # SQL Server's, with the two GET* above.
+        "SYSDATETIME",
+        "SYSUTCDATETIME",
+        "SYSDATETIMEOFFSET",
         "TODAY",
         "UNIX_TIMESTAMP",
         # MySQL: CURDATE() is today in a relative filter, UTC_TIMESTAMP() the

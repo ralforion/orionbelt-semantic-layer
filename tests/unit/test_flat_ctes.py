@@ -298,7 +298,7 @@ def test_a_numbered_cte_reads_numbered_ctes(dialect: str) -> None:
     starts = [sql.index(f"{own.quote_identifier(f'{name}_2')} AS (") for name in names]
     assert starts == sorted(starts)
     second = sql[starts[0] : sql.index(own.quote_identifier("sorted_rows"), starts[-1])]
-    read = re.findall(r"\b(?:FROM|JOIN)\s+[\"`](\w+)", second)
+    read = re.findall(r"\b(?:FROM|JOIN)\s+[\"`\[](\w+)", second)
     for name in names[:-1]:
         assert f"{name}_2" in read
         assert name not in read

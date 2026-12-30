@@ -633,8 +633,9 @@ class TestWeekStart:
             token in sql for token in ("DATEADD", "TIMESTAMPADD", "DATE_SUB", "- ")
         )
         if subtracts_days:
-            # Oracle's ISO-week ``TRUNC(x, 'IW')`` is a midnight already.
-            day_starts = ("DATE_TRUNC('day'", "DATE(", "toDate32(", "'IW')")
+            # Oracle's ISO-week ``TRUNC(x, 'IW')`` is a midnight already, and so is
+            # SQL Server's ``DATETRUNC(iso_week, x)``.
+            day_starts = ("DATE_TRUNC('day'", "DATE(", "toDate32(", "'IW')", "DATETRUNC(iso_week")
             assert any(day in sql for day in day_starts), (
                 f"{dialect} steps back from the value rather than from its day: {sql}"
             )
@@ -1202,12 +1203,16 @@ class TestWeeklyGrainFollowsTheCalendar:
             engine.week_start = week_start
             catalog = engine.compile_expr(
                 parse_expression(tokenize_metric_formula("date_trunc('week', {[Events].[X]})"))
-            ).replace("Events].[X", "occurred_at")
+            )
+            for column in ("Events].[X", "Events]].[X"):
+                catalog = catalog.replace(column, "occurred_at")
             assert self._grain_sql(dialect, week_start).replace(
                 '"Events"."occurred_at"', '"occurred_at"'
-            ).replace("`Events`.`occurred_at`", "`occurred_at`") == catalog.replace(
-                '"occurred_at"', '"occurred_at"'
-            ).replace("`occurred_at`", "`occurred_at`")
+            ).replace("`Events`.`occurred_at`", "`occurred_at`").replace(
+                "[Events].[occurred_at]", "[occurred_at]"
+            ) == catalog.replace('"occurred_at"', '"occurred_at"').replace(
+                "`occurred_at`", "`occurred_at`"
+            )
 
     @pytest.mark.parametrize("dialect", DIALECTS)
     def test_the_period_over_period_spine_follows_it_too(self, dialect: str) -> None:

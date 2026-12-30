@@ -882,7 +882,7 @@ metrics:
 
 ## Supported SQL Dialects
 
-bigquery, clickhouse, databricks, dremio, duckdb, mysql, oracle, postgres, snowflake
+bigquery, clickhouse, databricks, dremio, duckdb, mssql, mysql, oracle, postgres, snowflake
 
 ## Workflow
 

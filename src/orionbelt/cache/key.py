@@ -131,6 +131,7 @@ _QUOTED_RE = re.compile(
     r"'(?:''|[^'])*'"  # 'sql literal' with '' escape
     r"|\"(?:\"\"|[^\"])*\""  # "ansi identifier" with "" escape
     r"|`(?:``|[^`])*`"  # `mysql/bq/databricks identifier`
+    r"|\[(?:\]\]|[^\]])*\]"  # [sql server identifier], or an array subscript
 )
 
 
