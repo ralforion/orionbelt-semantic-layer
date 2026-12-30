@@ -84,6 +84,10 @@ _PERCENTILES = frozenset({"PERCENTILE_CONT", "PERCENTILE_DISC"})
 #: :meth:`Dialect._compile_ordered_value`.
 _ORDERED_VALUES = frozenset({"FIRST", "LAST"})
 
+#: The nodes written as a condition whatever they hold; an operator or a
+#: function call is one by its name (:meth:`Dialect._is_condition`).
+_CONDITIONS = (IsNull, InList, Between, Exists, RegexMatch, LikeMatch, RelativeDateRange)
+
 #: The statistical aggregates of spread, association and regression, rendered
 #: by :meth:`Dialect._compile_statistic`.
 _STATISTICS = frozenset(
@@ -1331,6 +1335,12 @@ class Dialect(ABC):
     #: 65,535 (ORA-01795; the 1,000 of releases before 23ai is gone). A fact leg
     #: whose list of keys would pass it reads every value of that key instead.
     max_in_list_values: int | None = None
+
+    #: Whether a condition is a value: ``SELECT a > b``, ``TRUE``, and ``WHERE
+    #: flag`` for a boolean column. Not on SQL Server, whose ``BIT`` is a number:
+    #: there a condition stands only where SQL reads one, and is written as 1, 0
+    #: or NULL elsewhere (:meth:`compile_condition`).
+    has_boolean_values: bool = True
 
     #: Whether the engine sorts NULL last in an ``ORDER BY`` that does not say,
     #: ascending and descending. Probed on each: PostgreSQL, Snowflake and
@@ -2781,6 +2791,9 @@ class Dialect(ABC):
         }
     )
 
+    #: The operators whose result is true or false.
+    _CONDITION_OPS: frozenset[str] = _NON_ASSOCIATIVE_OPS | {"AND", "OR"}
+
     def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
         """Render an infix binary expression *without* an outer wrap.
 
@@ -2800,8 +2813,9 @@ class Dialect(ABC):
             left_sql = self.compile_expr(left, _parent_prec=self_prec + 1)
             right_sql = self.compile_expr(right, _parent_prec=self_prec + 1)
         else:
-            left_sql = self.compile_expr(left, _parent_prec=self_prec)
-            right_sql = self.compile_expr(right, _parent_prec=self_prec + 1)
+            operand = self.compile_condition if op_upper in ("AND", "OR") else self.compile_expr
+            left_sql = operand(left, _parent_prec=self_prec)
+            right_sql = operand(right, _parent_prec=self_prec + 1)
         if op.strip() == "/":
             # NULLIF is an atom, so the divisor no longer needs its own parens.
             right_sql = self.guard_zero_divisor(right, self.compile_expr(right))
@@ -2812,6 +2826,8 @@ class Dialect(ABC):
         """Render a prefix operator (``NOT``, ``-``) *without* an outer wrap,
         its operand at *self_prec*. Dialects override where an operand needs
         another spelling (BigQuery refuses a literal NULL one)."""
+        if op.upper() == "NOT":
+            return f"{op} {self.compile_condition(operand, _parent_prec=self_prec)}"
         return f"{op} {self.compile_expr(operand, _parent_prec=self_prec)}"
 
     def promote_dividend(self, dividend_sql: str) -> str:
@@ -3089,7 +3105,7 @@ class Dialect(ABC):
 
         # WHERE
         if node.where:
-            parts.append(f"WHERE {self.compile_expr(node.where)}")
+            parts.append(f"WHERE {self.compile_condition(node.where)}")
 
         # GROUP BY
         if group_by:
@@ -3097,7 +3113,7 @@ class Dialect(ABC):
 
         # HAVING
         if node.having:
-            parts.append(f"HAVING {self.compile_expr(node.having)}")
+            parts.append(f"HAVING {self.compile_condition(node.having)}")
 
         # ORDER BY
         if node.order_by:
@@ -3207,7 +3223,7 @@ class Dialect(ABC):
 
         parts = [f"{node.join_type.value} JOIN {source}"]
         if node.on:
-            parts.append(f"ON {self.compile_expr(self.join_condition(node.on))}")
+            parts.append(f"ON {self.compile_condition(self.join_condition(node.on))}")
         return " ".join(parts)
 
     def join_condition(self, on: Expr) -> Expr:
@@ -3261,14 +3277,77 @@ class Dialect(ABC):
         Pre-v2.7.4 every ``BinaryOp`` / ``IsNull`` / ``InList`` /
         ``Between`` / ``UnaryOp`` wrapped itself unconditionally,
         producing deeply-nested unreadable SQL — issue #79.
+
+        A condition here stands where a value does: a column, an argument, one
+        side of a comparison. :meth:`compile_condition` renders an expression
+        where a condition does.
         """
+        if not self.has_boolean_values and self._is_condition(expr):
+            return self._condition_as_value(expr)
+        return self._compile_node(expr, _parent_prec)
+
+    def compile_condition(self, expr: Expr, _parent_prec: int = 0) -> str:
+        """*expr* where SQL reads a condition: a ``WHERE``, ``HAVING`` or ``ON``,
+        a ``CASE``'s ``WHEN``, an operand of ``AND``, ``OR`` or ``NOT``.
+
+        The same text as :meth:`compile_expr` on an engine with a boolean type,
+        where a condition is a value and a boolean column a condition. Where
+        :attr:`has_boolean_values` is off, a value is compared with 1, and SQL
+        written as text is taken to be a condition.
+        """
+        if self.has_boolean_values:
+            return self.compile_expr(expr, _parent_prec)
+        if isinstance(expr, Literal) and isinstance(expr.value, bool):
+            sql = "1 = 1" if expr.value else "1 = 0"
+        elif self._is_condition(expr) or isinstance(expr, RawSQL):
+            return self._compile_node(expr, _parent_prec)
+        else:
+            sql = f"{self.compile_expr(expr, _parent_prec=self._PREC_CMP + 1)} = 1"
+        return self._wrap_if_lower(sql, self._PREC_CMP, _parent_prec)
+
+    def _is_condition(self, expr: Expr) -> bool:
+        """Whether *expr* is written as a condition, which an engine without a
+        boolean type takes only where it reads one."""
+        match expr:
+            case BinaryOp(op=op):
+                return op.upper().strip() in self._CONDITION_OPS
+            case UnaryOp(op=op):
+                return op.upper() == "NOT"
+            case FunctionCall(name=name, distinct=False):
+                spec = lookup_function(name)
+                return spec is not None and spec.result_type == "boolean"
+        return isinstance(expr, _CONDITIONS)
+
+    def _condition_as_value(self, expr: Expr) -> str:
+        """Condition *expr* as the value of a boolean column: 1, 0, or NULL where
+        it is unknown.
+
+        One that may be unknown is written twice, so an operand that answers
+        anew each time (a random number) is evaluated twice.
+        """
+        sql = f"CASE WHEN {self.compile_condition(expr)} THEN {self.boolean_value_sql(True)}"
+        false = self.boolean_value_sql(False)
+        if isinstance(expr, (IsNull, Exists)) or (
+            isinstance(expr, BinaryOp) and expr.op.upper().strip().endswith("DISTINCT FROM")
+        ):  # never unknown
+            return f"{sql} ELSE {false} END"
+        negated = self.compile_condition(UnaryOp(op="NOT", operand=expr))
+        return f"{sql} WHEN {negated} THEN {false} END"
+
+    def boolean_value_sql(self, value: bool) -> str:
+        """The literal true or false: a keyword, or 1 and 0 on an engine without
+        a boolean type."""
+        if self.has_boolean_values:
+            return "TRUE" if value else "FALSE"
+        return "1" if value else "0"
+
+    def _compile_node(self, expr: Expr, _parent_prec: int) -> str:
+        """*expr* as written, whichever of a value or a condition it is."""
         match expr:
             case Literal(value=None):
                 return "NULL"
-            case Literal(value=True):
-                return "TRUE"
-            case Literal(value=False):
-                return "FALSE"
+            case Literal(value=bool(value)):
+                return self.boolean_value_sql(value)
             case Literal(value=v) if isinstance(v, str):
                 return self.quote_string_literal(v)
             case Literal(value=v) if isinstance(v, Decimal):
@@ -3394,9 +3473,8 @@ class Dialect(ABC):
             case CaseExpr(when_clauses=whens, else_clause=else_):
                 parts = ["CASE"]
                 for when_cond, then_val in whens:
-                    parts.append(
-                        f"WHEN {self.compile_expr(when_cond)} THEN {self.compile_expr(then_val)}"
-                    )
+                    when_sql = self.compile_condition(when_cond)
+                    parts.append(f"WHEN {when_sql} THEN {self.compile_expr(then_val)}")
                 if else_ is not None:
                     parts.append(f"ELSE {self.compile_expr(else_)}")
                 parts.append("END")
