@@ -105,7 +105,15 @@ _SAMPLE_RE = re.compile(r"\bTABLESAMPLE\b", re.IGNORECASE)
 _RANDOM_PACKAGE_RE = re.compile(r"\bDBMS_RANDOM\s*\.", re.IGNORECASE)
 
 
-def is_nondeterministic_sql(sql: str, quoted_text: str) -> tuple[bool, str | None]:
+#: Strings and double-quoted names: where quotes are doubled, and where a
+#: backslash escapes them too.
+_ANY_DIALECTS_TEXT = (
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*\"""",
+    r"""'(?:[^'\\]|(?s:\\.)|'')*'|"(?:[^"\\]|(?s:\\.)|"")*\"""",
+)
+
+
+def is_nondeterministic_sql(sql: str, quoted_text: str | None = None) -> tuple[bool, str | None]:
     """Return ``(True, name)`` if the SQL is non-deterministic.
 
     The returned ``name`` is the offending function or keyword (upper-
@@ -120,9 +128,14 @@ def is_nondeterministic_sql(sql: str, quoted_text: str) -> tuple[bool, str | Non
     (``Dialect.quoted_text_pattern``): a column named ``"NOW"`` reads no clock,
     and a value ending in a backslash does not hide one that follows. Ask for
     each statement of a federated query by itself, since their dialects differ.
+    Without it, *sql* is read both with and without backslash escapes, and a
+    clock read found either way counts.
     """
-    name = _nondeterministic_name(re.sub(quoted_text, " ", sql))
-    return name is not None, name
+    for text in _ANY_DIALECTS_TEXT if quoted_text is None else (quoted_text,):
+        name = _nondeterministic_name(re.sub(text, " ", sql))
+        if name is not None:
+            return True, name
+    return False, None
 
 
 def _nondeterministic_name(cleaned: str) -> str | None:

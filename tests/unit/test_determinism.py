@@ -15,6 +15,7 @@ import json
 
 import pytest
 
+from orionbelt.cache import is_nondeterministic_sql
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect import DialectRegistry
 from orionbelt.models.query import QueryObject
@@ -306,3 +307,19 @@ class TestTextIsReadAsTheDialectQuotesIt:
         name, value = own.quote_identifier("CURRENT_DATE"), own.quote_string_literal(text)
         sql = f"SELECT {name} FROM t WHERE a = {value} AND {name} > 1"
         assert is_nondeterministic(sql, dialect) == (False, None), sql
+
+
+class TestWithoutADialect:
+    """``orionbelt.cache`` exports the scan, and callers pass it the SQL alone."""
+
+    @pytest.mark.parametrize(
+        ("sql", "clock"),
+        [
+            ("SELECT \"NOW\" FROM t WHERE a = 'now()'", None),
+            ("SELECT 1 WHERE d = CURRENT_DATE", "CURRENT_DATE"),
+            (r"SELECT 1 WHERE a = 'O\'Brien' AND d = CURRENT_DATE AND b = 'c'", "CURRENT_DATE"),
+            (r"SELECT 1 WHERE a LIKE 'x' ESCAPE '\' AND d = NOW() AND b = 'c'", "NOW"),
+        ],
+    )
+    def test_the_sql_alone(self, sql: str, clock: str | None) -> None:
+        assert is_nondeterministic_sql(sql) == (clock is not None, clock)
