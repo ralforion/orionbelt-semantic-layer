@@ -916,7 +916,7 @@ def _source_tree_sql(
         dialect,
     )
     if kept:
-        clauses.append(f"  WHERE {_conjunction(dialect.compile_expr(e) for e in kept)}")
+        clauses.append(f"  WHERE {_conjunction(dialect.compile_condition(e) for e in kept)}")
 
     def select_clause(branch: int) -> str:
         numbered = (
@@ -1022,7 +1022,7 @@ def _childless_branch_sql(
     )
     if no_child is None:
         raise ResolutionError(errors)
-    conditions = [dialect.compile_expr(no_child), *(dialect.compile_expr(e) for e in kept)]
+    conditions = [dialect.compile_condition(e) for e in (no_child, *kept)]
     clauses.append(f"  WHERE {_conjunction(conditions)}")
     return "SELECT " + select_clause + "\n" + "\n".join(clauses)
 

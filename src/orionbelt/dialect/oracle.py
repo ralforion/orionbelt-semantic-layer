@@ -476,7 +476,7 @@ class OracleDialect(Dialect):
 
     # -- text compared with a date ------------------------------------------
 
-    def compile_expr(self, expr: Expr, _parent_prec: int = 0) -> str:
+    def compile_expr(self, expr: Expr, _parent_prec: int = 0, *, _written: bool = False) -> str:
         """A column declared a ``date`` is its day: ``TRUNC(col)``.
 
         Oracle's ``DATE`` has a time of day, and an OBML date has none. Read as
@@ -496,7 +496,7 @@ class OracleDialect(Dialect):
                 low=self._as_compared(expr.low, expr.expr),
                 high=self._as_compared(expr.high, expr.expr),
             )
-        return super().compile_expr(expr, _parent_prec)
+        return super().compile_expr(expr, _parent_prec, _written=_written)
 
     def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
         if op.strip().upper() in _DISTINCT_FROM:
