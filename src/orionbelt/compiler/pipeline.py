@@ -23,6 +23,7 @@ from orionbelt.compiler.federation import (
     query_source,
     refuse_tables_apart,
 )
+from orionbelt.compiler.flat_ctes import flat_ctes
 from orionbelt.compiler.grain_dedup import detect_dedup_measures, split_grain_components
 from orionbelt.compiler.graph import JoinStep, reuse_join_graphs
 from orionbelt.compiler.model_table import MODEL_TABLE, asks_for_every_column
@@ -567,6 +568,10 @@ class CompilationPipeline:
                 wrapped_ast = with_period_offsets(wrapped_ast, resolved, model, dialect)
 
         refuse_tables_apart(wrapped_ast, model)
+
+        # A query a wrapper plans of its own brings its CTEs along: all of them
+        # go to the one WITH at the top.
+        wrapped_ast = flat_ctes(wrapped_ast, dialect)
 
         # Phase 3: Dialect-specific SQL rendering
         codegen = CodeGenerator(dialect)
