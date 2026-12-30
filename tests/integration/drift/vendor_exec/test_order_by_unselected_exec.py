@@ -28,14 +28,19 @@ CUSTOMERS = "obu_customers"
 ORDERS = "obu_orders"
 RETURNS = "obu_returns"
 
-CUSTOMER_ROWS = [("c1", "Ann"), ("c2", "Bob"), ("c3", "Cy")]
+#: A customer named like the read of a CTE.
+READER = 'FROM "date_spine"'
+CUSTOMER_ROWS = [("c1", "Ann"), ("c2", "Bob"), ("c3", "Cy"), ("c4", READER)]
 ORDER_ROWS = [
     ("o1", "c1", "2025-01-05", 10.0),
     ("o2", "c2", "2025-01-09", 50.0),
     ("o3", "c2", "2025-02-01", 5.0),
     ("o4", "c3", "2025-02-03", 30.0),
+    ("o5", "c3", "2025-03-04", 70.0),
+    ("o6", "c4", "2025-02-20", 1000.0),
 ]
-RETURN_ROWS = [("r1", "c2", 2), ("r2", "c3", 1)]
+MONTHS = ["2025-03-01", "2025-02-01", "2025-01-01"]
+RETURN_ROWS = [("r1", "c2", 2), ("r2", "c3", 1), ("r3", "c4", 0)]
 
 MODEL_YAML = """
 version: "1.0"
@@ -96,7 +101,9 @@ metrics:
 
 
 def _prepare(target: VendorTarget) -> SemanticModel:
-    _create(target, CUSTOMERS, [("id", 0), ("name", 0)], CUSTOMER_ROWS)
+    # MySQL's text type there holds 8 characters.
+    name_type: int | str = "CHAR(40)" if target.dialect == "mysql" else 0
+    _create(target, CUSTOMERS, [("id", 0), ("name", name_type)], CUSTOMER_ROWS)
     _create(
         target,
         ORDERS,
@@ -131,32 +138,33 @@ def _assert_all(target: VendorTarget) -> None:
         "orderBy": [{"field": "Revenue", "direction": "desc"}],
         "limit": 2,
     }
-    assert _column(target, model, top_two, "customer name") == ["Bob", "Cy"]
+    assert _column(target, model, top_two, "customer name") == [READER[:10], "Cy"]
 
     by_running = {
         "select": {"dimensions": ["Order Month"]},
         "orderBy": [{"field": "Running Revenue", "direction": "desc"}],
     }
-    assert _column(target, model, by_running, "order month") == ["2025-02-01", "2025-01-01"]
+    assert _column(target, model, by_running, "order month") == MONTHS
 
     # Ann returned nothing; the explicit NULLS LAST keeps her last everywhere.
     by_returns = {
         "select": {"dimensions": ["Customer Name"]},
         "orderBy": [{"field": "Returned", "direction": "desc", "nulls": "last"}],
     }
-    assert _column(target, model, by_returns, "customer name") == ["Bob", "Cy", "Ann"]
+    assert _column(target, model, by_returns, "customer name") == ["Bob", "Cy", READER[:10], "Ann"]
 
     # The sort key's CTEs are numbered beside the metric's; the customer named
-    # like a read of one is a value.
+    # like a read of one is a value. Without their order, revenue fell in
+    # February and rose in March; with it, the other way round.
     by_change = {
         "select": {"dimensions": ["Order Month"], "measures": ["Prior Revenue"]},
-        "where": [{"field": "Customer Name", "op": "!=", "value": 'FROM "date_spine"'}],
+        "where": [{"field": "Customer Name", "op": "!=", "value": READER}],
         "orderBy": [{"field": "Revenue Change", "direction": "desc", "nulls": "last"}],
     }
     rows = _run(target, model, QueryObject(**by_change))
-    assert [str(row["order month"])[:10] for row in rows] == ["2025-02-01", "2025-01-01"]
-    assert rows[1]["prior revenue"] is None
-    assert float(rows[0]["prior revenue"]) == 60.0
+    assert [str(row["order month"])[:10] for row in rows] == MONTHS
+    prior = [row["prior revenue"] for row in rows]
+    assert [value if value is None else float(value) for value in prior] == [35.0, 60.0, None]
 
 
 def test_duckdb_order_by_unselected(vendor_duckdb: VendorTarget) -> None:
