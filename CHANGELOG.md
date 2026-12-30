@@ -10,6 +10,8 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ### Fixed
 
+- **"The last 7 days" is no longer served from the cache beside a text filter on DuckDB, Dremio and Oracle.** A query that reads today is not cached, since its answer changes at midnight. Beside a `contains`, `starts_with`, `ends_with` or `like` filter, whose SQL ends in `ESCAPE '\'`, the check missed the date, and the result was cached: until it expired, the days of the first run were shown.
+- **Two texts that differ only in spaces after a quote no longer share a cached result.** On BigQuery, ClickHouse, Databricks, MySQL and Snowflake, a filter on `O'Brien  Ltd` (two spaces) could be answered with the cached rows of `O'Brien Ltd`.
 - **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long list ran out of stack: a query with 300 filters failed on Oracle, one with 400 on MySQL. They are now written in one pass, and a query takes at least 600 filters on every engine. Close to 1,000 can still fail in other steps.
 
 ## [3.4.0] - 2026-12-29

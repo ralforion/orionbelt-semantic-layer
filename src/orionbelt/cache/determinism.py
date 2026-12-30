@@ -106,7 +106,7 @@ _SAMPLE_RE = re.compile(r"\bTABLESAMPLE\b", re.IGNORECASE)
 _RANDOM_PACKAGE_RE = re.compile(r"\bDBMS_RANDOM\s*\.", re.IGNORECASE)
 
 
-def _strip_literals(sql: str) -> str:
+def _strip_literals(sql: str, *, backslash_escapes: bool) -> str:
     """Remove single-quoted strings and double-quoted identifiers.
 
     Single quotes (``'...'``) are SQL string literals across all 8
@@ -116,7 +116,10 @@ def _strip_literals(sql: str) -> str:
     scan focused on actual SQL keywords and function calls.
 
     Handles SQL's doubled-quote escape convention (``''`` inside a
-    string, ``""`` inside an identifier).
+    string, ``""`` inside an identifier). With *backslash_escapes* a
+    backslash escapes a quote too, as on MySQL, ClickHouse, BigQuery,
+    Databricks and Snowflake; elsewhere it is a character like any other, and
+    the ``'\\'`` of a ``LIKE``'s ``ESCAPE`` clause ends at its second quote.
     """
     out: list[str] = []
     i = 0
@@ -134,9 +137,7 @@ def _strip_literals(sql: str) -> str:
                         continue
                     i += 1
                     break
-                # Backslash escape (MySQL, ClickHouse, BigQuery — and harmless
-                # on dialects that don't honour it inside the stripped span).
-                if sql[i] == "\\" and i + 1 < n:
+                if backslash_escapes and sql[i] == "\\" and i + 1 < n:
                     i += 2
                     continue
                 i += 1
@@ -156,33 +157,45 @@ def is_nondeterministic_sql(sql: str) -> tuple[bool, str | None]:
     Conservative by design: only flags entries in :data:`_NONDETERMINISTIC_FNS`,
     :data:`_BARE_CLOCK_KEYWORDS`, or matching :data:`_SAMPLE_RE` or
     :data:`_RANDOM_PACKAGE_RE`.
+
+    The SQL is read both with and without backslash escapes: read the wrong
+    way, a literal swallows the text after it, and a clock read there is
+    missed. One found by either reading counts, so at worst a text that spells
+    one is not cached.
     """
     if not sql or not sql.strip():
         return False, None
 
-    cleaned = _strip_literals(sql)
+    for backslash_escapes in (False, True) if "\\" in sql else (False,):
+        name = _nondeterministic_name(_strip_literals(sql, backslash_escapes=backslash_escapes))
+        if name is not None:
+            return True, name
+    return False, None
 
+
+def _nondeterministic_name(cleaned: str) -> str | None:
+    """The first function or keyword in *cleaned* whose answer changes, if any."""
     # 1. Function-call form: NAME(...)
     for match in _FN_CALL_RE.finditer(cleaned):
         name = match.group(1).upper()
         if name in _NONDETERMINISTIC_FNS:
-            return True, name
+            return name
 
     # 2. Bare keyword form: standalone clock identifiers.
     bare = _BARE_KEYWORD_RE.search(cleaned)
     if bare:
-        return True, bare.group(0).upper()
+        return bare.group(0).upper()
 
     # 3. Sampling clauses.
     sample = _SAMPLE_RE.search(cleaned)
     if sample:
-        return True, sample.group(0).upper()
+        return sample.group(0).upper()
 
     # 4. Oracle's random package.
     if _RANDOM_PACKAGE_RE.search(cleaned):
-        return True, "DBMS_RANDOM"
+        return "DBMS_RANDOM"
 
-    return False, None
+    return None
 
 
 __all__ = ["is_nondeterministic_sql"]

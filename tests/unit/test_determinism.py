@@ -14,7 +14,10 @@ from __future__ import annotations
 import pytest
 
 from orionbelt.cache.determinism import is_nondeterministic_sql
+from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect import DialectRegistry
+from orionbelt.models.query import QueryObject
+from orionbelt.models.semantic import SemanticModel
 
 ORACLE = DialectRegistry.get("oracle")
 
@@ -225,3 +228,43 @@ class TestEdgeCases:
         )
         nondet, name = is_nondeterministic_sql(sql)
         assert not nondet
+
+
+class TestABackslashInALiteral:
+    """Whether a backslash escapes a quote differs by engine."""
+
+    @pytest.mark.parametrize("dialect", sorted(DialectRegistry.available()))
+    def test_a_relative_date_beside_a_like_is_a_clock_read(
+        self, dialect: str, sales_model: SemanticModel
+    ) -> None:
+        """On DuckDB, Dremio and Oracle the ``ESCAPE`` clause hid today, and "the last 7
+        days" was cached past midnight."""
+        query = QueryObject.model_validate(
+            {
+                "select": {"dimensions": ["Customer Country"], "measures": ["Revenue"]},
+                "where": [
+                    {"field": "Customer Country", "op": "contains", "value": "a"},
+                    {
+                        "field": "Order Date",
+                        "op": "relative",
+                        "value": {"unit": "day", "count": 7, "direction": "past"},
+                    },
+                ],
+            }
+        )
+        result = CompilationPipeline().compile(query, sales_model, dialect)
+        assert is_nondeterministic_sql(result.key_sql)[0], result.key_sql
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            r"SELECT * FROM t WHERE a LIKE 'x%' ESCAPE '\' AND b = 'c' AND d = CURRENT_DATE",
+            r"SELECT * FROM t WHERE a = 'O\'Brien' AND d = CURRENT_DATE AND b = 'c'",
+        ],
+    )
+    def test_a_clock_read_after_either_kind_of_literal(self, sql: str) -> None:
+        assert is_nondeterministic_sql(sql) == (True, "CURRENT_DATE")
+
+    def test_a_literal_with_a_backslash_is_still_cached(self) -> None:
+        sql = r"SELECT * FROM t WHERE a LIKE 'x%' ESCAPE '\' AND b = 'c'"
+        assert is_nondeterministic_sql(sql) == (False, None)
