@@ -134,6 +134,41 @@ def test_text_reads_a_renamed_cte_by_its_new_name() -> None:
     assert _rows(flat) == _rows(ast) == [(10,)]
 
 
+@pytest.mark.parametrize("dialect", DialectRegistry.available())
+@pytest.mark.parametrize(
+    "kept",
+    [
+        *('FROM "base"', "it's FROM `base` AS x", "FROM `base`\\", 'a\\\' JOIN "base"', "\\"),
+        *("-- '", "/* '", '"', "`"),
+    ],
+)
+def test_only_a_relation_is_renamed_in_text(dialect: str, kept: str) -> None:
+    """A filter's value is data, and a quoted name is a name, whatever words
+    and quotes they hold: the CTE read before and after them is renamed, and
+    they stay as they are, however the dialect escapes a quote."""
+    own = DialectRegistry.get(dialect)
+    base, value = own.quote_identifier("base"), own.quote_string_literal(kept)
+    # A backslash ends no name here: BigQuery, which escapes with it, allows none.
+    column = own.quote_identifier(f"o'clock FROM {kept.rstrip(chr(92))}")
+    text = f"SELECT {column} FROM {base} WHERE {column} = {value} OR 1 IN (SELECT 1 FROM {base})"
+    nested = _read("t", ctes=[CTE("base", _value(5)), CTE("t", RawSQL(sql=text))])
+    flat = flat_ctes(_read(nested, "s", ctes=[CTE(name="base", query=_value(1))]), own)
+    assert [c.name for c in flat.ctes] == ["base", "base_2", "t"]
+    renamed = own.alias_relation(own.quote_identifier("base_2"), base)
+    assert flat.ctes[-1].query == RawSQL(
+        sql=f"SELECT {column} FROM {renamed} WHERE {column} = {value}"
+        f" OR 1 IN (SELECT 1 FROM {renamed})"
+    )
+
+
+def test_a_comment_is_no_relation() -> None:
+    text = 'SELECT x -- it\'s FROM "base"\n/* JOIN "base" isn\'t */ FROM "base"'
+    nested = _read("t", ctes=[CTE("base", _value(5)), CTE("t", RawSQL(sql=text))])
+    flat = flat_ctes(_read(nested, "s", ctes=[CTE(name="base", query=_value(1))]), DUCKDB)
+    assert flat.ctes[-1].query == RawSQL(sql=text.removesuffix('"base"') + '"base_2" AS "base"')
+    assert _rows(flat) == [(5,)]
+
+
 def test_a_numbered_name_fits_postgres() -> None:
     long = "b" * 63
     nested = _read(long, ctes=[CTE(name=long, query=_value(1))])
@@ -257,3 +292,26 @@ def test_the_rows_and_their_order_hold(query: str, expected: list[Any]) -> None:
     con = duckdb.connect()
     con.execute(SETUP)
     assert con.execute(sql).fetchall() == expected
+
+
+def test_a_filter_value_naming_a_cte_is_kept() -> None:
+    """A customer called ``FROM "date_spine"``, in a query that sorts by an
+    unselected period comparison, whose CTEs are numbered: the value was
+    rewritten with them, the filter matched no customer, and the months came
+    back in another order."""
+    name = 'FROM "date_spine"'
+    query = {
+        **QUERIES["two period comparisons"],
+        "where": [{"field": "Customer Name", "op": "equals", "value": name}],
+    }
+    sql = CompilationPipeline().compile(QueryObject.model_validate(query), _model(), "duckdb").sql
+    assert '"date_spine_2" AS "date_spine"' in sql
+    con = duckdb.connect()
+    con.execute(SETUP)
+    con.execute("UPDATE customers SET name = ? WHERE id = 'b'", [name])
+    con.execute("INSERT INTO orders VALUES ('o5', 'b', DATE '2025-03-09', 70.0)")
+    assert con.execute(sql).fetchall() == [
+        (date(2025, 3, 1), 5.0),
+        (date(2025, 2, 1), 50.0),
+        (date(2025, 1, 1), None),
+    ]

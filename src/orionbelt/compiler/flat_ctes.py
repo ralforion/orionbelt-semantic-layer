@@ -34,13 +34,31 @@ from orionbelt.dialect.base import Dialect
 #: two names cut to the same text are one.
 _LONGEST_NAME = 63
 
-#: A one-part name read by SQL written as text (a period-over-period metric's
-#: CTEs), and the alias after it, if any.
-_READ_IN_TEXT = re.compile(
-    r"""(?P<clause>\b(?:FROM|JOIN)\s+)(?P<quote>["`])(?P<name>[^"`]+)(?P=quote)"""
-    r"""(?!\s*\.)(?P<alias>\s+(?:AS\b|["`]))?""",
-    re.IGNORECASE,
-)
+
+def _reads_in_text(dialect: Dialect) -> re.Pattern[str]:
+    """What matches each one-part name SQL written as text (a period-over-period
+    metric's CTEs) reads after ``FROM`` or ``JOIN``, as the groups ``clause``,
+    ``name`` and ``alias`` (the start of an alias after it, if any).
+
+    It also matches, with no group, all that may hold such words without
+    reading anything, so a scan steps over it: a filter's value is data. A
+    string (``'a\\'`` ends on an engine that doubles its quotes, and goes on
+    where a backslash escapes them), any other quoted name, a comment.
+    """
+    string = r"'(?:[^'\\]|\\.|'')*'"
+    if dialect.quote_string_literal("\\") == r"'\'":
+        string = r"'(?:[^']|'')*'"
+    backquoted = r"`(?:[^`]|``)*`"
+    if dialect.quote_identifier("`") == r"`\``":
+        backquoted = r"`(?:[^`\\]|\\.)*`"
+    # MySQL reads ``5--3`` as a subtraction.
+    line_comment = r"--(?=\s)[^\n]*" if dialect.name == "mysql" else r"--[^\n]*"
+    read = (
+        r"""(?P<clause>\b(?:FROM|JOIN)\s+)(?P<quote>["`])(?P<name>[^"`\\]+)(?P=quote)"""
+        r"""(?!["`]|\s*\.)(?P<alias>\s+(?:AS\b|["`]))?"""
+    )
+    skipped = [string, r'"(?:[^"]|"")*"', backquoted, line_comment, r"/\*.*?\*/"]
+    return re.compile("|".join([read, *skipped]), re.IGNORECASE | re.DOTALL)
 
 
 def flat_ctes(ast: Select, dialect: Dialect) -> Select:
@@ -48,8 +66,9 @@ def flat_ctes(ast: Select, dialect: Dialect) -> Select:
     if not any(isinstance(n, Select) and n.ctes for n in _nodes(ast) if n is not ast):
         return ast
     taken = {cte.name.casefold() for cte in ast.ctes}
-    taken |= {table.casefold() for table in _tables(ast, frozenset())}
-    return _Flattener(dialect, taken).flat(ast)
+    reads = _reads_in_text(dialect)
+    taken |= {table.casefold() for table in _tables(ast, frozenset(), reads)}
+    return _Flattener(dialect, taken, reads).flat(ast)
 
 
 def _nodes(node: Any) -> Iterator[Any]:
@@ -64,7 +83,7 @@ def _nodes(node: Any) -> Iterator[Any]:
             pending.extend(getattr(current, f.name) for f in fields(current))
 
 
-def _tables(node: Any, scope: frozenset[str]) -> Iterator[str]:
+def _tables(node: Any, scope: frozenset[str], reads: re.Pattern[str]) -> Iterator[str]:
     """The one-part names *node* reads that are no CTE in *scope*: tables.
 
     A CTE at the top is in scope for the whole statement, so one of these names
@@ -73,15 +92,15 @@ def _tables(node: Any, scope: frozenset[str]) -> Iterator[str]:
     """
     if isinstance(node, (list, tuple)):
         for item in node:
-            yield from _tables(item, scope)
+            yield from _tables(item, scope, reads)
     elif isinstance(node, RawSQL):
-        for read in _READ_IN_TEXT.finditer(node.sql):
-            if read["name"] not in scope:
+        for read in reads.finditer(node.sql):
+            if read["name"] and read["name"] not in scope:
                 yield read["name"]
     elif is_dataclass(node):
         if isinstance(node, Select):
             for cte in node.ctes:
-                yield from _tables(cte.query, scope)
+                yield from _tables(cte.query, scope, reads)
                 scope |= {cte.name}
             node = replace(node, ctes=[])
         elif (
@@ -91,13 +110,14 @@ def _tables(node: Any, scope: frozenset[str]) -> Iterator[str]:
         ):
             yield node.source.strip('"`')
         for f in fields(node):
-            yield from _tables(getattr(node, f.name), scope)
+            yield from _tables(getattr(node, f.name), scope, reads)
 
 
 class _Flattener:
-    def __init__(self, dialect: Dialect, taken: set[str]) -> None:
+    def __init__(self, dialect: Dialect, taken: set[str], reads: re.Pattern[str]) -> None:
         self._dialect = dialect
         self._taken = taken
+        self._reads = reads
         self._ctes: list[CTE] = []
 
     def flat(self, ast: Select) -> Select:
@@ -139,7 +159,7 @@ class _Flattener:
 
         def renamed(read: re.Match[str]) -> str:
             old = read["name"]
-            new = names.get(old, old)
+            new = names.get(old, old) if old else old
             if new == old:
                 return read[0]
             relation = self._dialect.quote_identifier(new)
@@ -148,7 +168,7 @@ class _Flattener:
             alias = self._dialect.quote_identifier(old)
             return f"{read['clause']}{self._dialect.alias_relation(relation, alias)}"
 
-        return _READ_IN_TEXT.sub(renamed, sql)
+        return self._reads.sub(renamed, sql)
 
     def _free_name(self, name: str) -> str:
         """*name*, or the first *name*, numbered, that the statement does not use."""
