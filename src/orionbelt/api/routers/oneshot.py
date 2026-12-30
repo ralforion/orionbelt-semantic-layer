@@ -62,7 +62,6 @@ from orionbelt.cache import (
     compute_effective_ttl,
     datasource_key_for,
     implicit_source,
-    is_nondeterministic_sql,
 )
 from orionbelt.cache.protocol import Cache
 from orionbelt.cache.ttl import NoCacheReason, TtlResult
@@ -90,7 +89,7 @@ from orionbelt.service.model_store import (
     ModelStore,
     ModelValidationError,
 )
-from orionbelt.service.query_execution import cap_ttl
+from orionbelt.service.query_execution import cap_ttl, is_nondeterministic
 from orionbelt.service.result_schema import (
     declared_arrow_types,
     reconcile_to_declared,
@@ -362,7 +361,7 @@ async def _run_query(
         # reading query would freeze a stale moment forever.
         cache_key: str | None = None
         cached_hit = None
-        nondet, nondet_name = is_nondeterministic_sql(compile_result.sql)
+        nondet, nondet_name = is_nondeterministic(compile_result.sql, dialect)
         if nondet:
             logger.info(
                 "oneshot cache skipped for %s/%s: non-deterministic SQL (%s)",

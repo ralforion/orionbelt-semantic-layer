@@ -42,24 +42,14 @@ def _reads_in_text(dialect: Dialect) -> re.Pattern[str]:
     the alias itself is the next quoted name).
 
     It also matches, with no group, all that may hold such words without
-    reading anything, so a scan steps over it: a filter's value is data. A
-    string (``'a\\'`` ends on an engine that doubles its quotes, and goes on
-    where a backslash escapes them), any other quoted name, a comment.
+    reading anything, so a scan steps over it: a filter's value is data
+    (:meth:`Dialect.quoted_text_pattern`).
     """
-    string = r"'(?:[^'\\]|\\.|'')*'"
-    if dialect.quote_string_literal("\\") == r"'\'":
-        string = r"'(?:[^']|'')*'"
-    backquoted = r"`(?:[^`]|``)*`"
-    if dialect.quote_identifier("`") == r"`\``":
-        backquoted = r"`(?:[^`\\]|\\.)*`"
-    # MySQL reads ``5--3`` as a subtraction.
-    line_comment = r"--(?=\s)[^\n]*" if dialect.name == "mysql" else r"--[^\n]*"
     read = (
         r"""(?P<clause>\b(?:FROM|JOIN)\s+)(?P<quote>["`])(?P<name>[^"`\\]+)(?P=quote)"""
         r"""(?!["`]|\s*\.)(?P<alias>\s+(?:AS\b|(?=["`])))?"""
     )
-    skipped = [string, r'"(?:[^"]|"")*"', backquoted, line_comment, r"/\*.*?\*/"]
-    return re.compile("|".join([read, *skipped]), re.IGNORECASE | re.DOTALL)
+    return re.compile(f"{read}|{dialect.quoted_text_pattern()}", re.IGNORECASE | re.DOTALL)
 
 
 def flat_ctes(ast: Select, dialect: Dialect) -> Select:

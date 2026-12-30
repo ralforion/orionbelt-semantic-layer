@@ -1159,11 +1159,12 @@ class TestNowInTheQueryZone:
 
     @pytest.mark.parametrize("dialect", sorted(_NOW_IN_ZONE))
     def test_a_query_reading_the_clock_is_not_cached(self, dialect: str) -> None:
-        from orionbelt.cache.determinism import is_nondeterministic_sql
+        from orionbelt.service.query_execution import is_nondeterministic
 
         for zone in ("America/New_York", None):
             for name in ("current_timestamp", "current_time"):
-                assert is_nondeterministic_sql(f"SELECT {_clock(dialect, name, zone)}")[0]
+                sql = f"SELECT {_clock(dialect, name, zone)}"
+                assert is_nondeterministic(sql, dialect)[0]
 
 
 class TestWeeklyGrainFollowsTheCalendar:

@@ -11,15 +11,20 @@ tests pin down the detector's recognition and false-positive resistance.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from orionbelt.cache.determinism import is_nondeterministic_sql
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect import DialectRegistry
 from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel
+from orionbelt.parser import ReferenceResolver, TrackedLoader
+from orionbelt.service.query_execution import is_nondeterministic
 
 ORACLE = DialectRegistry.get("oracle")
+DIALECTS = sorted(DialectRegistry.available())
+LAST_WEEK = {"unit": "day", "count": 7, "direction": "past"}
 
 
 class TestRandomFunctions:
@@ -38,7 +43,7 @@ class TestRandomFunctions:
         ],
     )
     def test_random_function_detected(self, fn: str) -> None:
-        nondet, name = is_nondeterministic_sql(f"SELECT {fn}() FROM t")
+        nondet, name = is_nondeterministic(f"SELECT {fn}() FROM t", "postgres")
         assert nondet
         assert name == fn
 
@@ -60,7 +65,7 @@ class TestClockFunctions:
         ],
     )
     def test_clock_function_call_detected(self, fn: str) -> None:
-        nondet, name = is_nondeterministic_sql(f"SELECT {fn}() FROM t")
+        nondet, name = is_nondeterministic(f"SELECT {fn}() FROM t", "postgres")
         assert nondet
         assert name == fn
 
@@ -77,20 +82,20 @@ class TestClockFunctions:
         ],
     )
     def test_bare_clock_keyword_detected(self, kw: str) -> None:
-        nondet, name = is_nondeterministic_sql(f"SELECT {kw} FROM t")
+        nondet, name = is_nondeterministic(f"SELECT {kw} FROM t", "postgres")
         assert nondet
         assert name == kw
 
     def test_current_date_in_where_clause_detected(self) -> None:
         """The canonical trap: rolling window with CURRENT_DATE in WHERE."""
         sql = "SELECT SUM(amount) FROM sales WHERE date >= CURRENT_DATE - INTERVAL '7 days'"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert nondet
         assert name == "CURRENT_DATE"
 
     def test_current_date_with_parens_detected(self) -> None:
         """Some dialects allow CURRENT_DATE()."""
-        nondet, name = is_nondeterministic_sql("SELECT CURRENT_DATE()")
+        nondet, name = is_nondeterministic("SELECT CURRENT_DATE()", "postgres")
         assert nondet
         assert name == "CURRENT_DATE"
 
@@ -98,7 +103,7 @@ class TestClockFunctions:
 class TestSamplingClauses:
     def test_tablesample_detected(self) -> None:
         sql = "SELECT * FROM sales TABLESAMPLE BERNOULLI(10)"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert nondet
         assert name == "TABLESAMPLE"
 
@@ -118,7 +123,7 @@ class TestOracle:
     def test_a_clock_read_is_never_cached(self, clock_sql: str, clock: str) -> None:
         """In a model's queryTimezone, today is ``SYSTIMESTAMP`` read in the
         zone: cached as deterministic, yesterday's rows came back today."""
-        assert is_nondeterministic_sql(f"SELECT 1 FROM t WHERE d >= {clock_sql}") == (
+        assert is_nondeterministic(f"SELECT 1 FROM t WHERE d >= {clock_sql}", "postgres") == (
             True,
             clock,
         )
@@ -126,26 +131,26 @@ class TestOracle:
     def test_a_random_sample_is_never_cached(self) -> None:
         draw = ORACLE.random_fraction_sql()
         sql = f'SELECT "x" FROM t WHERE {draw} < 0.01'
-        assert is_nondeterministic_sql(sql) == (True, "DBMS_RANDOM")
+        assert is_nondeterministic(sql, "postgres") == (True, "DBMS_RANDOM")
 
     def test_a_name_like_the_package_is_not_a_draw(self) -> None:
         sql = 'SELECT "DBMS_RANDOM"."VALUE", \'DBMS_RANDOM.VALUE\' FROM t'
-        assert is_nondeterministic_sql(sql) == (False, None)
+        assert is_nondeterministic(sql, "postgres") == (False, None)
 
 
 class TestCaseInsensitive:
     def test_lowercase_rand(self) -> None:
-        nondet, name = is_nondeterministic_sql("SELECT rand() FROM t")
+        nondet, name = is_nondeterministic("SELECT rand() FROM t", "postgres")
         assert nondet
         assert name == "RAND"
 
     def test_mixed_case_now(self) -> None:
-        nondet, name = is_nondeterministic_sql("SELECT NoW() FROM t")
+        nondet, name = is_nondeterministic("SELECT NoW() FROM t", "postgres")
         assert nondet
         assert name == "NOW"
 
     def test_mixed_case_bare_keyword(self) -> None:
-        nondet, name = is_nondeterministic_sql("SELECT cUrReNt_DaTe FROM t")
+        nondet, name = is_nondeterministic("SELECT cUrReNt_DaTe FROM t", "postgres")
         assert nondet
         assert name == "CURRENT_DATE"
 
@@ -153,36 +158,36 @@ class TestCaseInsensitive:
 class TestFalsePositives:
     def test_aggregate_functions_pass(self) -> None:
         sql = "SELECT SUM(amount), AVG(price), COUNT(*), MIN(x), MAX(y) FROM sales"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
         assert name is None
 
     def test_string_literal_containing_rand(self) -> None:
         """A string literal 'RAND()' must not trigger."""
         sql = "SELECT 'RAND()' AS label, SUM(x) FROM t"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
     def test_string_literal_containing_current_date(self) -> None:
         sql = "SELECT 'as of CURRENT_DATE' AS note FROM t"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
     def test_quoted_identifier_named_now(self) -> None:
         """A column quoted as "NOW" must not match the NOW() pattern."""
         sql = 'SELECT "NOW" FROM t'
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
     def test_quoted_identifier_named_rand(self) -> None:
         sql = 'SELECT "RAND", SUM(x) FROM t'
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
     def test_doubled_quote_escape_in_string(self) -> None:
         """SQL string escape: 'it''s RAND' has 'RAND' inside a string."""
         sql = "SELECT 'it''s RAND()' AS msg FROM t"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
     def test_column_name_today_is_safe(self) -> None:
@@ -193,31 +198,31 @@ class TestFalsePositives:
         SQL-standard reserved keywords), so it correctly passes.
         """
         sql = "SELECT today FROM date_dim"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
     def test_function_named_random_value_passes_when_not_in_list(self) -> None:
         """A function not in the blocklist must pass even if names sound random."""
         sql = "SELECT pseudo_random_seed() FROM t"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
 
 class TestEdgeCases:
     def test_empty_string(self) -> None:
-        nondet, name = is_nondeterministic_sql("")
+        nondet, name = is_nondeterministic("", "postgres")
         assert not nondet
         assert name is None
 
     def test_whitespace_only(self) -> None:
-        nondet, name = is_nondeterministic_sql("   \n\t  ")
+        nondet, name = is_nondeterministic("   \n\t  ", "postgres")
         assert not nondet
         assert name is None
 
     def test_first_match_wins(self) -> None:
         """When multiple non-det functions appear, returns the first by position."""
         sql = "SELECT NOW(), RAND() FROM t"
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert nondet
         assert name == "NOW"
 
@@ -226,45 +231,78 @@ class TestEdgeCases:
             'SELECT "Region", SUM("amount") AS "Revenue" '
             'FROM "sales" GROUP BY "Region" ORDER BY "Region" LIMIT 100'
         )
-        nondet, name = is_nondeterministic_sql(sql)
+        nondet, name = is_nondeterministic(sql, "postgres")
         assert not nondet
 
 
-class TestABackslashInALiteral:
-    """Whether a backslash escapes a quote differs by engine."""
+def _reads_clock_last(dialect: str, name: str, text: str) -> str:
+    """The dimension *name* and a measure of the customer *text*, before a relative date."""
+    model = f"""
+version: 1.0
+dataObjects:
+  Orders:
+    code: orders
+    columns:
+      Customer: {{code: customer, abstractType: string}}
+      Day: {{code: day, abstractType: date}}
+      Amount: {{code: amount, abstractType: int}}
+dimensions:
+  {json.dumps(name)}: {{dataObject: Orders, column: Customer, resultType: string}}
+  Day: {{dataObject: Orders, column: Day, resultType: date}}
+measures:
+  Theirs:
+    columns: [{{dataObject: Orders, column: Amount}}]
+    aggregation: sum
+    resultType: int
+    filters:
+      - column: {{dataObject: Orders, column: Customer}}
+        operator: equals
+        values: [{{dataType: string, valueString: {json.dumps(text)}}}]
+"""
+    raw, source_map = TrackedLoader().load_string(model)
+    resolved, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    query = {
+        "select": {"dimensions": [name], "measures": ["Theirs"]},
+        "where": [{"field": "Day", "op": "relative", "value": LAST_WEEK}],
+    }
+    return CompilationPipeline().compile(QueryObject.model_validate(query), resolved, dialect).sql
 
-    @pytest.mark.parametrize("dialect", sorted(DialectRegistry.available()))
-    def test_a_relative_date_beside_a_like_is_a_clock_read(
-        self, dialect: str, sales_model: SemanticModel
-    ) -> None:
-        """On DuckDB, Dremio and Oracle the ``ESCAPE`` clause hid today, and "the last 7
-        days" was cached past midnight."""
-        query = QueryObject.model_validate(
-            {
-                "select": {"dimensions": ["Customer Country"], "measures": ["Revenue"]},
-                "where": [
-                    {"field": "Customer Country", "op": "contains", "value": "a"},
-                    {
-                        "field": "Order Date",
-                        "op": "relative",
-                        "value": {"unit": "day", "count": 7, "direction": "past"},
-                    },
-                ],
-            }
+
+class TestTextIsReadAsTheDialectQuotesIt:
+    """Read another way, a string or a name swallows the clock read after it."""
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    def test_a_relative_date_beside_a_like(self, dialect: str, sales_model: SemanticModel) -> None:
+        """On DuckDB, Dremio and Oracle the ``ESCAPE '\\'`` clause hid today, and
+        "the last 7 days" was cached past midnight."""
+        query = {
+            "select": {"dimensions": ["Customer Country"], "measures": ["Revenue"]},
+            "where": [
+                {"field": "Customer Country", "op": "contains", "value": "a"},
+                {"field": "Order Date", "op": "relative", "value": LAST_WEEK},
+            ],
+        }
+        result = CompilationPipeline().compile(
+            QueryObject.model_validate(query), sales_model, dialect
         )
-        result = CompilationPipeline().compile(query, sales_model, dialect)
-        assert is_nondeterministic_sql(result.key_sql)[0], result.key_sql
+        assert is_nondeterministic(result.key_sql, dialect)[0], result.key_sql
 
-    @pytest.mark.parametrize(
-        "sql",
-        [
-            r"SELECT * FROM t WHERE a LIKE 'x%' ESCAPE '\' AND b = 'c' AND d = CURRENT_DATE",
-            r"SELECT * FROM t WHERE a = 'O\'Brien' AND d = CURRENT_DATE AND b = 'c'",
-        ],
-    )
-    def test_a_clock_read_after_either_kind_of_literal(self, sql: str) -> None:
-        assert is_nondeterministic_sql(sql) == (True, "CURRENT_DATE")
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    @pytest.mark.parametrize("name", ["Customer's Country", 'Customer "Country', "Country\\"])
+    @pytest.mark.parametrize("text", ["O'Brien", "C:\\", 'the "best'])
+    def test_a_relative_date_after_a_name_and_a_value(
+        self, dialect: str, name: str, text: str
+    ) -> None:
+        if dialect == "bigquery" and name.endswith("\\"):
+            pytest.skip("BigQuery cannot run it: the backslash escapes the closing backtick")
+        sql = _reads_clock_last(dialect, name, text)
+        assert is_nondeterministic(sql, dialect)[0], sql
 
-    def test_a_literal_with_a_backslash_is_still_cached(self) -> None:
-        sql = r"SELECT * FROM t WHERE a LIKE 'x%' ESCAPE '\' AND b = 'c'"
-        assert is_nondeterministic_sql(sql) == (False, None)
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    @pytest.mark.parametrize("text", ["it's now()", "C:\\", "rand() -- `"])
+    def test_words_in_a_name_or_a_value_read_no_clock(self, dialect: str, text: str) -> None:
+        own = DialectRegistry.get(dialect)
+        name, value = own.quote_identifier("CURRENT_DATE"), own.quote_string_literal(text)
+        sql = f"SELECT {name} FROM t WHERE a = {value} AND {name} > 1"
+        assert is_nondeterministic(sql, dialect) == (False, None), sql

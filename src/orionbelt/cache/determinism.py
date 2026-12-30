@@ -54,9 +54,8 @@ _NONDETERMINISTIC_FNS: frozenset[str] = frozenset(
         "TODAY",
         "UNIX_TIMESTAMP",
         # MySQL: CURDATE() is today in a relative filter, UTC_TIMESTAMP() the
-        # current moment read in a model's queryTimezone. Their bare forms
-        # are not listed: MySQL quotes identifiers with backticks, which are
-        # not stripped, so a column named `utc_date` would match.
+        # current moment read in a model's queryTimezone. OrionBelt
+        # writes neither bare.
         "CURDATE",
         "CURTIME",
         "UTC_DATE",
@@ -106,48 +105,7 @@ _SAMPLE_RE = re.compile(r"\bTABLESAMPLE\b", re.IGNORECASE)
 _RANDOM_PACKAGE_RE = re.compile(r"\bDBMS_RANDOM\s*\.", re.IGNORECASE)
 
 
-def _strip_literals(sql: str, *, backslash_escapes: bool) -> str:
-    """Remove single-quoted strings and double-quoted identifiers.
-
-    Single quotes (``'...'``) are SQL string literals across all 8
-    supported dialects. Double quotes (``"..."``) are identifier quoting
-    in standard SQL / Postgres / Snowflake / DuckDB — and a column named
-    ``"NOW"`` must not trigger the detector. Stripping both keeps the
-    scan focused on actual SQL keywords and function calls.
-
-    Handles SQL's doubled-quote escape convention (``''`` inside a
-    string, ``""`` inside an identifier). With *backslash_escapes* a
-    backslash escapes a quote too, as on MySQL, ClickHouse, BigQuery,
-    Databricks and Snowflake; elsewhere it is a character like any other, and
-    the ``'\\'`` of a ``LIKE``'s ``ESCAPE`` clause ends at its second quote.
-    """
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"'):
-            quote = ch
-            i += 1
-            while i < n:
-                if sql[i] == quote:
-                    # Doubled quote = escaped — skip both, stay inside literal.
-                    if i + 1 < n and sql[i + 1] == quote:
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                if backslash_escapes and sql[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
-
-
-def is_nondeterministic_sql(sql: str) -> tuple[bool, str | None]:
+def is_nondeterministic_sql(sql: str, quoted_text: str) -> tuple[bool, str | None]:
     """Return ``(True, name)`` if the SQL is non-deterministic.
 
     The returned ``name`` is the offending function or keyword (upper-
@@ -158,19 +116,13 @@ def is_nondeterministic_sql(sql: str) -> tuple[bool, str | None]:
     :data:`_BARE_CLOCK_KEYWORDS`, or matching :data:`_SAMPLE_RE` or
     :data:`_RANDOM_PACKAGE_RE`.
 
-    The SQL is read both with and without backslash escapes: read the wrong
-    way, a literal swallows the text after it, and a clock read there is
-    missed. One found by either reading counts, so at worst a text that spells
-    one is not cached.
+    *quoted_text* matches what in *sql* is text, as its dialect quotes it
+    (``Dialect.quoted_text_pattern``): a column named ``"NOW"`` reads no clock,
+    and a value ending in a backslash does not hide one that follows. Ask for
+    each statement of a federated query by itself, since their dialects differ.
     """
-    if not sql or not sql.strip():
-        return False, None
-
-    for backslash_escapes in (False, True) if "\\" in sql else (False,):
-        name = _nondeterministic_name(_strip_literals(sql, backslash_escapes=backslash_escapes))
-        if name is not None:
-            return True, name
-    return False, None
+    name = _nondeterministic_name(re.sub(quoted_text, " ", sql))
+    return name is not None, name
 
 
 def _nondeterministic_name(cleaned: str) -> str | None:
