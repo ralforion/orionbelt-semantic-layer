@@ -814,7 +814,8 @@ class TestCompile:
     )
     def test_over_a_wrapped_measure(self, inner: str, wrapper: str) -> None:
         """The measure's own wrapper runs in stage 1, the scan at the query grain
-        plus ``per``; the outer query never computes the measure."""
+        plus ``per``, or in a CTE stage 1 reads, written before it; the outer
+        query never computes the measure."""
         probe_model, result = _resolve(
             _with_metric(f"type: reaggregate\nmeasure: {inner}\nper: [Customer]\naggregation: avg")
         )
@@ -823,7 +824,13 @@ class TestCompile:
         sql = _compile(probe_model, query).sql
         stage_one = sql.index('"reagg_1_inner" AS (')
         assert sql.count(wrapper) == 1
-        assert stage_one < sql.index(wrapper) < sql.index('"reagg_1" AS (')
+        if wrapper.endswith(" AS ("):
+            assert sql.index(wrapper) < stage_one
+            assert f"FROM {wrapper.removesuffix(' AS (')}" in sql[stage_one:] or (
+                f"JOIN {wrapper.removesuffix(' AS (')}" in sql[stage_one:]
+            )
+        else:
+            assert stage_one < sql.index(wrapper) < sql.index('"reagg_1" AS (')
 
     def test_stage_one_ctes_named_apart_from_the_outer_query(self) -> None:
         """Both the outer query and the first stage have a total, so both have a
