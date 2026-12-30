@@ -50,6 +50,10 @@ APPROVED_RAWSQL: dict[str, int] = {
     # text, and wrapping it lets the grain's one truncation serve the spine,
     # whose own copy read every month before 1970 as 1970-01.
     "src/orionbelt/dialect/clickhouse.py": 2,
+    # A number or a date as text inside CONCAT, and the sort keys that pick one
+    # spelling of a string its collation calls equal: both re-wrap SQL this
+    # dialect just rendered under a collation, which no typed AST node carries.
+    "src/orionbelt/dialect/mssql.py": 2,
     # Week handling: each site re-wraps SQL the dialect just rendered, so that
     # one weekly floor serves the catalog function, the time-grain dimension
     # and the period-over-period spine rather than one implementation per

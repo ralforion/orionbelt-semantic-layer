@@ -428,7 +428,7 @@ class MSSQLDialect(TypedTemporalLiterals):
         if name == "AVG" and not self._is_float(arg):
             exact = isinstance(arg, Cast) and arg.type_name.upper().startswith("DECIMAL")
             if not exact:
-                arg = BinaryOp(left=arg, op="+", right=RawSQL(sql="0.0"))
+                arg = BinaryOp(left=arg, op="+", right=Literal(value=0.0))
         return arg
 
     def _is_float(self, expr: Expr) -> bool:
@@ -650,6 +650,7 @@ class MSSQLDialect(TypedTemporalLiterals):
 
     def _render_concat(self, args: list[Expr]) -> str:
         """``CONCAT``, which reads NULL as no text, so it is tested for."""
+        # RawSQL: the argument as text, which this dialect just rendered.
         parts = [
             RawSQL(sql=self._text(a)) if self._is_float(a) or self._is_temporal(a) else a
             for a in args
@@ -814,6 +815,7 @@ class MSSQLDialect(TypedTemporalLiterals):
             return None
         value = self.compile_expr(column)
         keys = [f"CAST({value} AS NVARCHAR(4000)) {_BINARY}", f"DATALENGTH({value})"]
+        # RawSQL: the column just rendered, under a binary collation, and its length.
         return (
             WindowFunction(
                 func_name="FIRST_VALUE",
