@@ -6,7 +6,8 @@
 
 The measure is computed in a query of its own, LEFT JOINed onto the finished
 rows by their dimensions (NULL-safe) and sorted on: a plain measure with LIMIT,
-a cumulative metric, and a measure of a fact some rows have nothing in.
+a cumulative metric, and a measure of a fact some rows have nothing in. A period
+comparison sorted by another one has the CTEs of both in one ``WITH``.
 """
 
 from __future__ import annotations
@@ -79,6 +80,18 @@ measures:
     resultType: int
 metrics:
   Running Revenue: {{type: cumulative, measure: Revenue, timeDimension: Order Month}}
+  Prior Revenue:
+    type: period_over_period
+    expression: '{{[Revenue]}}'
+    periodOverPeriod:
+      {{timeDimension: Order Month, grain: month, offset: -1, offsetGrain: month,
+       comparison: previousValue}}
+  Revenue Change:
+    type: period_over_period
+    expression: '{{[Revenue]}}'
+    periodOverPeriod:
+      {{timeDimension: Order Month, grain: month, offset: -1, offsetGrain: month,
+       comparison: difference}}
 """
 
 
@@ -132,6 +145,18 @@ def _assert_all(target: VendorTarget) -> None:
         "orderBy": [{"field": "Returned", "direction": "desc", "nulls": "last"}],
     }
     assert _column(target, model, by_returns, "customer name") == ["Bob", "Cy", "Ann"]
+
+    # The sort key's CTEs are numbered beside the metric's; the customer named
+    # like a read of one is a value.
+    by_change = {
+        "select": {"dimensions": ["Order Month"], "measures": ["Prior Revenue"]},
+        "where": [{"field": "Customer Name", "op": "!=", "value": 'FROM "date_spine"'}],
+        "orderBy": [{"field": "Revenue Change", "direction": "desc", "nulls": "last"}],
+    }
+    rows = _run(target, model, QueryObject(**by_change))
+    assert [str(row["order month"])[:10] for row in rows] == ["2025-02-01", "2025-01-01"]
+    assert rows[1]["prior revenue"] is None
+    assert float(rows[0]["prior revenue"]) == 60.0
 
 
 def test_duckdb_order_by_unselected(vendor_duckdb: VendorTarget) -> None:

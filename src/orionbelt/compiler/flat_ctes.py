@@ -38,7 +38,8 @@ _LONGEST_NAME = 63
 def _reads_in_text(dialect: Dialect) -> re.Pattern[str]:
     """What matches each one-part name SQL written as text (a period-over-period
     metric's CTEs) reads after ``FROM`` or ``JOIN``, as the groups ``clause``,
-    ``name`` and ``alias`` (the start of an alias after it, if any).
+    ``name`` and ``alias`` (the space or ``AS`` before an alias after it, if any;
+    the alias itself is the next quoted name).
 
     It also matches, with no group, all that may hold such words without
     reading anything, so a scan steps over it: a filter's value is data. A
@@ -55,7 +56,7 @@ def _reads_in_text(dialect: Dialect) -> re.Pattern[str]:
     line_comment = r"--(?=\s)[^\n]*" if dialect.name == "mysql" else r"--[^\n]*"
     read = (
         r"""(?P<clause>\b(?:FROM|JOIN)\s+)(?P<quote>["`])(?P<name>[^"`\\]+)(?P=quote)"""
-        r"""(?!["`]|\s*\.)(?P<alias>\s+(?:AS\b|["`]))?"""
+        r"""(?!["`]|\s*\.)(?P<alias>\s+(?:AS\b|(?=["`])))?"""
     )
     skipped = [string, r'"(?:[^"]|"")*"', backquoted, line_comment, r"/\*.*?\*/"]
     return re.compile("|".join([read, *skipped]), re.IGNORECASE | re.DOTALL)

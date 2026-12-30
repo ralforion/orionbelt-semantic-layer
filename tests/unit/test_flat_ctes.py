@@ -161,6 +161,23 @@ def test_only_a_relation_is_renamed_in_text(dialect: str, kept: str) -> None:
     )
 
 
+@pytest.mark.parametrize("as_", ["", "AS "])
+def test_every_relation_of_a_join_is_renamed(as_: str) -> None:
+    """Oracle writes an alias without ``AS``. Its opening quote was taken with
+    the relation before it, and the scan read on from inside the name: the next
+    relation kept its old name, and read the statement's own CTE."""
+    text = (
+        f'SELECT "a"."x" + "b"."x" + "c"."x" AS "x" FROM "base" {as_}"a"'
+        f' JOIN "other" {as_}"b" ON 1 = 1 JOIN "other" {as_}"c" ON 1 = 1'
+    )
+    ctes = [CTE("base", _value(5)), CTE("other", _value(3)), CTE("t", RawSQL(sql=text))]
+    own = [CTE(name="base", query=_value(70)), CTE(name="other", query=_value(200))]
+    ast = _read(_read("t", ctes=ctes), "s", ctes=own)
+    flat = flat_ctes(ast, DUCKDB)
+    assert [c.name for c in flat.ctes] == ["base", "other", "base_2", "other_2", "t"]
+    assert _rows(flat) == _rows(ast) == [(11,)]
+
+
 def test_a_comment_is_no_relation() -> None:
     text = 'SELECT x -- it\'s FROM "base"\n/* JOIN "base" isn\'t */ FROM "base"'
     nested = _read("t", ctes=[CTE("base", _value(5)), CTE("t", RawSQL(sql=text))])
@@ -268,6 +285,23 @@ def test_no_dialect_nests_a_with(query: dict[str, Any], dialect: str) -> None:
     result = CompilationPipeline().compile(QueryObject.model_validate(query), _model(), dialect)
     assert _nested_withs(result.sql) == []
     assert result.sql_valid, result.warnings
+
+
+@pytest.mark.parametrize("dialect", DialectRegistry.available())
+def test_a_numbered_cte_reads_numbered_ctes(dialect: str) -> None:
+    """Two period comparisons, one of them the sort key: each CTE of the second
+    reads the second's, by every relation in its text."""
+    own = DialectRegistry.get(dialect)
+    query = QueryObject.model_validate(QUERIES["two period comparisons"])
+    sql = CompilationPipeline().compile(query, _model(), dialect).sql
+    names = ["date_range", "date_spine", "pop_base", "pop_compare"]
+    starts = [sql.index(f"{own.quote_identifier(f'{name}_2')} AS (") for name in names]
+    assert starts == sorted(starts)
+    second = sql[starts[0] : sql.index(own.quote_identifier("sorted_rows"), starts[-1])]
+    read = re.findall(r"\b(?:FROM|JOIN)\s+[\"`](\w+)", second)
+    for name in names[:-1]:
+        assert f"{name}_2" in read
+        assert name not in read
 
 
 @pytest.mark.parametrize(
