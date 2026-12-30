@@ -70,7 +70,7 @@ def sorted_conjuncts(conditions: Iterable[Expr], dialect: Dialect) -> list[Expr]
     parts = [
         _canonical(part, dialect) for condition in conditions for part in _conjuncts(condition)
     ]
-    return sorted(parts, key=dialect.compile_expr)
+    return sorted(parts, key=dialect.compile_condition)
 
 
 def _canonical(value: Any, dialect: Dialect) -> Any:

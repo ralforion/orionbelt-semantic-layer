@@ -40,6 +40,7 @@ from orionbelt.ast.nodes import (
     Select,
     UnaryOp,
 )
+from orionbelt.compiler.condition_order import key_sql
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.base import NestedConditionError
 from orionbelt.dialect.duckdb import DuckDBDialect
@@ -144,14 +145,14 @@ def test_a_long_chain_takes_no_stack(op: str, dialect: str) -> None:
 
 @pytest.mark.parametrize("dialect", DialectRegistry.available())
 @pytest.mark.parametrize("logic", ["and", "or"])
-def test_a_query_with_300_filters_compiles(logic: str, dialect: str) -> None:
-    filters = [{"field": "Name", "op": "!=", "value": f"n{i}"} for i in range(300)]
+def test_a_query_with_600_filters_compiles(logic: str, dialect: str) -> None:
+    filters = [{"field": "Name", "op": "!=", "value": f"n{i}"} for i in range(600)]
     query = {
         "select": {"dimensions": ["Name"], "measures": ["Revenue"]},
         "where": filters if logic == "and" else [{"logic": "or", "filters": filters}],
     }
     sql = CompilationPipeline().compile(QueryObject.model_validate(query), _model(), dialect).sql
-    assert all(f"'n{i}'" in sql for i in range(300))
+    assert all(f"'n{i}'" in sql for i in range(600))
 
 
 def test_a_condition_tested_for_true_again_and_again_is_written_once() -> None:
@@ -178,6 +179,19 @@ def test_conditions_compared_with_each_other_too_deep_are_refused() -> None:
             NUMBERS.compile_condition(nested(levels))
     # The next expression starts afresh.
     assert NUMBERS.compile_expr(GREATER) == NUMBERS_GREATER
+
+
+def test_a_deep_condition_beside_another_has_one_cache_key() -> None:
+    """The key sorts AND-ed conditions by their text: as conditions, for as a
+    value the deepest one allowed is a level too deep."""
+    deep: Expr = GREATER
+    for _ in range(5):
+        deep = BinaryOp(deep, "=", BinaryOp(FLAG, "=", FLAG))
+    keys = {
+        key_sql(Select(columns=[A], from_=From(source='"t"'), where=where), NUMBERS)
+        for where in (BinaryOp(deep, "AND", FLAG), BinaryOp(FLAG, "AND", deep))
+    }
+    assert len(keys) == 1
 
 
 def _boolean(rng: random.Random, depth: int) -> Expr:

@@ -10,7 +10,7 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ### Fixed
 
-- **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long enough list ran out of stack: a query with 300 filters failed on Oracle. A list of any length is now written in one pass.
+- **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long list ran out of stack: a query with 300 filters failed on Oracle, one with 400 on MySQL. They are now written in one pass, and a query takes at least 600 filters on every engine. Close to 1,000 can still fail in other steps.
 
 ## [3.4.0] - 2026-12-29
 
