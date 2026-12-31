@@ -23,6 +23,7 @@ the shared cache *plan* (key + TTL) lives here.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -35,6 +36,7 @@ from orionbelt.cache import (
 )
 from orionbelt.cache.protocol import Cache
 from orionbelt.cache.ttl import NoCacheReason, TtlResult
+from orionbelt.dialect.registry import DialectRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +100,11 @@ class CachePlan:
     datasource: str
 
 
+def is_nondeterministic(sql: str, dialect: str) -> tuple[bool, str | None]:
+    """:func:`is_nondeterministic_sql` of one statement written in *dialect*."""
+    return is_nondeterministic_sql(sql, DialectRegistry.get(dialect).quoted_text_pattern())
+
+
 def resolve_cache_plan(
     *,
     store: Any,
@@ -109,6 +116,7 @@ def resolve_cache_plan(
     cache_config: Any,
     datasource: str | None = None,
     max_ttl: float | None = None,
+    statements: Sequence[tuple[str, str]] | None = None,
 ) -> CachePlan:
     """Derive the shared cache key + TTL for a compiled query.
 
@@ -122,11 +130,16 @@ def resolve_cache_plan(
     connections are global per dialect today), NOT the session, so any session
     resolving to the same data source, model, dialect and compiled SQL shares
     entries.
+
+    ``statements`` are the queries that run, each with the dialect it is written
+    in, where ``sql`` is a key made of several: a federated query is cached only
+    if none of them reads the clock.
     """
     ds = datasource or implicit_datasource_key(dialect)
 
-    nondet, name = is_nondeterministic_sql(sql)
-    if nondet:
+    asked = (is_nondeterministic(*s) for s in statements or [(sql, dialect)])
+    name = next((name for nondet, name in asked if nondet), None)
+    if name is not None:
         logger.info("cache skipped for %s/%s: non-deterministic SQL (%s)", ds, model_id, name)
         return CachePlan(
             cacheable=False,
@@ -176,6 +189,7 @@ def cap_ttl(outcome: TtlResult, max_ttl: float, min_ttl_seconds: int) -> TtlResu
 __all__ = [
     "CachePlan",
     "cap_ttl",
+    "is_nondeterministic",
     "resolve_cache_plan",
     "resolve_effective_ttl",
 ]

@@ -22,7 +22,7 @@ import contextvars
 import functools
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -439,6 +439,7 @@ async def execute_query_with_cache(
     query: Any = None,
     executor: Executor | None = None,
     key_sql: str | None = None,
+    statements: Sequence[tuple[str, str]] | None = None,
     run: Callable[[], Awaitable[ExecutionResult]] | None = None,
     check_rows: Callable[[int], None] | None = None,
     expires_by: Callable[[], datetime | None] | None = None,
@@ -469,7 +470,8 @@ async def execute_query_with_cache(
     ``key_sql`` is what the key is built from when the compiled SQL alone
     does not identify the result, and ``run`` computes the result in place of
     executing that SQL: a federated query uses both (see
-    :func:`execute_federated_with_cache`). ``check_rows`` is called with the
+    :func:`execute_federated_with_cache`). ``statements`` are then the queries
+    ``run`` executes, each with its dialect. ``check_rows`` is called with the
     result's row count, on a hit and before a miss is stored, and may raise
     to refuse it: a result it refuses is never cached nor served.
     ``expires_by``, asked once the result is computed, is the moment the
@@ -514,6 +516,7 @@ async def execute_query_with_cache(
             cache_config=cache_config,
             datasource=ds,
             max_ttl=max_ttl,
+            statements=statements,
         )
         ds = plan.datasource
         cache_key = plan.cache_key
@@ -876,6 +879,10 @@ async def execute_federated_with_cache(
         declared_types=declared_types,
         query=query,
         key_sql=key_sql,
+        statements=[
+            (plan.combine_sql, plan.combine_dialect),
+            *((leg.sql, leg.dialect) for leg in plan.legs),
+        ],
         run=run_legs,
         expires_by=lambda: min(leg_expiries, default=None),
         max_ttl=max_ttl,

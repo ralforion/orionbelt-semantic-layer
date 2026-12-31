@@ -1373,6 +1373,24 @@ class Dialect(ABC):
     nulls_last_ascending: bool = True
     nulls_last_descending: bool = False
 
+    def quoted_text_pattern(self) -> str:
+        """A regular expression for the parts of this dialect's SQL that are data
+        or names, whatever words they hold: a string, a quoted name, a comment.
+
+        A string ends where the engine ends it: ``'a\\'`` is whole where quotes
+        are doubled, and goes on where a backslash escapes them. A scan that
+        guesses wrong takes the SQL after it for text.
+        """
+        string = r"'(?:[^']|'')*'"
+        if self.quote_string_literal("\\") != r"'\'":
+            string = r"'(?:[^'\\]|(?s:\\.)|'')*'"
+        backquoted = r"`(?:[^`]|``)*`"
+        if self.quote_identifier("`") == r"`\``":
+            backquoted = r"`(?:[^`\\]|(?s:\\.))*`"
+        # MySQL reads ``5--3`` as a subtraction.
+        line_comment = r"--(?=\s)[^\n]*" if self.name == "mysql" else r"--[^\n]*"
+        return "|".join([string, r'"(?:[^"]|"")*"', backquoted, line_comment, r"/\*(?s:.*?)\*/"])
+
     def quote_string_literal(self, value: str) -> str:
         """*value* as a quoted string literal for this engine.
 
