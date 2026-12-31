@@ -337,6 +337,10 @@ def test_oracle_pop_parents_without_children(vendor_oracle: VendorTarget) -> Non
     _assert_all(vendor_oracle)
 
 
+def test_mssql_pop_parents_without_children(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_pop_parents_without_children(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

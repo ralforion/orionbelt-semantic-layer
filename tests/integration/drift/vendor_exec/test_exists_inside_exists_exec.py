@@ -151,6 +151,10 @@ def test_oracle_exists_inside_exists(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_exists_inside_exists(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_exists_inside_exists(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

@@ -4,7 +4,7 @@
 
 """Vendor-execution fixtures (Phase A — local testcontainers).
 
-Spins up Postgres, MySQL, ClickHouse and Oracle containers once per
+Spins up Postgres, MySQL, ClickHouse, Oracle and SQL Server containers once per
 session and seeds each with the bundled commerce dataset. Each fixture
 yields a ``VendorTarget`` — a small dataclass the parametrized
 test consumes uniformly regardless of which engine is underneath.
@@ -50,6 +50,7 @@ from ._seed import (  # noqa: E402
 from ._seed import (  # noqa: E402
     seed_clickhouse,
     seed_duckdb,
+    seed_mssql,
     seed_mysql,
     seed_oracle,
     seed_postgres,
@@ -126,6 +127,12 @@ class VendorTarget:
         if DialectRegistry.get(self.dialect).dates_as_timestamps:
             return datetime.combine(value, time())
         return value
+
+    def create_as(self, table: str, select: str, options: str = "") -> str:
+        """The statement that makes *table* of the rows of *select*."""
+        if self.dialect == "mssql":
+            return f"SELECT * INTO {table} FROM ({select}) AS made"
+        return f"CREATE TABLE {table}{options} AS {select}"
 
     def rows_of(self, alias: str, column: str, values: list[int | None]) -> str:
         """A FROM-able source of one integer column holding *values*."""
@@ -383,6 +390,64 @@ def vendor_oracle() -> VendorTarget:
             yield VendorTarget(
                 name="oracle", dialect="oracle", execute=_execute, connection_env=env
             )
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# SQL Server
+# ---------------------------------------------------------------------------
+
+#: The oldest release ``ob-mssql`` connects to.
+MSSQL_IMAGE = "mcr.microsoft.com/mssql/server:2022-latest"
+
+
+@pytest.fixture(scope="session")
+def vendor_mssql() -> VendorTarget:
+    """SQL Server in a container, read through ``ob-mssql`` as OBSL reads it.
+
+    Starting it accepts Microsoft's licence terms for the image
+    (``ACCEPT_EULA``, which testcontainers sets). Not encrypted: the server's
+    certificate is one it made itself, which python-tds cannot accept.
+
+    ``ob-mssql`` reads through the ADBC driver where that is installed. With
+    ``ADBC_DRIVER_PATH`` set it has to be, so that a run meant for it never
+    passes on python-tds.
+    """
+    ob_mssql = pytest.importorskip("ob_mssql", reason="ob-mssql required for mssql vendor exec")
+    mssql_containers = pytest.importorskip(
+        "testcontainers.community.mssql", reason="testcontainers' SQL Server module required"
+    )
+    container = mssql_containers.SqlServerContainer(
+        MSSQL_IMAGE, password="Obsl_vendor_exec1"
+    ).with_env("MSSQL_MEMORY_LIMIT_MB", "2048")
+    with container as ms:
+        host, port = ms.get_container_host_ip(), int(ms.get_exposed_port(1433))
+        sign_in = {"user": ms.username, "password": ms.password, "encrypt": False}
+        backend = "adbc" if os.environ.get("ADBC_DRIVER_PATH") else None
+        with ob_mssql.connect(host, port=port, autocommit=True, **sign_in) as admin:
+            admin.cursor().execute("CREATE DATABASE obsl")
+        conn = ob_mssql.connect(
+            host, port=port, database="obsl", autocommit=True, backend=backend, **sign_in
+        )
+        seed_mssql(conn)
+
+        def _execute(sql: str) -> list[dict[str, Any]]:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+
+        env = {
+            "MSSQL_HOST": host,
+            "MSSQL_PORT": str(port),
+            "MSSQL_DATABASE": "obsl",
+            "MSSQL_USER": ms.username,
+            "MSSQL_PASSWORD": ms.password,
+            "MSSQL_ENCRYPT": "false",
+        }
+        try:
+            yield VendorTarget(name="mssql", dialect="mssql", execute=_execute, connection_env=env)
         finally:
             conn.close()
 

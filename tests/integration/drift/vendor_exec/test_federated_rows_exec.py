@@ -184,6 +184,7 @@ MEASURES = [
 
 # int, decimal(18, 2), double, string
 TYPES = {
+    "mssql": ("BIGINT", "DECIMAL(18,2)", "FLOAT", "VARCHAR(20)"),
     "postgres": ("BIGINT", "NUMERIC(18,2)", "DOUBLE PRECISION", "VARCHAR(20)"),
     "mysql": ("SIGNED", "DECIMAL(18,2)", "DOUBLE", "CHAR"),
     "snowflake": ("BIGINT", "NUMBER(18,2)", "DOUBLE", "VARCHAR"),
@@ -427,6 +428,10 @@ def test_postgres_federated_rows(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_federated_rows(vendor_oracle: VendorTarget) -> None:
     _assert_exact(vendor_oracle)
+
+
+def test_mssql_federated_rows(vendor_mssql: VendorTarget) -> None:
+    _assert_exact(vendor_mssql)
 
 
 def test_mysql_federated_rows(vendor_mysql: VendorTarget) -> None:

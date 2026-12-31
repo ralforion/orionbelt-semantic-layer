@@ -123,6 +123,8 @@ def _assert_substring(target: VendorTarget) -> None:
     own = engine._SCALAR_FUNCTION_NAMES.get("substring", "SUBSTRING")
     for call, native in COMPUTED:
         sql = engine.compile_expr(parse_expression(tokenize_metric_formula(call)))
+        if target.dialect == "mssql" and native.count(",") == 1:
+            native += ", 8000"  # its own call takes a length
         # By position: Oracle hands back the names in upper case.
         ours, theirs = target.execute(f"SELECT {sql} AS ours, {own}({native}) AS own")[0].values()
         if ours != theirs:
@@ -136,6 +138,7 @@ def _assert_substring(target: VendorTarget) -> None:
     [
         "vendor_duckdb",
         "vendor_postgres",
+        "vendor_mssql",
         "vendor_oracle",
         "vendor_mysql",
         "vendor_clickhouse",

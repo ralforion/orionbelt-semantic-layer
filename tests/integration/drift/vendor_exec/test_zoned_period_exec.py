@@ -658,6 +658,7 @@ FROM_SECONDS = {
         "TO_TIMESTAMP('1970-01-01', 'YYYY-MM-DD')"
         " + NUMTODSINTERVAL(1700000000 + LENGTH({Event}), 'SECOND')"
     ),
+    "mssql": "DATETIME2FROMPARTS(2023, 11, 14, 22, 13, 20 + LENGTH({Event}), 0, 0)",
     "postgres": "TO_TIMESTAMP(1700000000 + LENGTH({Event}))",
     "snowflake": "TO_TIMESTAMP_TZ(1700000000 + LENGTH({Event}))",
 }
@@ -748,6 +749,7 @@ FROM_A_CLOCK = {
     "duckdb": "timezone('Europe/Berlin', {At})",
     "mysql": "TIMESTAMP({At})",
     "oracle": "FROM_TZ({At}, 'Europe/Berlin')",
+    "mssql": "TODATETIMEOFFSET({At}, '+01:00')",
     "postgres": "timezone('Europe/Berlin', {At})",
     "snowflake": "CONVERT_TIMEZONE('UTC', {At})",
 }

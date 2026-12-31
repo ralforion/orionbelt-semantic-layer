@@ -183,6 +183,10 @@ def test_oracle_rollup_coalesced(vendor_oracle: VendorTarget) -> None:
     _assert_coalesced(vendor_oracle)
 
 
+def test_mssql_rollup_coalesced(vendor_mssql: VendorTarget) -> None:
+    _assert_coalesced(vendor_mssql)
+
+
 def test_mysql_rollup_coalesced(vendor_mysql: VendorTarget) -> None:
     _assert_coalesced(vendor_mysql)
 

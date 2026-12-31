@@ -81,6 +81,7 @@ def _assert_empty_text(target: VendorTarget) -> None:
     [
         "vendor_duckdb",
         "vendor_postgres",
+        "vendor_mssql",
         "vendor_oracle",
         "vendor_mysql",
         "vendor_clickhouse",

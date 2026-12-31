@@ -178,7 +178,7 @@ def _value_measures() -> str:
 #: A document only Postgres's ``json`` holds: ``jsonb`` refuses the character and the number.
 OTHER_JSON = {("postgres", "JSON"): r'{"a": "\u0000", "b": 1e999999}'}
 
-DECIMALS = {"postgres": "NUMERIC", "bigquery": "NUMERIC"}
+DECIMALS = {"mssql": "DECIMAL", "postgres": "NUMERIC", "bigquery": "NUMERIC"}
 
 
 def _assert_counts_values(target: VendorTarget, column_type: str, kind: str) -> None:
@@ -232,6 +232,7 @@ VENDORS = [
     "postgres",
     "mysql",
     "clickhouse",
+    "mssql",
     "oracle",
     "snowflake",
     "bigquery",
@@ -267,7 +268,9 @@ def test_bigquery_counts_values(vendor_bigquery: VendorTarget) -> None:
     _assert_counts_values(vendor_bigquery, "STRING", "json")
 
 
-@pytest.mark.parametrize("vendor", ["clickhouse", "oracle", "snowflake", "databricks", "dremio"])
+@pytest.mark.parametrize(
+    "vendor", ["clickhouse", "mssql", "oracle", "snowflake", "databricks", "dremio"]
+)
 def test_the_others_count_values(vendor: str, request: pytest.FixtureRequest) -> None:
     """A JSON is a text to these."""
     target: VendorTarget = request.getfixturevalue(f"vendor_{vendor}")

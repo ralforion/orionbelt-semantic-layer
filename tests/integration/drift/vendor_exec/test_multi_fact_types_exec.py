@@ -88,6 +88,7 @@ BOOLEANS = {
     "bigquery": ("BOOL", "true", "false"),
     "clickhouse": ("Bool", "true", "false"),
     "mysql": ("SIGNED", "1", "0"),
+    "mssql": ("BIT", "1", "0"),
 }
 
 
@@ -134,6 +135,9 @@ def _assert_same_beside_another_fact(target: VendorTarget) -> None:
     names = list(MEASURES)
     if target.dialect in ("bigquery", "dremio"):  # they list no dates, alone either
         names = [name for name in names if not name.endswith("List")]
+    if target.dialect == "mssql":  # nor a distinct list
+        distinct = {n for n, parts in MEASURES.items() if "distinct: true" in parts[2]}
+        names = [n for n in names if MEASURES[n][1] != "listagg" or n not in distinct]
     others = ["Refunds", "Buyers"]
     (alone,), (beside,) = (
         _run(target, model, QueryObject.model_validate({"select": {"measures": measures}}))
@@ -151,6 +155,7 @@ VENDORS = [
     "postgres",
     "mysql",
     "clickhouse",
+    "mssql",
     "oracle",
     "bigquery",
     "snowflake",
@@ -289,7 +294,8 @@ def _lists(target: VendorTarget, measures: dict[str, str | None]) -> None:
             assert row[name.lower()] == expected, (name, others)
 
 
-@pytest.mark.parametrize("vendor", VENDORS)
+# SQL Server has no distinct list.
+@pytest.mark.parametrize("vendor", [v for v in VENDORS if v != "mssql"])
 def test_a_filtered_distinct_list_keeps_its_order(
     vendor: str, request: pytest.FixtureRequest
 ) -> None:

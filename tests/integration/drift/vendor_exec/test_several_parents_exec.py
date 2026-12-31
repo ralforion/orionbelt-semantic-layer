@@ -163,6 +163,10 @@ def test_oracle_several_parents(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_several_parents(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_several_parents(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

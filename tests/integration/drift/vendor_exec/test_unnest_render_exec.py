@@ -41,6 +41,9 @@ SOURCES = {
     "duckdb": """(SELECT 1 AS @ID@, 100 AS @COST@,
                          [{'Key':'team','Value':'core'},{'Key':'env','Value':'prod'}] AS @LABELS@
                   UNION ALL SELECT 2, 50, [])""",
+    "mssql": """(SELECT 1 AS @ID@, 100 AS @COST@,
+                        '[{"Key":"team","Value":"core"},{"Key":"env","Value":"prod"}]' AS @LABELS@
+                 UNION ALL SELECT 2, 50, '[]')""",
     "postgres": """(SELECT 1 AS @ID@, 100 AS @COST@,
                            ARRAY[ROW('team','core'),ROW('env','prod')]::kvpair[] AS @LABELS@
                     UNION ALL SELECT 2, 50, ARRAY[]::kvpair[])""",
@@ -135,6 +138,10 @@ def test_postgres_unnest(vendor_postgres: VendorTarget) -> None:
     _assert_both_forms(vendor_postgres)
 
 
+def test_mssql_unnest(vendor_mssql: VendorTarget) -> None:
+    _assert_both_forms(vendor_mssql)
+
+
 def test_mysql_unnest(vendor_mysql: VendorTarget) -> None:
     _assert_both_forms(vendor_mysql)
 
@@ -211,6 +218,11 @@ NESTED_DDL = {
         "Ancestors STRUCT(DisplayName VARCHAR)[]))",
         "INSERT INTO nested_probe VALUES ({'Id':'p1','Ancestors':[{'DisplayName':'Eng'}]})",
     ],
+    "mssql": [
+        "DROP TABLE IF EXISTS nested_probe",
+        "CREATE TABLE nested_probe (x_Project NVARCHAR(MAX))",
+        """INSERT INTO nested_probe VALUES ('{"Id":"p1","Ancestors":[{"DisplayName":"Eng"}]}')""",
+    ],
     "postgres": [
         "DROP TABLE IF EXISTS nested_probe",
         "DROP TYPE IF EXISTS anc CASCADE",
@@ -267,6 +279,10 @@ def test_duckdb_dotted_path(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_dotted_path(vendor_postgres: VendorTarget) -> None:
     _assert_dotted_path(vendor_postgres)
+
+
+def test_mssql_dotted_path(vendor_mssql: VendorTarget) -> None:
+    _assert_dotted_path(vendor_mssql)
 
 
 def test_clickhouse_dotted_path(vendor_clickhouse: VendorTarget) -> None:

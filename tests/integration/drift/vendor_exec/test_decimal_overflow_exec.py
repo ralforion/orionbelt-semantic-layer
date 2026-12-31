@@ -206,6 +206,10 @@ def test_oracle_decimal_overflow(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_decimal_overflow(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_decimal_overflow(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

@@ -191,6 +191,10 @@ def test_oracle_inherited_metric_type(vendor_oracle: VendorTarget) -> None:
     assert _wrong(vendor_oracle) == []
 
 
+def test_mssql_inherited_metric_type(vendor_mssql: VendorTarget) -> None:
+    assert _wrong(vendor_mssql) == []
+
+
 def test_mysql_inherited_metric_type(vendor_mysql: VendorTarget) -> None:
     assert _wrong(vendor_mysql) == []
 

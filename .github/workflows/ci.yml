@@ -116,7 +116,7 @@ jobs:
   # The live tests run against real engines, and the jobs above reach none, so
   # a type that one engine's driver gets wrong was invisible to CI. From 2.27.0
   # to 3.3.0 a Postgres NUMERIC reached format=arrow clients as text and every
-  # run here passed. Postgres, ClickHouse and Oracle need no credentials:
+  # run here passed. Postgres, ClickHouse, Oracle and SQL Server need no credentials:
   # testcontainers starts them on the runner's Docker, as it does locally.
   live:
     name: live tests (${{ matrix.name }})
@@ -140,6 +140,14 @@ jobs:
           # every vendor test with an Oracle run, read through ob-oracle.
           - name: Oracle
             tests: tests/integration/drift/vendor_exec -k oracle
+          # SQL Server 2022 Developer edition, whose licence terms the container
+          # accepts (ACCEPT_EULA=Y; not for production): once with each client
+          # ob-mssql reads through.
+          - name: SQL Server, python-tds
+            tests: tests/integration/drift/vendor_exec -k mssql
+          - name: SQL Server, ADBC
+            tests: tests/integration/drift/vendor_exec -k mssql
+            adbc: mssql
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -158,6 +166,13 @@ jobs:
       # generated rather than committed (deterministic: a fixed seed).
       - name: Build the seed database
         run: uv run python scripts/build_demo_duckdb.py
+
+      # The driver library the Docker images ship, by the same script.
+      - name: Install the ADBC driver
+        if: ${{ matrix.adbc }}
+        run: |
+          uv run python scripts/install_adbc_driver.py "$RUNNER_TEMP/adbc" ${{ matrix.adbc }}
+          echo "ADBC_DRIVER_PATH=$RUNNER_TEMP/adbc/drivers" >> "$GITHUB_ENV"
 
       - name: Run the ${{ matrix.name }} live tests
         run: uv run pytest -m docker ${{ matrix.tests }} --tb=short -q

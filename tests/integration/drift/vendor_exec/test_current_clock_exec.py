@@ -118,6 +118,10 @@ def test_oracle_clock(vendor_oracle: VendorTarget) -> None:
     _assert_clock(vendor_oracle)
 
 
+def test_mssql_clock(vendor_mssql: VendorTarget) -> None:
+    _assert_clock(vendor_mssql)
+
+
 def test_mysql_clock(vendor_mysql: VendorTarget) -> None:
     _assert_clock(vendor_mysql)
 
@@ -146,6 +150,7 @@ def test_dremio_clock(vendor_dremio: VendorTarget) -> None:
     "fixture",
     [
         "vendor_duckdb",
+        "vendor_mssql",
         "vendor_postgres",
         "vendor_mysql",
         "vendor_clickhouse",

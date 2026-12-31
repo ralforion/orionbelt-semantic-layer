@@ -591,6 +591,27 @@ def test_oracle_exact_variance(vendor_oracle: VendorTarget) -> None:
     assert _variance_mismatches(found, groups, measures, native) == []
 
 
+def test_mssql_exact_variance(vendor_mssql: VendorTarget) -> None:
+    """SQL Server's own computes in a double. The groups stay under 10^13 units:
+    with a value past them, whose sum of squares could pass 38 digits, a group
+    keeps SQL Server's own."""
+    groups = _paired_groups()
+    measures = [f"{c} {a}" for c in COLUMNS for a in AGGREGATIONS]
+    model = _model().replace("    code: variance_values\n    schema: $scratch\n", "    code: t\n")
+    store = ModelStore()
+    query = QueryObject.model_validate({"select": {"dimensions": ["Label"], "measures": measures}})
+    sql = store.compile_query(store.load_model(model).model_id, query, "mssql").sql
+    rows = " UNION ALL ".join(
+        f"SELECT CAST('{label}' AS VARCHAR(8)) AS l, "
+        + ", ".join(f"{_literal(group[c][i], c)} AS {c.lower()}" for c in COLUMNS)
+        for label, group in groups.items()
+        for i in range(len(group["X"]))
+    )
+    assert "WITH" not in sql
+    found = vendor_mssql.execute(f"WITH t AS ({rows})\n{sql}")
+    assert _variance_mismatches(found, groups, measures) == []
+
+
 def test_oracle_exact_paired_statistics(vendor_oracle: VendorTarget) -> None:
     """Oracle's own covariances, correlation and regressions were wrong from the
     6th digit over values out to 10^17, as its variance was: the groups short

@@ -99,6 +99,10 @@ def test_oracle_numeric_text_casts_to_its_value(vendor_oracle: VendorTarget) -> 
     _assert_numeric_text_casts_to_its_value(vendor_oracle)
 
 
+def test_mssql_numeric_text_casts_to_its_value(vendor_mssql: VendorTarget) -> None:
+    _assert_numeric_text_casts_to_its_value(vendor_mssql)
+
+
 def test_mysql_numeric_text_casts_to_its_value(vendor_mysql: VendorTarget) -> None:
     _assert_numeric_text_casts_to_its_value(vendor_mysql)
 
@@ -129,6 +133,10 @@ def test_postgres_every_cast_target_executes(vendor_postgres: VendorTarget) -> N
 
 def test_oracle_every_cast_target_executes(vendor_oracle: VendorTarget) -> None:
     _assert_every_target_executes(vendor_oracle)
+
+
+def test_mssql_every_cast_target_executes(vendor_mssql: VendorTarget) -> None:
+    _assert_every_target_executes(vendor_mssql)
 
 
 def test_mysql_every_cast_target_executes(vendor_mysql: VendorTarget) -> None:

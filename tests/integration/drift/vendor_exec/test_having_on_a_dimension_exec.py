@@ -35,6 +35,7 @@ VENDORS = [
     "snowflake",
     "databricks",
     "dremio",
+    "mssql",
     "oracle",
 ]
 TABLE = "having_bucket"

@@ -179,6 +179,10 @@ def test_oracle_order_by_unselected(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_order_by_unselected(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_order_by_unselected(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

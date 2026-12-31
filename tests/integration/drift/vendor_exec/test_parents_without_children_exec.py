@@ -273,6 +273,10 @@ def test_oracle_parents_without_children(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_parents_without_children(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_parents_without_children(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 
@@ -309,6 +313,10 @@ def test_oracle_parents_without_children_rolled_up(vendor_oracle: VendorTarget) 
     _assert_rolled_up(vendor_oracle)
 
 
+def test_mssql_parents_without_children_rolled_up(vendor_mssql: VendorTarget) -> None:
+    _assert_rolled_up(vendor_mssql)
+
+
 def test_mysql_parents_without_children_rolled_up(vendor_mysql: VendorTarget) -> None:
     _assert_rolled_up(vendor_mysql)
 
@@ -343,6 +351,10 @@ def test_postgres_metrics_over_order_values(vendor_postgres: VendorTarget) -> No
 
 def test_oracle_metrics_over_order_values(vendor_oracle: VendorTarget) -> None:
     _assert_metrics_over_order_values(vendor_oracle)
+
+
+def test_mssql_metrics_over_order_values(vendor_mssql: VendorTarget) -> None:
+    _assert_metrics_over_order_values(vendor_mssql)
 
 
 def test_mysql_metrics_over_order_values(vendor_mysql: VendorTarget) -> None:
@@ -393,6 +405,10 @@ def test_postgres_total_alone_keeps_the_null_group(vendor_postgres: VendorTarget
 
 def test_oracle_total_alone_keeps_the_null_group(vendor_oracle: VendorTarget) -> None:
     _assert_total_alone(vendor_oracle)
+
+
+def test_mssql_total_alone_keeps_the_null_group(vendor_mssql: VendorTarget) -> None:
+    _assert_total_alone(vendor_mssql)
 
 
 def test_mysql_total_alone_keeps_the_null_group(vendor_mysql: VendorTarget) -> None:

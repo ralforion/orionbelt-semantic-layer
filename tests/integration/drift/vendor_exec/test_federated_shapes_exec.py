@@ -181,6 +181,7 @@ EMPLOYEES = [(1, "Ann"), (2, "bob"), (3, "Cid")]
 
 # int, decimal(18, 2), string, date
 TYPES = {
+    "mssql": ("BIGINT", "DECIMAL(18,2)", "VARCHAR(20)", "DATE"),
     "postgres": ("BIGINT", "NUMERIC(18,2)", "VARCHAR(20)", "DATE"),
     "mysql": ("SIGNED", "DECIMAL(18,2)", "CHAR", "DATE"),
     "snowflake": ("BIGINT", "NUMBER(18,2)", "VARCHAR", "DATE"),
@@ -751,6 +752,8 @@ def _wrong_shapes(
     federated_id = store.load_model(_model(True, static)).model_id
     wrong = []
     for name, raw in queries.items():
+        if target.dialect == "mssql" and "Median Order" in str(raw):
+            continue  # it has no median
         query = QueryObject.model_validate(raw)
         single = store.compile_query(single_id, query, target.dialect)
         plan = store.compile_query(federated_id, query, target.dialect).federation
@@ -779,6 +782,10 @@ def test_postgres_federated_shapes(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_federated_shapes(vendor_oracle: VendorTarget) -> None:
     _assert_shapes(vendor_oracle)
+
+
+def test_mssql_federated_shapes(vendor_mssql: VendorTarget) -> None:
+    _assert_shapes(vendor_mssql)
 
 
 def test_mysql_federated_shapes(vendor_mysql: VendorTarget) -> None:

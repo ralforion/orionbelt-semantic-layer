@@ -195,6 +195,10 @@ def test_oracle_exact_avg(vendor_oracle: VendorTarget) -> None:
     _assert_exact_average(vendor_oracle)
 
 
+def test_mssql_exact_avg(vendor_mssql: VendorTarget) -> None:
+    _assert_exact_average(vendor_mssql)
+
+
 def test_mysql_exact_avg(vendor_mysql: VendorTarget) -> None:
     _assert_exact_average(vendor_mysql)
 

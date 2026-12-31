@@ -36,6 +36,10 @@ MODEL = (
     aggregation: median
     resultType: float
     total: true
+  Largest Total:
+    columns: [{dataObject: Sales, column: Amount}]
+    aggregation: max
+    total: true
   Cities Total:
     columns: [{dataObject: Sales, column: City}]
     aggregation: count_distinct
@@ -46,6 +50,7 @@ MODEL = (
     total: true
 metrics:
   Median per Revenue: {expression: "{[Median Total]} / {[Revenue]}"}
+  Largest per Revenue: {expression: "{[Largest Total]} / {[Revenue]}"}
 """
 )
 
@@ -106,21 +111,24 @@ def _assert_totals(target: VendorTarget) -> None:
             if got != want:
                 wrong.append(f"{grouping} {row['region']}, {row['city']}, {flags}: {got} != {want}")
 
+    # SQL Server has no median: its largest total, computed apart as well.
+    middle = "Largest Total" if target.dialect == "mssql" else "Median Total"
     query = {
         "select": {
             "dimensions": ["Region"],
-            "measures": ["Median Total", "Cities Total", "Revenue Any Region"],
+            "measures": [middle, "Cities Total", "Revenue Any Region"],
         },
         "where": IN_N_AND_S,
     }
+    kept = [r[3] for r in KEPT]
     for row in _run(target, query):
         got = (
-            _number(row["median total"]),
+            _number(row[middle.lower()]),
             _number(row["cities total"]),
             _number(row["revenue any region"]),
         )
         want = (
-            Decimal(str(statistics.median(r[3] for r in KEPT))),
+            Decimal(str((max if target.dialect == "mssql" else statistics.median)(kept))),
             Decimal(len({r[2] for r in KEPT})),
             Decimal(sum(r[3] for r in ROWS if r[1] == row["region"])),
         )
@@ -128,7 +136,7 @@ def _assert_totals(target: VendorTarget) -> None:
             wrong.append(f"by region {row['region']}: {got} != {want}")
     # An averaged total, and a metric over a total computed apart, were refused
     # beside a filter context: each reads as it does without one.
-    shown = ["Average Total", "Median per Revenue", "Revenue"]
+    shown = ["Average Total", f"{middle.split()[0]} per Revenue", "Revenue"]
     for grouping in [None, "rollup"] + ([] if target.dialect == "mysql" else ["cube"]):
         dimensions = ["Region"] if grouping is None else ["Region", "City"]
         alone: dict[str, Any] = {
@@ -159,6 +167,10 @@ def test_postgres_total_beside_filter_context(vendor_postgres: VendorTarget) -> 
 
 def test_oracle_total_beside_filter_context(vendor_oracle: VendorTarget) -> None:
     _assert_totals(vendor_oracle)
+
+
+def test_mssql_total_beside_filter_context(vendor_mssql: VendorTarget) -> None:
+    _assert_totals(vendor_mssql)
 
 
 def test_mysql_total_beside_filter_context(vendor_mysql: VendorTarget) -> None:

@@ -75,6 +75,7 @@ FILTERS = [
 
 # int, string
 TYPES = {
+    "mssql": ("BIGINT", "VARCHAR(10)"),
     "postgres": ("BIGINT", "VARCHAR(10)"),
     "mysql": ("SIGNED", "CHAR"),
     "snowflake": ("BIGINT", "VARCHAR"),
@@ -188,6 +189,10 @@ def test_postgres_rollup_filter_context(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_rollup_filter_context(vendor_oracle: VendorTarget) -> None:
     _assert_subtotals(vendor_oracle)
+
+
+def test_mssql_rollup_filter_context(vendor_mssql: VendorTarget) -> None:
+    _assert_subtotals(vendor_mssql)
 
 
 def test_mysql_rollup_filter_context(vendor_mysql: VendorTarget) -> None:

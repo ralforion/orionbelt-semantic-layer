@@ -148,7 +148,7 @@ These are refused with an error that names them:
 | Functions nested in each other so deep that one becomes more than 100,000 characters of SQL, such as four `split_part` in each other | Compute a part of the expression in a view |
 | `position` of a text of more than 4,000 characters. One read from a column is an error from SQL Server when the query runs | `starts_with` and `ends_with` take a text of any length |
 
-The standard deviation or variance of a `FLOAT` column whose values are large and close together (10^9 + 0 to 9) can be 0, as SQL Server computes it. That of an integer or decimal column is exact: declare the column's type.
+The standard deviation or variance of a `FLOAT` column whose values are large and close together (10^9 + 0 to 9) can be 0, as SQL Server computes it. That of an integer or decimal column is exact while every value has at most 13 digits, its decimal places counted: declare the column's type. With longer values, SQL Server's own result is returned, which can be 0 in the same way.
 
 ## Capabilities Matrix
 

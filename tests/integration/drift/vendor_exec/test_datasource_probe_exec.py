@@ -249,6 +249,7 @@ def _assert_probe(target: VendorTarget, monkeypatch: pytest.MonkeyPatch) -> None
 #: Where a string times a number fails: while planning (a zero-row error), only
 #: on a value (a sample warning), or not at all.
 STRING_TIMES_NUMBER = {
+    "mssql": "plan",
     "postgres": "plan",
     "clickhouse": "plan",
     "bigquery": "plan",
@@ -337,6 +338,34 @@ def test_oracle_probe(vendor_oracle: VendorTarget, monkeypatch: pytest.MonkeyPat
         '> 75", abstractType: boolean', '* 0.5", abstractType: boolean'
     )
     assert _driver_findings(vendor_oracle, monkeypatch, fraction) == [
+        ("DATASOURCE_TYPE_MISMATCH", f"{columns}.Is Costly.abstractType")
+    ]
+
+
+def test_mssql_probe(vendor_mssql: VendorTarget, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the fixture's connection and OBSL's own driver, with a sample too;
+    a misspelled column, a wrong type and a fraction declared a boolean are
+    reported."""
+    _create(vendor_mssql, "probe_flat", [("id", 0), ("cost", 1)], [("a", 50.0), ("b", 100.0)])
+    assert _findings(vendor_mssql, monkeypatch, FLAT_MODEL_YAML) == []
+    assert _driver_findings(vendor_mssql, monkeypatch, FLAT_MODEL_YAML) == []
+    assert _driver_findings(vendor_mssql, monkeypatch, FLAT_MODEL_YAML, "100") == []
+
+    columns = "dataObjects.Charges.columns"
+    missing = FLAT_MODEL_YAML.replace("code: cost,", "code: costs,")
+    assert _driver_findings(vendor_mssql, monkeypatch, missing) == [
+        ("DATASOURCE_COLUMN_MISSING", f"{columns}.Cost.code"),
+        ("DATASOURCE_EXPRESSION_FAILED", f"{columns}.Net Cost.expression"),
+        ("DATASOURCE_EXPRESSION_FAILED", f"{columns}.Is Costly.expression"),
+    ]
+    wrong = FLAT_MODEL_YAML.replace('0.8", abstractType: float', '0.8", abstractType: string')
+    assert _driver_findings(vendor_mssql, monkeypatch, wrong) == [
+        ("DATASOURCE_TYPE_MISMATCH", f"{columns}.Net Cost.abstractType")
+    ]
+    fraction = FLAT_MODEL_YAML.replace(
+        '> 75", abstractType: boolean', '* 0.5", abstractType: boolean'
+    )
+    assert _driver_findings(vendor_mssql, monkeypatch, fraction) == [
         ("DATASOURCE_TYPE_MISMATCH", f"{columns}.Is Costly.abstractType")
     ]
 

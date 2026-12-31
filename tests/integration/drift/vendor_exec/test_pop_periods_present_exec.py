@@ -213,6 +213,10 @@ def test_oracle_pop_periods_present(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_pop_periods_present(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_pop_periods_present(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

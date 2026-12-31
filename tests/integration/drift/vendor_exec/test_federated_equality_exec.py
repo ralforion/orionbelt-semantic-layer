@@ -100,6 +100,7 @@ KINDS = [("A", "first"), ("É", "accent"), ("SS", "double"), ("B", "plain"), ("A
 
 # string, float, int
 TYPES = {
+    "mssql": ("VARCHAR(10)", "FLOAT", "INTEGER"),
     "postgres": ("VARCHAR(10)", "DOUBLE PRECISION", "INTEGER"),
     "mysql": ("CHAR", "DOUBLE", "SIGNED"),
     "snowflake": ("VARCHAR", "DOUBLE", "INTEGER"),
@@ -273,6 +274,10 @@ def test_postgres_federated_equality(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_federated_equality(vendor_oracle: VendorTarget) -> None:
     _assert_equality(vendor_oracle)
+
+
+def test_mssql_federated_equality(vendor_mssql: VendorTarget) -> None:
+    _assert_equality(vendor_mssql)
 
 
 def test_mysql_federated_equality(vendor_mysql: VendorTarget) -> None:

@@ -151,6 +151,10 @@ def test_oracle_grained_filter(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_grained_filter(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_grained_filter(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

@@ -132,7 +132,12 @@ SCALE_ROWS = [("north", "0.45", "0.05", "5.00", "1.0")] * 2
 def _decimal(dialect: str, precision: int, scale: int) -> str:
     if dialect == "bigquery":
         return "BIGNUMERIC"
-    name = {"postgres": "NUMERIC", "clickhouse": "Decimal", "snowflake": "NUMBER"}
+    name = {
+        "mssql": "DECIMAL",
+        "postgres": "NUMERIC",
+        "clickhouse": "Decimal",
+        "snowflake": "NUMBER",
+    }
     return f"{name.get(dialect, 'DECIMAL')}({precision}, {scale})"
 
 
@@ -359,6 +364,10 @@ def test_postgres_decimal_division(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_decimal_division(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
+
+
+def test_mssql_decimal_division(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
 
 
 def test_mysql_decimal_division(vendor_mysql: VendorTarget) -> None:

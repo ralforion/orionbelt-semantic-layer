@@ -151,6 +151,13 @@ def test_oracle_key_maps(vendor_oracle: VendorTarget) -> None:
     _assert_mapped(vendor_oracle)
 
 
+@pytest.mark.skip(
+    reason="SQL Server's fact legs join no key map yet (pushes_key_maps): not measured there"
+)
+def test_mssql_key_maps(vendor_mssql: VendorTarget) -> None:
+    _assert_mapped(vendor_mssql)
+
+
 def test_mysql_key_maps(vendor_mysql: VendorTarget) -> None:
     _assert_mapped(vendor_mysql)
 

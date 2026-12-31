@@ -107,6 +107,7 @@ MEASURES = {
 
 # int, decimal(18, 2), decimal(18, 3), string
 TYPES = {
+    "mssql": ("BIGINT", "DECIMAL(18,2)", "DECIMAL(18,3)", "VARCHAR(20)"),
     "postgres": ("BIGINT", "NUMERIC(18,2)", "NUMERIC(18,3)", "VARCHAR(20)"),
     "mysql": ("SIGNED", "DECIMAL(18,2)", "DECIMAL(18,3)", "CHAR"),
     "snowflake": ("BIGINT", "NUMBER(18,2)", "NUMBER(18,3)", "VARCHAR"),
@@ -246,6 +247,10 @@ def test_postgres_federated_statistics(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_federated_statistics(vendor_oracle: VendorTarget) -> None:
     _assert_exact(vendor_oracle)
+
+
+def test_mssql_federated_statistics(vendor_mssql: VendorTarget) -> None:
+    _assert_exact(vendor_mssql)
 
 
 def test_oracle_a_negative_scale(vendor_oracle: VendorTarget) -> None:

@@ -136,6 +136,11 @@ def test_oracle_float_measure(vendor_oracle: VendorTarget, case: str) -> None:
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
+def test_mssql_float_measure(vendor_mssql: VendorTarget, case: str) -> None:
+    _assert_case(vendor_mssql, case)
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
 def test_mysql_float_measure(vendor_mysql: VendorTarget, case: str) -> None:
     _assert_case(vendor_mysql, case)
 

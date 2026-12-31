@@ -61,6 +61,7 @@ TABLE = "surfaces_agree"
 #: A column stored without a zone, as each engine spells one; the rest as MOMENT.
 NAIVE = {
     "duckdb": "TIMESTAMP",
+    "mssql": "DATETIME2",
     "postgres": "TIMESTAMP",
     "databricks": "TIMESTAMP_NTZ",
     "bigquery": "DATETIME",
@@ -459,18 +460,14 @@ def create_served(
         path = server.workdir / f"{table}.duckdb"
         conn = duckdb.connect(str(path))
 
-        class File:
-            dialect = "duckdb"
+        def execute(sql: str) -> list[dict[str, Any]]:
+            cursor = conn.execute(sql)
+            if not cursor.description:
+                raise TypeError
+            names = [d[0] for d in cursor.description]
+            return [dict(zip(names, r, strict=True)) for r in cursor.fetchall()]
 
-            @staticmethod
-            def execute(sql: str) -> list[dict[str, Any]]:
-                cursor = conn.execute(sql)
-                if not cursor.description:
-                    raise TypeError
-                names = [d[0] for d in cursor.description]
-                return [dict(zip(names, r, strict=True)) for r in cursor.fetchall()]
-
-        _create(File, table, columns, rows)  # type: ignore[arg-type]
+        _create(VendorTarget("duckdb", "duckdb", execute), table, columns, rows)
         conn.close()
         server.env["DUCKDB_DATABASE"] = str(path)
         return ""

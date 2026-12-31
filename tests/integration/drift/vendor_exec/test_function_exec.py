@@ -93,6 +93,12 @@ def test_oracle_function_exec(spec: FunctionSpec, vendor_oracle: VendorTarget) -
 
 
 @pytest.mark.parametrize("spec", CATALOG, ids=lambda s: s.name)
+def test_mssql_function_exec(spec: FunctionSpec, vendor_mssql: VendorTarget) -> None:
+    """SQL Server 2022 testcontainer."""
+    _assert_catalog_values(spec, vendor_mssql)
+
+
+@pytest.mark.parametrize("spec", CATALOG, ids=lambda s: s.name)
 def test_mysql_function_exec(spec: FunctionSpec, vendor_mysql: VendorTarget) -> None:
     """MySQL 8 testcontainer."""
     _assert_catalog_values(spec, vendor_mysql)
@@ -185,6 +191,10 @@ def test_oracle_week_start(vendor_oracle: VendorTarget) -> None:
     _assert_week_start(vendor_oracle)
 
 
+def test_mssql_week_start(vendor_mssql: VendorTarget) -> None:
+    _assert_week_start(vendor_mssql)
+
+
 def test_mysql_week_start(vendor_mysql: VendorTarget) -> None:
     _assert_week_start(vendor_mysql)
 
@@ -243,6 +253,10 @@ def test_postgres_query_timezone(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_query_timezone(vendor_oracle: VendorTarget) -> None:
     _assert_timezone_conversion(vendor_oracle)
+
+
+def test_mssql_query_timezone(vendor_mssql: VendorTarget) -> None:
+    _assert_timezone_conversion(vendor_mssql)
 
 
 def test_mysql_query_timezone(vendor_mysql: VendorTarget) -> None:
@@ -304,6 +318,10 @@ def test_oracle_today_in_query_zone(vendor_oracle: VendorTarget) -> None:
     _assert_today_in_query_zone(vendor_oracle)
 
 
+def test_mssql_today_in_query_zone(vendor_mssql: VendorTarget) -> None:
+    _assert_today_in_query_zone(vendor_mssql)
+
+
 def test_mysql_today_in_query_zone(vendor_mysql: VendorTarget) -> None:
     _assert_today_in_query_zone(vendor_mysql)
 
@@ -344,6 +362,7 @@ def test_dremio_today_in_query_zone(vendor_dremio: VendorTarget) -> None:
 #: How each engine spells a float-typed and an exact-decimal-typed value.
 _NUMERIC_TYPES: dict[str, tuple[str, str]] = {
     "duckdb": ("CAST({v} AS DOUBLE)", "CAST({v} AS DECIMAL(9, 1))"),
+    "mssql": ("CAST({v} AS FLOAT)", "CAST({v} AS DECIMAL(9, 1))"),
     "postgres": ("CAST({v} AS double precision)", "CAST({v} AS numeric)"),
     "mysql": ("CAST({v} AS DOUBLE)", "CAST({v} AS DECIMAL(9, 1))"),
     "clickhouse": ("toFloat64({v})", "toDecimal64({v}, 1)"),
@@ -393,6 +412,10 @@ def test_postgres_round_ties_by_type(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_round_ties_by_type(vendor_oracle: VendorTarget) -> None:
     _assert_round_ties_by_type(vendor_oracle)
+
+
+def test_mssql_round_ties_by_type(vendor_mssql: VendorTarget) -> None:
+    _assert_round_ties_by_type(vendor_mssql)
 
 
 def test_mysql_round_ties_by_type(vendor_mysql: VendorTarget) -> None:
