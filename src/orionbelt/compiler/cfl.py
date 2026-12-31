@@ -66,6 +66,7 @@ from orionbelt.compiler.type_resolver import (
     resolve_metric_data_type,
 )
 from orionbelt.compiler.union_integers import cast_padded_integers
+from orionbelt.compiler.union_nulls import type_leading_nulls
 from orionbelt.dialect.base import Dialect, UnsupportedAggregationError
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.semantic import (
@@ -1046,6 +1047,8 @@ class CFLPlanner:
                     own_type_name = self._resolve_owning_leg_cast_type(m, model, dialect)
                     if own_type_name:
                         own_expr = Cast(expr=own_expr, type_name=own_type_name)
+                    if dialect is not None and isinstance(m.aggregate, FunctionCall):
+                        own_expr = dialect.value_in_leg(m.aggregate, own_expr)
                     leg_builder.select(AliasedExpr(expr=own_expr, alias=m.name))
                     # An ordered aggregate's sort key rides along as its own
                     # column so the outer re-aggregation can order by it.
@@ -1055,10 +1058,7 @@ class CFLPlanner:
                             AliasedExpr(expr=wg_item.expr, alias=aliases.within_group[m.name])
                         )
                 elif not union_by_name:
-                    model_measure = model.measures.get(m.name)
                     null_type_name = self._resolve_union_alignment_type(m, model, dialect)
-                    if null_type_name is None and model_measure:
-                        null_type_name = model_measure.result_type.value
                     null_expr = (
                         Cast(Literal.null(), type_name=null_type_name)
                         if null_type_name
@@ -1068,12 +1068,8 @@ class CFLPlanner:
                     # Pad the sort-key column too, so every leg agrees on the
                     # union's column list.
                     if self._within_group_item(m) is not None:
-                        key_type = cfl_projection.resolve_sort_key_type(m, model, dialect)
-                        key_pad: Expr = (
-                            Cast(Literal.null(), type_name=key_type) if key_type else Literal.null()
-                        )
                         leg_builder.select(
-                            AliasedExpr(expr=key_pad, alias=aliases.within_group[m.name])
+                            AliasedExpr(expr=Literal.null(), alias=aliases.within_group[m.name])
                         )
 
             # Determine the common root for this leg:
@@ -1301,6 +1297,8 @@ class CFLPlanner:
                 if (as_integer := union_integer_type(model, dim, dialect)) is not None
             },
         )
+        if dialect is not None and not dialect.untyped_union_nulls_resolve:
+            union_legs = type_leading_nulls(union_legs)
         union_cte = CTE(name=cte_name, query=UnionAll(queries=union_legs))
         # All ColumnRefs that resolve to raw CTE columns inside outer-query
         # aggregate functions are qualified with *cte_name*. ClickHouse otherwise

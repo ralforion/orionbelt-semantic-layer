@@ -13,12 +13,11 @@ its public surface is unchanged.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import (
     BinaryOp,
-    CaseExpr,
     ColumnRef,
     Exists,
     Expr,
@@ -29,6 +28,7 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler.expr_rewrite import (
     collect_column_refs,
     collect_referenced_tables,
+    filter_arguments,
     map_nodes,
 )
 from orionbelt.compiler.filters import measure_row_objects
@@ -112,45 +112,6 @@ def _source_column(ref: DataColumnRef, model: SemanticModel) -> DataObjectColumn
     return obj.columns.get(ref.column) if obj and ref.column else None
 
 
-def _sort_key_column(measure: ResolvedMeasure, model: SemanticModel) -> DataObjectColumn | None:
-    model_measure = model.effective_measures.get(measure.name)
-    if model_measure is None or model_measure.within_group is None:
-        return None
-    return _source_column(model_measure.within_group.column, model)
-
-
-def resolve_sort_key_type(
-    measure: ResolvedMeasure, model: SemanticModel, dialect: Dialect | None = None
-) -> str | None:
-    """The type of the NULL pads of *measure*'s sort-key column, or ``None`` for
-    bare ones.
-
-    Bare wherever the engine gives a union column of leading NULLs the type of
-    the leg with a value (``Dialect.untyped_union_nulls_resolve``), since a
-    typed pad can only be a guess from the model: cast to it, a DateTime64
-    key lost its milliseconds on ClickHouse and a double of 1e-25 its value in
-    a decimal, and the winning row changed. The owning leg's key is never
-    cast, for the same reason.
-
-    Postgres resolves leading NULLs as text (``UNION types text and bigint
-    cannot be matched``), so there the pads are typed as the key aligns: an
-    integer key on BIGINT, a fractional one on its declared width or the wide
-    decimal, anything else on its own type. Postgres then unifies to the key's
-    own type (numeric with numeric is plain numeric; a numeric pad with a
-    double is a double), where a FLOAT pad had made an exact decimal key a
-    double and tied 9007199254740993 with 9007199254740992.
-    """
-    if dialect is None or dialect.untyped_union_nulls_resolve:
-        return None
-    column = _sort_key_column(measure, model)
-    if column is None:
-        return None
-    kind = column.abstract_type.value
-    if kind not in _NUMERIC_KINDS:
-        return kind
-    return _numeric_alignment(kind, column, dialect)
-
-
 def resolve_null_type_for_field(
     measure: ResolvedMeasure,
     field_idx: int,
@@ -171,50 +132,25 @@ def resolve_null_type_for_field(
       declared OBML ``abstractType: float`` mismatches storage as
       ``Decimal`` and produces ``ILLEGAL_TYPE_OF_ARGUMENT``).
 
-    * **Passthrough aggregates** (COUNT / COUNT_DISTINCT / LISTAGG) — the
-      inner column projection is the *raw column itself* (e.g. ``complid``,
-      a text ID). The outer ``COUNT(DISTINCT ...)`` happily counts any
-      type, but each CFL leg's column must agree on a type for
-      ``UNION ALL``. Padding with the declared aggregate output type
-      (BIGINT) trips strict-typed engines (Postgres / MySQL / strict
-      ClickHouse) when the source column is text. Pad with the
-      source column's abstract type instead.
-
-      LISTAGG belongs here for a sharper reason than type-strictness: its
-      declared result type resolves to the numeric default, so treating it
-      as a numeric aggregate cast the *source* column to it and emitted
-      ``CAST("Sales"."product" AS FLOAT)`` over a text column — SQL that
-      every engine rejects at execution ("Could not convert string 'widget'
-      to FLOAT"). Any LISTAGG in a multi-fact query was broken this way.
-
-    For multi-field measures (e.g. ``COUNT(a, b)``), per-column
-    abstract types are used regardless of aggregation kind.
+    * **Raw values** (COUNT / COUNT_DISTINCT / LISTAGG, and every aggregate of
+      several columns): the legs project the value as it is, and it has to
+      reach the aggregate as it is, or two values become one. The NULL beside it
+      is bare, and takes the value's type
+      (:func:`~orionbelt.compiler.union_nulls.type_leading_nulls`).
     """
     model_measure = model.effective_measures.get(measure.name)
     if not model_measure:
         return None
-    agg = (model_measure.aggregation or "").lower()
-    is_passthrough_style = agg in ("count", "count_distinct", "listagg")
-    # Multi-field measures: per-column abstract_type for each slot.
-    if len(model_measure.columns) > 1:
-        if field_idx < len(model_measure.columns):
-            ref = model_measure.columns[field_idx]
-            obj = model.data_objects.get(ref.view) if ref.view else None
-            if obj and ref.column in obj.columns:
-                return _raw_column_pad(
-                    _argument_kind(measure, field_idx, obj.columns[ref.column]), dialect
-                )
-        return model_measure.result_type.value
-    # A single column the legs project raw: a passthrough's, or one that is
-    # not a number at all. A text or temporal value aggregated by min / max /
-    # first / last / mode keeps its own type; aligned on the numeric default it
-    # was cast to FLOAT, which no engine does to a string or a date.
-    if len(model_measure.columns) == 1:
-        column = _source_column(model_measure.columns[0], model)
-        if column is not None:
-            kind = _argument_kind(measure, 0, column)
-            if is_passthrough_style or kind not in _NUMERIC_KINDS:
-                return _raw_column_pad(kind, dialect)
+    refs = model_measure.columns
+    if len(refs) > 1 or (model_measure.aggregation or "").lower() in _RAW_VALUE_AGGREGATIONS:
+        return None
+    column = _source_column(refs[0], model) if refs else None
+    # A value that is not a number at all. A text or temporal one aggregated by
+    # min / max / first / last / mode keeps its own type; aligned on the numeric
+    # default it was cast to FLOAT, which no engine does to a string or a date.
+    kind = _argument_kind(measure, 0, column)
+    if kind is not None and kind not in _NUMERIC_KINDS:
+        return kind
     # Numeric aggregates: align padding with the outer CAST target.
     if dialect is not None and len(model_measure.columns) <= 1:
         resolved = resolve_measure_data_type(model_measure, model.settings, model)
@@ -224,17 +160,16 @@ def resolve_null_type_for_field(
     return model_measure.result_type.value
 
 
-def _argument_kind(measure: ResolvedMeasure, index: int, column: DataObjectColumn) -> str:
+def _argument_kind(
+    measure: ResolvedMeasure, index: int, column: DataObjectColumn | None = None
+) -> str | None:
     """The abstract type of what *measure* aggregates: *column*'s, or ``int`` for a
-    boolean the resolver made a number. The union has to keep it one."""
+    boolean the resolver made a number; for an expression, that of the column it is
+    where it is nothing else."""
     call = measure.aggregate
     kinds = call.argument_types if isinstance(call, FunctionCall) else []
-    return (kinds[index] if index < len(kinds) else None) or column.abstract_type.value
-
-
-def _raw_column_pad(kind: str, dialect: Dialect | None) -> str:
-    """The type of the NULL beside a column of *kind* that its leg projects as it is."""
-    return kind if dialect is None else dialect.union_null_type(kind)
+    declared = column.abstract_type.value if column else None
+    return (kinds[index] if index < len(kinds) else None) or declared
 
 
 #: Abstract types whose legs align on a number: an integer on BIGINT, a
@@ -257,9 +192,8 @@ _ALIGNMENT_SCALE = 20
 _ALIGNMENT_PRECISION = 38
 
 
-# These project the raw column rather than a value to be combined, so their
-# alignment is the column's own type.
-_RAW_COLUMN_AGGREGATIONS = frozenset({"count", "count_distinct", "listagg"})
+# These read the value itself rather than combine it, so nothing converts it.
+_RAW_VALUE_AGGREGATIONS = frozenset({"count", "count_distinct", "listagg"})
 
 
 def _alignment_source(
@@ -283,10 +217,10 @@ def _alignment_source(
         # A multi-field aggregate pads per slot; each slot keeps its own type.
         return None, None
     if not model_measure.columns:
-        # An expression has no source column, so its kind is the declared
-        # resultType.
-        kind = model_measure.result_type.value
-        return (kind if kind in _NUMERIC_KINDS else None), None
+        # An expression has no source column, so its kind is that of the one
+        # column it is, else the declared resultType.
+        shown = _argument_kind(measure, 0) or model_measure.result_type.value
+        return (shown if shown in _NUMERIC_KINDS else None), None
     ref = model_measure.columns[0]
     obj = model.data_objects.get(ref.view) if ref.view else None
     column = obj.columns.get(ref.column) if obj and ref.column else None
@@ -324,14 +258,13 @@ def resolve_union_alignment_type(
     19, and ``abstractType: int`` renders as a 32-bit ``INTEGER`` that a BIGINT
     column overflows on its own.
 
-    ``COUNT`` and ``LISTAGG`` project the raw column, whose own type is already
-    the alignment, and text or temporal sources keep theirs for the same
-    reason.
+    ``COUNT`` and ``LISTAGG`` read the value as it is, and text or temporal
+    sources keep their type.
     """
     model_measure = model.effective_measures.get(measure.name)
     if not model_measure or dialect is None:
         return resolve_null_type_for_field(measure, 0, model, dialect)
-    if (model_measure.aggregation or "").lower() in _RAW_COLUMN_AGGREGATIONS:
+    if (model_measure.aggregation or "").lower() in _RAW_VALUE_AGGREGATIONS:
         return resolve_null_type_for_field(measure, 0, model, dialect)
 
     kind, column = _alignment_source(measure, model_measure, model)
@@ -406,28 +339,19 @@ def resolve_owning_leg_cast_type(
     well formed (#339). That engine gets the cast, and its alignment carries
     the headroom to make it safe; see :func:`_fallback_alignment`.
 
-    The cast is kept everywhere when the alignment is a **conversion** rather
-    than a widening. ``LISTAGG`` over an integer column aligns the pads on
-    text, and an uncast integer leg meeting a text pad is a union Postgres
-    refuses outright. Those measures are exactly the ones
-    :func:`resolve_union_alignment_type` answers from the column's own type, so
-    the rule is: cast when the alignment is not the numeric widening, or when
-    the engine will not settle the union on its own.
+    A value that is counted or listed is never cast, on any engine: cast to the
+    type the model declares, or to the whole number an expression's count is,
+    distinct values were one, and a text was refused (#995).
     """
     model_measure = model.effective_measures.get(measure.name)
-    if (
-        model_measure is not None
-        and dialect is not None
-        and dialect.unions_resolve_leg_types
-        and (model_measure.aggregation or "").lower() not in _RAW_COLUMN_AGGREGATIONS
-        and _alignment_source(measure, model_measure, model)[0] is not None
-    ):
-        return None
-    if model_measure is not None and dialect is not None and len(model_measure.columns) == 1:
-        column = _source_column(model_measure.columns[0], model)
-        kind = _argument_kind(measure, 0, column) if column else None
-        if kind is not None and dialect.union_null_type(kind) != kind:
-            return None  # the NULL takes the column's type, and is not one to cast to
+    if model_measure is not None and dialect is not None:
+        if (model_measure.aggregation or "").lower() in _RAW_VALUE_AGGREGATIONS:
+            return None
+        if (
+            dialect.unions_resolve_leg_types
+            and _alignment_source(measure, model_measure, model)[0] is not None
+        ):
+            return None
     return resolve_union_alignment_type(measure, model, dialect)
 
 
@@ -820,9 +744,7 @@ def build_outer_measure_expr(
             # which the aggregate skips. The whole input, so a ``COUNT(1)``
             # counts object rows rather than union rows.
             first = BinaryOp(ColumnRef(name=flag, table=cte_name), "=", Literal.number(1))
-            rebuilt = replace(
-                rebuilt, args=[CaseExpr(when_clauses=[(first, arg)]) for arg in rebuilt.args]
-            )
+            rebuilt = filter_arguments(rebuilt, first)
     # The legs carried the aggregate's input; the default belongs on the value
     # this rebuild produces, which is what the query finally reports.
     return measure.with_default(rebuilt)

@@ -6,11 +6,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from orionbelt.ast.nodes import (
+    BinaryOp,
+    CaseExpr,
     Cast,
+    ColumnRef,
     Expr,
     FunctionCall,
+    IsNull,
     Literal,
+    NestedField,
     OrderByItem,
     Unnest,
 )
@@ -21,12 +28,33 @@ from orionbelt.dialect.base import (
     _json_path_segments,
 )
 from orionbelt.dialect.registry import DialectRegistry
+from orionbelt.dialect.temporal_literals import PASSING_FUNCTIONS, value_arguments
 from orionbelt.models.semantic import TimeGrain
 from orionbelt.models.types import DecimalType, OBMLType
 
 #: The types whose values a row compares. Any other column may be ``json``.
 _COMPARED_TYPES = frozenset(
     {"int", "float", "decimal", "date", "time", "time_tz", "timestamp", "timestamp_tz", "boolean"}
+)
+
+
+#: The abstract types a model may declare a ``json`` column as.
+_MAY_BE_JSON = frozenset({"json", "string"})
+
+#: Functions of PostgreSQL's own that return a ``json``, not a ``jsonb``.
+_JSON_FUNCTIONS = frozenset(
+    {
+        "array_to_json",
+        "json_array",
+        "json_build_array",
+        "json_build_object",
+        "json_extract_path",
+        "json_object",
+        "json_query",
+        "json_strip_nulls",
+        "row_to_json",
+        "to_json",
+    }
 )
 
 
@@ -77,6 +105,31 @@ class PostgresDialect(Dialect):
     }
 
     untyped_union_nulls_resolve = False
+
+    def value_in_leg(self, call: FunctionCall, value: Expr) -> Expr:
+        """``json`` has no equality to tell two values apart by, and a model declares
+        it as it does a ``jsonb``, which has, or a string. So the type is read at run
+        time: a row compares its field by the type it has, and a ``json`` is text."""
+        declared = call.argument_types[0] if call.argument_types else None
+        if not call.distinct:
+            return value
+        if call.name == "LISTAGG" and declared is None and self._text_kind(value) is not None:
+            return self._as_text_expr(value)  # a column of no known type outside the union
+        may_be_json = declared in _MAY_BE_JSON or self._text_kind(value) == "json"
+        if call.name != "COUNT" or not may_be_json:
+            return value
+        if isinstance(value, Literal):
+            return self._as_text_expr(value)  # written text has no type to compare by
+        is_json = BinaryOp(
+            left=self._as_text_expr(FunctionCall(name="pg_typeof", args=[value])),
+            op="=",
+            right=Literal.string("json"),
+        )
+        text = FunctionCall(name="ROW", args=[self._as_text_expr(value)])
+        own = FunctionCall(name="ROW", args=[value])
+        row = CaseExpr(when_clauses=[(is_json, text)], else_clause=own)
+        # A row of a NULL is not NULL.
+        return CaseExpr(when_clauses=[(IsNull(expr=value, negated=True), row)])
 
     def render_obml_type(self, obml_type: OBMLType) -> str:
         if isinstance(obml_type, DecimalType):
@@ -319,16 +372,73 @@ class PostgresDialect(Dialect):
         order_by: list[OrderByItem],
         separator: str | None,
     ) -> str:
-        """PostgreSQL: STRING_AGG([DISTINCT] col, sep [ORDER BY ...])."""
-        sep = separator if separator is not None else ","
-        col_sql = self.compile_expr(args[0]) if args else "''"
-        distinct_sql = "DISTINCT " if distinct else ""
-        escaped_sep = self.quote_string_literal(sep)[1:-1]
-        inner = f"{distinct_sql}{col_sql}, '{escaped_sep}'"
-        if order_by:
-            ob = ", ".join(self.compile_order_by(o) for o in order_by)
-            inner += f" ORDER BY {ob}"
-        return f"STRING_AGG({inner})"
+        """PostgreSQL: STRING_AGG(CAST(col AS TEXT), sep [ORDER BY ...]).
+
+        It takes text only. A list is ordered by the value, not its text, which puts
+        10 before 9.
+        """
+        value = args[0] if args else Literal.string("")
+        if distinct:
+            return self._distinct_list(
+                value, self._text_kind(value) is not None, order_by, separator
+            )
+        return self._string_agg("", self._as_text_expr(value), order_by, separator)
+
+    def _string_agg(
+        self, distinct: str, listed: Expr, order_by: list[OrderByItem], separator: str | None
+    ) -> str:
+        sep = self.quote_string_literal(separator if separator is not None else ",")
+        keys = ", ".join(self.compile_order_by(o) for o in order_by)
+        order = f" ORDER BY {keys}" if keys else ""
+        return f"STRING_AGG({distinct}{self.compile_expr(listed)}, {sep}{order})"
+
+    def _distinct_list(
+        self, value: Expr, as_text: bool, order_by: list[OrderByItem], separator: str | None
+    ) -> str:
+        """``DISTINCT`` compares and orders what it lists, and 1.0 and 1.00 are one
+        number in two texts, so the list is an array of the values, written as text
+        last. A text is listed by itself, and so is what may be a ``json``."""
+        if as_text:
+            text = self._as_text_expr(value)
+            order_by = [replace(o, expr=text) if o.expr == value else o for o in order_by]
+            return self._string_agg("DISTINCT ", text, order_by, separator)
+        own = self.compile_expr(value)
+        keys = ", ".join(self.compile_order_by(o) for o in order_by)
+        array = f"ARRAY_AGG(DISTINCT {own}{f' ORDER BY {keys}' if keys else ''})"
+        # The filter leaves a list of nothing NULL, as STRING_AGG does.
+        array = f"CAST({array} FILTER (WHERE {own} IS NOT NULL) AS TEXT[])"
+        sep = self.quote_string_literal(separator if separator is not None else ",")
+        return f"ARRAY_TO_STRING({array}, {sep})"
+
+    def compile_expr(self, expr: Expr, _parent_prec: int = 0, *, _written: bool = False) -> str:
+        match expr:
+            case FunctionCall(
+                name="LISTAGG", args=[value], distinct=True, argument_types=[str(kind)]
+            ):
+                as_text = kind in _MAY_BE_JSON
+                return self._distinct_list(value, as_text, expr.order_by, expr.separator)
+        return super().compile_expr(expr, _parent_prec, _written=_written)
+
+    def _text_kind(self, value: Expr) -> str | None:
+        """``json`` or ``string`` where *value* is known to be one, else ``None``: a
+        ``CASE``, a measure's filter included, and a function that passes an argument
+        on are what they return. One ``json`` makes the whole a ``json``."""
+        match value:
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind if kind in _MAY_BE_JSON else None
+            case Literal(value=str()):
+                return "string"
+            case CaseExpr(when_clauses=whens, else_clause=otherwise):
+                values = [then for _, then in whens] + ([otherwise] if otherwise else [])
+            case FunctionCall(name=name) if name.lower() in _JSON_FUNCTIONS:
+                return "json"
+            case FunctionCall(name=name, args=args) if name.lower() in PASSING_FUNCTIONS:
+                values = value_arguments(name.lower(), args)
+            case _:
+                return None
+        kinds = {self._text_kind(v) for v in values if v != Literal.null()}
+        # A written text beside a number is a number.
+        return "json" if "json" in kinds else "string" if kinds == {"string"} else None
 
     def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """A row value, compared field by field."""

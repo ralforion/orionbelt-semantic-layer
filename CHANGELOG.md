@@ -24,6 +24,12 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
     - in a query with a measure of another fact, MySQL counted at most two pairs, and Oracle refused the SQL;
     - BigQuery and Databricks refused the SQL in every query, and ClickHouse where a column holds a NULL.
 - **A boolean can be summed or averaged beside a measure of another fact.** The query made the boolean a number and then a boolean again, which Postgres and DuckDB, among others, refuse to aggregate. A count over several columns with a boolean among them failed on Postgres in such a query.
+- **A count is the same beside a measure of another fact.** In a query over two facts or more, a `count`, `count_distinct` or `listagg` over one column or expression converted each value before it was read:
+    - a decimal column to ten places on most engines, and a decimal expression to a whole number, so different values counted as one;
+    - an `int` column to 32 bits on DuckDB and Postgres, among others, which refuse a larger value;
+    - a text or date expression to a number, which failed.
+- **Postgres lists numbers, dates and other values that are not text.** A `listagg` over them failed (`function string_agg(numeric, unknown) does not exist`).
+  A distinct list compares the values, so 1.0 and 1.00 are listed once, and it can be filtered and ordered at the same time.
 - **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long list ran out of stack: a query with 300 filters failed on Oracle, one with 400 on MySQL. They are now written in one pass, and a query takes at least 600 filters on every engine. Close to 1,000 can still fail in other steps.
 
 ## [3.4.0] - 2026-12-29

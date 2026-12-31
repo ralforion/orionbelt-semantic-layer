@@ -110,7 +110,10 @@ def test_a_pass_through_measure_keeps_its_boolean(model, measure: str, dialect: 
     DuckDB, ``MAX(flag)`` came back 1 rather than true and ``LISTAGG(flag)``
     read '1,0' rather than 'true,false'.
     """
-    assert "CAST(" not in _projection(model, measure, dialect)
+    projection = _projection(model, measure, dialect)
+    if dialect == "postgres":  # lists text only: 'true,false'
+        projection = projection.replace('STRING_AGG(CAST("ev"."flag" AS TEXT)', "")
+    assert "CAST(" not in projection
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)

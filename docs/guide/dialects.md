@@ -529,7 +529,7 @@ The continuous percentile has the median's types: a floating-point number on Pos
 | DuckDB | `STRING_AGG(col, sep)` | `STRING_AGG(DISTINCT col, sep)` | `STRING_AGG(col, sep ORDER BY col)` |
 | MySQL | `GROUP_CONCAT(col SEPARATOR sep)` | `GROUP_CONCAT(DISTINCT col SEPARATOR sep)` | `GROUP_CONCAT(col ORDER BY col SEPARATOR sep)` |
 | Oracle | `LISTAGG(col, sep)` | `LISTAGG(DISTINCT col, sep)` | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY col)` |
-| Postgres | `STRING_AGG(col, sep)` | `STRING_AGG(DISTINCT col, sep)` | `STRING_AGG(col, sep ORDER BY col)` |
+| Postgres | `STRING_AGG(CAST(col AS TEXT), sep)` | `ARRAY_TO_STRING(ARRAY_AGG(DISTINCT col), sep)`, or `STRING_AGG(DISTINCT col, sep)` for text | `STRING_AGG(CAST(col AS TEXT), sep ORDER BY col)` |
 | Snowflake | `LISTAGG(col, sep)` | `LISTAGG(DISTINCT col, sep)` | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY col)` |
 
 !!! warning "LISTAGG ordering limitations"

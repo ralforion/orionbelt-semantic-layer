@@ -40,7 +40,11 @@ from orionbelt.compiler.expr_parser import (
     parse_expression,
     tokenize_measure_expression,
 )
-from orionbelt.compiler.expr_rewrite import collect_referenced_tables, map_nodes
+from orionbelt.compiler.expr_rewrite import (
+    collect_referenced_tables,
+    filter_arguments,
+    map_nodes,
+)
 from orionbelt.compiler.filters import (
     build_measure_filter_condition,
     collect_measure_filter_objects,
@@ -3672,8 +3676,7 @@ class QueryResolver:
             name=agg,
             args=[inner],
             distinct=distinct,
-            # The multi-fact plan carries what a LISTAGG expression reads as text.
-            argument_types=[None if agg == "LISTAGG" else _column_type(inner)],
+            argument_types=[_column_type(inner)],
             order_by=(
                 self._within_group_order(ctx, measure, agg) if agg in _ORDERED_VALUE_CALLS else []
             ),
@@ -3775,8 +3778,7 @@ class QueryResolver:
         condition = build_measure_filter_condition(kept, ctx.model, ctx.errors)
         if condition is None:
             return func
-        wrapped_args: list[Expr] = [CaseExpr(when_clauses=[(condition, arg)]) for arg in func.args]
-        return replace(func, args=wrapped_args)
+        return filter_arguments(func, condition)
 
     def _resolve_metric(
         self, ctx: _ResolutionContext, name: str, metric: Metric

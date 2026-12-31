@@ -222,3 +222,20 @@ def collect_column_refs(expr: Expr, found: list[ColumnRef]) -> None:
         return ref
 
     map_column_refs(expr, visit)
+
+
+def filter_arguments(call: FunctionCall, condition: Expr) -> FunctionCall:
+    """*call* over its arguments where *condition* holds, and NULL elsewhere.
+
+    ``DISTINCT`` orders by what it aggregates alone, so a distinct call ordered by
+    its own argument is ordered by the filtered one. The rows left out are NULL,
+    which an ordered aggregate skips: the order of the others is the same.
+    """
+    filtered: list[Expr] = [CaseExpr(when_clauses=[(condition, arg)]) for arg in call.args]
+    order_by = call.order_by
+    if call.distinct:
+        order_by = [
+            replace(o, expr=filtered[0]) if call.args and o.expr == call.args[0] else o
+            for o in order_by
+        ]
+    return replace(call, args=filtered, order_by=order_by)

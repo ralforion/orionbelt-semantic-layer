@@ -827,11 +827,12 @@ class Dialect(ABC):
     #: each type (timestamps with milliseconds and microseconds, a double of
     #: 2e-25, a DECIMAL(20, 0) of 9007199254740993, a date): DuckDB, Snowflake,
     #: Databricks, Dremio, ClickHouse and BigQuery keep the key's own type and
-    #: value; Postgres resolves the NULLs as text and refuses the union
-    #: (``UNION types text and date cannot be matched``). Where it holds, a sort
-    #: key's pads stay bare, so no guessed type can round the key: a pad's type
-    #: is read off the model, and the model does not know a DateTime64's
-    #: precision or whether a float column is a double or a decimal.
+    #: value, as MySQL, Oracle and SQL Server do; Postgres resolves the NULLs
+    #: as text and refuses the union (``UNION types text and date cannot be
+    #: matched``), so there the first NULL is typed by the value itself
+    #: (:mod:`orionbelt.compiler.union_nulls`). No NULL beside a sort key or a
+    #: counted value is typed from the model: it does not know a DateTime64's
+    #: precision, or whether a float column is a double or a decimal.
     untyped_union_nulls_resolve: bool = True
 
     #: Whether ``AVG`` over a 64-bit integer column is exact natively.
@@ -2945,6 +2946,12 @@ class Dialect(ABC):
         ``DataObject.Column``, where the engine takes a dot in a column's name."""
         return list(refs)
 
+    def value_in_leg(self, call: FunctionCall, value: Expr) -> Expr:
+        """*value*, the argument of the aggregate *call*, as a fact's leg projects it
+        for the same aggregate outside the union: as it is, unless the engine has to
+        convert it where its own type is still known."""
+        return value
+
     def union_integer_type(self, precision: int | None) -> str | None:
         """The type both sides of a ``UNION ALL`` cast an integer to: the value
         one leg projects and the NULL standing in for it in another
@@ -3030,11 +3037,6 @@ class Dialect(ABC):
         so a dialect can reference it in a value-preserving way if needed.
         """
         return prev_sql
-
-    def union_null_type(self, abstract_type: str) -> str:
-        """The type of a NULL that stands in a union beside a column of
-        *abstract_type*, which keeps the column's own type."""
-        return abstract_type
 
     #: Whether ``COUNT(DISTINCT a, b)`` counts the distinct pairs, leaving out a
     #: row where one is NULL.
