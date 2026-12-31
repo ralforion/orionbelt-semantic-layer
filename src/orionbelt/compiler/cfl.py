@@ -1018,8 +1018,8 @@ class CFLPlanner:
                             leg_builder.select(AliasedExpr(expr=field, alias=alias))
                         elif not union_by_name:
                             null_type = self._resolve_null_type_for_field(m, i, model)
-                            if field is not arg:  # carried as text
-                                null_type = "string"
+                            if dialect is not None and field is not arg:
+                                null_type = dialect.tuple_field_type
                             null_expr: Expr = (
                                 Cast(Literal.null(), type_name=null_type)
                                 if null_type

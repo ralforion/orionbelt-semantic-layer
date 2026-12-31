@@ -57,6 +57,16 @@ _NULL_BOOL = Cast(expr=Literal(value=None), type_name="boolean")
 _NULL_INT = Cast(expr=Literal(value=None), type_name="int")
 
 
+def _is_json(value: Expr | None) -> bool:
+    """Whether *value* is a ``JSON`` column, a measure's filter around it included."""
+    match value:
+        case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+            return kind == "json"
+        case CaseExpr(when_clauses=whens, else_clause=otherwise):
+            return any(_is_json(then) for _, then in whens) or _is_json(otherwise)
+    return False
+
+
 @DialectRegistry.register
 class BigQueryDialect(Dialect):
     """BigQuery dialect — backtick identifiers, STRUCT/ARRAY support, SAFE functions."""
@@ -702,9 +712,12 @@ class BigQueryDialect(Dialect):
         return not isinstance(grouped, ColumnRef)
 
     def tuple_field(self, value: Expr) -> Expr:
-        """``JSON`` has no equality, and no cast to a text."""
-        kind = value.abstract_type if isinstance(value, ColumnRef | NestedField) else None
-        return FunctionCall(name="TO_JSON_STRING", args=[value]) if kind == "json" else value
+        """``JSON`` has no equality, and no cast to a text. ``TO_JSON_STRING`` of
+        NULL is ``'null'``."""
+        if not _is_json(value):
+            return value
+        text = FunctionCall(name="TO_JSON_STRING", args=[value])
+        return CaseExpr(when_clauses=[(IsNull(expr=value, negated=True), text)])
 
     def current_date_sql(self) -> str:
         return "CURRENT_DATE()"

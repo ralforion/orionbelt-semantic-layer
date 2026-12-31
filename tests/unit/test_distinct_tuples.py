@@ -11,6 +11,8 @@ Databricks refuse ``CAST(x AS VARCHAR)``; and ``('a|b', 'c')`` was ``('a', 'b|c'
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from orionbelt.compiler.pipeline import CompilationPipeline
@@ -54,6 +56,14 @@ measures:
     columns: [{dataObject: Orders, column: Placed}, {dataObject: Orders, column: Info}]
     aggregation: count_distinct
     resultType: int
+  Some Kinds:
+    columns: [{dataObject: Orders, column: Placed}, {dataObject: Orders, column: Info}]
+    aggregation: count_distinct
+    resultType: int
+    filters:
+      - column: {dataObject: Orders, column: Code}
+        operator: equals
+        values: [{dataType: string, valueString: a}]
   Refunds:
     columns: [{dataObject: Returns, column: Refund}]
     aggregation: sum
@@ -112,20 +122,28 @@ def test_a_row_value(model: SemanticModel) -> None:
     assert 'THEN ROW("Orders"."code", "Orders"."part") END' in _sql(model, "duckdb", "Pairs")
 
 
-def test_postgres_compares_json_as_text(model: SemanticModel) -> None:
+def test_postgres_compares_json_as_jsonb(model: SemanticModel) -> None:
     """``json`` has no equality, and joins no text in a union. A model may call
     such a column a string."""
-    info = 'CAST("Orders"."info" AS TEXT)'
-    assert f'ROW("Orders"."placed", {info})' in _sql(model, "postgres", "Kinds")
-    legs = _sql(model, "postgres", "Kinds", "Refunds")
-    assert f'{info} AS "Kinds__f1"' in legs and 'CAST(NULL AS VARCHAR) AS "Kinds__f1"' in legs
-    assert 'ROW(CAST("Orders"."code" AS TEXT), ' in _sql(model, "postgres", "Pairs")
+    info = 'to_jsonb("Orders"."info")'
+    assert f'ROW("Orders"."placed", {info})' in _sql(model, "postgres", "Kinds").replace(
+        "TO_", "to_"
+    ).replace("JSONB(", "jsonb(")
+    legs = _sql(model, "postgres", "Kinds", "Refunds").replace("TO_JSONB(", "to_jsonb(")
+    assert f'{info} AS "Kinds__f1"' in legs and 'CAST(NULL AS JSONB) AS "Kinds__f1"' in legs
 
 
-def test_bigquery_writes_json_as_text(model: SemanticModel) -> None:
-    legs = _sql(model, "bigquery", "Kinds", "Refunds")
-    assert "TO_JSON_STRING(`Orders`.`info`) AS `Kinds__f1`" in legs
-    assert "CAST(NULL AS STRING) AS `Kinds__f1`" in legs
+@pytest.mark.parametrize("name", ["Kinds", "Some Kinds"])
+def test_bigquery_writes_json_as_text(model: SemanticModel, name: str) -> None:
+    """Behind a filter too. A NULL stays one: ``TO_JSON_STRING`` makes it a text,
+    and a row of the other fact would count."""
+    alone = _sql(model, "bigquery", name)
+    assert "TO_JSON_STRING(" in alone
+    legs = _sql(model, "bigquery", name, "Refunds")
+    assert re.search(
+        rf"CASE WHEN .* IS NOT NULL THEN TO_JSON_STRING\(.*\) END AS `{name}__f1`", legs
+    )
+    assert f"CAST(NULL AS STRING) AS `{name}__f1`" in legs
 
 
 def test_a_time_keeps_its_clock_behind_the_union(model: SemanticModel) -> None:

@@ -750,7 +750,7 @@ def build_outer_multi_field_aggregate(
 
 def multi_field_argument(measure: ResolvedMeasure, argument: Expr, dialect: Dialect | None) -> Expr:
     """What a leg projects for one *argument* of an aggregate of several columns: a
-    field of a tuple as the dialect compares it, as text or as it is."""
+    field of a tuple as the dialect compares it, converted or as it is."""
     if dialect is None or measure.aggregation.lower() in TWO_COLUMN_AGGREGATIONS:
         return argument
     return dialect.tuple_field(argument)

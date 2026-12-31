@@ -33,7 +33,7 @@ from orionbelt.parser.loader import TrackedLoader
 from orionbelt.parser.resolver import ReferenceResolver
 
 from .conftest import VendorTarget
-from .test_reaggregate_exec import SCHEMAS, _create, _run
+from .test_reaggregate_exec import SCHEMAS, TYPES, _create, _run
 
 pytestmark = pytest.mark.docker
 
@@ -107,49 +107,98 @@ def _prepare(target: VendorTarget) -> SemanticModel:
     return model
 
 
-#: A column of JSON, declared as such and as a string: Postgres compares no two
-#: values of ``json``, and unites none with a text.
-JSON_MODEL_YAML = """
+#: Values some engine compares by no equality, or as text by another one: JSON,
+#: declared as such and as a string, 1.0 and 1.00, 0 and -0. Behind a filter,
+#: which keeps every row, the column is an expression.
+VALUES_MODEL_YAML = """
 version: "1.0"
-name: distinct_json_tuples
+name: distinct_value_tuples
 dataObjects:
   Events:
     code: tuple_events
+    schema: '{schema}'
     columns:
       Event ID: {{code: id, abstractType: string, primaryKey: true}}
       Info: {{code: info, abstractType: {kind}}}
+      Amount: {{code: amount, abstractType: decimal}}
+      Rate: {{code: rate, abstractType: float}}
   Returns:
     code: tuple_json_returns
+    schema: '{schema}'
     columns:
       Return ID: {{code: id, abstractType: string, primaryKey: true}}
       Refund: {{code: refund, abstractType: int}}
 measures:
-  Kinds:
-    columns: [{{dataObject: Events, column: Event ID}}, {{dataObject: Events, column: Info}}]
-    aggregation: count_distinct
-    resultType: int
   Refunds:
     columns: [{{dataObject: Returns, column: Refund}}]
     aggregation: sum
     resultType: int
 """
 
+FILTERED = """
+    filters:
+      - column: {dataObject: Events, column: Event ID}
+        operator: notequals
+        values: [{dataType: string, valueString: zz}]
+"""
 
-def _assert_counts_json(target: VendorTarget, column_type: str, kind: str) -> None:
+
+def _value_measures() -> str:
+    """A count of each kind over the ID and each column, and the same filtered."""
+    measures = ""
+    for column in ("Info", "Amount", "Rate"):
+        for aggregation in ("count", "count_distinct"):
+            for filters in ("", FILTERED):
+                measures += (
+                    f"  {column} {aggregation}{' filtered' * bool(filters)}:\n"
+                    f"    columns: [{{dataObject: Events, column: Event ID}}, "
+                    f"{{dataObject: Events, column: {column}}}]\n"
+                    f"    aggregation: {aggregation}\n    resultType: int{filters or chr(10)}"
+                )
+    return measures
+
+
+#: (rows, distinct tuples) of each column with the event's ID.
+VALUE_COUNTS = {"info": (3, 2), "amount": (4, 2), "rate": (4, 2)}
+
+DECIMALS = {"postgres": "NUMERIC", "bigquery": "NUMERIC"}
+
+
+def _assert_counts_values(target: VendorTarget, column_type: str, kind: str) -> None:
+    decimal = DECIMALS.get(target.dialect, "DECIMAL(10, 2)")
+    rows = [
+        ("e", '{"a": 1}', "1.0", "0"),
+        ("e", '{"a": 1}', "1.00", "-0"),
+        ("e", '{"a": 2}', "1.0", "0"),
+        ("f", None, "2", "0"),
+    ]
     _create(
         target,
         "tuple_events",
-        [("id", 0), ("info", column_type)],
-        [("e", '{"a": 1}'), ("e", '{"a": 1}'), ("e", '{"a": 2}'), ("f", None)],
+        [("id", 0), ("info", column_type), ("amount", decimal), ("rate", 1)],
+        rows,
     )
+    if target.dialect == "bigquery":  # it casts no text to JSON
+        target.execute(
+            f"CREATE OR REPLACE TABLE `{SCHEMAS['bigquery']}`.`tuple_events` AS SELECT * REPLACE"
+            f" (PARSE_JSON(info) AS info) FROM `{SCHEMAS['bigquery']}`.`tuple_events`"
+        )
     _create(target, "tuple_json_returns", [("id", 0), ("refund", 2)], [("r1", 5)])
-    raw, source_map = TrackedLoader().load_string(JSON_MODEL_YAML.format(kind=kind))
+    schema = SCHEMAS.get(target.dialect, "")
+    yaml = VALUES_MODEL_YAML.format(kind=kind, schema=schema) + _value_measures()
+    raw, source_map = TrackedLoader().load_string(yaml)
     model, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
-    for measures in (["Kinds"], ["Kinds", "Refunds"]):
-        query = QueryObject.model_validate({"select": {"measures": measures}})
+    names = [name for name in model.measures if name != "Refunds"]
+    expected = {
+        name.lower(): VALUE_COUNTS[name.split()[0].lower()]["distinct" in name] for name in names
+    }
+    if target.dialect == "clickhouse":  # 0 and -0 are two values to its DISTINCT
+        expected |= {"rate count_distinct": 3, "rate count_distinct filtered": 3}
+    for beside in ([], ["Refunds"]):
+        query = QueryObject.model_validate({"select": {"measures": [*names, *beside]}})
         (row,) = _run(target, model, query)
-        assert int(row["kinds"]) == 2
+        assert {name: int(row[name]) for name in expected} == expected
 
 
 def _assert_counts_tuples(target: VendorTarget) -> None:
@@ -183,15 +232,26 @@ def test_a_count_of_several_columns_counts_tuples(
 
 @pytest.mark.parametrize("kind", ["json", "string"])
 @pytest.mark.parametrize("column_type", ["JSON", "JSONB"])
-def test_postgres_counts_json(vendor_postgres: VendorTarget, column_type: str, kind: str) -> None:
-    _assert_counts_json(vendor_postgres, column_type, kind)
+def test_postgres_counts_values(vendor_postgres: VendorTarget, column_type: str, kind: str) -> None:
+    _assert_counts_values(vendor_postgres, column_type, kind)
 
 
 @pytest.mark.parametrize("kind", ["json", "string"])
-def test_mysql_counts_json(vendor_mysql: VendorTarget, kind: str) -> None:
-    _assert_counts_json(vendor_mysql, "JSON", kind)
+def test_mysql_counts_values(vendor_mysql: VendorTarget, kind: str) -> None:
+    _assert_counts_values(vendor_mysql, "JSON", kind)
 
 
 @pytest.mark.parametrize("kind", ["json", "string"])
-def test_duckdb_counts_json(vendor_duckdb: VendorTarget, kind: str) -> None:
-    _assert_counts_json(vendor_duckdb, "JSON", kind)
+def test_duckdb_counts_values(vendor_duckdb: VendorTarget, kind: str) -> None:
+    _assert_counts_values(vendor_duckdb, "JSON", kind)
+
+
+def test_bigquery_counts_values(vendor_bigquery: VendorTarget) -> None:
+    _assert_counts_values(vendor_bigquery, "STRING", "json")
+
+
+@pytest.mark.parametrize("vendor", ["clickhouse", "oracle", "snowflake", "databricks", "dremio"])
+def test_the_others_count_values(vendor: str, request: pytest.FixtureRequest) -> None:
+    """A JSON is a text to these."""
+    target: VendorTarget = request.getfixturevalue(f"vendor_{vendor}")
+    _assert_counts_values(target, TYPES[target.dialect][0], "string")
