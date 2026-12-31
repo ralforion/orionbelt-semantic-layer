@@ -324,3 +324,53 @@ def test_postgres_lists_distinct_values_not_their_texts(vendor_postgres: VendorT
         query = QueryObject.model_validate({"select": {"measures": names}})
         (row,) = _run(vendor_postgres, model, query)
         assert row["rates"] in ("1.0", "1.00") and int(row["fixed count"]) == 1
+
+
+@pytest.mark.parametrize("native", ["json", "jsonb"])
+@pytest.mark.parametrize("declared", ["json", "string"])
+def test_postgres_tells_json_expressions_apart(
+    vendor_postgres: VendorTarget, native: str, declared: str
+) -> None:
+    """An expression over a ``json`` is one, which has no equality: listed by its
+    text. ``length`` of it is a number, and stays one."""
+    rows = [("[1]", None), (None, "[1]"), ("[10, 11]", "[2]")]
+    _create(vendor_postgres, "json_values", [("part", native), ("code", native)], rows)
+    both = "coalesce({[J].[Part]}, {[J].[Code]})"
+    chosen = "CASE WHEN {[J].[Part]} IS NULL THEN {[J].[Code]} ELSE {[J].[Part]} END"
+    size = "json_array_length({[J].[Part]})" if native == "json" else "1"
+    lists = {"Both": both, "Chosen": chosen, "Built": f"to_json({both})", "Size": size}
+    kept = "filters: [{column: {dataObject: J, column: Code}, operator: set}]"
+    measures = "".join(
+        f"  {name}: {{expression: '{value}', aggregation: listagg, distinct: true,"
+        f" resultType: string}}\n"
+        f"  {name} Kept: {{expression: '{value}', aggregation: listagg, distinct: true,"
+        f" resultType: string, {kept}}}\n"
+        for name, value in lists.items()
+    )
+    model = _model(f"""
+version: 1.0
+dataObjects:
+  J:
+    code: json_values
+    columns:
+      Part: {{code: part, abstractType: {declared}}}
+      Code: {{code: code, abstractType: {declared}}}
+  B: {{code: json_values, columns: {{Part: {{code: part, abstractType: {declared}}}}}}}
+measures:
+  Rows B: {{columns: [{{dataObject: B, column: Part}}], aggregation: count, resultType: int}}
+  Count Both: {{expression: '{both}', aggregation: count_distinct, resultType: int}}
+{measures}""")
+    names = [name for value in lists for name in (value, f"{value} Kept")]
+    expected = {name: "[1],[10, 11]" for name in names}
+    expected |= (
+        {"Size": "1,2", "Size Kept": "2"}
+        if native == "json"
+        else dict.fromkeys(("Size", "Size Kept"), "1")
+    )
+    for others in ([], ["Rows B"]):
+        query = QueryObject.model_validate({"select": {"measures": [*others, *names]}})
+        (row,) = _run(vendor_postgres, model, query)
+        assert {name: row[name.lower()] for name in names} == expected
+    if (native, declared) != ("json", "string"):  # what it is does not show there
+        query = QueryObject.model_validate({"select": {"measures": ["Rows B", "Count Both"]}})
+        assert int(_run(vendor_postgres, model, query)[0]["count both"]) == 2

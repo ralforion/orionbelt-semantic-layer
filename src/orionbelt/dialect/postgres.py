@@ -28,6 +28,7 @@ from orionbelt.dialect.base import (
     _json_path_segments,
 )
 from orionbelt.dialect.registry import DialectRegistry
+from orionbelt.dialect.temporal_literals import PASSING_FUNCTIONS, value_arguments
 from orionbelt.models.semantic import TimeGrain
 from orionbelt.models.types import DecimalType, OBMLType
 
@@ -39,6 +40,22 @@ _COMPARED_TYPES = frozenset(
 
 #: The abstract types a model may declare a ``json`` column as.
 _MAY_BE_JSON = frozenset({"json", "string"})
+
+#: Functions of PostgreSQL's own that return a ``json``, not a ``jsonb``.
+_JSON_FUNCTIONS = frozenset(
+    {
+        "array_to_json",
+        "json_array",
+        "json_build_array",
+        "json_build_object",
+        "json_extract_path",
+        "json_object",
+        "json_query",
+        "json_strip_nulls",
+        "row_to_json",
+        "to_json",
+    }
+)
 
 
 @DialectRegistry.register
@@ -93,8 +110,13 @@ class PostgresDialect(Dialect):
         """``json`` has no equality to tell two values apart by, and a model declares
         it as it does a ``jsonb``, which has, or a string. So the type is read at run
         time: a row compares its field by the type it has, and a ``json`` is text."""
-        told_apart = call.name == "COUNT" and call.distinct
-        if not told_apart or _MAY_BE_JSON.isdisjoint(call.argument_types):
+        declared = call.argument_types[0] if call.argument_types else None
+        if not call.distinct:
+            return value
+        if call.name == "LISTAGG" and declared is None and self._text_kind(value) is not None:
+            return self._as_text_expr(value)  # a column of no known type outside the union
+        may_be_json = declared in _MAY_BE_JSON or self._text_kind(value) == "json"
+        if call.name != "COUNT" or not may_be_json:
             return value
         if isinstance(value, Literal):
             return self._as_text_expr(value)  # written text has no type to compare by
@@ -357,7 +379,9 @@ class PostgresDialect(Dialect):
         """
         value = args[0] if args else Literal.string("")
         if distinct:
-            return self._distinct_list(value, self._is_text(value), order_by, separator)
+            return self._distinct_list(
+                value, self._text_kind(value) is not None, order_by, separator
+            )
         return self._string_agg("", self._as_text_expr(value), order_by, separator)
 
     def _string_agg(
@@ -395,16 +419,26 @@ class PostgresDialect(Dialect):
                 return self._distinct_list(value, as_text, expr.order_by, expr.separator)
         return super().compile_expr(expr, _parent_prec, _written=_written)
 
-    @classmethod
-    def _is_text(cls, value: Expr) -> bool:
-        """Whether *value* is declared a text, or a ``json``, which has no equality to
-        tell two apart by. A measure's filter wraps it in a CASE."""
+    def _text_kind(self, value: Expr) -> str | None:
+        """``json`` or ``string`` where *value* is known to be one, else ``None``: a
+        ``CASE``, a measure's filter included, and a function that passes an argument
+        on are what they return. One ``json`` makes the whole a ``json``."""
         match value:
-            case CaseExpr(when_clauses=[(_, then)], else_clause=None):
-                return cls._is_text(then)
             case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
-                return kind in _MAY_BE_JSON
-        return isinstance(value, Literal)
+                return kind if kind in _MAY_BE_JSON else None
+            case Literal(value=str()):
+                return "string"
+            case CaseExpr(when_clauses=whens, else_clause=otherwise):
+                values = [then for _, then in whens] + ([otherwise] if otherwise else [])
+            case FunctionCall(name=name) if name.lower() in _JSON_FUNCTIONS:
+                return "json"
+            case FunctionCall(name=name, args=args) if name.lower() in PASSING_FUNCTIONS:
+                values = value_arguments(name.lower(), args)
+            case _:
+                return None
+        kinds = {self._text_kind(v) for v in values if v != Literal.null()}
+        # A written text beside a number is a number.
+        return "json" if "json" in kinds else "string" if kinds == {"string"} else None
 
     def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """A row value, compared field by field."""
