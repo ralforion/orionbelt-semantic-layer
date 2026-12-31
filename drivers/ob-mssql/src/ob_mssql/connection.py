@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Iterator
 from typing import Any, Literal
 
@@ -13,7 +14,7 @@ import pyarrow as pa
 
 from ob_mssql.arrow_types import AdbcNormalizer, tds_schema, tds_table
 from ob_mssql.cursor import Cursor, Result
-from ob_mssql.exceptions import ProgrammingError, public_errors
+from ob_mssql.exceptions import Error, ProgrammingError, public_errors
 from ob_mssql.parameters import render
 
 Backend = Literal["adbc", "pytds"]
@@ -45,6 +46,10 @@ class Connection:
         self._ob_timeout = ob_timeout
         #: The last query, which may still have rows to read.
         self._active: Result | None = None
+        #: Every result a cursor or a reader still holds.
+        self._results: weakref.WeakSet[Result] = weakref.WeakSet()
+        #: The first error of a buffered result that nobody has read yet.
+        self._unreported: list[Error] = []
 
     def _check_open(self) -> None:
         if self._closed:
@@ -58,7 +63,7 @@ class Connection:
     def _free(self) -> None:
         """Read any open result to its end, which every statement must wait for."""
         if self._active is not None:
-            self._active.buffer()
+            self._active.buffer(self._unreported)
             self._active = None
 
     @public_errors()
@@ -79,13 +84,20 @@ class Connection:
             cursor.close()
             return None, rowcount
         self._active = result
+        self._results.add(result)
         return result, -1
 
     @public_errors()
     def commit(self) -> None:
-        """Commit the current transaction."""
+        """Commit the current transaction.
+
+        Raises instead, once, if a query failed while the rest of it was read
+        ahead and no fetch has reached the error: ``rollback()`` is the way out.
+        """
         self._check_open()
         self._free()
+        if self._unreported:
+            raise self._unreported.pop()
         self._native.commit()
 
     @public_errors()
@@ -93,17 +105,18 @@ class Connection:
         """Roll back the current transaction."""
         self._check_open()
         self._free()
+        self._unreported.clear()
         self._native.rollback()
 
     @public_errors()
     def close(self) -> None:
-        """Close the connection. A result not yet read is discarded."""
+        """Close the connection. Every result is discarded, buffered or not."""
         if self._closed:
             return
         self._closed = True
         try:
-            if self._active is not None:
-                self._active.close()
+            for result in list(self._results):
+                result.close()
         finally:
             self._native.close()
 
@@ -139,5 +152,8 @@ def _tds_result(cursor: Any) -> Result | None:
     def pages() -> Iterator[pa.Table]:
         while rows := cursor.fetchmany(PAGE_ROWS):
             yield tds_table(rows, schema)
+        # A statement later in the batch reports its error only when reached.
+        while cursor.nextset():
+            pass
 
     return Result(schema, pages(), cursor.close)

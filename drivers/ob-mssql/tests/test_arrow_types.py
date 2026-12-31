@@ -77,21 +77,22 @@ CASES = {
         datetime.time(1, 2, 3),
     ),
     "NVARCHAR(4)": (pa.string(), "日", (231, None, None), "日", pa.string(), "日"),
-    "UNIQUEIDENTIFIER": (pa.uuid(), _ID, (36, None, None), _ID, pa.string(), str(_ID)),
+    # As PyArrow 16 and 17 show it, which have no UUID type.
+    "UNIQUEIDENTIFIER": (
+        pa.binary(16),
+        _ID.bytes,
+        (36, None, None),
+        _ID,
+        pa.string(),
+        str(_ID),
+    ),
     "VARBINARY(9)": (pa.binary(), b"\x01", (165, None, None), b"\x01", pa.binary(), b"\x01"),
 }
 
 
 def _adbc_batch(sql_type: str, arrow_type: pa.DataType, values: list[object]) -> pa.RecordBatch:
-    if isinstance(arrow_type, pa.BaseExtensionType):
-        storage = pa.array(
-            [None if v is None else v.bytes for v in values], type=arrow_type.storage_type
-        )
-        array = pa.ExtensionArray.from_storage(arrow_type, storage)
-    else:
-        array = pa.array(values, type=arrow_type)
     field = pa.field("v", arrow_type, metadata={"MSSQL:type": sql_type})
-    return pa.RecordBatch.from_arrays([array], schema=pa.schema([field]))
+    return pa.RecordBatch.from_arrays([pa.array(values, arrow_type)], schema=pa.schema([field]))
 
 
 @pytest.mark.parametrize("sql_type", CASES)
@@ -109,6 +110,15 @@ def test_both_clients_report_the_same_column(sql_type):
         assert table.schema == schema
         assert table.to_pylist() == [{"v": value}, {"v": None}]
     assert tds_table([], schema).schema == schema
+
+
+@pytest.mark.skipif(not hasattr(pa, "uuid"), reason="PyArrow has a UUID type from 18")
+def test_a_uuid_of_pyarrows_own_type():
+    field = pa.field("v", pa.uuid(), metadata={"MSSQL:type": "UNIQUEIDENTIFIER"})
+    storage = pa.array([_ID.bytes, None], pa.binary(16))
+    array = pa.ExtensionArray.from_storage(pa.uuid(), storage)
+    batch = pa.RecordBatch.from_arrays([array], schema=pa.schema([field]))
+    assert AdbcNormalizer(batch.schema)(batch)["v"].to_pylist() == [str(_ID), None]
 
 
 def test_a_time_keeps_six_places():

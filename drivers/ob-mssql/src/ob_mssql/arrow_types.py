@@ -126,7 +126,11 @@ def _microseconds(column: pa.ChunkedArray) -> pa.ChunkedArray:
 
 
 def _uuid_text(column: pa.ChunkedArray) -> pa.ChunkedArray:
-    values = [None if v is None else str(v) for v in column.to_pylist()]
+    """The ids as text: before PyArrow 18 they come as their 16 bytes."""
+    values = [
+        None if v is None else str(uuid.UUID(bytes=v) if isinstance(v, bytes) else v)
+        for v in column.to_pylist()
+    ]
     return pa.chunked_array([pa.array(values, type=pa.string())])
 
 

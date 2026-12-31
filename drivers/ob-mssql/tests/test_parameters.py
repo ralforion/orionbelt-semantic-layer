@@ -29,7 +29,8 @@ from ob_mssql.parameters import literal, render
         (0.1, "0.1e0"),
         (1e22, "1e+22"),
         (Decimal("1.50"), "1.50"),
-        (Decimal("-1E+3"), "(-1000)"),
+        (Decimal("1"), "1."),
+        (Decimal("-1E+3"), "(-1000.)"),
         ("O'Brien 日", "N'O''Brien 日'"),
         ("a\\b\nc", "N'a\\b\nc'"),
         (b"\x00\xff", "0x00ff"),
@@ -52,7 +53,7 @@ def test_literal(value, expected):
     assert literal(value) == expected
 
 
-@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
 def test_a_backslash_before_a_line_break_is_kept(newline):
     """T-SQL reads the pair as a continued line and drops both."""
     text = literal(f"a\\{newline}b'c")

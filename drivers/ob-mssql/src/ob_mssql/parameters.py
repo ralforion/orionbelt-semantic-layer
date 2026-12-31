@@ -23,7 +23,7 @@ from typing import Any
 from ob_mssql.exceptions import NotSupportedError, ProgrammingError
 
 #: A backslash that would continue its text on the next line.
-_CONTINUATION = re.compile(r"\\(?=\r?\n)")
+_CONTINUATION = re.compile(r"\\(?=[\r\n])")
 
 _BIGINT = range(-(2**63), 2**63)
 _INT = range(-(2**31), 2**31)
@@ -50,7 +50,9 @@ def _number(value: int | float | decimal.Decimal) -> str:
     if not math.isfinite(value):
         raise NotSupportedError(f"SQL Server has no {value}.")
     if isinstance(value, decimal.Decimal):
-        return format(value, "f")
+        # The point keeps a whole one a DECIMAL: 1 / 2 is 0, and 1. / 2. is 0.5.
+        text = format(value, "f")
+        return text if "." in text else f"{text}."
     # An exponent makes a literal a FLOAT; a point alone makes it a DECIMAL.
     text = repr(value)
     return text if "e" in text else f"{text}e0"

@@ -85,7 +85,8 @@ class Result:
         rows of it; ``None`` at the end."""
         if not self._open:
             raise ProgrammingError(
-                "This result was discarded: its cursor ran another statement or was closed."
+                "This result was discarded: its cursor ran another statement, or the cursor "
+                "or its connection was closed."
             )
         while self._current is None or self._offset >= self._current.num_rows:
             self._current = self._next_page()
@@ -96,10 +97,11 @@ class Result:
         self._offset += part.num_rows
         return part
 
-    def buffer(self) -> None:
+    def buffer(self, unreported: list[Error]) -> None:
         """Read the rest of the query into memory, freeing the connection.
 
         An error the query raises on the way is kept for whoever reads that far.
+        Until then it stands in *unreported*, if no earlier one does.
         """
         if not self.reading:
             return
@@ -110,10 +112,14 @@ class Result:
                 pages.append(page)
         except Error as exc:
             failure = exc
+            if not unreported:
+                unreported.append(exc)
 
         def replay() -> Iterator[pa.Table]:
             yield from pages
             if failure is not None:
+                if failure in unreported:
+                    unreported.remove(failure)
                 raise failure
 
         self._pages = replay()
@@ -179,7 +185,10 @@ class Cursor:
     def execute(self, operation: str, parameters: Any = None) -> Cursor:
         """Execute a query, OBML YAML or SQL, or a statement.
 
-        Of a batch that returns several results, the first is read.
+        Of a batch that returns several results, the first is read. An error in
+        a statement after it is raised at the end of that result's rows, or by
+        ``commit()``. Running another statement on this cursor before then
+        stops the batch, wherever it is.
         """
         self._check_open()
         sql = self._resolve_sql(operation)

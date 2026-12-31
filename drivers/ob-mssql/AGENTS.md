@@ -60,8 +60,10 @@ through python-tds otherwise. No ODBC. SQL Server 2022 and later, and Azure SQL 
   driver is refused, never ignored.
 - **One result at a time.** While a result is still being read, the ADBC driver waits forever on the
   connection's next statement. `Connection._free()` first reads the open result into memory; an
-  error it raises on the way is raised to whoever reads that far. The same cursor's next statement
-  discards its result instead.
+  error it raises on the way is raised to whoever reads that far, or by `commit()` if nobody has.
+  The same cursor's next statement discards its result instead.
+- Of a batch, the first result is read. python-tds stops there, so the rest of the batch is stepped
+  through after its rows: a later statement's error would otherwise go unseen.
 - `format` paramstyle, also `%(name)s`. Values are written in as literals for both clients: ADBC
   binds a decimal as `NVARCHAR` and a date as `DATETIMEOFFSET`. A backslash before a line break in a
   text is split over two literals, since T-SQL drops both.

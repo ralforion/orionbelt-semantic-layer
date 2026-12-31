@@ -38,7 +38,10 @@ _SESSION = (16, 3, "16.0.1000.6")
 class FakeNative:
     """A client's connection. Each query answers the next of *results*: a list
     of pages, each a list of integers or an exception to raise in its place;
-    ``None`` stands for a statement without a result."""
+    ``None`` stands for a statement without a result.
+
+    An exception last in a list is a later statement's of the batch: python-tds
+    raises it from ``nextset()``, the ADBC driver from the reader."""
 
     def __init__(self, backend: str, *results: Any) -> None:
         self.backend = backend
@@ -70,6 +73,7 @@ class FakeCursor:
         self.description: Any = None
         self.rowcount = 2
         self.pages: Iterator[Any] = iter(())
+        self.later: Exception | None = None
 
     def execute(self, sql: str) -> None:
         self.native.free("execute")
@@ -83,6 +87,8 @@ class FakeCursor:
             self.pages = iter(result)
 
     def nextset(self) -> bool:
+        if self.later is not None:
+            raise self.later
         return False
 
     def _next(self) -> Any:
@@ -92,7 +98,11 @@ class FakeCursor:
         return page
 
     def fetchmany(self, _size: int) -> list[tuple[int]]:
-        return [(n,) for n in self._next() or ()]
+        page = next(self.pages, None)
+        if isinstance(page, Exception):
+            self.later = page
+            return []
+        return [(n,) for n in page or ()]
 
     def fetch_record_batch(self) -> pa.RecordBatchReader:
         def batches() -> Iterator[pa.RecordBatch]:
@@ -203,6 +213,16 @@ class TestOneResultAtATime:
         with pytest.raises(ob_mssql.ProgrammingError, match="discarded"):
             reader.read_next_batch()
 
+    def test_close_discards_a_buffered_result(self, backend):
+        connection, _ = _connection(backend, [[1], [2]], [[7]])
+        first = connection.cursor().execute("SELECT n FROM t")
+        reader = first.fetch_record_batch()
+        connection.cursor().execute("SELECT 7")
+        connection.close()
+        for read in (first.fetchall, reader.read_all):
+            with pytest.raises(ob_mssql.ProgrammingError, match="discarded"):
+                read()
+
     def test_close_discards_an_open_result(self, backend):
         connection, native = _connection(backend, [[1], [2]])
         connection.cursor().execute("SELECT n FROM t")
@@ -222,6 +242,30 @@ class TestErrors:
         assert str(caught.value).endswith("Divide by zero error encountered.")
         assert native.busy is None
         assert cursor.execute("SELECT 7").fetchall() == [(7,)]
+
+    @pytest.mark.parametrize("another", [False, True])
+    def test_commit_reports_an_error_nobody_has_read(self, backend, another):
+        """Of a batch such as ``SELECT 3; INSERT ...`` whose last statement fails."""
+        connection, native = _connection(backend, [[3], _failure(backend)], [[7]])
+        cursor = connection.cursor().execute("SELECT 3; INSERT INTO t VALUES (1)")
+        assert cursor.fetchone() == (3,)
+        if another:
+            assert connection.cursor().execute("SELECT 7").fetchall() == [(7,)]
+        with pytest.raises(ob_mssql.OperationalError, match="Divide by zero"):
+            connection.commit()
+        assert "commit" not in native.calls
+        connection.rollback()
+        connection.commit()
+        assert native.calls[-2:] == ["rollback", "commit"]
+
+    def test_commit_does_not_repeat_an_error_already_read(self, backend):
+        connection, native = _connection(backend, [[3], _failure(backend)], [[7]])
+        cursor = connection.cursor().execute("SELECT 3; INSERT INTO t VALUES (1)")
+        connection.cursor().execute("SELECT 7").fetchall()
+        with pytest.raises(ob_mssql.OperationalError):
+            cursor.fetchall()
+        connection.commit()
+        assert native.calls[-1] == "commit"
 
     @pytest.mark.parametrize("name", ["ProgrammingError", "IntegrityError", "NotSupportedError"])
     def test_a_clients_error_is_raised_as_the_drivers(self, name):
