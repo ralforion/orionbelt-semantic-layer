@@ -922,14 +922,6 @@ class MSSQLDialect(TypedTemporalLiterals):
             result += f" WITHIN GROUP (ORDER BY {keys})"
         return result
 
-    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
-        """The rows where every field has a value, or their distinct tuples."""
-        present = " AND ".join(
-            f"{self.compile_expr(a, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL" for a in args
-        )
-        key = self._tuple_key(args) if distinct else "1"
-        return f"COUNT_BIG({'DISTINCT ' if distinct else ''}CASE WHEN {present} THEN {key} END)"
-
     def _tuple_key(self, args: list[Expr]) -> str:
         """The tuple of *args* as one text, equal to another where each field is by
         the column's own collation: ``'a'``, ``'A'`` and ``'a '`` are one value.
