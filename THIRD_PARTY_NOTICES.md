@@ -120,14 +120,16 @@ run on Hardcharger workers.
 |---|---|
 | pyarrow | Apache-2.0 |
 | adbc-driver-hardcharger | Apache-2.0 |
-| ob-flight-extension, ob-driver-core, osi-orionbelt, and the nine `ob-<vendor>` drivers | OrionBelt's own, see below |
+| ob-flight-extension, ob-driver-core, osi-orionbelt, and the ten `ob-<vendor>` drivers | OrionBelt's own, see below |
 
 The vendor drivers each depend on that vendor's own client SDK
 (`snowflake-connector-python`, `databricks-sql-connector`,
 `google-cloud-bigquery`, `clickhouse-connect`, `pymysql`,
-`adbc-driver-manager`, `duckdb`, `adbc-driver-postgresql`, `oracledb`), so
+`adbc-driver-manager`, `duckdb`, `adbc-driver-postgresql`, `oracledb`, `python-tds`), so
 this image carries the largest third-party tree of the three. `oracledb`
-(python-oracledb) is dual-licensed UPL-1.0 or Apache-2.0.
+(python-oracledb) is dual-licensed UPL-1.0 or Apache-2.0. `ob-mssql` also brings `pyopenssl`
+(Apache-2.0) and `certifi` (MPL-2.0, the Mozilla list of certificate authorities,
+unmodified).
 
 It also carries one native library that is not a Python package: the
 [ADBC Driver Foundry MySQL driver](https://github.com/adbc-drivers/mysql)
@@ -182,7 +184,7 @@ The workspace publishes several packages under their own terms:
 | Package | Licence |
 |---|---|
 | `orionbelt-semantic-layer` | BUSL-1.1 |
-| `ob-driver-core`, `ob-bigquery`, `ob-clickhouse`, `ob-databricks`, `ob-dremio`, `ob-duckdb`, `ob-flight-extension`, `ob-mysql`, `ob-oracle`, `ob-postgres`, `ob-snowflake` | BUSL-1.1 |
+| `ob-driver-core`, `ob-bigquery`, `ob-clickhouse`, `ob-databricks`, `ob-dremio`, `ob-duckdb`, `ob-flight-extension`, `ob-mssql`, `ob-mysql`, `ob-oracle`, `ob-postgres`, `ob-snowflake` | BUSL-1.1 |
 | `osi-orionbelt` | Apache-2.0 |
 
 `osi-orionbelt` is deliberately Apache-2.0: it implements the Apache Ossie
