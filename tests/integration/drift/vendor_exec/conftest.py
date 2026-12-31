@@ -410,9 +410,10 @@ def vendor_mssql() -> VendorTarget:
     (``ACCEPT_EULA``, which testcontainers sets). Not encrypted: the server's
     certificate is one it made itself, which python-tds cannot accept.
 
-    ``ob-mssql`` reads through the ADBC driver where that is installed. With
-    ``ADBC_DRIVER_PATH`` set it has to be, so that a run meant for it never
-    passes on python-tds.
+    ``ob-mssql`` reads through the ADBC driver where it finds one, and OBSL's
+    own connections, some in a process of their own, choose the same way. A run
+    meant for one client names it in ``OBSL_TEST_MSSQL_BACKEND`` (``adbc`` or
+    ``pytds``) and fails here if the other is chosen.
     """
     ob_mssql = pytest.importorskip("ob_mssql", reason="ob-mssql required for mssql vendor exec")
     mssql_containers = pytest.importorskip(
@@ -424,12 +425,11 @@ def vendor_mssql() -> VendorTarget:
     with container as ms:
         host, port = ms.get_container_host_ip(), int(ms.get_exposed_port(1433))
         sign_in = {"user": ms.username, "password": ms.password, "encrypt": False}
-        backend = "adbc" if os.environ.get("ADBC_DRIVER_PATH") else None
         with ob_mssql.connect(host, port=port, autocommit=True, **sign_in) as admin:
             admin.cursor().execute("CREATE DATABASE obsl")
-        conn = ob_mssql.connect(
-            host, port=port, database="obsl", autocommit=True, backend=backend, **sign_in
-        )
+        conn = ob_mssql.connect(host, port=port, database="obsl", autocommit=True, **sign_in)
+        wanted = os.environ.get("OBSL_TEST_MSSQL_BACKEND") or conn.backend
+        assert conn.backend == wanted, f"ob-mssql reads through {conn.backend}, not {wanted}"
         seed_mssql(conn)
 
         def _execute(sql: str) -> list[dict[str, Any]]:

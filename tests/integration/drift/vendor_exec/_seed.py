@@ -378,7 +378,12 @@ def plan(vendor: str, *, grant_user: str | None = None) -> SeedPlan:
             cascade = ""
             setup.extend(f"DROP TABLE IF EXISTS {spec.table(tbl)}" for tbl in get_source())
         setup.append(f"DROP {spec.container} IF EXISTS {spec.q(SCHEMA)}{cascade}")
-        setup.append(f"CREATE {spec.container} {spec.q(SCHEMA)}{spec.container_opts}")
+        create = f"CREATE {spec.container} {spec.q(SCHEMA)}{spec.container_opts}"
+        if vendor == "mssql":
+            # It has to be the first statement of its batch, and the dumped
+            # script is one batch.
+            create = f"EXEC(N'{create}')"
+        setup.append(create)
     grants: list[str] = []
     if grant_user and vendor == "mysql":
         grants.append(f"GRANT ALL PRIVILEGES ON {spec.q(SCHEMA)}.* TO '{grant_user}'@'%'")

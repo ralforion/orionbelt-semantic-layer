@@ -145,9 +145,10 @@ jobs:
           # ob-mssql reads through.
           - name: SQL Server, python-tds
             tests: tests/integration/drift/vendor_exec -k mssql
+            mssql_backend: pytds
           - name: SQL Server, ADBC
             tests: tests/integration/drift/vendor_exec -k mssql
-            adbc: mssql
+            mssql_backend: adbc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -169,12 +170,15 @@ jobs:
 
       # The driver library the Docker images ship, by the same script.
       - name: Install the ADBC driver
-        if: ${{ matrix.adbc }}
+        if: ${{ matrix.mssql_backend == 'adbc' }}
         run: |
-          uv run python scripts/install_adbc_driver.py "$RUNNER_TEMP/adbc" ${{ matrix.adbc }}
+          uv run python scripts/install_adbc_driver.py "$RUNNER_TEMP/adbc" mssql
           echo "ADBC_DRIVER_PATH=$RUNNER_TEMP/adbc/drivers" >> "$GITHUB_ENV"
 
+      # The SQL Server tests fail if ob-mssql chooses the other client.
       - name: Run the ${{ matrix.name }} live tests
+        env:
+          OBSL_TEST_MSSQL_BACKEND: ${{ matrix.mssql_backend }}
         run: uv run pytest -m docker ${{ matrix.tests }} --tb=short -q
 
   coverage:
