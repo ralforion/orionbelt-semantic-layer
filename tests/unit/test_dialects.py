@@ -1328,7 +1328,7 @@ class TestListaggRendering:
             ("dremio", "LISTAGG(DISTINCT"),
             ("duckdb", "STRING_AGG(DISTINCT"),
             ("mysql", "GROUP_CONCAT(DISTINCT"),
-            ("postgres", "STRING_AGG(DISTINCT"),
+            ("postgres", "ARRAY_AGG(DISTINCT"),
             ("snowflake", "LISTAGG(DISTINCT"),
         ],
     )
@@ -1379,7 +1379,7 @@ class TestListaggRendering:
             ("dremio", "LISTAGG(DISTINCT", "WITHIN GROUP (ORDER BY"),
             ("duckdb", "STRING_AGG(DISTINCT", "ORDER BY"),
             ("mysql", "GROUP_CONCAT(DISTINCT", "ORDER BY"),
-            ("postgres", "STRING_AGG(DISTINCT", "ORDER BY"),
+            ("postgres", "ARRAY_AGG(DISTINCT", "ORDER BY"),
             ("snowflake", "LISTAGG(DISTINCT", "WITHIN GROUP (ORDER BY"),
         ],
     )

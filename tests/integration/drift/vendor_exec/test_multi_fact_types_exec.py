@@ -146,20 +146,20 @@ def _assert_same_beside_another_fact(target: VendorTarget) -> None:
     assert [int(alone[name]) for name in ("prices", "serials", "price values")] == [3, 3, 3]
 
 
-@pytest.mark.parametrize(
-    "vendor",
-    [
-        "duckdb",
-        "postgres",
-        "mysql",
-        "clickhouse",
-        "oracle",
-        "bigquery",
-        "snowflake",
-        "databricks",
-        "dremio",
-    ],
-)
+VENDORS = [
+    "duckdb",
+    "postgres",
+    "mysql",
+    "clickhouse",
+    "oracle",
+    "bigquery",
+    "snowflake",
+    "databricks",
+    "dremio",
+]
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
 def test_an_aggregate_is_the_same_beside_another_fact(
     vendor: str, request: pytest.FixtureRequest
 ) -> None:
@@ -229,31 +229,98 @@ measures:
         assert {name: int(row[name.lower()]) for name in names} == {"Sum A": 3, "Sum B": 3} | counts
 
 
-def test_postgres_lists_numbers_in_their_order(vendor_postgres: VendorTarget) -> None:
-    """``STRING_AGG`` takes text only, and as text 10 comes before 9."""
-    _create(vendor_postgres, "native_others", [("id", 2)], [(10,), (9,), (9,), (None,)])
-    model = _model("""
+LISTS_YAML = """
 version: 1.0
 dataObjects:
-  A: {code: native_others, columns: {Id: {code: id, abstractType: int}}}
-  B: {code: native_others, columns: {Id: {code: id, abstractType: int}}}
+  A:
+    code: listed_values
+    schema: '{schema}'
+    columns:
+      Name: {{code: name, abstractType: string}}
+      Raw: {{code: raw, abstractType: int}}
+      Rate: {{code: rate, abstractType: decimal}}
+      Size: {{expression: "abs({{Raw}})", abstractType: int}}
+      Fixed: {{expression: "'fixed'", abstractType: string}}
+      Document: {{expression: "to_json({{Name}})", abstractType: json}}
+  B:
+    code: listed_values
+    schema: '{schema}'
+    columns: {{Raw: {{code: raw, abstractType: int}}}}
 measures:
-  Sum B: {columns: [{dataObject: B, column: Id}], aggregation: sum, resultType: int}
-  Ids:
-    columns: [{dataObject: A, column: Id}]
-    aggregation: listagg
-    resultType: string
-    withinGroup: {column: {dataObject: A, column: Id}, order: ASC}
-  Distinct Ids:
-    columns: [{dataObject: A, column: Id}]
-    aggregation: listagg
-    distinct: true
-    resultType: string
-    withinGroup: {column: {dataObject: A, column: Id}, order: ASC}
-""")
-    for others in ([], ["Sum B"]):
-        query = QueryObject.model_validate(
-            {"select": {"measures": [*others, "Ids", "Distinct Ids"]}}
+  Sum B: {{columns: [{{dataObject: B, column: Raw}}], aggregation: sum, resultType: int}}
+  Fixed Count:
+    columns: [{{dataObject: A, column: Fixed}}]
+    aggregation: count_distinct
+    resultType: int
+"""
+
+
+def _list(name: str, column: str, order: str = "", kept: str = "") -> str:
+    """The YAML of a distinct list, ordered by its own column, of the rows *kept*."""
+    source = f"{{dataObject: A, column: {column}}}"
+    lines = [f"columns: [{source}]", "aggregation: listagg", "distinct: true", "resultType: string"]
+    if order:
+        lines.append(f"withinGroup: {{column: {source}, order: {order}}}")
+    if kept:
+        kept_column = "{dataObject: A, column: Raw}"
+        lines.append(
+            f"filters: [{{column: {kept_column}, operator: gt,"
+            f" values: [{{dataType: int, valueInt: {kept}}}]}}]"
         )
+    return f"  {name}:\n" + "".join(f"    {line}\n" for line in lines)
+
+
+def _lists(target: VendorTarget, measures: dict[str, str | None]) -> None:
+    """Each list of *measures* is the text given, alone and beside another fact."""
+    rate = "numeric" if target.dialect == "postgres" else 1
+    _create(
+        target,
+        "listed_values",
+        [("name", 0), ("raw", 2), ("rate", rate)],
+        [("b", 9, "1.0"), ("a", 10, "1.00"), ("a", 10, "1.0"), ("z", -10, "1.0")],
+    )
+    yaml = LISTS_YAML.format(schema=SCHEMAS.get(target.dialect, "")) + "".join(measures)
+    model = _model(yaml)
+    for definition, expected in measures.items():
+        name = definition.split(":")[0].strip()
+        for others in ([], ["Sum B"]):
+            query = QueryObject.model_validate({"select": {"measures": [*others, name]}})
+            (row,) = _run(target, model, query)
+            assert row[name.lower()] == expected, (name, others)
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_filtered_distinct_list_keeps_its_order(
+    vendor: str, request: pytest.FixtureRequest
+) -> None:
+    """``DISTINCT`` orders by what it lists, which is the filtered value."""
+    _lists(
+        request.getfixturevalue(f"vendor_{vendor}"),
+        {
+            _list("Up", "Name", "ASC", "0"): "a,b",
+            _list("Down", "Name", "DESC", "0"): "b,a",
+            _list("All", "Name", "ASC"): "a,b,z",
+        },
+    )
+
+
+def test_postgres_lists_distinct_values_not_their_texts(vendor_postgres: VendorTarget) -> None:
+    """``STRING_AGG`` takes text only: 10 is before 9 there, and 1.0 is not 1.00."""
+    _lists(
+        vendor_postgres,
+        {
+            _list("Raws", "Raw", "ASC"): "-10,9,10",
+            _list("Kept", "Raw", "DESC", "0"): "10,9",
+            _list("Sizes", "Size", "ASC"): "9,10",
+            _list("None", "Size", "ASC", "99"): None,
+            _list("Fixed List", "Fixed", "ASC"): "fixed",
+            _list("Documents", "Document", "ASC", "0"): '"a","b"',
+        },
+    )
+    # Which of the two spellings of one number is listed is not defined.
+    model = _model(LISTS_YAML.format(schema="") + _list("Rates", "Rate"))
+    for others in ([], ["Sum B"]):
+        names = [*others, "Rates", "Fixed Count"]
+        query = QueryObject.model_validate({"select": {"measures": names}})
         (row,) = _run(vendor_postgres, model, query)
-        assert (row["ids"], row["distinct ids"]) == ("9,9,10", "9,10")
+        assert row["rates"] in ("1.0", "1.00") and int(row["fixed count"]) == 1

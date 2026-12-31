@@ -13,12 +13,11 @@ its public surface is unchanged.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from orionbelt.ast.nodes import (
     BinaryOp,
-    CaseExpr,
     ColumnRef,
     Exists,
     Expr,
@@ -29,6 +28,7 @@ from orionbelt.ast.nodes import (
 from orionbelt.compiler.expr_rewrite import (
     collect_column_refs,
     collect_referenced_tables,
+    filter_arguments,
     map_nodes,
 )
 from orionbelt.compiler.filters import measure_row_objects
@@ -744,9 +744,7 @@ def build_outer_measure_expr(
             # which the aggregate skips. The whole input, so a ``COUNT(1)``
             # counts object rows rather than union rows.
             first = BinaryOp(ColumnRef(name=flag, table=cte_name), "=", Literal.number(1))
-            rebuilt = replace(
-                rebuilt, args=[CaseExpr(when_clauses=[(first, arg)]) for arg in rebuilt.args]
-            )
+            rebuilt = filter_arguments(rebuilt, first)
     # The legs carried the aggregate's input; the default belongs on the value
     # this rebuild produces, which is what the query finally reports.
     return measure.with_default(rebuilt)

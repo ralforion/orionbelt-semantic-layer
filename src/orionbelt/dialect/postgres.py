@@ -17,6 +17,7 @@ from orionbelt.ast.nodes import (
     FunctionCall,
     IsNull,
     Literal,
+    NestedField,
     OrderByItem,
     Unnest,
 )
@@ -38,7 +39,6 @@ _COMPARED_TYPES = frozenset(
 
 #: The abstract types a model may declare a ``json`` column as.
 _MAY_BE_JSON = frozenset({"json", "string"})
-_NUMBERS = frozenset({"int", "float", "decimal"})
 
 
 @DialectRegistry.register
@@ -96,6 +96,8 @@ class PostgresDialect(Dialect):
         told_apart = call.name == "COUNT" and call.distinct
         if not told_apart or _MAY_BE_JSON.isdisjoint(call.argument_types):
             return value
+        if isinstance(value, Literal):
+            return self._as_text_expr(value)  # written text has no type to compare by
         is_json = BinaryOp(
             left=self._as_text_expr(FunctionCall(name="pg_typeof", args=[value])),
             op="=",
@@ -348,29 +350,61 @@ class PostgresDialect(Dialect):
         order_by: list[OrderByItem],
         separator: str | None,
     ) -> str:
-        """PostgreSQL: STRING_AGG([DISTINCT] CAST(col AS TEXT), sep [ORDER BY ...]).
+        """PostgreSQL: STRING_AGG(CAST(col AS TEXT), sep [ORDER BY ...]).
 
         It takes text only. A list is ordered by the value, not its text, which puts
-        10 before 9. ``DISTINCT`` has to be ordered by what it lists, so a distinct
-        list ordered by its own numbers is an array of them, joined.
+        10 before 9.
         """
-        sep = self.quote_string_literal(separator if separator is not None else ",")
         value = args[0] if args else Literal.string("")
-        listed = self._as_text_expr(value)
-        if distinct and any(o.expr == value for o in order_by):
-            if isinstance(value, ColumnRef) and value.abstract_type in _NUMBERS:
-                number = self.compile_expr(value)
-                keys = ", ".join(self.compile_order_by(o) for o in order_by)
-                array = f"ARRAY_AGG(DISTINCT {number} ORDER BY {keys})"
-                # The filter leaves a list of nothing NULL, as STRING_AGG does.
-                return f"ARRAY_TO_STRING({array} FILTER (WHERE {number} IS NOT NULL), {sep})"
-            order_by = [replace(o, expr=listed) if o.expr == value else o for o in order_by]
-        distinct_sql = "DISTINCT " if distinct else ""
-        inner = f"{distinct_sql}{self.compile_expr(listed)}, {sep}"
-        if order_by:
-            ob = ", ".join(self.compile_order_by(o) for o in order_by)
-            inner += f" ORDER BY {ob}"
-        return f"STRING_AGG({inner})"
+        if distinct:
+            return self._distinct_list(value, self._is_text(value), order_by, separator)
+        return self._string_agg("", self._as_text_expr(value), order_by, separator)
+
+    def _string_agg(
+        self, distinct: str, listed: Expr, order_by: list[OrderByItem], separator: str | None
+    ) -> str:
+        sep = self.quote_string_literal(separator if separator is not None else ",")
+        keys = ", ".join(self.compile_order_by(o) for o in order_by)
+        order = f" ORDER BY {keys}" if keys else ""
+        return f"STRING_AGG({distinct}{self.compile_expr(listed)}, {sep}{order})"
+
+    def _distinct_list(
+        self, value: Expr, as_text: bool, order_by: list[OrderByItem], separator: str | None
+    ) -> str:
+        """``DISTINCT`` compares and orders what it lists, and 1.0 and 1.00 are one
+        number in two texts, so the list is an array of the values, written as text
+        last. A text is listed by itself, and so is what may be a ``json``."""
+        if as_text:
+            text = self._as_text_expr(value)
+            order_by = [replace(o, expr=text) if o.expr == value else o for o in order_by]
+            return self._string_agg("DISTINCT ", text, order_by, separator)
+        own = self.compile_expr(value)
+        keys = ", ".join(self.compile_order_by(o) for o in order_by)
+        array = f"ARRAY_AGG(DISTINCT {own}{f' ORDER BY {keys}' if keys else ''})"
+        # The filter leaves a list of nothing NULL, as STRING_AGG does.
+        array = f"CAST({array} FILTER (WHERE {own} IS NOT NULL) AS TEXT[])"
+        sep = self.quote_string_literal(separator if separator is not None else ",")
+        return f"ARRAY_TO_STRING({array}, {sep})"
+
+    def compile_expr(self, expr: Expr, _parent_prec: int = 0, *, _written: bool = False) -> str:
+        match expr:
+            case FunctionCall(
+                name="LISTAGG", args=[value], distinct=True, argument_types=[str(kind)]
+            ):
+                as_text = kind in _MAY_BE_JSON
+                return self._distinct_list(value, as_text, expr.order_by, expr.separator)
+        return super().compile_expr(expr, _parent_prec, _written=_written)
+
+    @classmethod
+    def _is_text(cls, value: Expr) -> bool:
+        """Whether *value* is declared a text, or a ``json``, which has no equality to
+        tell two apart by. A measure's filter wraps it in a CASE."""
+        match value:
+            case CaseExpr(when_clauses=[(_, then)], else_clause=None):
+                return cls._is_text(then)
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind in _MAY_BE_JSON
+        return isinstance(value, Literal)
 
     def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """A row value, compared field by field."""
