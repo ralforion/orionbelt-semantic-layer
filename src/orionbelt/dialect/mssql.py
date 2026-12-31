@@ -564,7 +564,10 @@ class MSSQLDialect(TypedTemporalLiterals):
     def _compile_cast(self, inner: Expr, type_name: str, *, source_exact: bool = False) -> str:
         resolved = self._resolve_type_name(type_name)
         if resolved.upper() == "NVARCHAR(MAX)":
-            return self._text(inner)
+            # A NULL that fills a union's column takes the other side's type.
+            # NVARCHAR would widen a VARCHAR column, whose collation then
+            # compares otherwise ('ss' and 'ß').
+            return "CAST(NULL AS VARCHAR(MAX))" if _is_null(inner) else self._text(inner)
         return f"CAST({self.compile_expr(inner)} AS {resolved})"
 
     # -- numbers -------------------------------------------------------------
@@ -920,15 +923,36 @@ class MSSQLDialect(TypedTemporalLiterals):
         return result
 
     def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
-        """The rows where every field has a value, or their distinct tuples: each
-        field as its length and text, so no two tuples make one text."""
+        """The rows where every field has a value, or their distinct tuples."""
         present = " AND ".join(
             f"{self.compile_expr(a, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL" for a in args
         )
-        if not distinct:
-            return f"COUNT_BIG(CASE WHEN {present} THEN 1 END)"
-        fields = ", ".join(f"DATALENGTH({t}), ':', {t}" for t in map(self._text, args))
-        return f"COUNT_BIG(DISTINCT CASE WHEN {present} THEN CONCAT({fields}) END)"
+        key = self._tuple_key(args) if distinct else "1"
+        return f"COUNT_BIG({'DISTINCT ' if distinct else ''}CASE WHEN {present} THEN {key} END)"
+
+    def _tuple_key(self, args: list[Expr]) -> str:
+        """The tuple of *args* as one text, equal to another where each field is by
+        the column's own collation: ``'a'``, ``'A'`` and ``'a '`` are one value.
+
+        So a field keeps its collation, and its spaces at the end go, which count
+        once text follows them. No length stands before it: equal texts differ in
+        theirs (``'ss'`` and ``'ß'``). ``|0`` stands between two fields, and a
+        ``|`` in a field, or what its collation takes for one, becomes ``|1``.
+        """
+        fields = [f"REPLACE(RTRIM({self._key_text(a)}), '|', '|1')" for a in args]
+        return f"CONCAT({", '|0', ".join(fields)})"
+
+    def _key_text(self, value: Expr) -> str:
+        """*value* as a text of any length that is the same for equal values. A
+        ``VARCHAR`` stays one: as ``NVARCHAR`` its collation compares otherwise."""
+        rendered = self.compile_expr(value, _parent_prec=self._PREC_ADD)
+        if self._is_float(value):
+            return f"CONVERT(VARCHAR(MAX), {rendered} + 0E0, 3)"  # -0 is 0
+        if self._is_zoned(value):
+            return f"CONVERT(VARCHAR(MAX), SWITCHOFFSET({rendered}, 0), 121)"
+        if self._is_temporal(value):
+            return f"CONVERT(VARCHAR(MAX), {rendered}, 121)"
+        return f"CONCAT({rendered}, CAST('' AS VARCHAR(MAX)))"
 
     def equality_key(
         self, column: Expr, abstract_type: str, *, counted: bool

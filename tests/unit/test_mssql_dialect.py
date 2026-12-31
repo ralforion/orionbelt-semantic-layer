@@ -19,6 +19,7 @@ from orionbelt.ast.nodes import (
     Between,
     BinaryOp,
     CaseExpr,
+    Cast,
     ColumnRef,
     Expr,
     From,
@@ -213,6 +214,35 @@ class TestAggregates:
         else:
             with pytest.raises(IncompatibleListaggOrdersError, match="same order"):
                 _select(listagg(first), listagg(second))
+
+    def test_a_tuple_is_compared_as_its_fields_are(self) -> None:
+        """Under the columns' collation, and without the spaces at a field's end."""
+        name = ColumnRef(name="name", abstract_type="string")
+        sql = MSSQL._compile_multi_field_count([name, B], distinct=True)
+        fields = [
+            f"REPLACE(RTRIM(CONCAT([{c}], CAST('' AS VARCHAR(MAX)))), '|', '|1')"
+            for c in ("name", "b")
+        ]
+        assert f"THEN CONCAT({fields[0]}, '|0', {fields[1]}) END" in sql
+        assert "DATALENGTH" not in sql and "COLLATE" not in sql
+
+    def test_a_null_text_widens_no_column(self) -> None:
+        """In a union, ``NVARCHAR`` would make a ``VARCHAR`` column one."""
+        null = Cast(expr=Literal.null(), type_name="string")
+        assert MSSQL.compile_expr(null) == "CAST(NULL AS VARCHAR(MAX))"
+        assert MSSQL.compile_expr(Cast(expr=A, type_name="string")) == "CAST([a] AS NVARCHAR(MAX))"
+
+    @pytest.mark.parametrize(
+        ("kind", "text"),
+        [
+            ("float", "CONVERT(VARCHAR(MAX), [x] + 0E0, 3)"),
+            ("timestamp_tz", "CONVERT(VARCHAR(MAX), SWITCHOFFSET([x], 0), 121)"),
+            ("timestamp", "CONVERT(VARCHAR(MAX), [x], 121)"),
+        ],
+    )
+    def test_equal_values_are_one_text_in_a_tuple(self, kind: str, text: str) -> None:
+        x = ColumnRef(name="x", abstract_type=kind)
+        assert text in MSSQL._compile_multi_field_count([x, B], distinct=True)
 
     @pytest.mark.parametrize("name", ["median", "mode", "first", "last", "corr"])
     def test_what_it_has_no_aggregate_for_is_refused(self, name: str) -> None:

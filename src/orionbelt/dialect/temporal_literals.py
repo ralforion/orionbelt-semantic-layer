@@ -68,6 +68,10 @@ PASSING_FUNCTIONS = frozenset(
 _ALL_VALUE_FUNCTIONS = frozenset({"coalesce", "greatest", "least"})
 
 
+#: How the type of a time with its offset ends, on each of these engines.
+_ZONED_TYPES = ("WITH TIME ZONE", "DATETIMEOFFSET")
+
+
 def value_arguments(name: str, args: list[Expr]) -> list[Expr]:
     """The arguments of a call of *name* whose type the call returns."""
     return args if name.lower() in _ALL_VALUE_FUNCTIONS else args[:1]
@@ -122,4 +126,18 @@ class TypedTemporalLiterals(Dialect):
                 return name.lower() in PASSING_FUNCTIONS and any(
                     map(self._is_temporal, value_arguments(name, args))
                 )
+        return False
+
+    def _is_zoned(self, expr: Expr) -> bool:
+        """Whether *expr* is known to be a time with its offset: a zoned column, a
+        cast to one, a moment with its offset, a UTC time as an instant."""
+        match expr:
+            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
+                return kind == "timestamp_tz"
+            case Cast(type_name=type_name):
+                return self._resolve_type_name(type_name).upper().endswith(_ZONED_TYPES)
+            case Moment(stored_in=stored_in):
+                return stored_in is None
+            case UtcMoment():
+                return True
         return False

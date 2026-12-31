@@ -1261,17 +1261,3 @@ class OracleDialect(TypedTemporalLiterals):
         if self._is_temporal(value):
             return f"TO_CHAR({_as_timestamp(rendered)}, {_KEY_TIME_FORMAT}, {_GREGORIAN})"
         return f"TO_CHAR({rendered})"
-
-    def _is_zoned(self, expr: Expr) -> bool:
-        """Whether *expr* is a ``TIMESTAMP WITH TIME ZONE``: a zoned column, a cast
-        to one, a moment with its offset, a UTC time as an instant."""
-        match expr:
-            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
-                return kind == "timestamp_tz"
-            case Cast(type_name=type_name):
-                return self._resolve_type_name(type_name).upper().endswith("WITH TIME ZONE")
-            case Moment(stored_in=stored_in):
-                return stored_in is None
-            case UtcMoment():
-                return True
-        return False
