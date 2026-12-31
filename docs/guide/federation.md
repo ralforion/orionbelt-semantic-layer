@@ -279,7 +279,7 @@ index or sort key on the column reads only those. The answer is the same.
 |---|---|
 | When | A dimension leg joined from the fact leg runs a filter of the query, joined on one column of the same type on both sides, an integer or a string. A leg further along a [chain of sources](#chains-of-sources) narrows nothing: the fact leg does not hold its keys |
 | How many | At most the fact source's limit of keys, over every such leg together, the legs with the fewest keys first. A leg with more keys than are left is not listed, and the fact leg reads all of that key. No key at all reads no fact row |
-| Limit | Postgres, MySQL, ClickHouse, BigQuery and Oracle 10,000; DuckDB, Snowflake, Databricks and Dremio 1,000. `DB_<NAME>_KEY_INJECTION_MAX_KEYS` sets it for the fact leg's source, `DB_KEY_INJECTION_MAX_KEYS` for every source; `0` turns it off, and [key maps](#key-maps) with it |
+| Limit | Postgres, MySQL, ClickHouse, BigQuery, Oracle and SQL Server 10,000; DuckDB, Snowflake, Databricks and Dremio 1,000. `DB_<NAME>_KEY_INJECTION_MAX_KEYS` sets it for the fact leg's source, `DB_KEY_INJECTION_MAX_KEYS` for every source; `0` turns it off, and [key maps](#key-maps) with it |
 | Cost | The fact leg waits for the dimension legs rather than running beside them. A list past the limit gains nothing over aggregating every key |
 | Not listed | A list making a statement longer than the engine parses, ClickHouse's default `max_query_size` (256 KiB) or BigQuery's 1,024K characters, and a string key holding a NUL, which ends a Postgres statement's text: the fact leg reads every key instead. Snowflake refused a list of 300,000 values, where 200,000 passed. On Oracle, a list of more than 65,535 values (ORA-01795): the fact leg reads every key instead |
 
@@ -335,7 +335,7 @@ same; the fact leg returns a row per group of what the query reads there:
 | When | A dimension leg joined from the fact leg on one integer column on both sides, in a query whose fact leg returns partial results grouped by more than that key; on MySQL, 8.0.19 or later. Not where the query reads the key otherwise: a dimension or a count of distinct values on its column, a `nonexists` on that source, a measure [computed from rows](#computed-from-rows) or a [measure of the joined table](#measures-of-a-joined-table) |
 | How many | The [key injection](#key-injection) limit, shared: the keys of lists and maps together, the legs with the fewest keys first. A map takes the place of its key's list, as an inner join where the dimension leg runs a filter. A leg with more keys than are left is not mapped, and the fact leg groups by its key |
 | Cost | The fact leg waits for the dimension leg rather than running beside it, and joining the map costs time in proportion to the fact rows: a fact leg that groups few rows can take longer |
-| Not mapped | Any key of a fact leg on Oracle: it parses rows of literals in a time growing faster than their number, 2 s for 1,000 keys, and a map of 10,000 failed (ORA-00600), so its fact leg groups by the key. A string key: in the fact source's collation one key can equal two of the map's (`'a'` and `'A'` under MySQL's `utf8mb4_0900_ai_ci`), which would count its fact rows in both groups. A map making the statement longer than the engine parses. A dimension leg that, with the copy of its rows the map takes, would hold more than `FEDERATION_MAX_LEG_MB` in memory (a spilled leg counts its bytes on disk as held). On ClickHouse, a key declared (`sqlType`) a 128- or 256-bit integer, which has no common type with the map's `Decimal(38, 0)` keys; ClickHouse refuses a join of keys of two types without one, so declare such a key's type |
+| Not mapped | Any key of a fact leg on Oracle: it parses rows of literals in a time growing faster than their number, 2 s for 1,000 keys, and a map of 10,000 failed (ORA-00600), so its fact leg groups by the key. Any key of a fact leg on SQL Server, where maps have not been measured. A string key: in the fact source's collation one key can equal two of the map's (`'a'` and `'A'` under MySQL's `utf8mb4_0900_ai_ci`), which would count its fact rows in both groups. A map making the statement longer than the engine parses. A dimension leg that, with the copy of its rows the map takes, would hold more than `FEDERATION_MAX_LEG_MB` in memory (a spilled leg counts its bytes on disk as held). On ClickHouse, a key declared (`sqlType`) a 128- or 256-bit integer, which has no common type with the map's `Decimal(38, 0)` keys; ClickHouse refuses a join of keys of two types without one, so declare such a key's type |
 
 Measured with 5 million fact rows grouped by 10,000 products and 500 days,
 5 million groups (the row limit), each product mapped to one of 10, 100 or
@@ -642,7 +642,7 @@ stay one fact leg, which unions them itself.
 | Coalesce dimensions | the legs return each member, and the combine step coalesces them |
 | `dimensionsExclude` | over one group of dimensions, the pairs the joined rows hold minus themselves, none, as on one database; dimensions of two roots are refused (they are joined from two facts) |
 | `orderBy` on text | sorted in the order of the database the text comes from, by the rank its leg gives it ([strings in order](#values-compared-across-engines)) |
-| `orderBy` without `nulls` | NULL is sorted where the facts' database sorts it: PostgreSQL, Snowflake, Dremio and Oracle put it last when sorting ascending and first when sorting descending, MySQL, BigQuery and Databricks the other way round, DuckDB and ClickHouse last either way. A query with `limit` and no `orderBy` is sorted by its dimensions (in raw mode, its fields), as on one database, so the same rows are kept |
+| `orderBy` without `nulls` | NULL is sorted where the facts' database sorts it: PostgreSQL, Snowflake, Dremio and Oracle put it last when sorting ascending and first when sorting descending, MySQL, SQL Server, BigQuery and Databricks the other way round, DuckDB and ClickHouse last either way. A query with `limit` and no `orderBy` is sorted by its dimensions (in raw mode, its fields), as on one database, so the same rows are kept |
 
 ## Role-playing dimensions
 
@@ -1038,12 +1038,13 @@ dimensions.
 ## Values compared across engines
 
 The combine step groups and counts values in DuckDB, which compares strings
-bytewise and makes one value of `0.0` and `-0.0`. Two engines differ, and their
+bytewise and makes one value of `0.0` and `-0.0`. Three engines differ, and their
 legs return what DuckDB then compares as they do:
 
 | Source | Its equality | What the leg returns |
 |---|---|---|
 | MySQL | a string by its column's collation: the default `utf8mb4_0900_ai_ci` makes one value of `'a'` and `'A'`, `'e'` and `'é'`, `'ss'` and `'ß'` | each selected string dimension, and each string a `count_distinct` counts, as one member of its class, the same for all of them: `FIRST_VALUE(x) OVER (PARTITION BY x ORDER BY CAST(x AS BINARY))`. A group shows that member |
+| SQL Server | a string by its column's collation: the default makes one value of `'a'`, `'A'` and `'a '` | as on MySQL: one member of its class, the same for all of them |
 | ClickHouse | a float by its bits: `0.0` and `-0.0` are two values | a float a `count_distinct` counts, as its text (`toString`) |
 
 The other six engines compare as DuckDB does, measured. What still compares as
@@ -1060,6 +1061,19 @@ collations, they match alike but for a trailing ideographic space, which
 a filtered dimension leg returned ([key injection](#key-injection)), it reads
 them as stored, and MySQL compares them by its collation. Keys between legs
 on two engines compare bytewise: neither's equality is one database's.
+
+A join between two legs on SQL Server matches its string keys without the
+spaces at their end, and in upper case where the column's collation ignores
+case: `'a1'` finds `'A1'`. SQL Server has no function for more than that. It
+calls some keys equal that such a join keeps apart, so their rows do not match:
+
+| Keys | Under |
+|---|---|
+| A full-width or raised character and the plain one: `'１'`, `'¹'` and `'1'` | most collations |
+| `'ß'` and `'ss'`, `'æ'` and `'ae'` | most collations; not the default one in a `VARCHAR` column |
+| Letters that differ in their accents: `'é'` and `'e'` | a collation that ignores accents (`_AI`) |
+
+Where your keys hold such texts, join on a number instead.
 
 Order is another matter: a source orders strings by its collation, which
 on PostgreSQL's `en_US.utf8`, the default of many installations, and on
@@ -1361,7 +1375,7 @@ one database's. Most have a setting that makes them agree.
 | Rows with NULL sorted last, where one of your databases sorts them first | The query has [measures of independent facts](#measures-of-independent-facts) on two databases that sort NULL differently: orders on MySQL, which puts NULL first when sorting ascending, beside tickets on PostgreSQL, which puts it last. OBSL then sorts as DuckDB does, NULL last either way | Set `nulls: first` or `nulls: last` in `orderBy` |
 | Text sorted differently | DuckDB sorts text by its bytes, so `'C'` comes before `'b'`, where PostgreSQL and MySQL put `'b'` first. A sort by text follows its database, but not with [measures of independent facts](#measures-of-independent-facts) on several databases, for a coalesce dimension, a sort by column position (`field: "1"`), or a sort that also names a measure the query does not select. The same goes for `having`, window metrics, a `min` or `max` computed from rows, and filters such as `gt` or `between` that mix both databases (on MySQL text, those filters run in MySQL) | Select the measure you sort by, sort by name rather than position, or sort in your tool |
 | A row added while the query runs, counted in one database but not in the other | Each database is read at its own moment. There is no common snapshot | Query changing data at quiet times |
-| Times off by some hours | A database whose time zone OBSL does not know (Databricks, Dremio, Oracle, MySQL set to `SYSTEM`) returns times as stored, while the others are converted. OBSL warns with `UNDECLARED_TIMESTAMP_ZONE` | Set `DB_<NAME>_TIMEZONE` |
+| Times off by some hours | A database whose time zone OBSL does not know (Databricks, Dremio, Oracle, MySQL set to `SYSTEM`, a SQL Server not running in UTC) returns times as stored, while the others are converted. OBSL warns with `UNDECLARED_TIMESTAMP_ZONE` | Set `DB_<NAME>_TIMEZONE` |
 | Timestamps that do not match in a join | They are compared as stored: 10:00 in UTC and 05:00 in New York are the same moment, but not the same value | Store join timestamps in one time zone |
 | Raw mode: `'a'` and `'A'` from MySQL as two rows | `distinct` runs in DuckDB, which tells them apart | Select them as dimensions: grouping matches MySQL |
 | A `like` or `contains` on MySQL text matches other rows | Inside an `or` with a condition on another database, the pattern runs in DuckDB, which compares bytes | Keep the pattern out of such an `or` |

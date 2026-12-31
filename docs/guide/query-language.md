@@ -268,7 +268,7 @@ WITH composite_raw_01 AS (
 SELECT DISTINCT * FROM composite_raw_01
 ```
 
-The other seven dialects (BigQuery, ClickHouse, Databricks, Dremio, MySQL, Oracle, Postgres) keep the explicit typed-NULL padding shown above. Output rows are identical either way; the optimization is purely about leg readability and slightly less SQL the database has to parse.
+The other eight dialects (BigQuery, ClickHouse, Databricks, Dremio, MySQL, Oracle, Postgres, SQL Server) keep the explicit typed-NULL padding shown above. Output rows are identical either way; the optimization is purely about leg readability and slightly less SQL the database has to parse.
 
 ## Secondary Join Paths
 
@@ -1021,7 +1021,7 @@ A column of the target wins over a same-named dimension, so adding a dimension t
 
 **`exists` / `nonexists` are WHERE-only.** Both operators are rejected in `having:` with `INVALID_FILTER_OPERATOR` because the correlation predicate references the subject's row-level column, which is out of scope after `GROUP BY`. Measure-level EXISTS — "groups where some matching child row exists" — is a deferred follow-up (`MeasureFilter.subquery`).
 
-`EXISTS` is portable — all 9 dialects compile the same shape, only identifier quoting differs.
+`EXISTS` is portable — all 10 dialects compile the same shape, only identifier quoting differs.
 
 ## Ordering
 

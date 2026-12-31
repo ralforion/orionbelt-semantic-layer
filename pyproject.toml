@@ -24,6 +24,7 @@ keywords = [
     "dremio",
     "databricks",
     "duckdb",
+    "sql-server",
     "mysql",
     "oracle",
 ]

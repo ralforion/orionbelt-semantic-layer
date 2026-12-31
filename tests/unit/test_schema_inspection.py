@@ -162,6 +162,7 @@ class TestCatalogs:
             "databricks",
             "dremio",
             "duckdb",
+            "mssql",
             "mysql",
             "oracle",
             "postgres",
@@ -437,6 +438,39 @@ class TestCatalogs:
         sql = catalog_for("oracle").columns("SHOP", None).sql
 
         assert "c.data_scale IS NOT NULL THEN 'NUMBER(*,' || c.data_scale || ')'" in sql
+
+    def test_sql_server_reads_the_sys_views(self) -> None:
+        """Run on SQL Server 2022 too, over a column of every type
+        (``scripts/probe_schema_inspection.py mssql``)."""
+        run = _Catalog(
+            {
+                "AS table_type": [
+                    {"table_name": "sales", "table_type": "BASE TABLE", "comment": "Sales"},
+                    {"table_name": "by_region", "table_type": "MATERIALIZED VIEW"},
+                ],
+                "AS data_type": [
+                    {
+                        "table_name": "sales",
+                        "column_name": "id",
+                        "data_type": "bigint",
+                        "is_nullable": False,
+                        "ordinal": 1,
+                    }
+                ],
+                "is_primary_key = 1": [{"table_name": "sales", "column_name": "id", "ordinal": 1}],
+            }
+        )
+
+        info = inspect_schema(_source("mssql"), "O'Brien", tables=["sales", "by_region"], run=run)
+
+        assert info is not None
+        assert [(t.name, t.kind, t.primary_key) for t in info.tables] == [
+            ("by_region", "materialized_view", []),
+            ("sales", "table", ["id"]),
+        ]
+        assert info.tables[1].columns[0].nullable is False
+        assert all("s.name = 'O''Brien'" in sql for sql in run.statements)
+        assert all("o.name IN ('by_region', 'sales')" in sql for sql in run.statements)
 
     def test_dremio_asks_for_no_keys(self) -> None:
         run = _Catalog(

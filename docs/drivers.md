@@ -246,8 +246,8 @@ in the query.
 There is no `read_only`, because SQL Server has no read-only session. Use a
 login that may only read.
 
-You can use the driver from your own Python code. OrionBelt's API, Flight SQL
-and Postgres wire do not run queries on SQL Server yet.
+To run OrionBelt's own queries on SQL Server, set `DB_VENDOR=mssql` and the
+variables [below](#db_vendor-and-credentials).
 
 ### Custom API URL
 
@@ -320,7 +320,7 @@ done
 
 ## DuckDB as a client
 
-Besides being one of the nine warehouses OBSL compiles *to*, DuckDB can sit in
+Besides being one of the ten warehouses OBSL compiles *to*, DuckDB can sit in
 front of it and query the model, over either surface:
 
 ```sql
@@ -357,7 +357,7 @@ DBeaver / Tableau / Power BI
 └────────────┬───────────────────┘
              │ outbound TCP/HTTPS
              ▼
-   Snowflake / PostgreSQL / ClickHouse / Databricks / Dremio / DuckDB / MySQL / Oracle
+   Snowflake / PostgreSQL / ClickHouse / Databricks / Dremio / DuckDB / MySQL / Oracle / SQL Server
    (cloud or on-premise, wherever the database is)
 ```
 
@@ -413,6 +413,7 @@ POSTGRES_PASSWORD=secret
 | `dremio`     | ob-dremio     | `DREMIO_HOST`, `DREMIO_PORT`, `DREMIO_USERNAME`, `DREMIO_PASSWORD`                                                           |
 | `databricks` | ob-databricks | `DATABRICKS_SERVER_HOSTNAME`, `DATABRICKS_HTTP_PATH`, `DATABRICKS_ACCESS_TOKEN` (or `DATABRICKS_TOKEN`), `DATABRICKS_CATALOG`, `DATABRICKS_SCHEMA` |
 | `bigquery`   | ob-bigquery   | `BIGQUERY_PROJECT`, `BIGQUERY_LOCATION`, `BIGQUERY_CREDENTIALS_FILE`                                                         |
+| `mssql`      | ob-mssql      | `MSSQL_HOST`, `MSSQL_PORT`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD`; `MSSQL_SSL_CA`, `MSSQL_TRUST_SERVER_CERTIFICATE`, `MSSQL_ENCRYPT` ([which to set](#sql-server)) |
 | `mysql`      | ob-mysql      | `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`                                                  |
 | `oracle`     | ob-oracle     | `ORACLE_HOST`, `ORACLE_PORT`, `ORACLE_SERVICE_NAME` (or `ORACLE_DSN` for all three, not both), `ORACLE_USER`, `ORACLE_PASSWORD`, `ORACLE_SCHEMA` |
 

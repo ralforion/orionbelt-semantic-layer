@@ -457,8 +457,11 @@ def _select_sql(
 
 def _select_star(dialect: Any, obj: DataObject) -> str:
     """``SELECT * FROM <table> LIMIT 0`` for *obj*, limited as the dialect writes it."""
-    table = dialect.format_table_ref(obj.database, obj.schema_name, obj.code)
-    return " ".join([f"SELECT * FROM {table}", *dialect.limit_clauses(0, None)])
+    from orionbelt.ast.builder import QueryBuilder
+    from orionbelt.ast.nodes import Star
+
+    query = QueryBuilder().select(Star()).from_(_table_ref(dialect, obj)).limit(0)
+    return str(dialect.compile(query.build()))
 
 
 def _refutes(dialect: Any, declared: str, actual: _Kind) -> bool:

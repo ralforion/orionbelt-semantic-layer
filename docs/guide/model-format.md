@@ -282,10 +282,10 @@ Dremio and Oracle, which have no `FROM`-clause unnest, refuse such a filter.
 
 #### Dialect support
 
-Seven of the nine dialects unnest in the `FROM` clause, each in its own way —
+Eight of the ten dialects unnest in the `FROM` clause, each in its own way —
 `UNNEST` on BigQuery and DuckDB, `LATERAL FLATTEN` on Snowflake, `LATERAL VIEW
 explode` on Databricks, `ARRAY JOIN` on ClickHouse, `LATERAL UNNEST` on
-PostgreSQL, `JSON_TABLE` on MySQL. You write the model once; OBSL renders the
+PostgreSQL, `JSON_TABLE` on MySQL, `OPENJSON` on SQL Server. You write the model once; OBSL renders the
 right shape.
 
 Dremio and Oracle have no `FROM`-clause unnest. Declare `code` alongside `nestedIn` and
@@ -1100,7 +1100,7 @@ Filtered measures compile to `CASE WHEN` inside the aggregate function. The impl
 -- THEN "extendedprice" * (1 - "discount") END)
 ```
 
-This works with all planners (star, CFL, cumulative, period-over-period) and all 9 dialects. Filtered measures can be combined with unfiltered measures in ratio metrics:
+This works with all planners (star, CFL, cumulative, period-over-period) and all 10 dialects. Filtered measures can be combined with unfiltered measures in ratio metrics:
 
 ```yaml
 metrics:
@@ -2074,7 +2074,7 @@ settings:
 |---------|------|---------|-------------|
 | `defaultTimezone` | string | — | IANA zone (e.g. `Europe/Zagreb`, `America/New_York`, `UTC`) the model's `timestamp` columns (without a zone) were written in. Without a `queryTimezone`, the model's queries are in it too. |
 | `overrideDatabaseTimezone` | boolean | `false` | Deprecated, no effect: results are labeled with the zone written into the SQL, never the database session's. |
-| `defaultDialect` | string | — | One of the 9 registered dialects (`bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mysql`, `oracle`, `postgres`, `snowflake`). Used by `/v1/query/{sql,execute}` when the request omits `dialect`. Resolution order at request time: explicit `dialect` → `settings.defaultDialect` → `DB_VENDOR` env → `postgres`. |
+| `defaultDialect` | string | — | One of the 10 registered dialects (`bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mssql`, `mysql`, `oracle`, `postgres`, `snowflake`). Used by `/v1/query/{sql,execute}` when the request omits `dialect`. Resolution order at request time: explicit `dialect` → `settings.defaultDialect` → `DB_VENDOR` env → `postgres`. |
 | `defaultDataSource` | string | — | Name of the configured data source the model's queries run on (`OBSL_DATABASES`, listed by [`GET /v1/datasources`](../api/endpoints.md#get-v1datasources) and `obsl datasources`). A name only, never credentials: the server's environment says where the source is and how to connect, so one model file runs unchanged against a test and a production database. Unset, a query runs on the sole data source of its dialect. Where queries execute, a name that is not configured, or a source of another dialect than the model's, fails the load. |
 | `defaultLocale` | string | — | BCP-47 locale tag (e.g. `en-US`, `de-DE`). Default locale for result value formatting (thousand/decimal separators) on `/v1/query/execute?format_values=true`. Resolution order at request time: explicit `?locale=` → `settings.defaultLocale` → `DEFAULT_LOCALE` env. |
 | `expressionMode` | `permissive` \| `portable` | `permissive` | How function calls in expressions are held to the catalog. See [The escape hatch](functions.md#the-escape-hatch). |

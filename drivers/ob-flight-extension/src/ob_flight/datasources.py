@@ -131,6 +131,19 @@ _CREDENTIAL_KEYS: dict[str, list[str]] = {
         "DATABRICKS_CATALOG",
         "DATABRICKS_SCHEMA",
     ],
+    # Encrypted, and the server's certificate checked, unless these say
+    # otherwise. MSSQL_SSL_CA is the authority of a certificate no public one
+    # signed.
+    "mssql": [
+        "MSSQL_HOST",
+        "MSSQL_PORT",
+        "MSSQL_DATABASE",
+        "MSSQL_USER",
+        "MSSQL_PASSWORD",
+        "MSSQL_ENCRYPT",
+        "MSSQL_TRUST_SERVER_CERTIFICATE",
+        "MSSQL_SSL_CA",
+    ],
     "mysql": [
         "MYSQL_HOST",
         "MYSQL_PORT",
@@ -151,6 +164,13 @@ _CREDENTIAL_KEYS: dict[str, list[str]] = {
         "ORACLE_PASSWORD",
         "ORACLE_SCHEMA",
     ],
+}
+
+#: The credentials that are yes or no, and how each may be spelled.
+_BOOLEAN_VARIABLES = frozenset({"MSSQL_ENCRYPT", "MSSQL_TRUST_SERVER_CERTIFICATE"})
+_BOOLEANS = {
+    **dict.fromkeys(("true", "yes", "on", "1"), True),
+    **dict.fromkeys(("false", "no", "off", "0"), False),
 }
 
 #: The ways a dialect's variables can say where its database is, when it has
@@ -228,6 +248,7 @@ _ENV_ALIASES: dict[str, tuple[str, ...]] = {
     ),
     "POSTGRES_DBNAME": ("POSTGRES_DATABASE",),
     "POSTGRES_USER": ("POSTGRES_USERNAME",),
+    "MSSQL_USER": ("MSSQL_USERNAME",),
     "MYSQL_USER": ("MYSQL_USERNAME",),
     "ORACLE_USER": ("ORACLE_USERNAME",),
     "SNOWFLAKE_USER": ("SNOWFLAKE_USERNAME",),
@@ -305,6 +326,14 @@ _ENV_TO_KWARG: dict[str, str] = {
     "DATABRICKS_ACCESS_TOKEN": "access_token",
     "DATABRICKS_CATALOG": "catalog",
     "DATABRICKS_SCHEMA": "schema",
+    "MSSQL_HOST": "host",
+    "MSSQL_PORT": "port",
+    "MSSQL_DATABASE": "database",
+    "MSSQL_USER": "user",
+    "MSSQL_PASSWORD": "password",
+    "MSSQL_ENCRYPT": "encrypt",
+    "MSSQL_TRUST_SERVER_CERTIFICATE": "trust_server_certificate",
+    "MSSQL_SSL_CA": "ssl_ca",
     "MYSQL_HOST": "host",
     "MYSQL_PORT": "port",
     "MYSQL_DATABASE": "database",
@@ -328,6 +357,7 @@ _PRESENCE_VARIABLES: dict[str, tuple[str, ...]] = {
     "clickhouse": ("CLICKHOUSE_HOST",),
     "dremio": ("DREMIO_HOST",),
     "databricks": ("DATABRICKS_SERVER_HOSTNAME",),
+    "mssql": ("MSSQL_HOST",),
     "mysql": ("MYSQL_HOST",),
     "oracle": ("ORACLE_HOST", "ORACLE_DSN"),
 }
@@ -345,6 +375,7 @@ _DISPLAY_VARIABLES: dict[str, tuple[str, ...]] = {
     "clickhouse": ("CLICKHOUSE_DATABASE",),
     "dremio": (),
     "databricks": ("DATABRICKS_CATALOG", "DATABRICKS_SCHEMA"),
+    "mssql": ("MSSQL_DATABASE",),
     "mysql": ("MYSQL_DATABASE",),
     "oracle": ("ORACLE_SERVICE_NAME", "ORACLE_SCHEMA"),
 }
@@ -575,9 +606,10 @@ class DataSource:
     def _raw_credentials(self, *, strict: bool = True) -> dict[str, Any]:
         """The ``connect()`` kwargs the environment sets, before any override.
 
-        A port is a number. Not *strict*, one that is not stays as written:
-        the fingerprint hashes it so, and ``connect()`` reports it, where an
-        error is a structured one, rather than the cache key failing first.
+        A port is a number, and a yes or no a boolean. Not *strict*, one that
+        is not stays as written: the fingerprint hashes it so, and
+        ``connect()`` reports it, where an error is a structured one, rather
+        than the cache key failing first.
         """
         creds: dict[str, Any] = {}
         unused, _ = self.unused_settings()
@@ -595,6 +627,10 @@ class DataSource:
                 except ValueError:
                     if strict:
                         raise
+            elif variable in _BOOLEAN_VARIABLES:
+                value = _BOOLEANS.get(raw.strip().lower(), raw)
+                if strict and value is raw:
+                    raise DataSourceConfigError(f"{variable} is '{raw}'; give true or false.")
             creds[kwarg_name] = value
         return creds
 
