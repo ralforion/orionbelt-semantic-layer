@@ -446,7 +446,9 @@ class SnowflakeDialect(Dialect):
         """
         return self._render_div_by_truncation(args)
 
-    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
+    def _compile_multi_field_count(
+        self, args: list[Expr], distinct: bool, kinds: list[str | None]
+    ) -> str:
         """Snowflake supports native multi-arg COUNT(col1, col2)."""
         args_sql = ", ".join(self.compile_expr(a) for a in args)
         if distinct:

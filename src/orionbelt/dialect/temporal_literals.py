@@ -35,7 +35,7 @@ TIMESTAMP_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\
 #: The operators a text value is compared to a date with.
 COMPARISONS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">="})
 #: The abstract column types that are a date or a time.
-_TEMPORAL_TYPES = frozenset({"date", "timestamp", "timestamp_tz"})
+TEMPORAL_TYPES = frozenset({"date", "timestamp", "timestamp_tz"})
 #: Catalog functions that return a date or a time, and the functions and
 #: aggregates that return one of their arguments' values, a date over dates.
 _TEMPORAL_FUNCTIONS = frozenset(
@@ -110,7 +110,7 @@ class TypedTemporalLiterals(Dialect):
         a cast to one, a time read in a zone, or a function that returns one."""
         match expr:
             case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
-                return kind in _TEMPORAL_TYPES
+                return kind in TEMPORAL_TYPES
             case Cast(type_name=type_name):
                 return self._resolve_type_name(type_name).upper().startswith(("DATE", "TIMESTAMP"))
             case InTimeZone() | WallClock() | Moment() | MomentClock() | UtcMoment():

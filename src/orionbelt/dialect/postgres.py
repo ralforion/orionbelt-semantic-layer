@@ -330,7 +330,7 @@ class PostgresDialect(Dialect):
             inner += f" ORDER BY {ob}"
         return f"STRING_AGG({inner})"
 
-    def _tuple_key(self, args: list[Expr]) -> str:
+    def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """A row value, compared field by field."""
         return f"ROW({', '.join(map(self.compile_expr, args))})"
 

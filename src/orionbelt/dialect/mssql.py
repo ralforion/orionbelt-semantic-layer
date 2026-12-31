@@ -73,6 +73,7 @@ from orionbelt.dialect.temporal_literals import (
     COMPARISONS,
     DATE_LITERAL_RE,
     PASSING_FUNCTIONS,
+    TEMPORAL_TYPES,
     TIMESTAMP_LITERAL_RE,
     TypedTemporalLiterals,
     value_arguments,
@@ -107,8 +108,16 @@ _LAST_FIELD = 100
 #: Catalog functions SQL Server computes in ``FLOAT``.
 _FLOAT_FUNCTIONS = frozenset({"sqrt", "ln", "exp", "power", "log", "to_number"})
 
+#: Functions that return a ``FLOAT`` for one.
+_NUMBER_FUNCTIONS = frozenset(
+    {"sum", "avg", "abs", "round", "floor", "ceil", "trunc", "mod", "div", "sign"}
+)
+
 #: Aggregates by the name SQL Server gives them.
 _AGGREGATE_NAMES = {"COUNT": "COUNT_BIG", "ANY_VALUE": "MAX"}
+
+#: The abstract types whose values are numbers here.
+_NUMBER_TYPES = frozenset({"int", "float", "decimal", "boolean"})
 
 #: The aggregates that refuse a ``BIT`` (error 8117).
 _NO_BIT = frozenset(
@@ -445,6 +454,9 @@ class MSSQLDialect(TypedTemporalLiterals):
 
     # -- expressions ---------------------------------------------------------
 
+    def _map_function_name(self, name: str) -> str:
+        return _AGGREGATE_NAMES.get(name.upper(), name)
+
     def compile_expr(self, expr: Expr, _parent_prec: int = 0, *, _written: bool = False) -> str:
         match expr:
             case Between():
@@ -460,9 +472,9 @@ class MSSQLDialect(TypedTemporalLiterals):
                     return "NULL"  # a CASE of NULLs has no type (error 8133)
             case FunctionCall(name=name, args=[arg]):
                 args = [self._aggregated(name, arg)]
-                expr = replace(expr, name=_AGGREGATE_NAMES.get(name.upper(), name), args=args)
+                expr = replace(expr, name=self._map_function_name(name), args=args)
             case WindowFunction(func_name=name, args=args):
-                name = _AGGREGATE_NAMES.get(name.upper(), name)
+                name = self._map_function_name(name)
                 if len(args) == 1:
                     args = [self._aggregated(expr.func_name, args[0])]
                 expr = replace(expr, func_name=self._STATISTIC_NAMES.get(name, name), args=args)
@@ -519,7 +531,7 @@ class MSSQLDialect(TypedTemporalLiterals):
                 name = name.lower()
                 if name in _FLOAT_FUNCTIONS:
                     return True
-                return name in PASSING_FUNCTIONS | {"sum", "avg", "abs", "round"} and any(
+                return name in PASSING_FUNCTIONS | _NUMBER_FUNCTIONS and any(
                     map(self._is_float, value_arguments(name, args))
                 )
         return False
@@ -718,10 +730,12 @@ class MSSQLDialect(TypedTemporalLiterals):
 
     def _text(self, value: Expr) -> str:
         """*value* as text. A plain ``CAST`` writes a ``FLOAT`` with 6 digits and a
-        ``datetime`` as ``Aug 15 2026``: style 3 writes every digit, 121 ISO."""
-        rendered = self.compile_expr(value)
+        ``datetime`` as ``Aug 15 2026``: style 3 writes every digit, 121 ISO. It
+        refuses ``-0``, which ``+ 0E0`` makes 0."""
         if self._is_float(value):
-            return f"CONVERT(NVARCHAR(MAX), {rendered}, 3)"
+            number = self.compile_expr(value, _parent_prec=self._PREC_ADD)
+            return f"CONVERT(NVARCHAR(MAX), {number} + 0E0, 3)"
+        rendered = self.compile_expr(value)
         if self._is_temporal(value):
             return f"CONVERT(NVARCHAR(MAX), {rendered}, 121)"
         return f"CAST({rendered} AS NVARCHAR(MAX))"
@@ -922,14 +936,20 @@ class MSSQLDialect(TypedTemporalLiterals):
             result += f" WITHIN GROUP (ORDER BY {keys})"
         return result
 
-    def _tuple_key(self, args: list[Expr]) -> str:
+    def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """The tuple of *args* as one text, equal to another where each field is by
         the column's own collation: ``'a'``, ``'A'`` and ``'a '`` are one value.
-        ``|0`` stands between two fields."""
-        return f"CONCAT({", '|0', ".join(map(self._key_field, args))})"
+        ``|0`` stands between two fields. Joined by ``+``: ``CONCAT`` takes 254
+        arguments (error 189)."""
+        return " + '|0' + ".join(map(self._key_field, args, kinds))
 
-    def _key_field(self, value: Expr) -> str:
-        """*value* as a text that is the same for equal values, and holds no ``|0``.
+    def _key_field(self, value: Expr, kind: str | None) -> str:
+        """*value*, of the abstract type *kind*, as a text that is the same for
+        equal values, and holds no ``|0``.
+
+        A number is written in two styles, as its SQL type may be another than the
+        model says: 3 keeps every digit of a ``FLOAT``, and 2 the four places of a
+        ``MONEY``. A ``FLOAT`` can be ``-0``, which is 0.
 
         A text keeps its collation, and loses the spaces at its end, which count
         once more follows. No length stands before it: equal texts differ in theirs
@@ -941,14 +961,15 @@ class MSSQLDialect(TypedTemporalLiterals):
         ``NVARCHAR``, where ``'ss'`` equals ``'ß'`` whatever the column says.
         """
         rendered = self.compile_expr(value, _parent_prec=self._PREC_ADD)
-        if self._is_float(value):
-            return f"CONVERT(VARCHAR(MAX), {rendered} + 0E0, 3)"  # -0 is 0
-        if self._is_zoned(value):
+        if kind in _NUMBER_TYPES or self._is_float(value):
+            styles = ", ' ', ".join(f"CONVERT(VARCHAR(MAX), {rendered}, {n})" for n in (2, 3))
+            return f"CASE WHEN {rendered} = 0 THEN '0' ELSE CONCAT({styles}) END"
+        if kind == "timestamp_tz" or self._is_zoned(value):
             return f"CONVERT(VARCHAR(MAX), SWITCHOFFSET({rendered}, 0), 121)"
-        if self._is_temporal(value):
+        if kind in TEMPORAL_TYPES or self._is_temporal(value):
             return f"CONVERT(VARCHAR(MAX), {rendered}, 121)"
         text = f"CONCAT({rendered}, CAST('' AS VARCHAR(MAX)))"
-        return f"CHECKSUM({text}), ':', REPLACE(RTRIM({text}), '|', '|1')"
+        return f"CONCAT(CHECKSUM({text}), ':', REPLACE(RTRIM({text}), '|', '|1'))"
 
     def equality_key(
         self, column: Expr, abstract_type: str, *, counted: bool

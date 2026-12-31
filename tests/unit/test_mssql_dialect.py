@@ -10,6 +10,7 @@ value the other engines' SQL gives there.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -31,6 +32,7 @@ from orionbelt.ast.nodes import (
     Unnest,
 )
 from orionbelt.compiler.expr_parser import parse_expression, tokenize_metric_formula
+from orionbelt.compiler.expr_rewrite import map_nodes
 from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.base import (
     IncompatibleListaggOrdersError,
@@ -64,6 +66,11 @@ def _function(formula: str) -> str:
 def _select(*columns: Expr, **parts: Any) -> str:
     named = [AliasedExpr(expr=column, alias=f"c{i}") for i, column in enumerate(columns)]
     return MSSQL.compile(Select(columns=named, from_=From(source="[t]"), **parts))
+
+
+def _tuples(args: list[Expr], kinds: list[str | None], *, distinct: bool = True) -> str:
+    call = FunctionCall(name="COUNT", args=args, distinct=distinct, argument_types=kinds)
+    return MSSQL.compile_expr(call)
 
 
 def test_registered() -> None:
@@ -219,12 +226,23 @@ class TestAggregates:
         """Under the columns' collation, and without the spaces at a field's end.
         The checksum is of the column's own type: one ``NVARCHAR`` in the tuple
         compares a ``VARCHAR`` beside it by other rules."""
-        name = ColumnRef(name="name", abstract_type="string")
-        sql = MSSQL._compile_multi_field_count([name, B], distinct=True)
+        sql = _tuples([ColumnRef(name="name"), B], ["string", None])
         texts = [f"CONCAT([{c}], CAST('' AS VARCHAR(MAX)))" for c in ("name", "b")]
-        fields = [f"CHECKSUM({t}), ':', REPLACE(RTRIM({t}), '|', '|1')" for t in texts]
-        assert f"THEN CONCAT({fields[0]}, '|0', {fields[1]}) END" in sql
+        fields = [f"CONCAT(CHECKSUM({t}), ':', REPLACE(RTRIM({t}), '|', '|1'))" for t in texts]
+        assert f"THEN {fields[0]} + '|0' + {fields[1]} END" in sql
         assert "DATALENGTH" not in sql and "COLLATE" not in sql
+
+    @pytest.mark.parametrize("distinct", [True, False])
+    def test_a_count_of_several_columns_is_no_int(self, distinct: bool) -> None:
+        """``COUNT`` overflows past 2,147,483,647, whatever its result is cast to."""
+        assert _tuples([A, B], [None, None], distinct=distinct).startswith("COUNT_BIG(")
+
+    def test_a_tuple_has_no_most_columns(self) -> None:
+        """``CONCAT`` takes 254 arguments (error 189), and one of text fields took
+        four for each."""
+        sql = _tuples([A] * 100, ["string"] * 100)
+        assert sql.count("'|0'") == 99
+        assert max(call.count(",") for call in sql.split(" + '|0' + ")[1:-1]) < 20
 
     def test_a_null_text_widens_no_column(self) -> None:
         """In a union, ``NVARCHAR`` would make a ``VARCHAR`` column one."""
@@ -235,14 +253,29 @@ class TestAggregates:
     @pytest.mark.parametrize(
         ("kind", "text"),
         [
-            ("float", "CONVERT(VARCHAR(MAX), [x] + 0E0, 3)"),
-            ("timestamp_tz", "CONVERT(VARCHAR(MAX), SWITCHOFFSET([x], 0), 121)"),
-            ("timestamp", "CONVERT(VARCHAR(MAX), [x], 121)"),
+            ("timestamp_tz", "CONVERT(VARCHAR(MAX), SWITCHOFFSET({x}, 0), 121)"),
+            ("timestamp", "CONVERT(VARCHAR(MAX), {x}, 121)"),
+            *(
+                (
+                    kind,
+                    "CASE WHEN {x} = 0 THEN '0' ELSE CONCAT(CONVERT(VARCHAR(MAX), {x}, 2), ' ', "
+                    "CONVERT(VARCHAR(MAX), {x}, 3)) END",
+                )
+                for kind in ("float", "decimal", "int", "boolean")
+            ),
         ],
     )
-    def test_equal_values_are_one_text_in_a_tuple(self, kind: str, text: str) -> None:
-        x = ColumnRef(name="x", abstract_type=kind)
-        assert text in MSSQL._compile_multi_field_count([x, B], distinct=True)
+    @pytest.mark.parametrize("computed", [False, True])
+    def test_a_field_is_written_by_its_declared_type(
+        self, kind: str, text: str, computed: bool
+    ) -> None:
+        """Its SQL does not show it. The text SQL Server writes by itself keeps six
+        digits of a float: 1234567 and 1234568 were one value."""
+        value: Expr = ColumnRef(name="x")
+        if computed:
+            value = FunctionCall(name="own", args=[value])
+        x = "own([x])" if computed else "[x]"
+        assert text.format(x=x) in _tuples([value, B], [kind, None])
 
     @pytest.mark.parametrize("name", ["median", "mode", "first", "last", "corr"])
     def test_what_it_has_no_aggregate_for_is_refused(self, name: str) -> None:
@@ -275,6 +308,15 @@ class TestNumbers:
 
 
 class TestText:
+    @pytest.mark.parametrize("call", ["floor({x})", "ceil({x})", "trunc({x}, 8)", "{x}"])
+    def test_a_float_is_written_with_every_digit(self, call: str) -> None:
+        """Six digits by itself. The exact style refuses ``-0``."""
+        value = parse_expression(tokenize_metric_formula(call.format(x="{[S].[X]}")))
+        column = ColumnRef(name="x", abstract_type="float")
+        value = map_nodes(value, lambda e: column if isinstance(e, ColumnRef) else None)
+        sql = MSSQL.compile_expr(FunctionCall(name="concat", args=[value, Literal.string("m")]))
+        assert re.search(r"CONVERT\(NVARCHAR\(MAX\), .* \+ 0E0, 3\)", sql)
+
     @pytest.mark.parametrize(
         ("formula", "sql"),
         [

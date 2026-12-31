@@ -1230,7 +1230,7 @@ class OracleDialect(TypedTemporalLiterals):
             return f"MAX({kept}) KEEP (DENSE_RANK LAST ORDER BY {ranked} NULLS FIRST)"
         return f"MIN({kept}) KEEP (DENSE_RANK FIRST ORDER BY {ranked} NULLS LAST)"
 
-    def _tuple_key(self, args: list[Expr]) -> str:
+    def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """Each field's length before it: ``REPLACE`` of an empty text is NULL here."""
         return " || ".join(
             f"LENGTH({text}) || ':' || {text}" for text in map(self._as_key_text, args)

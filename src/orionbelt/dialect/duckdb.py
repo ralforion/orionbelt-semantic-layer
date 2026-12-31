@@ -518,7 +518,7 @@ class DuckDBDialect(Dialect):
         """DuckDB supports UNION ALL BY NAME natively."""
         return "\nUNION ALL BY NAME\n".join(self.compile_select(q) for q in node.queries)
 
-    def _tuple_key(self, args: list[Expr]) -> str:
+    def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """A row value, compared field by field."""
         return f"ROW({', '.join(map(self.compile_expr, args))})"
 
