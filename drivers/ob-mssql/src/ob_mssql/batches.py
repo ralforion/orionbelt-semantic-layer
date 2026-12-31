@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 
 #: One token: a text, a quoted name or a comment, none of which say what the
-#: batch does; or a query's ``USE HINT(...)``; or a word, variables and temporary
-#: tables included, or the semicolon between two statements. A text left open
+#: batch does; or a query's ``USE HINT(...)`` or ``FETCH NEXT 5 ROWS ONLY``; or a
+#: word, variables and temporary tables included. A text left open
 #: runs to the end, which keeps the scan linear; the server refuses it.
 _TOKEN = re.compile(
     r"""'(?:[^']|'')*(?:'|\Z)
@@ -20,13 +20,14 @@ _TOKEN = re.compile(
       | --[^\r\n]*
       | /\*(?P<comment>.*?)(?:\*/|\Z)
       | USE\s+HINT\s*\((?=\s*N?')
-      | (?P<word>;|[\w@#$]+)""",
+      | FETCH\s+(?:NEXT|FIRST)\s+(?:\d+|@\w+|\([^()]*\))\s+ROWS?\s+ONLY\b
+      | (?P<word>[\w@#$]+)""",
     re.I | re.S | re.X,
 )
 
 #: Every word a T-SQL statement other than a query starts with, and the ``INTO``
-#: that makes a query write. Two are told apart in :func:`only_reads`: ``FETCH``,
-#: which also ends an ``ORDER BY``, and ``END``, which needs one of these first.
+#: that makes a query write. ``END`` needs one of these first, and also ends
+#: a ``CASE``.
 _STATEMENTS = frozenset(
     {
         "ADD",
@@ -48,6 +49,7 @@ _STATEMENTS = frozenset(
         "ENABLE",
         "EXEC",
         "EXECUTE",
+        "FETCH",
         "GET",
         "GOTO",
         "GRANT",
@@ -93,16 +95,16 @@ def only_reads(sql: str) -> bool:
     starts with any other word may be a procedure's name, and T-SQL nests
     comments, which are not followed here.
     """
-    previous = ""
+    first = True
     for token in _TOKEN.finditer(sql):
         if "/*" in (token["comment"] or ""):
             return False
         word = (token["word"] or "").upper()
-        if not word or (word == ";" and not previous):
+        if not word:
             continue
-        if not previous and word not in ("SELECT", "WITH"):
+        if first and word not in ("SELECT", "WITH"):
             return False
-        if word in _STATEMENTS or (word == "FETCH" and previous not in ("ROW", "ROWS")):
+        if word in _STATEMENTS:
             return False
-        previous = word
-    return bool(previous)
+        first = False
+    return not first

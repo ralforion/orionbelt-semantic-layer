@@ -19,6 +19,7 @@ from ob_mssql.batches import only_reads
         "SELECT [Update], \"delete\", 'it''s; DROP TABLE t', [a]]INSERT] FROM t -- INSERT",
         "SELECT @update, #insert.a FROM #insert; SELECT 2",
         "SELECT CASE WHEN a = 1 THEN 2 END FROM t ORDER BY a OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY",
+        "SELECT a FROM t ORDER BY a OFFSET @o ROWS fetch first (@n) row only",
         "SELECT a FROM t OPTION (RECOMPILE, USE HINT ('DISABLE_OPTIMIZER_ROWGOAL'))",
         "SELECT updated_at, last_insert FROM t",
     ],
@@ -42,6 +43,10 @@ def test_reads(sql):
         "SELECT 1 set language French",
         "SELECT 1; FETCH NEXT FROM c",
         "SELECT a FROM t ORDER BY a OFFSET 0 ROWS; FETCH NEXT FROM c",
+        "SELECT a FROM t AS rows FETCH NEXT FROM c",
+        "SELECT a FROM t AS row FETCH NEXT c",
+        "SELECT a FROM t AS rows FETCH FIRST FROM c SELECT 1 ORDER BY 1 OFFSET 0 ROWS "
+        "FETCH NEXT 5 ROWS ONLY",
         "SELECT 1; USE hint",
         "SELECT 1 -- x\r; INSERT t VALUES (1)",
         "SELECT 1; IF 1 = 1 THROW 50000, 'stop', 1",
