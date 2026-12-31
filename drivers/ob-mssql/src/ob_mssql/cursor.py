@@ -57,7 +57,8 @@ class Result:
         self._open = True
         self._sql = sql
         self._unreported = unreported
-        self._failure: Error | None = None
+        #: The error met while reading ahead, until it is raised: one at most.
+        self._failure: list[Error] = []
 
     @property
     def reading(self) -> bool:
@@ -104,6 +105,7 @@ class Result:
                 "or its connection was closed."
             )
         while self._current is None or self._offset >= self._current.num_rows:
+            self._current = None
             self._current = self._next_page()
             self._offset = 0
             if self._current is None:
@@ -126,7 +128,7 @@ class Result:
             for error in (exc, exc.__cause__):
                 if error is not None:
                     error.__traceback__ = None
-            self._failure = exc
+            self._failure.append(exc)
             if not only_reads(self._sql):
                 self._unreported.append(exc)
         return pages
@@ -155,7 +157,7 @@ class Result:
         """
         self.run_out()
         self.close()
-        if self._failure is not None and self._failure in self._unreported:
+        if self._failure and self._failure[0] in self._unreported:
             _report(self._failure, self._unreported)
 
     def close(self) -> None:
@@ -166,23 +168,32 @@ class Result:
         self._end_query()
 
 
-def _report(failure: Error, unreported: list[Error]) -> NoReturn:
-    """Raise *failure*, which is then no longer unreported."""
-    if failure in unreported:
-        unreported.remove(failure)
-    raise failure
+def _report(failure: list[Error], unreported: list[Error]) -> NoReturn:
+    """Raise the *failure* held, which is then neither held nor unreported.
+
+    Its new traceback leads here and to the rows, so nothing here may keep it.
+    """
+    error = failure.pop()
+    if error in unreported:
+        unreported.remove(error)
+    try:
+        raise error
+    finally:
+        del error
 
 
 def _replay(
-    pages: list[pa.Table], failure: Error | None, unreported: list[Error]
+    pages: list[pa.Table], failure: list[Error], unreported: list[Error]
 ) -> Iterator[pa.Table]:
     """The *pages* read ahead, then the *failure* met after them.
 
     Not a method: a result holding a generator that holds the result would keep
     its rows in memory until Python looks for cycles.
     """
-    yield from pages
-    if failure is not None:
+    pages.reverse()
+    while pages:
+        yield pages.pop()
+    if failure:
         _report(failure, unreported)
 
 

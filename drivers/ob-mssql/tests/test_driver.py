@@ -10,6 +10,7 @@ one result at a time: no server is needed.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import gc
 import ipaddress
@@ -332,6 +333,21 @@ class TestErrors:
         try:
             del cursor
             assert result() is None
+        finally:
+            gc.enable()
+
+    def test_a_failure_read_leaves_no_rows_behind(self, backend):
+        before = pa.total_allocated_bytes()
+        rows = list(range(100_000))
+        connection, _ = _connection(backend, [rows, rows, _failure(backend)], [[7]])
+        cursor = connection.cursor().execute(_BATCH)
+        cursor.fetchone()
+        connection.cursor().execute("SELECT 7").fetchall()
+        gc.disable()
+        try:
+            with contextlib.suppress(ob_mssql.OperationalError):
+                cursor.fetchall()
+            assert pa.total_allocated_bytes() - before < 100_000
         finally:
             gc.enable()
 

@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 
 #: One token: a text, a quoted name or a comment, none of which say what the
-#: batch does; or a word, variables and temporary tables included. One left open
+#: batch does; or a query's ``USE HINT(...)``; or a word, variables and temporary
+#: tables included, or the semicolon between two statements. A text left open
 #: runs to the end, which keeps the scan linear; the server refuses it.
 _TOKEN = re.compile(
     r"""'(?:[^']|'')*(?:'|\Z)
@@ -18,8 +19,9 @@ _TOKEN = re.compile(
       | "(?:[^"]|"")*(?:"|\Z)
       | --[^\r\n]*
       | /\*(?P<comment>.*?)(?:\*/|\Z)
-      | (?P<word>[\w@#$]+)""",
-    re.S | re.X,
+      | USE\s+HINT\s*\((?=\s*N?')
+      | (?P<word>;|[\w@#$]+)""",
+    re.I | re.S | re.X,
 )
 
 #: Every word a T-SQL statement other than a query starts with, and the ``INTO``
@@ -96,7 +98,7 @@ def only_reads(sql: str) -> bool:
         if "/*" in (token["comment"] or ""):
             return False
         word = (token["word"] or "").upper()
-        if not word:
+        if not word or (word == ";" and not previous):
             continue
         if not previous and word not in ("SELECT", "WITH"):
             return False
