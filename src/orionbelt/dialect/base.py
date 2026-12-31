@@ -3031,18 +3031,37 @@ class Dialect(ABC):
         """
         return prev_sql
 
-    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
-        """Compile COUNT with multiple fields by concatenating with ``||``.
+    #: Whether ``COUNT(DISTINCT a, b)`` counts the distinct pairs, leaving out a
+    #: row where one is NULL.
+    counts_distinct_tuples: bool = False
 
-        Default (non-Snowflake) strategy: cast each field to VARCHAR and
-        join with ``'|'`` separator so the database sees a single expression.
-        Snowflake overrides this to emit native ``COUNT(col1, col2)``.
-        """
-        parts = [f"CAST({self.compile_expr(a)} AS VARCHAR)" for a in args]
-        concat = " || '|' || ".join(parts)
-        if distinct:
-            return f"COUNT(DISTINCT {concat})"
-        return f"COUNT({concat})"
+    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
+        """``COUNT`` of several columns: the rows where every one has a value, or
+        the distinct tuples of them."""
+        count = self._map_function_name("COUNT")
+        if distinct and self.counts_distinct_tuples:
+            return f"{count}(DISTINCT {', '.join(map(self.compile_expr, args))})"
+        present = " AND ".join(
+            f"{self.compile_expr(a, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL" for a in args
+        )
+        if not distinct:
+            return f"{count}(CASE WHEN {present} THEN 1 END)"
+        return f"{count}(DISTINCT CASE WHEN {present} THEN {self._tuple_key(args)} END)"
+
+    def tuple_field(self, value: Expr, kind: str | None) -> Expr:
+        """*value*, of the abstract type *kind*, as a distinct count of tuples can
+        compare it: as it is, or as text where the engine compares no value of its
+        type. NULL stays NULL. The multi-fact plan carries it so through its
+        union."""
+        return value
+
+    def _tuple_key(self, args: list[Expr]) -> str:
+        """The tuple of *args*, none of them NULL, as one value that no other tuple
+        has. As text: ``|0`` stands between two fields, and a ``|`` in a field
+        becomes ``|1``. Joined by ``|`` alone, ``('a|b', 'c')`` and
+        ``('a', 'b|c')`` were one."""
+        fields = [f"REPLACE({self.compile_expr(self._as_text_expr(a))}, '|', '|1')" for a in args]
+        return " || '|0' || ".join(fields)
 
     def compile(self, ast: Select) -> str:
         """Render a complete SQL AST to a dialect-specific string."""
@@ -3410,6 +3429,7 @@ class Dialect(ABC):
                 order_by=order_by,
                 separator=separator,
                 fraction=fraction,
+                argument_types=kinds,
             ):
                 # Reject aggregations explicitly listed as unsupported by the dialect.
                 # Per-function overrides (_compile_mode etc.) still apply for cases
@@ -3440,6 +3460,8 @@ class Dialect(ABC):
                 # Multi-field COUNT: concatenate fields for portability
                 # (Snowflake overrides to use native multi-arg syntax)
                 if fname.upper() == "COUNT" and len(args) > 1:
+                    if distinct and kinds:
+                        args = [self.tuple_field(a, k) for a, k in zip(args, kinds, strict=True)]
                     return self._compile_multi_field_count(args, distinct)
                 # Portable scalar catalog (``models/functions.py``): a call the
                 # catalog defines is rendered per its pinned semantics rather

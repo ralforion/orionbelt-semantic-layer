@@ -601,6 +601,8 @@ class ClickHouseDialect(Dialect):
 
     backslash_escapes_strings = True
 
+    counts_distinct_tuples = True
+
     @property
     def name(self) -> str:
         return "clickhouse"

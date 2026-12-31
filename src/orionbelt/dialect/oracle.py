@@ -1230,22 +1230,11 @@ class OracleDialect(TypedTemporalLiterals):
             return f"MAX({kept}) KEEP (DENSE_RANK LAST ORDER BY {ranked} NULLS FIRST)"
         return f"MIN({kept}) KEEP (DENSE_RANK FIRST ORDER BY {ranked} NULLS LAST)"
 
-    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
-        """The fields joined as text, counted where none is NULL.
-
-        ``||`` skips a NULL here, so the guard is written out.
-        """
-        present = " AND ".join(
-            f"{self.compile_expr(a, _parent_prec=self._PREC_CMP + 1)} IS NOT NULL" for a in args
-        )
-        # Each field's length before it, so no two tuples share a key: joined by
-        # a separator alone, ('a|b', 'c') and ('a', 'b|c') did.
-        joined = " || ".join(
+    def _tuple_key(self, args: list[Expr]) -> str:
+        """Each field's length before it: ``REPLACE`` of an empty text is NULL here."""
+        return " || ".join(
             f"LENGTH({text}) || ':' || {text}" for text in map(self._as_key_text, args)
         )
-        if distinct:
-            return f"COUNT(DISTINCT CASE WHEN {present} THEN {joined} END)"
-        return f"COUNT(CASE WHEN {present} THEN 1 END)"
 
     def _as_key_text(self, value: Expr) -> str:
         """*value* as text that tells every value apart.

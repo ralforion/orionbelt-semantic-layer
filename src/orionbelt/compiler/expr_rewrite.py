@@ -80,6 +80,7 @@ def map_nodes(expr: Expr, fn: Callable[[Expr], Expr | None]) -> Expr:
                 ],
                 separator=expr.separator,
                 fraction=expr.fraction,
+                argument_types=expr.argument_types,
             )
         case BinaryOp(left=left, op=op, right=right):
             return BinaryOp(

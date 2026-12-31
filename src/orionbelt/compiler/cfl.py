@@ -1011,12 +1011,18 @@ class CFLPlanner:
                     # wraps it in a COALESCE whose second argument is the
                     # default itself, which is not one of the aggregate's.
                     assert isinstance(m.aggregate, FunctionCall)
+                    fields = cfl_projection.multi_field_arguments(m, dialect)
                     for i, arg in enumerate(m.aggregate.args):
                         alias = aliases.multi_field[m.name][i]
+                        field, as_text = fields[i]
                         if self._leg_projects_argument(m, arg, obj_name, this_measure_names):
-                            leg_builder.select(AliasedExpr(expr=arg, alias=alias))
+                            leg_builder.select(AliasedExpr(expr=field, alias=alias))
                         elif not union_by_name:
-                            null_type = self._resolve_null_type_for_field(m, i, model)
+                            null_type = (
+                                "string"
+                                if as_text
+                                else self._resolve_null_type_for_field(m, i, model)
+                            )
                             null_expr: Expr = (
                                 Cast(Literal.null(), type_name=null_type)
                                 if null_type

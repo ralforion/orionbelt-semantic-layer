@@ -700,6 +700,14 @@ class BigQueryDialect(Dialect):
         inside it as "neither grouped nor aggregated"."""
         return not isinstance(grouped, ColumnRef)
 
+    def tuple_field(self, value: Expr, kind: str | None) -> Expr:
+        """``JSON`` has no equality, and no cast to a text. ``TO_JSON_STRING`` of
+        NULL is ``'null'``."""
+        if kind != "json":
+            return value
+        text = FunctionCall(name="TO_JSON_STRING", args=[value])
+        return CaseExpr(when_clauses=[(IsNull(expr=value, negated=True), text)])
+
     def current_date_sql(self) -> str:
         return "CURRENT_DATE()"
 

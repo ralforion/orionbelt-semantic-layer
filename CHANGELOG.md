@@ -19,6 +19,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
     - in a query over several data sources, where one of them is DuckDB, Dremio or Oracle and another is BigQuery, ClickHouse, Databricks, MySQL or Snowflake;
     - after a name with an apostrophe or a quotation mark (`Customer's Country`) on BigQuery, Databricks and MySQL, or a name that ends in a backslash on ClickHouse and Snowflake.
 - **Two texts that differ only in spaces after a quote no longer share a cached result.** On BigQuery, ClickHouse, Databricks, MySQL and Snowflake, a filter on `O'Brien  Ltd` (two spaces) could be answered with the cached rows of `O'Brien Ltd`.
+- **A count over several columns counts their tuples on every engine.** A `count_distinct` or `count` measure with two columns or more was wrong or failed:
+    - `('a|b', 'c')` and `('a', 'b|c')` were one pair on BigQuery, ClickHouse, Databricks, Dremio, DuckDB and Postgres, and `('a', 'bc')` and `('ab', 'c')` were one on MySQL;
+    - in a query with a measure of another fact, MySQL counted at most two pairs, and Oracle refused the SQL;
+    - BigQuery and Databricks refused the SQL in every query, and ClickHouse where a column holds a NULL.
 - **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long list ran out of stack: a query with 300 filters failed on Oracle, one with 400 on MySQL. They are now written in one pass, and a query takes at least 600 filters on every engine. Close to 1,000 can still fail in other steps.
 
 ## [3.4.0] - 2026-12-29
