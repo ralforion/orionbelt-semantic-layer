@@ -120,6 +120,8 @@ These are refused with an error that names them:
 | A filter with a regular expression (`regex`) | Filter with `contains`, `starts_with`, `ends_with` or `like` |
 | `listagg` with `distinct` | Leave `distinct` out |
 | Two `listagg` measures in one query whose `withinGroup` orders differ | Give them the same order, or ask for them in separate queries |
+| `split_part` with a delimiter or a field number read from a column | Write both out: `split_part({Path}, '/', 2)` |
+| `position` of a text of more than 4,000 characters. One read from a column is an error from SQL Server when the query runs | `starts_with` and `ends_with` take a text of any length |
 
 The standard deviation or variance of a `FLOAT` column whose values are large and close together (10^9 + 0 to 9) can be 0, as SQL Server computes it. That of an integer or decimal column is exact: declare the column's type.
 

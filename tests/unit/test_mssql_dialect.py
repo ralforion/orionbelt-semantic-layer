@@ -34,6 +34,7 @@ from orionbelt.compiler.pipeline import CompilationPipeline
 from orionbelt.dialect.base import (
     IncompatibleListaggOrdersError,
     UnsupportedAggregationError,
+    UnsupportedArgumentError,
     UnsupportedFunctionError,
     UnsupportedGroupingError,
     UnsupportedTimeZoneError,
@@ -277,6 +278,34 @@ class TestText:
         for length, by_position in ((4000, True), (4001, False)):
             call = FunctionCall(name=formula, args=[A, Literal.string("a" * length)])
             assert ("CHARINDEX" in MSSQL.compile_condition(call)) == by_position
+
+    def test_a_field_is_found_by_position(self) -> None:
+        """A marker put in the text would be taken for one the text has, and
+        ``JSON_VALUE`` returns no field of more than 4,000 characters."""
+        sql = _function("split_part({[S].[T]}, '--', 3)")
+        assert sql.startswith("(SUBSTRING(CAST([S].[T] AS NVARCHAR(MAX))"), sql
+        assert "REPLICATE(CAST(N'--' AS NVARCHAR(MAX)), 3)" in sql
+        assert "NCHAR" not in sql and "JSON" not in sql
+
+    def test_the_added_delimiters_stand_apart(self) -> None:
+        assert "+ N'!' + REPLICATE" in _function("split_part({[S].[T]}, '--', 1)")
+        assert "+ N'\"' + REPLICATE" in _function("split_part({[S].[T]}, '!', 1)")
+
+    @pytest.mark.parametrize("args", ["{[S].[U]}, 1", "',', {[S].[N]}"])
+    def test_a_computed_delimiter_or_field_is_refused(self, args: str) -> None:
+        with pytest.raises(UnsupportedArgumentError, match="written out"):
+            _function(f"split_part({{[S].[T]}}, {args})")
+
+    def test_a_position_of_a_long_text_is_refused(self) -> None:
+        assert "CHARINDEX" in _function(f"position('{'a' * 4000}', {{[S].[T]}})")
+        with pytest.raises(UnsupportedArgumentError, match="4000 characters"):
+            _function(f"position('{'a' * 4001}', {{[S].[T]}})")
+
+    def test_a_backslash_before_a_line_break_is_kept(self) -> None:
+        """It would continue the string on the next line, and both be gone."""
+        assert MSSQL.quote_string_literal("a\\\nb") == "'a\\\\\n\nb'"
+        assert MSSQL.quote_string_literal("a\\\r\nb") == "'a\\\\\r\n\r\nb'"
+        assert MSSQL.quote_string_literal("a\\b\n") == "'a\\b\n'"
 
     def test_regex_is_refused(self) -> None:
         with pytest.raises(UnsupportedFunctionError, match="regex"):

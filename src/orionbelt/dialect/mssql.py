@@ -62,6 +62,7 @@ from orionbelt.dialect.base import (
     DialectCapabilities,
     IncompatibleListaggOrdersError,
     UnsupportedAggregationError,
+    UnsupportedArgumentError,
     UnsupportedFunctionError,
     UnsupportedGroupingError,
     UnsupportedTimeZoneError,
@@ -93,8 +94,8 @@ _MAX_CUBE_KEYS = 12
 #: Units a ``date`` has none of: SQL Server refuses to cut, move or read one by them.
 _CLOCK_UNITS = frozenset({"hour", "minute", "second"})
 
-#: U+FDD0, a character Unicode reserves for a program's own use: a delimiter here.
-_FIELD_END = "NCHAR(64976)"
+#: The most characters ``CHARINDEX`` looks for (error 8152).
+_LONGEST_NEEDLE = 4000
 
 #: Catalog functions SQL Server computes in ``FLOAT``.
 _FLOAT_FUNCTIONS = frozenset({"sqrt", "ln", "exp", "power", "log", "to_number"})
@@ -133,6 +134,11 @@ def _case_values(case: CaseExpr) -> list[Expr]:
     """What *case* may return."""
     values = [then for _, then in case.when_clauses]
     return values if case.else_clause is None else [*values, case.else_clause]
+
+
+def _utf16_length(text: str) -> int:
+    """The length of *text* as SQL Server counts it."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def _reads_a_column(node: object) -> bool:
@@ -264,8 +270,13 @@ class MSSQLDialect(TypedTemporalLiterals):
         """``N'...'`` where *value* is not ASCII, which a plain literal would lose
         (``'日'`` is ``'?'``). An ASCII one stays plain: compared with a
         ``varchar`` column, ``N''`` converts the column, and no index serves it."""
-        quoted = super().quote_string_literal(value)
+        quoted = self._quoted(value)
         return quoted if value.isascii() else f"N{quoted}"
+
+    def _quoted(self, value: str) -> str:
+        """*value* in quotes. A backslash before a line break continues the string
+        on the next line, and both are gone: they are written twice."""
+        return Dialect.quote_string_literal(self, re.sub(r"\\(\r?\n)", r"\\\\\1\1", value))
 
     # -- the statement -------------------------------------------------------
 
@@ -694,7 +705,7 @@ class MSSQLDialect(TypedTemporalLiterals):
         another code page. To ``MAX``: ``CHARINDEX`` refuses a text of more than
         4,000 characters (error 8152), where a shorter type cuts it."""
         if isinstance(value, Literal) and isinstance(value.value, str):
-            return f"N{Dialect.quote_string_literal(self, value.value)} {_BINARY}"
+            return f"N{self._quoted(value.value)} {_BINARY}"
         return f"CAST({self.compile_expr(value)} AS NVARCHAR(MAX)) {_BINARY}"
 
     def _render_concat(self, args: list[Expr]) -> str:
@@ -733,6 +744,10 @@ class MSSQLDialect(TypedTemporalLiterals):
         return f"DATALENGTH({self.compile_expr(value)}) = 0"
 
     def _render_position(self, args: list[Expr]) -> str:
+        """``CHARINDEX``. The server refuses a longer text read from a column."""
+        if self._is_written(args[0]) and not self._is_short(args[0]):
+            reason = f"looks for a text of {_LONGEST_NEEDLE} characters at most."
+            raise UnsupportedArgumentError(self.name, "position", reason)
         found = f"CHARINDEX({self._exactly(args[0])}, {self.compile_expr(args[1])})"
         empty = self._is_empty(args[0])
         if empty is None:
@@ -756,10 +771,17 @@ class MSSQLDialect(TypedTemporalLiterals):
         return f"(CHARINDEX(REVERSE({self._exactly(suffix)}), REVERSE({haystack})) = 1)"
 
     @staticmethod
-    def _is_short(value: Expr) -> bool:
+    def _is_written(value: Expr) -> bool:
+        """Whether *value* is a text written out, and not an empty one."""
+        return isinstance(value, Literal) and isinstance(value.value, str) and value.value != ""
+
+    def _is_short(self, value: Expr) -> bool:
         """Whether *value* is a written text that ``CHARINDEX`` takes."""
-        text = value.value if isinstance(value, Literal) else None
-        return isinstance(text, str) and 0 < len(text.encode("utf-16-le")) <= 8000
+        return (
+            self._is_written(value)
+            and isinstance(value, Literal)
+            and _utf16_length(str(value.value)) <= _LONGEST_NEEDLE
+        )
 
     def _is_at_the_end(self, side: str, text: Expr, part: Expr) -> str:
         """Whether *text* has *part*, of any length, at its ``LEFT`` or ``RIGHT``.
@@ -784,29 +806,35 @@ class MSSQLDialect(TypedTemporalLiterals):
         return f"CASE WHEN {length} >= {n} THEN LEFT({text}, {n}) ELSE {padded} END"
 
     def _render_split_part(self, args: list[Expr]) -> str:
-        """The fields as a JSON array, and the n-th of it. ``STRING_SPLIT`` splits
-        on one character only, and as a subquery it stands in no aggregate.
+        """The text between two delimiters, each found from the end of the one
+        before it. ``STRING_SPLIT`` splits on one character only, and as a subquery
+        it stands in no aggregate.
 
-        Each delimiter becomes U+FDD0 before the text is escaped, so no part of an
-        escape is taken for one. Unicode reserves it for use inside a program,
-        and no text holds it. ``JSON_VALUE`` returns a field of
-        4,000 characters at most, and NULL for a longer one.
+        The text is searched with delimiters added, so there is always a next one.
+        A character the delimiter does not have stands before them: the end of the
+        text and the start of an added delimiter make none.
         """
         text, delimiter, n = args
-        marked = (
-            f"REPLACE({self._text(text)} {_BINARY}, {self.compile_expr(delimiter)}, {_FIELD_END})"
-        )
-        escaped = f"REPLACE(STRING_ESCAPE({marked}, 'json') {_BINARY}, {_FIELD_END}, '\",\"')"
-        fields = f"'[\"' + {escaped} + '\"]'"
-        if isinstance(n, Literal) and isinstance(n.value, int):
-            path = self._quote_text(f"$[{n.value - 1}]")
-        else:
-            index = self.compile_expr(n, _parent_prec=self._PREC_ADD)
-            path = f"'$[' + CAST({index} - 1 AS NVARCHAR(11)) + ']'"
-        return (
-            f"CASE WHEN JSON_PATH_EXISTS({fields}, {path}) = 0 THEN ''"
-            f" ELSE JSON_VALUE({fields}, {path}) COLLATE DATABASE_DEFAULT END"
-        )
+        if not (
+            isinstance(delimiter, Literal)
+            and self._is_short(delimiter)
+            and isinstance(n, Literal)
+            and isinstance(n.value, int)
+        ):
+            reason = "takes a delimiter and a field number that are written out, not computed."
+            raise UnsupportedArgumentError(self.name, "split_part", reason)
+        written = str(delimiter.value)
+        own = f"{self._text(text)} {_BINARY}"
+        apart = next(c for c in map(chr, range(33, 0x3000)) if c not in written)
+        added = f"REPLICATE(CAST(N{self._quoted(written)} AS NVARCHAR(MAX)), {n.value})"
+        searched = f"{own} + N{self._quoted(apart)} + {added}"
+        start = "1"
+        for _ in range(n.value - 1):
+            found = f"CHARINDEX({self._exactly(delimiter)}, {searched}, {start})"
+            start = f"{found} + {_utf16_length(written)}"
+        end = f"CHARINDEX({self._exactly(delimiter)}, {searched}, {start})"
+        length = f"GREATEST(LEAST({end}, LEN({own} + N'x')) - ({start}), 0)"
+        return self._render_infix(f"SUBSTRING({own}, {start}, {length}) COLLATE DATABASE_DEFAULT")
 
     def _render_json_value(self, args: list[Expr]) -> str:
         """``JSON_VALUE``: NULL for an object, an array and a missing path, and for
@@ -827,7 +855,7 @@ class MSSQLDialect(TypedTemporalLiterals):
         r"""*pattern* as a literal that matches case, its ``[`` escaped: it opens a
         set of characters here, and nowhere else. A ``\[`` is one already."""
         escaped = re.sub(r"\\.|\[", lambda m: r"\[" if m[0] == "[" else m[0], pattern, flags=re.S)
-        return f"N{Dialect.quote_string_literal(self, escaped)}"
+        return f"N{self._quoted(escaped)}"
 
     def compile_like_match(self, column: Expr, pattern: str, *, negated: bool) -> str:
         """The collation on the pattern, which the comparison then follows; on the

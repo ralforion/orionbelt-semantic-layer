@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from orionbelt.cache.key import build_cache_key, build_datasource_key, query_hash
+from orionbelt.dialect.registry import DialectRegistry
 
 
 class TestBuildDatasourceKey:
@@ -110,6 +111,19 @@ class TestBuildCacheKey:
             sql="SELECT * FROM t WHERE name = 'A B'",
         )
         assert a != b
+
+    @pytest.mark.parametrize("dialect", sorted(DialectRegistry.available()))
+    def test_whitespace_after_a_quote_in_a_literal_is_significant(self, dialect: str) -> None:
+        """BigQuery and four others write the quote as ``\\'``, where the literal was
+        taken to end: the two names shared a key, and one was served the other's rows."""
+
+        def key(name: str) -> str:
+            literal = DialectRegistry.get(dialect).quote_string_literal(name)
+            sql = f"SELECT *\nFROM t\nWHERE name = {literal}"
+            return build_cache_key(datasource="ds", model_id="m", dialect=dialect, sql=sql)
+
+        assert key("O'Brien  Ltd") != key("O'Brien Ltd")
+        assert key("O'Brien Ltd") == key("O'Brien Ltd")
 
     def test_whitespace_inside_double_quoted_identifier_is_significant(self) -> None:
         """ANSI ``"Order  Id"`` and ``"Order Id"`` are different columns."""

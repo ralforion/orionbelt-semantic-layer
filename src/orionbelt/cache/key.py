@@ -144,8 +144,14 @@ def _normalize_sql(sql: str) -> str:
     whitespace runs so equivalent SQL hashes identically — but preserve
     whitespace inside quoted regions verbatim, since it's significant to
     the engine and to the resulting cache key.
+
+    SQL with a backslash keeps all its whitespace: whether ``\\'`` ends a
+    literal differs by engine, and read the wrong way ``'O\\'Brien  X'`` and
+    ``'O\\'Brien X'`` would share a key. At worst the query is computed again.
     """
     cleaned = sql.strip().rstrip(";").strip()
+    if "\\" in cleaned:
+        return cleaned
     parts: list[str] = []
     last = 0
     for m in _QUOTED_RE.finditer(cleaned):

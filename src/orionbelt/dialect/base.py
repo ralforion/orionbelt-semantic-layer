@@ -329,6 +329,15 @@ class UnsupportedFunctionError(Exception):
         )
 
 
+class UnsupportedArgumentError(UnsupportedFunctionError):
+    """Raised when an engine has a function, and not for the argument given."""
+
+    def __init__(self, dialect: str, function: str, reason: str) -> None:
+        self.dialect = dialect
+        self.function = function
+        Exception.__init__(self, f"Dialect '{dialect}': '{function}' {reason}")
+
+
 class NestedConditionError(UnsupportedFunctionError):
     """Conditions compared as values too deep in each other, on an engine
     without a boolean type. Surfaced as the other unsupported cases are."""
@@ -1395,6 +1404,27 @@ class Dialect(ABC):
     #: engine; a federated query sorts in DuckDB, and says where.
     nulls_last_ascending: bool = True
     nulls_last_descending: bool = False
+
+    def quoted_text_pattern(self) -> str:
+        """A regular expression for the parts of this dialect's SQL that are data
+        or names, whatever words they hold: a string, a quoted name, a comment.
+
+        A string ends where the engine ends it: ``'a\\'`` is whole where quotes
+        are doubled, and goes on where a backslash escapes them. A scan that
+        guesses wrong takes the SQL after it for text.
+        """
+        string = r"'(?:[^']|'')*'"
+        if self.quote_string_literal("\\") != r"'\'":
+            string = r"'(?:[^'\\]|(?s:\\.)|'')*'"
+        backquoted = r"`(?:[^`]|``)*`"
+        if self.quote_identifier("`") == r"`\``":
+            backquoted = r"`(?:[^`\\]|(?s:\\.))*`"
+        # MySQL reads ``5--3`` as a subtraction.
+        line_comment = r"--(?=\s)[^\n]*" if self.name == "mysql" else r"--[^\n]*"
+        # Elsewhere a bracket is a subscript, and what it holds is read.
+        bracketed = [r"\[(?:[^\]]|\]\])*\]"] if self.quote_identifier("a") == "[a]" else []
+        names = [r'"(?:[^"]|"")*"', backquoted, *bracketed]
+        return "|".join([string, *names, line_comment, r"/\*(?s:.*?)\*/"])
 
     def quote_string_literal(self, value: str) -> str:
         """*value* as a quoted string literal for this engine.

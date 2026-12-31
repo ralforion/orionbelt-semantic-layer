@@ -58,9 +58,8 @@ _NONDETERMINISTIC_FNS: frozenset[str] = frozenset(
         "TODAY",
         "UNIX_TIMESTAMP",
         # MySQL: CURDATE() is today in a relative filter, UTC_TIMESTAMP() the
-        # current moment read in a model's queryTimezone. Their bare forms
-        # are not listed: MySQL quotes identifiers with backticks, which are
-        # not stripped, so a column named `utc_date` would match.
+        # current moment read in a model's queryTimezone. OrionBelt
+        # writes neither bare.
         "CURDATE",
         "CURTIME",
         "UTC_DATE",
@@ -110,47 +109,16 @@ _SAMPLE_RE = re.compile(r"\bTABLESAMPLE\b", re.IGNORECASE)
 _RANDOM_PACKAGE_RE = re.compile(r"\bDBMS_RANDOM\s*\.", re.IGNORECASE)
 
 
-def _strip_literals(sql: str) -> str:
-    """Remove single-quoted strings and double-quoted identifiers.
-
-    Single quotes (``'...'``) are SQL string literals across all 8
-    supported dialects. Double quotes (``"..."``) are identifier quoting
-    in standard SQL / Postgres / Snowflake / DuckDB — and a column named
-    ``"NOW"`` must not trigger the detector. Stripping both keeps the
-    scan focused on actual SQL keywords and function calls.
-
-    Handles SQL's doubled-quote escape convention (``''`` inside a
-    string, ``""`` inside an identifier).
-    """
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"'):
-            quote = ch
-            i += 1
-            while i < n:
-                if sql[i] == quote:
-                    # Doubled quote = escaped — skip both, stay inside literal.
-                    if i + 1 < n and sql[i + 1] == quote:
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                # Backslash escape (MySQL, ClickHouse, BigQuery — and harmless
-                # on dialects that don't honour it inside the stripped span).
-                if sql[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+#: Strings and quoted names: where quotes are doubled, where a backslash escapes
+#: them too, and where a name stands in brackets.
+_ANY_DIALECTS_TEXT = (
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*\"""",
+    r"""'(?:[^'\\]|(?s:\\.)|'')*'|"(?:[^"\\]|(?s:\\.)|"")*\"""",
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]""",
+)
 
 
-def is_nondeterministic_sql(sql: str) -> tuple[bool, str | None]:
+def is_nondeterministic_sql(sql: str, quoted_text: str | None = None) -> tuple[bool, str | None]:
     """Return ``(True, name)`` if the SQL is non-deterministic.
 
     The returned ``name`` is the offending function or keyword (upper-
@@ -160,33 +128,44 @@ def is_nondeterministic_sql(sql: str) -> tuple[bool, str | None]:
     Conservative by design: only flags entries in :data:`_NONDETERMINISTIC_FNS`,
     :data:`_BARE_CLOCK_KEYWORDS`, or matching :data:`_SAMPLE_RE` or
     :data:`_RANDOM_PACKAGE_RE`.
+
+    *quoted_text* matches what in *sql* is text, as its dialect quotes it
+    (``Dialect.quoted_text_pattern``): a column named ``"NOW"`` reads no clock,
+    and a value ending in a backslash does not hide one that follows. Ask for
+    each statement of a federated query by itself, since their dialects differ.
+    Without it, *sql* is read in each of these ways, and a clock read found
+    in any of them counts.
     """
-    if not sql or not sql.strip():
-        return False, None
+    for text in _ANY_DIALECTS_TEXT if quoted_text is None else (quoted_text,):
+        name = _nondeterministic_name(re.sub(text, " ", sql))
+        if name is not None:
+            return True, name
+    return False, None
 
-    cleaned = _strip_literals(sql)
 
+def _nondeterministic_name(cleaned: str) -> str | None:
+    """The first function or keyword in *cleaned* whose answer changes, if any."""
     # 1. Function-call form: NAME(...)
     for match in _FN_CALL_RE.finditer(cleaned):
         name = match.group(1).upper()
         if name in _NONDETERMINISTIC_FNS:
-            return True, name
+            return name
 
     # 2. Bare keyword form: standalone clock identifiers.
     bare = _BARE_KEYWORD_RE.search(cleaned)
     if bare:
-        return True, bare.group(0).upper()
+        return bare.group(0).upper()
 
     # 3. Sampling clauses.
     sample = _SAMPLE_RE.search(cleaned)
     if sample:
-        return True, sample.group(0).upper()
+        return sample.group(0).upper()
 
     # 4. Oracle's random package.
     if _RANDOM_PACKAGE_RE.search(cleaned):
-        return True, "DBMS_RANDOM"
+        return "DBMS_RANDOM"
 
-    return False, None
+    return None
 
 
 __all__ = ["is_nondeterministic_sql"]

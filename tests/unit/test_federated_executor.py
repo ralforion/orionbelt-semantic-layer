@@ -22,7 +22,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -44,6 +44,7 @@ from orionbelt.compiler.federation import (  # noqa: E402
     KeyInjection,
     KeyMap,
 )
+from orionbelt.dialect.registry import DialectRegistry  # noqa: E402
 from orionbelt.service import federated_executor as federation  # noqa: E402
 from orionbelt.service.db_executor import (  # noqa: E402
     ExecutionResult,
@@ -54,6 +55,7 @@ from orionbelt.service.federated_executor import (  # noqa: E402
     FederatedLegError,
     FederationLimits,
 )
+from orionbelt.service.query_execution import resolve_cache_plan  # noqa: E402
 from orionbelt.service.session_manager import SessionManager  # noqa: E402
 from orionbelt.settings import Settings  # noqa: E402
 from tests.unit.test_federation_planner import (  # noqa: E402
@@ -1176,6 +1178,62 @@ class TestCachedLegs:
 
         with pytest.raises(FederatedLegError, match="FEDERATION_LEG_TOO_LARGE"):
             await run(reordered)
+
+    @pytest.mark.parametrize("escaping", ["mysql", "clickhouse", "bigquery", "snowflake"])
+    @pytest.mark.parametrize("clocked", ["duckdb", "dremio", "oracle"])
+    async def test_a_result_with_a_leg_that_reads_the_clock_is_not_cached(
+        self, escaping: str, clocked: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        """Each statement is read in its own dialect: no one reading of a
+        backslash fits both legs, and the date in the second was missed."""
+        from orionbelt.api import query_cache
+
+        store, model_id, compiled = compiled_federated()
+        fact, dimension = compiled.federation.legs
+        monkeypatch.setattr(query_cache, "implicit_source", lambda dialect: None)
+        ran = AsyncMock(return_value=None)
+        monkeypatch.setattr(query_cache, "execute_query_with_cache", ran)
+
+        async def cacheable(clock: str) -> bool:
+            name = DialectRegistry.get(escaping).quote_string_literal("O'Brien")
+            legs = (
+                replace(fact, data_source=None, dialect=escaping, sql=f"SELECT 1 WHERE a = {name}"),
+                replace(
+                    dimension,
+                    data_source=None,
+                    dialect=clocked,
+                    sql=f"SELECT 1 WHERE a LIKE 'x%' ESCAPE '\\' AND d = {clock} AND b = 'c'",
+                ),
+            )
+            plan = replace(compiled.federation, legs=legs)
+            await query_cache.execute_federated_with_cache(
+                store=store,
+                model=store.get_model(model_id),
+                compile_result=replace(compiled, federation=plan),
+                model_id=model_id,
+                cache=None,
+                cache_config=None,
+            )
+            asked = ran.await_args.kwargs
+            return resolve_cache_plan(
+                store=store,
+                model_id=model_id,
+                dialect=asked["dialect"],
+                sql=asked["key_sql"],
+                statements=asked["statements"],
+                physical_tables=[],
+                cache=FileCache(
+                    cache_dir=str(tmp_path / "cache"),
+                    max_value_bytes=1024,
+                    max_disk_bytes=1024,
+                    max_ttl_seconds=3600,
+                    sweep_interval_seconds=3600,
+                ),
+                cache_config=CacheRuntimeConfig(backend="file", unknown_policy="default_ttl"),
+            ).cacheable
+
+        assert await cacheable("DATE '2024-01-01'")
+        assert not await cacheable("CURRENT_DATE")
 
     async def test_a_result_from_cached_legs_expires_with_them(
         self, sources: dict[str, str], tmp_path: Any
