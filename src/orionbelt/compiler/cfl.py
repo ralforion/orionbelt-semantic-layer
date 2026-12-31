@@ -1360,7 +1360,7 @@ class CFLPlanner:
             # (concatenated argument columns, or its own single column) and
             # reapplies DISTINCT, the LISTAGG separator and any withinGroup
             # ordering over the sort key the legs carried.
-            agg_expr: Expr = cfl_projection.build_outer_measure_expr(m, cte_name, aliases)
+            agg_expr: Expr = cfl_projection.build_outer_measure_expr(m, cte_name, aliases, model)
             # Apply CAST for resolved data_type (effective_measures so
             # multi-fact synthesized counts get the same integer CAST as
             # declared count measures).

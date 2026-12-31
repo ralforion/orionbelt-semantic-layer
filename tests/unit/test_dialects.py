@@ -1092,13 +1092,12 @@ class TestMySQLDialect:
         assert dialect._resolve_type_name("int") == "INT"
         assert dialect._resolve_type_name("float") == "DOUBLE"
 
-    def test_multi_field_count_uses_concat(self, dialect: MySQLDialect) -> None:
+    def test_a_distinct_count_of_several_columns_is_native(self, dialect: MySQLDialect) -> None:
+        """Joined by ``CONCAT`` with nothing between, ``('a', 'bc')`` was ``('ab', 'c')``."""
         sql = dialect._compile_multi_field_count(
             [ColumnRef(name="a"), ColumnRef(name="b")], distinct=True
         )
-        assert "CONCAT(" in sql
-        assert "COUNT(DISTINCT" in sql
-        assert "CHAR" in sql
+        assert sql == "COUNT(DISTINCT `a`, `b`)"
 
     def test_registry_includes_mysql(self) -> None:
         assert "mysql" in DialectRegistry.available()

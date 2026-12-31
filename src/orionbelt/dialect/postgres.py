@@ -318,6 +318,10 @@ class PostgresDialect(Dialect):
             inner += f" ORDER BY {ob}"
         return f"STRING_AGG({inner})"
 
+    def _tuple_key(self, args: list[Expr]) -> str:
+        """A row value, compared field by field."""
+        return f"ROW({', '.join(map(self.compile_expr, args))})"
+
     def current_date_sql(self) -> str:
         return "CURRENT_DATE"
 
