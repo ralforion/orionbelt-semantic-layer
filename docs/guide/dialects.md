@@ -100,7 +100,7 @@ What is different on Oracle:
 
 ### SQL Server
 
-The `mssql` dialect writes SQL for SQL Server 2022 and later, and for Azure SQL Database. OrionBelt compiles queries for it: there is no driver yet, so a query cannot be executed. The SQL was run on SQL Server 2022; Azure SQL Database has not been tested.
+The `mssql` dialect writes SQL for SQL Server 2022 and later, and for Azure SQL Database. OrionBelt compiles queries for it and does not execute them yet. From your own Python code, the [`ob-mssql` driver](../drivers.md#sql-server) can run them. The SQL was run on SQL Server 2022; Azure SQL Database has not been tested.
 
 What is different on SQL Server:
 

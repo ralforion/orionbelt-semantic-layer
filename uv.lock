@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -18,6 +18,7 @@ members = [
     "ob-driver-core",
     "ob-duckdb",
     "ob-flight-extension",
+    "ob-mssql",
     "ob-mysql",
     "ob-oracle",
     "ob-postgres",
@@ -2517,6 +2518,44 @@ requires-dist = [
 provides-extras = ["bigquery", "duckdb", "snowflake", "postgres", "clickhouse", "dremio", "databricks", "all", "dev"]
 
 [[package]]
+name = "ob-mssql"
+version = "3.4.0"
+source = { editable = "drivers/ob-mssql" }
+dependencies = [
+    { name = "adbc-driver-manager" },
+    { name = "certifi" },
+    { name = "cryptography" },
+    { name = "ob-driver-core" },
+    { name = "pyarrow" },
+    { name = "pyopenssl" },
+    { name = "python-tds" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "mypy" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "adbc-driver-manager", specifier = ">=1.8" },
+    { name = "certifi" },
+    { name = "cryptography", specifier = ">=43" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
+    { name = "ob-driver-core", editable = "drivers/ob-driver-core" },
+    { name = "pyarrow", specifier = ">=16.0" },
+    { name = "pyopenssl", specifier = ">=24.3" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
+    { name = "python-tds", specifier = ">=1.17" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "ob-mysql"
 version = "3.4.0"
 source = { editable = "drivers/ob-mysql" }
@@ -2790,6 +2829,7 @@ flight = [
     { name = "ob-driver-core" },
     { name = "ob-duckdb" },
     { name = "ob-flight-extension" },
+    { name = "ob-mssql" },
     { name = "ob-mysql" },
     { name = "ob-oracle" },
     { name = "ob-postgres" },
@@ -2841,6 +2881,7 @@ dev = [
     { name = "ob-driver-core" },
     { name = "ob-duckdb" },
     { name = "ob-flight-extension" },
+    { name = "ob-mssql" },
     { name = "ob-mysql" },
     { name = "ob-oracle" },
     { name = "ob-postgres" },
@@ -2891,6 +2932,7 @@ requires-dist = [
     { name = "ob-duckdb", marker = "extra == 'flight-duckdb-only'", editable = "drivers/ob-duckdb" },
     { name = "ob-flight-extension", marker = "extra == 'flight'", editable = "drivers/ob-flight-extension" },
     { name = "ob-flight-extension", marker = "extra == 'flight-duckdb-only'", editable = "drivers/ob-flight-extension" },
+    { name = "ob-mssql", marker = "extra == 'flight'", editable = "drivers/ob-mssql" },
     { name = "ob-mysql", marker = "extra == 'flight'", editable = "drivers/ob-mysql" },
     { name = "ob-oracle", marker = "extra == 'flight'", editable = "drivers/ob-oracle" },
     { name = "ob-postgres", marker = "extra == 'flight'", editable = "drivers/ob-postgres" },
@@ -2951,6 +2993,7 @@ dev = [
     { name = "ob-driver-core", editable = "drivers/ob-driver-core" },
     { name = "ob-duckdb", editable = "drivers/ob-duckdb" },
     { name = "ob-flight-extension", editable = "drivers/ob-flight-extension" },
+    { name = "ob-mssql", editable = "drivers/ob-mssql" },
     { name = "ob-mysql", editable = "drivers/ob-mysql" },
     { name = "ob-oracle", editable = "drivers/ob-oracle" },
     { name = "ob-postgres", editable = "drivers/ob-postgres" },
@@ -3721,6 +3764,19 @@ rsa = [
 ]
 
 [[package]]
+name = "pyopenssl"
+version = "26.5.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ae/f8/288355ae9e0b7e21b600807009cc3494bc90234c643b75c400ec51e9060a/pyopenssl-26.5.1.tar.gz", hash = "sha256:390635a570ced549027a8cad18315b2a08c6c6fa06a71d6ad0cd3bb40bb1fcaa", size = 184229, upload-time = "2026-12-02T04:08:55.362Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7b/8e/39d2bdd0bf6fb2c454cecacfeeb593f38e3f082d6516d41de72f10b05f37/pyopenssl-26.5.1-py3-none-any.whl", hash = "sha256:4bac4bdf7c4a8004318afbf6291b0a67da0ac5c83c70a277215cd7a846f5df1c", size = 56919, upload-time = "2026-12-02T04:08:53.863Z" },
+]
+
+[[package]]
 name = "pyparsing"
 version = "3.3.2"
 source = { registry = "https://pypi.org/simple" }
@@ -3821,6 +3877,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/5b/42/55c32bb9b12693c092ad250a0e82edb5b31ddeda6eb772de5f308b3804ad/python_multipart-0.0.32.tar.gz", hash = "sha256:be54b7f3fa167bb83e4fcd936b887b708f4e57fe75911c02aebf53efaf8d938e", size = 46881, upload-time = "2026-06-04T16:18:58.647Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e1/04/e8135ebd1ad02c56ec633277529b2602ff99ff634be76cdba5744cf554fd/python_multipart-0.0.32-py3-none-any.whl", hash = "sha256:ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23", size = 30042, upload-time = "2026-06-04T16:18:57.319Z" },
+]
+
+[[package]]
+name = "python-tds"
+version = "1.17.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/8a/cf778bd80d142d4b3c39f9879485e2e93e4ace2ae9aabae77e07e8117f41/python_tds-1.17.1.tar.gz", hash = "sha256:c97483a9adf1dcab8bee66e83429acc502753f389d134553edd818348b94ced0", size = 82208, upload-time = "2025-09-13T12:57:37.909Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bf/8f/c7344075a9ea4458e5d52cf2e16dc7e70777807c96ba9d429f16f27b1acc/python_tds-1.17.1-py3-none-any.whl", hash = "sha256:35cb210b1a54e5ccc91570a83d4e9a2a16682cbeb00bede06fd6cdf9afa9762f", size = 86635, upload-time = "2025-09-13T12:57:36.877Z" },
 ]
 
 [[package]]

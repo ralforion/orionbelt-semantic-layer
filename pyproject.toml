@@ -168,6 +168,7 @@ flight = [
     # cursor descriptions that name a list's element type. Declared here too
     # so it applies without waiting for an ob-duckdb release.
     "duckdb>=1.5.6,!=2.0.0",
+    "ob-mssql>=3.4.0",
     "ob-mysql>=3.3.1",
     "ob-oracle>=3.4.0",
     "ob-postgres>=3.3.1",
@@ -334,6 +335,7 @@ dev = [
     "ob-databricks>=3.2.0",
     "ob-dremio>=3.0.0",
     "ob-duckdb>=3.2.0",
+    "ob-mssql>=3.4.0",
     "ob-mysql>=3.3.1",
     "ob-oracle>=3.4.0",
     "ob-postgres>=3.3.1",
@@ -353,6 +355,7 @@ members = [
     "drivers/ob-dremio",
     "drivers/ob-databricks",
     "drivers/ob-duckdb",
+    "drivers/ob-mssql",
     "drivers/ob-mysql",
     "drivers/ob-oracle",
     "drivers/ob-flight-extension",
@@ -370,6 +373,7 @@ ob-clickhouse = { workspace = true }
 ob-dremio = { workspace = true }
 ob-databricks = { workspace = true }
 ob-duckdb = { workspace = true }
+ob-mssql = { workspace = true }
 ob-mysql = { workspace = true }
 ob-oracle = { workspace = true }
 ob-flight-extension = { workspace = true }

@@ -1,0 +1,69 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ob-mssql"
+version = "3.4.0"
+description = "OrionBelt Semantic Layer driver for SQL Server and Azure SQL (DB-API 2.0)"
+license = "BUSL-1.1"
+license-files = ["LICENSE"]
+readme = "README.md"
+authors = [{ name = "Ralf Becher", email = "info@orionbelt.ai" }]
+keywords = ["sql-server", "mssql", "azure-sql", "semantic-layer", "obml", "db-api", "orionbelt"]
+requires-python = ">=3.12"
+dependencies = [
+    "ob-driver-core>=3.0.0",
+    "adbc-driver-manager>=1.8",
+    # The fallback client, and the TLS it needs.
+    "python-tds>=1.17",
+    "pyopenssl>=24.3",
+    "cryptography>=43",
+    "certifi",
+    "pyarrow>=16.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "mypy>=1.10",
+    "ruff>=0.4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ob_mssql"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN"]
+ignore = [
+    # PEP 249 is an untyped boundary by specification: ``execute()`` takes
+    # whatever the caller passes, and every cursor wraps a native object no
+    # vendor annotates. ``Any`` there is the honest signature, not a missing one.
+    "ANN401",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# A test reads better with its patches nested, and its return type says nothing
+# a reader needs.
+"tests/**" = ["ANN001", "ANN201", "SIM117"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src/ob_mssql"]
+
+# Untyped upstream: neither ships a py.typed marker.
+[[tool.mypy.overrides]]
+module = ["pyarrow.*", "pytds.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = ["integration: requires live DB + OB API"]
+addopts = "-m 'not integration'"

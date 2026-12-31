@@ -10,14 +10,14 @@ name: Publish to PyPI
 # the converter is there. osi-orionbelt has an independent version, so
 # skip-existing lets an unchanged version pass without failing the run.
 #
-# The eleven packages under drivers/ (ob-driver-core, ob-flight-extension and the
-# nine database drivers) carry the main package's version and are published
+# The twelve packages under drivers/ (ob-driver-core, ob-flight-extension and the
+# ten database drivers) carry the main package's version and are published
 # with it. Until 2.36.0 nothing published them, so `pip install
 # "orionbelt-semantic-layer[flight]"` installed driver code from 2.6.1 / 2.1.0.
 #
 # PREREQUISITE: a Trusted Publisher must be configured on PyPI for EVERY project
-# published here: orionbelt-semantic-layer, osi-orionbelt and the ten ob-*
-# packages. For each project add a publisher with: owner `ralforion`,
+# published here: orionbelt-semantic-layer, osi-orionbelt and the twelve
+# ob-* packages. For each project add a publisher with: owner `ralforion`,
 # repository `orionbelt-semantic-layer`, workflow `pypi-publish.yml`,
 # environment `pypi`.
 on:

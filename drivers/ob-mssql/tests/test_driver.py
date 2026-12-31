@@ -1,0 +1,428 @@
+# SPDX-FileCopyrightText: RALFORION d.o.o.
+#
+# SPDX-License-Identifier: BUSL-1.1
+
+"""Unit tests for the ob-mssql DB-API 2.0 driver.
+
+Both clients are replaced by :class:`FakeNative`, which like SQL Server carries
+one result at a time: no server is needed.
+"""
+
+from __future__ import annotations
+
+import datetime
+import ipaddress
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import adbc_driver_manager
+import pyarrow as pa
+import pytds
+import pytds.tls
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+import ob_mssql
+from ob_mssql.connection import Connection
+from ob_mssql.type_codes import NUMBER, STRING
+
+_FIELDS = pa.schema([pa.field("n", pa.int32(), metadata={"MSSQL:type": "INT"})])
+_DESCRIPTION = [("n", 56, None, 4, None, None, True)]
+_SESSION = (16, 3, "16.0.1000.6")
+
+
+class FakeNative:
+    """A client's connection. Each query answers the next of *results*: a list
+    of pages, each a list of integers or an exception to raise in its place;
+    ``None`` stands for a statement without a result."""
+
+    def __init__(self, backend: str, *results: Any) -> None:
+        self.backend = backend
+        self.results = list(results)
+        self.executed: list[str] = []
+        self.busy: FakeCursor | None = None
+        self.calls: list[str] = []
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self)
+
+    def free(self, call: str) -> None:
+        assert self.busy is None, f"{call} while a result is being read would never return"
+        self.calls.append(call)
+
+    def commit(self) -> None:
+        self.free("commit")
+
+    def rollback(self) -> None:
+        self.free("rollback")
+
+    def close(self) -> None:
+        self.free("close")
+
+
+class FakeCursor:
+    def __init__(self, native: FakeNative) -> None:
+        self.native = native
+        self.description: Any = None
+        self.rowcount = 2
+        self.pages: Iterator[Any] = iter(())
+
+    def execute(self, sql: str) -> None:
+        self.native.free("execute")
+        self.native.executed.append(sql)
+        result = self.native.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        if result is not None:
+            self.description = _DESCRIPTION
+            self.native.busy = self
+            self.pages = iter(result)
+
+    def nextset(self) -> bool:
+        return False
+
+    def _next(self) -> Any:
+        page = next(self.pages, None)
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+    def fetchmany(self, _size: int) -> list[tuple[int]]:
+        return [(n,) for n in self._next() or ()]
+
+    def fetch_record_batch(self) -> pa.RecordBatchReader:
+        def batches() -> Iterator[pa.RecordBatch]:
+            while (page := self._next()) is not None:
+                yield pa.record_batch([pa.array(page, pa.int32())], schema=_FIELDS)
+
+        return pa.RecordBatchReader.from_batches(_FIELDS, batches())
+
+    def close(self) -> None:
+        if self.native.busy is self:
+            self.native.busy = None
+
+
+@pytest.fixture(params=["adbc", "pytds"])
+def backend(request) -> str:
+    return request.param
+
+
+def _connection(backend: str, *results: Any) -> tuple[Connection, FakeNative]:
+    native = FakeNative(backend, *results)
+    return Connection(native, backend=backend), native
+
+
+def _failure(backend: str) -> Exception:
+    """How a query that fails while its rows are read shows in each client."""
+    if backend == "adbc":
+        return OSError("[mssql] Divide by zero error encountered.")
+    return pytds.OperationalError("Divide by zero error encountered.", None)
+
+
+class TestCursor:
+    def test_rows_across_pages(self, backend):
+        connection, native = _connection(backend, [[1, 2], [3, 4], [5]])
+        cursor = connection.cursor().execute("SELECT n FROM t")
+        assert cursor.description == (("n", NUMBER, None, None, None, None, None),)
+        assert cursor.rowcount == -1
+        assert cursor.fetchone() == (1,)
+        assert cursor.fetchmany(2) == [(2,), (3,)]
+        assert list(cursor) == [(4,), (5,)]
+        assert cursor.fetchone() is None
+        assert native.busy is None
+
+    def test_an_empty_result_has_its_types(self, backend):
+        connection, _ = _connection(backend, [])
+        table = connection.cursor().execute("SELECT n FROM t").fetch_arrow_table()
+        assert table.schema == pa.schema([("n", pa.int32())])
+        assert table.num_rows == 0
+
+    def test_a_reader_reads_page_by_page(self, backend):
+        connection, native = _connection(backend, [[1, 2], [3]])
+        reader = connection.cursor().execute("SELECT n FROM t").fetch_record_batch()
+        assert reader.read_next_batch().to_pydict() == {"n": [1, 2]}
+        assert native.busy is not None
+        assert reader.read_all().to_pydict() == {"n": [3]}
+
+    def test_a_statement_has_no_result(self, backend):
+        connection, _ = _connection(backend, None)
+        cursor = connection.cursor().execute("UPDATE t SET n = 1")
+        assert cursor.description is None
+        assert cursor.rowcount == 2
+        with pytest.raises(ob_mssql.ProgrammingError, match="No result set"):
+            cursor.fetchone()
+
+    def test_parameters_are_written_in(self, backend):
+        connection, native = _connection(backend, None, None)
+        connection.cursor().executemany("INSERT t VALUES (%s)", [("a",), ("b",)])
+        assert native.executed == ["INSERT t VALUES (N'a')", "INSERT t VALUES (N'b')"]
+
+    def test_obml_is_compiled_for_mssql(self, backend):
+        connection, native = _connection(backend, [[1]])
+        with patch("ob_mssql.cursor.compile_obml", return_value="SELECT 1") as compile_obml:
+            connection.cursor().execute("select:\n  measures:\n    - Revenue\n")
+        assert compile_obml.call_args.kwargs["dialect"] == "mssql"
+        assert native.executed == ["SELECT 1"]
+
+
+class TestOneResultAtATime:
+    def test_another_cursor_leaves_the_open_result_readable(self, backend):
+        connection, _ = _connection(backend, [[1], [2], [3]], [[7]])
+        first, second = connection.cursor(), connection.cursor()
+        first.execute("SELECT n FROM t")
+        assert first.fetchone() == (1,)
+        assert second.execute("SELECT 7").fetchall() == [(7,)]
+        assert first.fetchall() == [(2,), (3,)]
+
+    def test_an_error_goes_to_the_result_it_belongs_to(self, backend):
+        connection, _ = _connection(backend, [[1], [2], _failure(backend)], [[7]])
+        first, second = connection.cursor(), connection.cursor()
+        first.execute("SELECT n FROM t")
+        assert second.execute("SELECT 7").fetchall() == [(7,)]
+        assert first.fetchmany(2) == [(1,), (2,)]
+        with pytest.raises(ob_mssql.OperationalError, match="Divide by zero"):
+            first.fetchone()
+
+    @pytest.mark.parametrize("call", ["commit", "rollback"])
+    def test_a_transaction_ends_after_the_open_result(self, backend, call):
+        connection, native = _connection(backend, [[1], [2]])
+        cursor = connection.cursor().execute("SELECT n FROM t")
+        getattr(connection, call)()
+        assert native.calls[-1] == call
+        assert cursor.fetchall() == [(1,), (2,)]
+
+    def test_running_again_discards_the_cursors_own_result(self, backend):
+        connection, _ = _connection(backend, [[1], [2]], [[7]])
+        cursor = connection.cursor().execute("SELECT n FROM t")
+        reader = cursor.fetch_record_batch()
+        assert cursor.execute("SELECT 7").fetchall() == [(7,)]
+        with pytest.raises(ob_mssql.ProgrammingError, match="discarded"):
+            reader.read_next_batch()
+
+    def test_close_discards_an_open_result(self, backend):
+        connection, native = _connection(backend, [[1], [2]])
+        connection.cursor().execute("SELECT n FROM t")
+        connection.close()
+        connection.close()
+        assert native.calls == ["execute", "close"]
+        with pytest.raises(ob_mssql.ProgrammingError, match="closed"):
+            connection.cursor()
+
+
+class TestErrors:
+    def test_an_error_while_reading_ends_the_query(self, backend):
+        connection, native = _connection(backend, [[1], _failure(backend)], [[7]])
+        cursor = connection.cursor().execute("SELECT n FROM t")
+        with pytest.raises(ob_mssql.OperationalError) as caught:
+            cursor.fetchall()
+        assert str(caught.value).endswith("Divide by zero error encountered.")
+        assert native.busy is None
+        assert cursor.execute("SELECT 7").fetchall() == [(7,)]
+
+    @pytest.mark.parametrize("name", ["ProgrammingError", "IntegrityError", "NotSupportedError"])
+    def test_a_clients_error_is_raised_as_the_drivers(self, name):
+        native = getattr(pytds, name)("What went wrong.", None)
+        connection, _ = _connection("pytds", native)
+        with pytest.raises(getattr(ob_mssql, name), match="^What went wrong.$") as caught:
+            connection.cursor().execute("SELECT 1")
+        assert caught.value.__cause__ is native
+
+
+# -- connect() -----------------------------------------------------------------
+
+
+def _not_found() -> adbc_driver_manager.Error:
+    return adbc_driver_manager.InternalError(
+        "no manifest", status_code=adbc_driver_manager.AdbcStatusCode.NOT_FOUND
+    )
+
+
+def _connect(adbc: Any, *, session: tuple[Any, ...] = _SESSION, **arguments: Any) -> Any:
+    """``connect()`` with the ADBC client answering *adbc* and python-tds a
+    connection: the calls each got, and the connection."""
+    fake = FakeNative("pytds")
+    with (
+        patch("adbc_driver_manager.dbapi.connect", side_effect=[adbc]) as open_adbc,
+        patch("pytds.connect", return_value=fake) as open_tds,
+        patch("ob_mssql.cursor.Cursor.execute", autospec=True) as execute,
+    ):
+        execute.return_value.fetchone.return_value = session
+        connection = ob_mssql.connect(**arguments)
+    return open_adbc, open_tds, connection
+
+
+def _uri(open_adbc: Any) -> tuple[Any, dict[str, str]]:
+    parts = urlsplit(open_adbc.call_args.kwargs["db_kwargs"]["uri"])
+    return parts, {k: v[0] for k, v in parse_qs(parts.query).items()}
+
+
+class TestConnect:
+    def test_adbc_when_installed(self):
+        open_adbc, open_tds, connection = _connect(
+            FakeNative("adbc"),
+            host="sql.test",
+            database="s & d",
+            user="me",
+            password="p@:/%",
+            client_name="obsl/1;x",
+        )
+        parts, params = _uri(open_adbc)
+        assert connection.backend == "adbc"
+        assert (parts.hostname, parts.port) == ("sql.test", 1433)
+        assert parts.netloc.startswith("me:p%40%3A%2F%25@")
+        assert params == {
+            "encrypt": "true",
+            "TrustServerCertificate": "false",
+            "database": "s & d",
+            "app name": "obsl/1;x",
+        }
+        open_tds.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "arguments,expected",
+        [
+            ({"encrypt": False}, {"encrypt": "disable"}),
+            (
+                {"trust_server_certificate": True},
+                {"encrypt": "true", "TrustServerCertificate": "true"},
+            ),
+            (
+                {"ssl_ca": "/a b.pem"},
+                {
+                    "encrypt": "true",
+                    "TrustServerCertificate": "false",
+                    "certificate": "/a b.pem",
+                },
+            ),
+            (
+                {"options": {"encrypt": "strict"}},
+                {"encrypt": "strict", "TrustServerCertificate": "false"},
+            ),
+        ],
+    )
+    def test_adbc_encryption_is_always_named(self, arguments, expected):
+        """Without the parameter, the ADBC driver does not encrypt."""
+        open_adbc, _, _ = _connect(FakeNative("adbc"), **arguments)
+        assert _uri(open_adbc)[1] == expected
+
+    def test_an_ipv6_host(self):
+        open_adbc, _, _ = _connect(FakeNative("adbc"), host="::1")
+        assert _uri(open_adbc)[0].netloc == "[::1]:1433"
+
+    def test_python_tds_without_the_adbc_driver(self):
+        _, open_tds, connection = _connect(_not_found(), host="sql.test", client_name="obsl")
+        assert connection.backend == "pytds"
+        assert open_tds.call_args.kwargs["cafile"].endswith(".pem")
+        assert open_tds.call_args.kwargs["appname"] == "obsl"
+        assert "validate_host" not in open_tds.call_args.kwargs
+
+    def test_python_tds_in_the_clear_only_when_asked(self):
+        _, open_tds, _ = _connect(None, backend="pytds", encrypt=False)
+        assert open_tds.call_args.kwargs["cafile"] is None
+
+    def test_adbc_insisted_on(self):
+        with pytest.raises(ob_mssql.InterfaceError, match="dbc install mssql"):
+            _connect(_not_found(), backend="adbc")
+
+    def test_another_adbc_error_is_not_a_missing_driver(self):
+        refused = adbc_driver_manager.ProgrammingError(
+            "Login failed", status_code=adbc_driver_manager.AdbcStatusCode.UNAUTHENTICATED
+        )
+        with pytest.raises(ob_mssql.OperationalError, match="Login failed"):
+            _connect(refused)
+
+    @pytest.mark.parametrize(
+        "arguments", [{"trust_server_certificate": True}, {"options": {"a": "b"}}]
+    )
+    def test_what_python_tds_cannot_do_is_refused(self, arguments):
+        with pytest.raises(ob_mssql.NotSupportedError, match=next(iter(arguments))):
+            _connect(_not_found(), **arguments)
+
+    def test_a_certificate_without_encryption_is_refused(self):
+        with pytest.raises(ob_mssql.ProgrammingError, match="encrypt=False"):
+            ob_mssql.connect(encrypt=False, ssl_ca="ca.pem")
+
+    def test_a_timeout_says_what_went_wrong(self):
+        timeout = TimeoutError()
+        timeout.__cause__ = ConnectionRefusedError("Connection refused")
+        with (
+            patch("pytds.connect", side_effect=timeout),
+            pytest.raises(ob_mssql.OperationalError, match="Connection refused"),
+        ):
+            ob_mssql.connect(backend="pytds")
+
+    def test_an_older_server_is_refused(self):
+        with pytest.raises(ob_mssql.NotSupportedError, match="15.0.4000"):
+            _connect(FakeNative("adbc"), session=(15, 3, "15.0.4000"))
+
+    @pytest.mark.parametrize("edition", [5, 8])
+    def test_azure_reports_an_old_version(self, edition):
+        _connect(FakeNative("adbc"), session=(12, edition, "12.0.2000.8"))
+
+    def test_the_session_reads_dates_as_us_english(self):
+        native = FakeNative("adbc", RuntimeError("stop"))
+        with (
+            patch("adbc_driver_manager.dbapi.connect", return_value=native),
+            pytest.raises(RuntimeError),
+        ):
+            ob_mssql.connect()
+        assert native.executed[0].startswith("SET LANGUAGE us_english; SELECT")
+        assert native.calls == ["execute", "close"]
+
+
+# -- python-tds's certificate check --------------------------------------------
+
+
+def _certificate(common_name: str, names: list[x509.GeneralName]) -> x509.Certificate:
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, common_name)])
+    now = datetime.datetime.now(datetime.UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+    )
+    if names:
+        builder = builder.add_extension(x509.SubjectAlternativeName(names), critical=False)
+    return builder.sign(key, hashes.SHA256())
+
+
+_AZURE = [x509.DNSName("*.database.windows.net"), x509.DNSName("*.db.windows.net")]
+
+
+@pytest.mark.parametrize(
+    "common_name,names,host,covered",
+    [
+        ("sql.test", [], "SQL.test", True),
+        ("sql.test", [], "other.test", False),
+        ("*.sql.test", [], "a.sql.test", True),
+        ("x", _AZURE, "mine.database.windows.net", True),
+        ("x", _AZURE, "a.b.database.windows.net", False),
+        ("x", _AZURE, "database.windows.net", False),
+        # A common name counts only without alternative names.
+        ("sql.test", _AZURE, "sql.test", False),
+        ("x", [x509.DNSName("*.net")], "windows.net", False),
+        ("x", [x509.IPAddress(ipaddress.ip_address("10.0.0.1"))], "10.0.0.1", True),
+        ("x", [x509.IPAddress(ipaddress.ip_address("10.0.0.1"))], "10.0.0.2", False),
+        ("x", [x509.DNSName("10.0.0.1")], "10.0.0.1", False),
+    ],
+)
+def test_python_tds_checks_the_host(common_name, names, host, covered):
+    from OpenSSL.crypto import X509
+
+    cert = X509.from_cryptography(_certificate(common_name, names))
+    assert pytds.tls.validate_host(cert=cert, name=host.encode()) is covered
+
+
+def test_a_text_column_is_a_string():
+    from ob_mssql.type_codes import type_object_for
+
+    assert type_object_for(pa.string()) is STRING
