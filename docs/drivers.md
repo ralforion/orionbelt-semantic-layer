@@ -227,7 +227,8 @@ dbc install mssql
 ```
 
 The ADBC driver comes from Columnar as a closed-source binary under its own
-licence, the Permissive Binary License. Both return the same Arrow types.
+licence, the Permissive Binary License. Both return the same Arrow types. The
+Docker images that carry `ob-mssql` already have it.
 
 The connection is encrypted and the server's certificate is checked:
 

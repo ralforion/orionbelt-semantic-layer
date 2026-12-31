@@ -46,14 +46,16 @@ COPY LICENSES/Apache-2.0.txt LICENSES/LicenseRef-RALFORION-Logo.txt LICENSES/
 RUN uv sync --no-dev --no-editable --frozen \
     $(for extra in $(echo "${OB_EXTRA}" | tr ',' ' '); do printf -- '--extra %s ' "$extra"; done)
 
-# The ADBC MySQL driver ob_mysql reads through (not on PyPI; pinned and
-# checksummed), when the extra installs ob_mysql. Without it ob_mysql falls
-# back to PyMySQL. /opt/adbc exists either way for the runtime COPY.
-COPY scripts/install_adbc_mysql.py scripts/
+# The ADBC drivers ob_mysql and ob_mssql read through (not on PyPI; pinned and
+# checksummed), each when the extra installs the package. Without them they fall
+# back to PyMySQL and python-tds. /opt/adbc exists either way for the runtime COPY.
+COPY scripts/install_adbc_driver.py scripts/
 RUN mkdir -p /opt/adbc \
-    && if .venv/bin/python -c "import ob_mysql" 2>/dev/null; then \
-        python scripts/install_adbc_mysql.py /opt/adbc; \
-    fi
+    && for name in mysql mssql; do \
+        if .venv/bin/python -c "import ob_${name}" 2>/dev/null; then \
+            python scripts/install_adbc_driver.py /opt/adbc "$name" || exit 1; \
+        fi; \
+    done
 
 # --- Runtime stage: minimal image ---
 FROM python:3.14-slim
