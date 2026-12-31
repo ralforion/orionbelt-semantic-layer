@@ -301,11 +301,44 @@ class TestText:
         with pytest.raises(UnsupportedArgumentError, match="4000 characters"):
             _function(f"position('{'a' * 4001}', {{[S].[T]}})")
 
-    def test_a_backslash_before_a_line_break_is_kept(self) -> None:
-        """It would continue the string on the next line, and both be gone."""
-        assert MSSQL.quote_string_literal("a\\\nb") == "'a\\\\\n\nb'"
-        assert MSSQL.quote_string_literal("a\\\r\nb") == "'a\\\\\r\n\r\nb'"
-        assert MSSQL.quote_string_literal("a\\b\n") == "'a\\b\n'"
+    @pytest.mark.parametrize(
+        ("value", "written"),
+        [
+            ("a\\\nb", "a\\\\\n\nb"),
+            ("a\\\r\nb", "a\\\\\r\n\r\nb"),
+            ("a\\\rb", "a\\\\\rb"),
+            ("a\\\r\r\nb", "a\\\\\r\r\nb"),
+            ("a\\\\\rb", "a\\\\\\\rb"),
+            ("a\\b\n\r", "a\\b\n\r"),
+        ],
+    )
+    def test_a_backslash_before_a_line_break_is_kept(self, value: str, written: str) -> None:
+        """It continues the string on the next line. Before ``\\n`` and ``\\r\\n``
+        the server drops both, and before ``\\r`` alone the backslash."""
+        assert MSSQL.quote_string_literal(value) == f"'{written}'"
+
+    def test_the_last_field(self) -> None:
+        assert len(_function("split_part({[S].[T]}, ',', 100)")) < 100_000
+        with pytest.raises(UnsupportedArgumentError, match="first 100 fields"):
+            _function("split_part({[S].[T]}, ',', 101)")
+
+    @pytest.mark.parametrize(
+        ("call", "most"),
+        [("split_part({}, ',', 2)", 3), ("lpad({}, 9, '*')", 5), ("split_part({}, ',', 90)", 1)],
+    )
+    def test_nested_functions_have_a_size(self, call: str, most: int) -> None:
+        """Each writes its argument several times, so in each other they multiply."""
+
+        def nested(depth: int) -> str:
+            formula = "{[S].[T]}"
+            for _ in range(depth):
+                formula = call.replace("{}", formula)
+            return _function(formula)
+
+        assert len(nested(most)) <= 100_000
+        for depth in (most + 1, most + 20):
+            with pytest.raises(UnsupportedArgumentError, match="100,000 characters"):
+                nested(depth)
 
     def test_regex_is_refused(self) -> None:
         with pytest.raises(UnsupportedFunctionError, match="regex"):

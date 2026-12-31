@@ -121,6 +121,8 @@ These are refused with an error that names them:
 | `listagg` with `distinct` | Leave `distinct` out |
 | Two `listagg` measures in one query whose `withinGroup` orders differ | Give them the same order, or ask for them in separate queries |
 | `split_part` with a delimiter or a field number read from a column | Write both out: `split_part({Path}, '/', 2)` |
+| `split_part` with a field number above 100 | Compute the field in a view |
+| Functions nested in each other so deep that one becomes more than 100,000 characters of SQL, such as four `split_part` in each other | Compute a part of the expression in a view |
 | `position` of a text of more than 4,000 characters. One read from a column is an error from SQL Server when the query runs | `starts_with` and `ends_with` take a text of any length |
 
 The standard deviation or variance of a `FLOAT` column whose values are large and close together (10^9 + 0 to 9) can be 0, as SQL Server computes it. That of an integer or decimal column is exact: declare the column's type.

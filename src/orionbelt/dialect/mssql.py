@@ -97,6 +97,13 @@ _CLOCK_UNITS = frozenset({"hour", "minute", "second"})
 #: The most characters ``CHARINDEX`` looks for (error 8152).
 _LONGEST_NEEDLE = 4000
 
+#: The most characters of SQL one function call becomes. A function that reads an
+#: argument several times writes it as often, and in each other they multiply.
+_LONGEST_CALL = 100_000
+
+#: The last field ``split_part`` returns: it finds each one before it.
+_LAST_FIELD = 100
+
 #: Catalog functions SQL Server computes in ``FLOAT``.
 _FLOAT_FUNCTIONS = frozenset({"sqrt", "ln", "exp", "power", "log", "to_number"})
 
@@ -275,8 +282,11 @@ class MSSQLDialect(TypedTemporalLiterals):
 
     def _quoted(self, value: str) -> str:
         """*value* in quotes. A backslash before a line break continues the string
-        on the next line, and both are gone: they are written twice."""
-        return Dialect.quote_string_literal(self, re.sub(r"\\(\r?\n)", r"\\\\\1\1", value))
+        on the next line, and both are gone: they are written twice. Before a
+        carriage return alone, only the backslash is."""
+        value = re.sub(r"\\(\r\n|\n)", r"\\\\\1\1", value)
+        value = re.sub(r"\\(\r)(?!\n)", r"\\\\\1", value)
+        return Dialect.quote_string_literal(self, value)
 
     # -- the statement -------------------------------------------------------
 
@@ -662,6 +672,11 @@ class MSSQLDialect(TypedTemporalLiterals):
         return f"LOG({self.compile_expr(args[1])}, {self.compile_expr(args[0])})"
 
     def _render_function(self, name: str, args: list[Expr]) -> str:
+        rendered = self._function_sql(name, args)
+        self._check_size(name, len(rendered))
+        return rendered
+
+    def _function_sql(self, name: str, args: list[Expr]) -> str:
         match name:
             case "mod":
                 return self._render_mod(args)
@@ -682,6 +697,15 @@ class MSSQLDialect(TypedTemporalLiterals):
             case "lpad" | "rpad":
                 return self._render_pad(name, args)
         return super()._render_function(name, args)
+
+    def _check_size(self, name: str, size: int) -> None:
+        """Refuse a call that becomes more SQL than the server should be given."""
+        if size > _LONGEST_CALL:
+            reason = (
+                f"becomes more than {_LONGEST_CALL:,} characters of SQL here. "
+                f"Nest fewer functions in each other, or compute a part of it in a view."
+            )
+            raise UnsupportedArgumentError(self.name, name, reason)
 
     def _render_extremum(self, name: str, args: list[Expr]) -> str:
         """``GREATEST`` and ``LEAST`` leave NULL out."""
@@ -823,11 +847,15 @@ class MSSQLDialect(TypedTemporalLiterals):
         ):
             reason = "takes a delimiter and a field number that are written out, not computed."
             raise UnsupportedArgumentError(self.name, "split_part", reason)
+        if n.value > _LAST_FIELD:
+            reason = f"returns one of the first {_LAST_FIELD} fields."
+            raise UnsupportedArgumentError(self.name, "split_part", reason)
         written = str(delimiter.value)
         own = f"{self._text(text)} {_BINARY}"
         apart = next(c for c in map(chr, range(33, 0x3000)) if c not in written)
         added = f"REPLICATE(CAST(N{self._quoted(written)} AS NVARCHAR(MAX)), {n.value})"
         searched = f"{own} + N{self._quoted(apart)} + {added}"
+        self._check_size("split_part", 3 * n.value * len(searched))
         start = "1"
         for _ in range(n.value - 1):
             found = f"CHARINDEX({self._exactly(delimiter)}, {searched}, {start})"
