@@ -19,7 +19,7 @@ the rows to be read.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import pyarrow as pa
 
@@ -121,18 +121,15 @@ class Result:
                 if keep:
                     pages.append(page)
         except Error as exc:
+            # Their tracebacks lead back here, and to the rows, for as long as
+            # the error is held. It gets a new one when it is raised.
+            for error in (exc, exc.__cause__):
+                if error is not None:
+                    error.__traceback__ = None
             self._failure = exc
             if not only_reads(self._sql):
                 self._unreported.append(exc)
         return pages
-
-    def _report(self) -> None:
-        """Raise the error held, if there is one."""
-        failure, self._failure = self._failure, None
-        if failure is not None:
-            if failure in self._unreported:
-                self._unreported.remove(failure)
-            raise failure
 
     def buffer(self) -> None:
         """Read the rest of the query into memory, freeing the connection.
@@ -142,12 +139,7 @@ class Result:
         if not self.reading:
             return
         pages = self._read_ahead(keep=True)
-
-        def replay() -> Iterator[pa.Table]:
-            yield from pages
-            self._report()
-
-        self._pages = replay()
+        self._pages = _replay(pages, self._failure, self._unreported)
 
     def run_out(self) -> None:
         """Run a batch that may write to its end, dropping the rows on the way."""
@@ -162,10 +154,9 @@ class Result:
         has seen is raised.
         """
         self.run_out()
-        unseen = self._failure in self._unreported
         self.close()
-        if unseen:
-            self._report()
+        if self._failure is not None and self._failure in self._unreported:
+            _report(self._failure, self._unreported)
 
     def close(self) -> None:
         """Stop the query where it is; any later read is an error."""
@@ -173,6 +164,26 @@ class Result:
         self._current = None
         self._pages = iter(())
         self._end_query()
+
+
+def _report(failure: Error, unreported: list[Error]) -> NoReturn:
+    """Raise *failure*, which is then no longer unreported."""
+    if failure in unreported:
+        unreported.remove(failure)
+    raise failure
+
+
+def _replay(
+    pages: list[pa.Table], failure: Error | None, unreported: list[Error]
+) -> Iterator[pa.Table]:
+    """The *pages* read ahead, then the *failure* met after them.
+
+    Not a method: a result holding a generator that holds the result would keep
+    its rows in memory until Python looks for cycles.
+    """
+    yield from pages
+    if failure is not None:
+        _report(failure, unreported)
 
 
 class Cursor:

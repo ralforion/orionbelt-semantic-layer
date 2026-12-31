@@ -106,11 +106,17 @@ class Connection:
 
     @public_errors()
     def rollback(self) -> None:
-        """Roll back the current transaction."""
+        """Roll back the current transaction.
+
+        With autocommit there is none, and an error nobody has seen is raised:
+        what the batch wrote before it is still there.
+        """
         self._check_open()
         self._free()
-        self._unreported.clear()
         self._native.rollback()
+        if self._autocommit and self._unreported:
+            raise self._unreported.pop(0)
+        self._unreported.clear()
 
     @public_errors()
     def close(self) -> None:

@@ -11,7 +11,9 @@ one result at a time: no server is needed.
 from __future__ import annotations
 
 import datetime
+import gc
 import ipaddress
+import weakref
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import patch
@@ -309,6 +311,29 @@ class TestErrors:
         with pytest.raises(ob_mssql.OperationalError, match="Divide by zero"):
             connection.commit()
         assert "commit" not in native.calls
+
+    def test_a_rollback_that_undoes_nothing_reports(self, backend):
+        connection, native = _connection(backend, [[3], [4], _failure(backend)], autocommit=True)
+        connection.cursor().execute(_BATCH)
+        with pytest.raises(ob_mssql.OperationalError, match="Divide by zero"):
+            connection.rollback()
+        assert native.calls[-1] == "rollback"
+        connection.close()
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_an_abandoned_result_is_freed_at_once(self, backend, fails):
+        pages = [[3], [4], _failure(backend)] if fails else [[3], [4]]
+        connection, _ = _connection(backend, pages, [[7]])
+        cursor = connection.cursor().execute(_BATCH)
+        cursor.fetchone()
+        connection.cursor().execute("SELECT 7")
+        result = weakref.ref(cursor._result)
+        gc.disable()
+        try:
+            del cursor
+            assert result() is None
+        finally:
+            gc.enable()
 
     def test_a_query_let_go_is_stopped(self, backend):
         read: list[int] = []

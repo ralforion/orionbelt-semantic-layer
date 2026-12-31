@@ -18,6 +18,7 @@ from ob_mssql.batches import only_reads
         "/* why */ -- don't\n ; WITH q AS (SELECT 1 a) SELECT a FROM q",
         "SELECT [Update], \"delete\", 'it''s; DROP TABLE t', [a]]INSERT] FROM t -- INSERT",
         "SELECT @update, #insert.a FROM #insert; SELECT 2",
+        "SELECT CASE WHEN a = 1 THEN 2 END FROM t ORDER BY a OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY",
         "SELECT updated_at, last_insert FROM t",
     ],
 )
@@ -36,6 +37,9 @@ def test_reads(sql):
         "SELECT * INTO u FROM t",
         "WITH q AS (SELECT 1 a) MERGE t USING q ON 1 = 1 WHEN MATCHED THEN DELETE;",
         "SELECT 1; EXEC p",
+        "SELECT 1; USE tempdb",
+        "SELECT 1 set language French",
+        "SELECT 1; FETCH NEXT FROM c",
         "SELECT 1 -- x\r; INSERT t VALUES (1)",
         "SELECT 1; IF 1 = 1 THROW 50000, 'stop', 1",
         "SELECT '-- ', 1; TRUNCATE TABLE t",

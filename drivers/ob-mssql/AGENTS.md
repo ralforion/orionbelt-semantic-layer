@@ -65,7 +65,9 @@ through python-tds otherwise. No ODBC. SQL Server 2022 and later, and Azure SQL 
 - **No error of a writing batch goes unseen.** `Result.finish()` (the cursor closes, or runs another
   statement) stops a query where it is, but runs a batch that may write to its end and raises its
   error. `commit()` raises, one by one, the errors met while reading ahead that nobody has seen.
-  `batches.only_reads()` tells the two apart.
+  With autocommit `rollback()` raises them too.
+  `batches.only_reads()` tells the two apart; a batch that changes the session (`USE`, `SET`) is
+  run to its end as well.
 - Of a batch, the first result is read. python-tds stops there, so the rest of the batch is stepped
   through after its rows: a later statement's error would otherwise go unseen.
 - `format` paramstyle, also `%(name)s`. Values are written in as literals for both clients: ADBC

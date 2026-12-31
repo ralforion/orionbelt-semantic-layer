@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: BUSL-1.1
 
-"""Whether a batch may do more than read."""
+"""Whether a batch does nothing but read, so that stopping it halfway loses nothing:
+no write, and no change to the session either, such as ``USE`` or ``SET``."""
 
 from __future__ import annotations
 
@@ -21,13 +22,23 @@ _TOKEN = re.compile(
     re.S | re.X,
 )
 
-#: Words that change data, or decide what becomes of the transaction.
-_ACTS = frozenset(
+#: Every word a T-SQL statement other than a query starts with, and the ``INTO``
+#: that makes a query write. Two are told apart in :func:`only_reads`: ``FETCH``,
+#: which also ends an ``ORDER BY``, and ``END``, which needs one of these first.
+_STATEMENTS = frozenset(
     {
+        "ADD",
         "ALTER",
+        "BACKUP",
         "BEGIN",
+        "BULK",
+        "CHECKPOINT",
+        "CLOSE",
         "COMMIT",
         "CREATE",
+        "DBCC",
+        "DEALLOCATE",
+        "DECLARE",
         "DELETE",
         "DENY",
         "DISABLE",
@@ -35,20 +46,38 @@ _ACTS = frozenset(
         "ENABLE",
         "EXEC",
         "EXECUTE",
+        "GET",
+        "GOTO",
         "GRANT",
+        "IF",
         "INSERT",
         "INTO",
+        "KILL",
         "MERGE",
+        "MOVE",
+        "OPEN",
+        "PRINT",
         "RAISERROR",
+        "READTEXT",
         "RECEIVE",
+        "RECONFIGURE",
+        "RESTORE",
+        "RETURN",
+        "REVERT",
         "REVOKE",
         "ROLLBACK",
         "SAVE",
         "SEND",
+        "SET",
+        "SETUSER",
+        "SHUTDOWN",
         "THROW",
         "TRUNCATE",
         "UPDATE",
         "UPDATETEXT",
+        "USE",
+        "WAITFOR",
+        "WHILE",
         "WRITETEXT",
     }
 )
@@ -57,17 +86,21 @@ _ACTS = frozenset(
 def only_reads(sql: str) -> bool:
     """Whether *sql* is a query, or several, and nothing else.
 
-    When in doubt it is not: a batch that starts with any other word may be a
-    procedure's name, and T-SQL nests comments, which are not followed here.
+    T-SQL needs no semicolon between statements, so any word that could start one
+    counts wherever it stands. When in doubt it is not a query: a batch that
+    starts with any other word may be a procedure's name, and T-SQL nests
+    comments, which are not followed here.
     """
-    first = True
+    previous = ""
     for token in _TOKEN.finditer(sql):
         if "/*" in (token["comment"] or ""):
             return False
         word = (token["word"] or "").upper()
         if not word:
             continue
-        if (first and word not in ("SELECT", "WITH")) or word in _ACTS:
+        if not previous and word not in ("SELECT", "WITH"):
             return False
-        first = False
-    return not first
+        if word in _STATEMENTS or (word == "FETCH" and previous not in ("ROW", "ROWS")):
+            return False
+        previous = word
+    return bool(previous)
