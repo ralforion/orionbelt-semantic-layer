@@ -731,10 +731,12 @@ class MSSQLDialect(TypedTemporalLiterals):
     def _text(self, value: Expr) -> str:
         """*value* as text. A plain ``CAST`` writes a ``FLOAT`` with 6 digits and a
         ``datetime`` as ``Aug 15 2026``: style 3 writes every digit, 121 ISO. It
-        refuses ``-0``, which ``+ 0E0`` makes 0."""
+        refuses ``-0``. The 0 is a ``BIT``, which leaves the number its type: a
+        ``DECIMAL`` may be declared a float."""
         if self._is_float(value):
             number = self.compile_expr(value, _parent_prec=self._PREC_ADD)
-            return f"CONVERT(NVARCHAR(MAX), {number} + 0E0, 3)"
+            number = f"CASE WHEN {number} = 0 THEN CAST(0 AS BIT) ELSE {number} END"
+            return f"CONVERT(NVARCHAR(MAX), {number}, 3)"
         rendered = self.compile_expr(value)
         if self._is_temporal(value):
             return f"CONVERT(NVARCHAR(MAX), {rendered}, 121)"
@@ -935,6 +937,12 @@ class MSSQLDialect(TypedTemporalLiterals):
             keys = ", ".join(self.compile_order_by(o) for o in order_by)
             result += f" WITHIN GROUP (ORDER BY {keys})"
         return result
+
+    def union_null_type(self, abstract_type: str) -> str:
+        """A ``BIT`` beside a number: it takes the type of any other one. A union
+        of a ``DECIMAL(24, 12)`` and ``DECIMAL(38, 10)`` rounds to 10 places, and
+        of a ``DECIMAL`` and a ``FLOAT`` to 15 digits."""
+        return "boolean" if abstract_type in _NUMBER_TYPES else abstract_type
 
     def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """The tuple of *args* as one text, equal to another where each field is by

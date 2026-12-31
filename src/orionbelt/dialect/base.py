@@ -3031,6 +3031,11 @@ class Dialect(ABC):
         """
         return prev_sql
 
+    def union_null_type(self, abstract_type: str) -> str:
+        """The type of a NULL that stands in a union beside a column of
+        *abstract_type*, which keeps the column's own type."""
+        return abstract_type
+
     #: Whether ``COUNT(DISTINCT a, b)`` counts the distinct pairs, leaving out a
     #: row where one is NULL.
     counts_distinct_tuples: bool = False

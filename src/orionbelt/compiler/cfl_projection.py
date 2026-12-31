@@ -201,7 +201,7 @@ def resolve_null_type_for_field(
             ref = model_measure.columns[field_idx]
             obj = model.data_objects.get(ref.view) if ref.view else None
             if obj and ref.column in obj.columns:
-                return obj.columns[ref.column].abstract_type.value
+                return _raw_column_pad(obj.columns[ref.column], dialect)
         return model_measure.result_type.value
     # A single column the legs project raw: a passthrough's, or one that is
     # not a number at all. A text or temporal value aggregated by min / max /
@@ -212,7 +212,7 @@ def resolve_null_type_for_field(
         if column is not None and (
             is_passthrough_style or column.abstract_type.value not in _NUMERIC_KINDS
         ):
-            return column.abstract_type.value
+            return _raw_column_pad(column, dialect)
     # Numeric aggregates: align padding with the outer CAST target.
     if dialect is not None and len(model_measure.columns) <= 1:
         resolved = resolve_measure_data_type(model_measure, model.settings, model)
@@ -220,6 +220,12 @@ def resolve_null_type_for_field(
             return dialect.render_obml_type(resolved)
     # Fallback to measure result_type.
     return model_measure.result_type.value
+
+
+def _raw_column_pad(column: DataObjectColumn, dialect: Dialect | None) -> str:
+    """The type of the NULL beside a *column* that its leg projects as it is."""
+    kind = column.abstract_type.value
+    return kind if dialect is None else dialect.union_null_type(kind)
 
 
 #: Abstract types whose legs align on a number: an integer on BIGINT, a
@@ -408,6 +414,11 @@ def resolve_owning_leg_cast_type(
         and _alignment_source(model_measure, model)[0] is not None
     ):
         return None
+    if model_measure is not None and dialect is not None and len(model_measure.columns) == 1:
+        column = _source_column(model_measure.columns[0], model)
+        kind = column.abstract_type.value if column else None
+        if kind is not None and dialect.union_null_type(kind) != kind:
+            return None  # the NULL takes the column's type, and is not one to cast to
     return resolve_union_alignment_type(measure, model, dialect)
 
 

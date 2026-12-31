@@ -46,6 +46,7 @@ from orionbelt.dialect.mssql import MSSQLDialect
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
 from orionbelt.models.semantic import SemanticModel
+from orionbelt.parser import ReferenceResolver, TrackedLoader
 
 MSSQL = MSSQLDialect()
 A = ColumnRef(name="a")
@@ -244,6 +245,36 @@ class TestAggregates:
         assert sql.count("'|0'") == 99
         assert max(call.count(",") for call in sql.split(" + '|0' + ")[1:-1]) < 20
 
+    @pytest.mark.parametrize("kind", ["float", "decimal", "int"])
+    @pytest.mark.parametrize("columns", [1, 2])
+    def test_a_counted_number_keeps_its_type_beside_another_fact(
+        self, kind: str, columns: int
+    ) -> None:
+        """A union with a NULL of the declared type rounded it: 1.000000000001 and
+        1.000000000002 were one value."""
+        yaml = f"""
+version: 1.0
+dataObjects:
+  F:
+    code: f
+    columns:
+      X: {{code: x, abstractType: {kind}}}
+      Y: {{code: y, abstractType: {kind}}}
+  G: {{code: g, columns: {{N: {{code: n, abstractType: int}}}}}}
+measures:
+  Values:
+    columns: [{", ".join(f"{{dataObject: F, column: {c}}}" for c in "XY"[:columns])}]
+    aggregation: count_distinct
+    resultType: int
+  Other: {{columns: [{{dataObject: G, column: N}}], aggregation: sum, resultType: int}}
+"""
+        raw, source_map = TrackedLoader().load_string(yaml)
+        model, result = ReferenceResolver().resolve(raw, source_map)
+        assert result.valid, result.errors
+        sql = _compile({"select": {"measures": ["Values", "Other"]}}, model)
+        assert sql.count("CAST(NULL AS BIT) AS [Values") == columns
+        assert "SELECT [F].[x] AS [Values" in sql
+
     def test_a_null_text_widens_no_column(self) -> None:
         """In a union, ``NVARCHAR`` would make a ``VARCHAR`` column one."""
         null = Cast(expr=Literal.null(), type_name="string")
@@ -315,7 +346,9 @@ class TestText:
         column = ColumnRef(name="x", abstract_type="float")
         value = map_nodes(value, lambda e: column if isinstance(e, ColumnRef) else None)
         sql = MSSQL.compile_expr(FunctionCall(name="concat", args=[value, Literal.string("m")]))
-        assert re.search(r"CONVERT\(NVARCHAR\(MAX\), .* \+ 0E0, 3\)", sql)
+        guarded = r"CASE WHEN (.*) = 0 THEN CAST\(0 AS BIT\) ELSE \1 END"
+        assert re.search(rf"CONVERT\(NVARCHAR\(MAX\), {guarded}, 3\)", sql)
+        assert "0E0" not in sql  # a DECIMAL declared a float would become one
 
     @pytest.mark.parametrize(
         ("formula", "sql"),
