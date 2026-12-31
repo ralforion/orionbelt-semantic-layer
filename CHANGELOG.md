@@ -23,6 +23,7 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
     - `('a|b', 'c')` and `('a', 'b|c')` were one pair on BigQuery, ClickHouse, Databricks, Dremio, DuckDB and Postgres, and `('a', 'bc')` and `('ab', 'c')` were one on MySQL;
     - in a query with a measure of another fact, MySQL counted at most two pairs, and Oracle refused the SQL;
     - BigQuery and Databricks refused the SQL in every query, and ClickHouse where a column holds a NULL.
+- **A boolean can be summed or averaged beside a measure of another fact.** The query made the boolean a number and then a boolean again, which Postgres and DuckDB, among others, refuse to aggregate. A count over several columns with a boolean among them failed on Postgres in such a query.
 - **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long list ran out of stack: a query with 300 filters failed on Oracle, one with 400 on MySQL. They are now written in one pass, and a query takes at least 600 filters on every engine. Close to 1,000 can still fail in other steps.
 
 ## [3.4.0] - 2026-12-29

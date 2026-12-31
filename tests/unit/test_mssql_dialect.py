@@ -319,6 +319,29 @@ measures:
         compiled = _compile({"select": {"measures": ["Value", "Other"]}}, model)
         assert sql.format(x="[composite_01].[Value]") in compiled
 
+    @pytest.mark.parametrize("aggregation", ["sum", "avg", "max", "stddev"])
+    def test_a_boolean_made_a_number_stays_one_beside_another_fact(self, aggregation: str) -> None:
+        """The union made it a ``BIT`` again, which no aggregate takes."""
+        yaml = f"""
+version: 1.0
+dataObjects:
+  F: {{code: f, columns: {{X: {{code: x, abstractType: boolean}}}}}}
+  G: {{code: g, columns: {{N: {{code: n, abstractType: int}}}}}}
+measures:
+  Value:
+    columns: [{{dataObject: F, column: X}}]
+    aggregation: {aggregation}
+    resultType: float
+    dataType: "decimal(18, 2)"
+  Other: {{columns: [{{dataObject: G, column: N}}], aggregation: sum, resultType: int}}
+"""
+        raw, source_map = TrackedLoader().load_string(yaml)
+        model, resolution = ReferenceResolver().resolve(raw, source_map)
+        assert resolution.valid, resolution.errors
+        compiled = _compile({"select": {"measures": ["Value", "Other"]}}, model)
+        assert "SELECT CAST([F].[x] AS INT) AS [Value]" in compiled
+        assert "BIT" not in compiled
+
     @pytest.mark.parametrize(
         "spelling", ['expression: "{[F].[X]}"', "columns: [{dataObject: F, column: X}]"]
     )

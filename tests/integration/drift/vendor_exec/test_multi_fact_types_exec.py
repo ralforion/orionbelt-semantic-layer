@@ -6,7 +6,8 @@
 
 The multi-fact plan aggregates the column of a union, and a dialect writes a date
 or a float by its type: a ``DISTINCT`` list sorted by its own value needs both
-written alike, and a float in a list needs every digit.
+written alike, and a float in a list needs every digit. A boolean that is summed
+is a number before the union, and has to stay one in it.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ dataObjects:
       Visit ID: {{code: id, abstractType: string, primaryKey: true}}
       Day: {{code: visited, abstractType: date}}
       Units: {{code: units, abstractType: int}}
+      Paid: {{code: paid, abstractType: boolean}}
   Returns:
     code: typed_returns
     schema: '{schema}'
@@ -47,32 +49,53 @@ measures:
 """
 
 MEASURES = {
-    "First Day": ("Day", "min", "date", ""),
-    "Last Day": ("Day", "max", "date", ""),
-    "Days": ("Day", "count_distinct", "int", ""),
-    "Day List": ("Day", "listagg", "string", "distinct: true, "),
-    "Unit List": ("Units", "listagg", "string", "distinct: true, "),
+    "First Day": ("[Day]", "min", "resultType: date"),
+    "Last Day": ("[Day]", "max", "resultType: date"),
+    "Days": ("[Day]", "count_distinct", "resultType: int"),
+    "Day List": ("[Day]", "listagg", "resultType: string, distinct: true"),
+    "Unit List": ("[Units]", "listagg", "resultType: string, distinct: true"),
+    "Paid Visits": ("[Paid]", "sum", "resultType: int"),
+    "Paid Share": ("[Paid]", "avg", 'resultType: float, dataType: "decimal(18, 2)"'),
+    "Any Paid": ("[Paid]", "max", 'resultType: float, dataType: "decimal(18, 2)"'),
+    "Paid Spread": ("[Paid]", "stddev", 'resultType: float, dataType: "decimal(18, 2)"'),
+    "Paid Units": ("[Units, Paid]", "count_distinct", "resultType: int"),
+}
+
+#: A boolean, and its two values, as each engine takes them in a CAST.
+BOOLEANS = {
+    "bigquery": ("BOOL", "true", "false"),
+    "clickhouse": ("Bool", "true", "false"),
+    "mysql": ("SIGNED", "1", "0"),
 }
 
 
 def _assert_same_beside_another_fact(target: VendorTarget) -> None:
-    visits = [("v1", "2026-01-02", 3), ("v2", "2026-01-01", 12), ("v3", "2026-01-02", 3)]
-    _create(target, "typed_visits", [("id", 0), ("visited", 3), ("units", 2)], visits)
+    boolean, yes, no = BOOLEANS.get(target.dialect, ("BOOLEAN", "true", "false"))
+    visits = [
+        ("v1", "2026-01-02", 3, yes),
+        ("v2", "2026-01-01", 12, no),
+        ("v3", "2026-01-02", 3, yes),
+    ]
+    columns: list[tuple[str, int | str]] = [("id", 0), ("visited", 3), ("units", 2)]
+    _create(target, "typed_visits", [*columns, ("paid", boolean)], visits)
     _create(target, "typed_returns", [("id", 0), ("refund", 2)], [("r1", 5), ("r2", 7)])
     yaml = MODEL_YAML.format(schema=SCHEMAS.get(target.dialect, ""))
-    for name, (column, aggregation, result, extra) in MEASURES.items():
-        ref = f"{{dataObject: Visits, column: {column}}}"
-        order = f"withinGroup: {{column: {ref}, order: ASC}}, " if result == "string" else ""
+    for name, (columns_read, aggregation, result) in MEASURES.items():
+        refs = [
+            f"{{dataObject: Visits, column: {column}}}"
+            for column in columns_read.strip("[]").split(", ")
+        ]
+        order = f"withinGroup: {{column: {refs[0]}, order: ASC}}, " * (aggregation == "listagg")
         yaml += (
-            f"  {name}: {{columns: [{ref}], aggregation: {aggregation}, {extra}{order}"
-            f"resultType: {result}}}\n"
+            f"  {name}: {{columns: [{', '.join(refs)}], aggregation: {aggregation}, "
+            f"{order}{result}}}\n"
         )
     raw, source_map = TrackedLoader().load_string(yaml)
     model, resolution = ReferenceResolver().resolve(raw, source_map)
     assert resolution.valid, resolution.errors
     for name in MEASURES:
-        if target.dialect == "postgres" and name.endswith("List"):
-            continue  # STRING_AGG lists texts only
+        if name.endswith("List") and target.dialect in ("postgres", "bigquery", "dremio"):
+            continue  # they list no dates, alone either
         alone, beside = (
             _run(target, model, QueryObject.model_validate({"select": {"measures": measures}}))
             for measures in ([name], [name, "Refunds"])
@@ -81,7 +104,20 @@ def _assert_same_beside_another_fact(target: VendorTarget) -> None:
         assert int(beside[0]["refunds"]) == 12
 
 
-@pytest.mark.parametrize("vendor", ["duckdb", "postgres", "mysql", "clickhouse", "oracle"])
+@pytest.mark.parametrize(
+    "vendor",
+    [
+        "duckdb",
+        "postgres",
+        "mysql",
+        "clickhouse",
+        "oracle",
+        "bigquery",
+        "snowflake",
+        "databricks",
+        "dremio",
+    ],
+)
 def test_an_aggregate_is_the_same_beside_another_fact(
     vendor: str, request: pytest.FixtureRequest
 ) -> None:
