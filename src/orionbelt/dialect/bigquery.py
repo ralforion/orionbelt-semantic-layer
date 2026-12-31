@@ -19,7 +19,6 @@ from orionbelt.ast.nodes import (
     IsNull,
     Literal,
     Moment,
-    NestedField,
     OrderByItem,
     RawSQL,
     UtcMoment,
@@ -55,16 +54,6 @@ def _is_null(expr: Expr) -> bool:
 #: A NULL with a type, which BigQuery takes where it refuses a bare one.
 _NULL_BOOL = Cast(expr=Literal(value=None), type_name="boolean")
 _NULL_INT = Cast(expr=Literal(value=None), type_name="int")
-
-
-def _is_json(value: Expr | None) -> bool:
-    """Whether *value* is a ``JSON`` column, a measure's filter around it included."""
-    match value:
-        case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
-            return kind == "json"
-        case CaseExpr(when_clauses=whens, else_clause=otherwise):
-            return any(_is_json(then) for _, then in whens) or _is_json(otherwise)
-    return False
 
 
 @DialectRegistry.register
@@ -711,10 +700,10 @@ class BigQueryDialect(Dialect):
         inside it as "neither grouped nor aggregated"."""
         return not isinstance(grouped, ColumnRef)
 
-    def tuple_field(self, value: Expr) -> Expr:
+    def tuple_field(self, value: Expr, kind: str | None) -> Expr:
         """``JSON`` has no equality, and no cast to a text. ``TO_JSON_STRING`` of
         NULL is ``'null'``."""
-        if not _is_json(value):
+        if kind != "json":
             return value
         text = FunctionCall(name="TO_JSON_STRING", args=[value])
         return CaseExpr(when_clauses=[(IsNull(expr=value, negated=True), text)])

@@ -3013,13 +3013,11 @@ class Dialect(ABC):
             return f"{count}(CASE WHEN {present} THEN 1 END)"
         return f"{count}(DISTINCT CASE WHEN {present} THEN {self._tuple_key(args)} END)"
 
-    #: The type of a value :meth:`tuple_field` converted.
-    tuple_field_type: str = "string"
-
-    def tuple_field(self, value: Expr) -> Expr:
-        """*value* as a distinct count of tuples can compare it: as it is, or
-        converted where the engine compares no value of its type. NULL stays NULL.
-        The multi-fact plan carries it so through its union."""
+    def tuple_field(self, value: Expr, kind: str | None) -> Expr:
+        """*value*, of the abstract type *kind*, as a distinct count of tuples can
+        compare it: as it is, or as text where the engine compares no value of its
+        type. NULL stays NULL. The multi-fact plan carries it so through its
+        union."""
         return value
 
     def _tuple_key(self, args: list[Expr]) -> str:
@@ -3027,10 +3025,7 @@ class Dialect(ABC):
         has. As text: ``|0`` stands between two fields, and a ``|`` in a field
         becomes ``|1``. Joined by ``|`` alone, ``('a|b', 'c')`` and
         ``('a', 'b|c')`` were one."""
-        fields = [
-            f"REPLACE({self.compile_expr(self._as_text_expr(a))}, '|', '|1')"
-            for a in map(self.tuple_field, args)
-        ]
+        fields = [f"REPLACE({self.compile_expr(self._as_text_expr(a))}, '|', '|1')" for a in args]
         return " || '|0' || ".join(fields)
 
     def compile(self, ast: Select) -> str:
@@ -3399,6 +3394,7 @@ class Dialect(ABC):
                 order_by=order_by,
                 separator=separator,
                 fraction=fraction,
+                argument_types=kinds,
             ):
                 # Reject aggregations explicitly listed as unsupported by the dialect.
                 # Per-function overrides (_compile_mode etc.) still apply for cases
@@ -3429,6 +3425,8 @@ class Dialect(ABC):
                 # Multi-field COUNT: concatenate fields for portability
                 # (Snowflake overrides to use native multi-arg syntax)
                 if fname.upper() == "COUNT" and len(args) > 1:
+                    if distinct and kinds:
+                        args = [self.tuple_field(a, k) for a, k in zip(args, kinds, strict=True)]
                     return self._compile_multi_field_count(args, distinct)
                 # Portable scalar catalog (``models/functions.py``): a call the
                 # catalog defines is rendered per its pinned semantics rather

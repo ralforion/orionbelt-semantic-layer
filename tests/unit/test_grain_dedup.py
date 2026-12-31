@@ -2987,8 +2987,6 @@ def test_a_tuple_count_also_reads_an_argument_its_leg_owns(
         f"      - {second_argument}",
     )
     con = _corr_db()
-    # PostgreSQL's, which its SQL reads a tuple's text with.
-    con.execute("CREATE TYPE JSONB AS JSON; CREATE MACRO to_jsonb(x) AS to_json(x)")
     multi = _compile(
         {"select": {"dimensions": ["Year"], "measures": ["Sales Amount", "Return Pairs"]}},
         yaml_text,

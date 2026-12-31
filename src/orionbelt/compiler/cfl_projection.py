@@ -24,7 +24,6 @@ from orionbelt.ast.nodes import (
     Expr,
     FunctionCall,
     Literal,
-    NestedField,
     OrderByItem,
 )
 from orionbelt.compiler.expr_rewrite import (
@@ -49,7 +48,6 @@ from orionbelt.compiler.type_resolver import resolve_measure_data_type
 from orionbelt.dialect.base import Dialect
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.semantic import (
-    TWO_COLUMN_AGGREGATIONS,
     DataColumnRef,
     DataObjectColumn,
     Measure,
@@ -636,7 +634,7 @@ def substitute_outer_refs(
     aliases = composite_aliases(resolved)
 
     def value_of(comp: ResolvedMeasure) -> Expr:
-        return build_outer_measure_expr(comp, cte_name, aliases, model)
+        return build_outer_measure_expr(comp, cte_name, aliases)
 
     return expand_metric_expression(
         expr, resolved.metric_components, exact_components(model, dialect, value_of)
@@ -716,7 +714,6 @@ def build_outer_multi_field_aggregate(
     measure: ResolvedMeasure,
     field_aliases: Sequence[str],
     cte_name: str,
-    model: SemanticModel,
 ) -> Expr:
     """Rebuild an aggregate of several columns over the composite CTE.
 
@@ -737,44 +734,40 @@ def build_outer_multi_field_aggregate(
     """
     assert isinstance(measure.aggregate, FunctionCall)
     agg, distinct = outer_aggregation(measure)
-    args: list[Expr] = [
-        ColumnRef(
-            name=alias, table=cte_name, abstract_type=_argument_type(measure, i, argument, model)
-        )
-        for i, (argument, alias) in enumerate(
-            zip(measure.aggregate.args, field_aliases, strict=True)
-        )
+    kinds = measure.aggregate.argument_types
+    types = kinds or [None] * len(field_aliases)
+    return FunctionCall(
+        name=agg,
+        args=[
+            ColumnRef(name=alias, table=cte_name, abstract_type=kind)
+            for alias, kind in zip(field_aliases, types, strict=True)
+        ],
+        distinct=distinct,
+        argument_types=kinds,
+    )
+
+
+def multi_field_arguments(
+    measure: ResolvedMeasure, dialect: Dialect | None
+) -> list[tuple[Expr, bool]]:
+    """What the legs project for the arguments of an aggregate of several columns,
+    and whether it is converted to text: a field of a counted tuple as the dialect
+    compares it, which any union takes too, and any other argument as it is."""
+    call = measure.aggregate
+    assert isinstance(call, FunctionCall)
+    if dialect is None or call.name != "COUNT" or not call.argument_types:
+        return [(argument, False) for argument in call.args]
+    fields = [
+        dialect.tuple_field(argument, kind)
+        for argument, kind in zip(call.args, call.argument_types, strict=True)
     ]
-    return FunctionCall(name=agg, args=args, distinct=distinct)
-
-
-def multi_field_argument(measure: ResolvedMeasure, argument: Expr, dialect: Dialect | None) -> Expr:
-    """What a leg projects for one *argument* of an aggregate of several columns: a
-    field of a tuple as the dialect compares it, converted or as it is."""
-    if dialect is None or measure.aggregation.lower() in TWO_COLUMN_AGGREGATIONS:
-        return argument
-    return dialect.tuple_field(argument)
-
-
-def _argument_type(
-    measure: ResolvedMeasure, index: int, argument: Expr, model: SemanticModel
-) -> str | None:
-    """The type of a measure's *argument*: that of the column it reads, a computed
-    one's as the model declares it."""
-    if isinstance(argument, ColumnRef | NestedField) and argument.abstract_type:
-        return argument.abstract_type
-    declared = model.effective_measures.get(measure.name)
-    if declared is None or index >= len(declared.columns):
-        return None
-    column = _source_column(declared.columns[index], model)
-    return column.abstract_type.value if column else None
+    return [(field, field is not own) for field, own in zip(fields, call.args, strict=True)]
 
 
 def build_outer_measure_expr(
     measure: ResolvedMeasure,
     cte_name: str,
     aliases: CompositeAliases,
-    model: SemanticModel,
 ) -> Expr:
     """Re-aggregate *measure* over the composite CTE, however its legs projected it.
 
@@ -793,7 +786,7 @@ def build_outer_measure_expr(
     """
     if is_multi_field(measure):
         rebuilt: Expr = build_outer_multi_field_aggregate(
-            measure, aliases.multi_field[measure.name], cte_name, model
+            measure, aliases.multi_field[measure.name], cte_name
         )
     else:
         rebuilt = build_outer_aggregate(measure, cte_name, aliases.within_group)

@@ -1011,15 +1011,18 @@ class CFLPlanner:
                     # wraps it in a COALESCE whose second argument is the
                     # default itself, which is not one of the aggregate's.
                     assert isinstance(m.aggregate, FunctionCall)
+                    fields = cfl_projection.multi_field_arguments(m, dialect)
                     for i, arg in enumerate(m.aggregate.args):
                         alias = aliases.multi_field[m.name][i]
-                        field = cfl_projection.multi_field_argument(m, arg, dialect)
+                        field, as_text = fields[i]
                         if self._leg_projects_argument(m, arg, obj_name, this_measure_names):
                             leg_builder.select(AliasedExpr(expr=field, alias=alias))
                         elif not union_by_name:
-                            null_type = self._resolve_null_type_for_field(m, i, model)
-                            if dialect is not None and field is not arg:
-                                null_type = dialect.tuple_field_type
+                            null_type = (
+                                "string"
+                                if as_text
+                                else self._resolve_null_type_for_field(m, i, model)
+                            )
                             null_expr: Expr = (
                                 Cast(Literal.null(), type_name=null_type)
                                 if null_type
@@ -1363,7 +1366,7 @@ class CFLPlanner:
             # (concatenated argument columns, or its own single column) and
             # reapplies DISTINCT, the LISTAGG separator and any withinGroup
             # ordering over the sort key the legs carried.
-            agg_expr: Expr = cfl_projection.build_outer_measure_expr(m, cte_name, aliases, model)
+            agg_expr: Expr = cfl_projection.build_outer_measure_expr(m, cte_name, aliases)
             # Apply CAST for resolved data_type (effective_measures so
             # multi-fact synthesized counts get the same integer CAST as
             # declared count measures).

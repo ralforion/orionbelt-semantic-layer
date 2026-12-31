@@ -23,6 +23,7 @@ its rows stand in the union with NULL in both columns, and count as none.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -122,6 +123,10 @@ dataObjects:
       Info: {{code: info, abstractType: {kind}}}
       Amount: {{code: amount, abstractType: decimal}}
       Rate: {{code: rate, abstractType: float}}
+      Known: {{expression: "coalesce({{Info}}, {{Info}})", abstractType: {kind}}}
+      Double: {{expression: "{{Amount}} * 2", abstractType: decimal}}
+      Constant: {{expression: "'stable'", abstractType: string}}
+      Nothing: {{expression: "NULL", abstractType: string}}
   Returns:
     code: tuple_json_returns
     schema: '{schema}'
@@ -143,10 +148,22 @@ FILTERED = """
 """
 
 
+#: (rows, distinct tuples) of each column with the event's ID.
+VALUE_COUNTS = {
+    "Info": (3, 2),
+    "Known": (3, 2),
+    "Amount": (4, 2),
+    "Double": (4, 2),
+    "Rate": (4, 2),
+    "Constant": (4, 2),
+    "Nothing": (0, 0),
+}
+
+
 def _value_measures() -> str:
     """A count of each kind over the ID and each column, and the same filtered."""
     measures = ""
-    for column in ("Info", "Amount", "Rate"):
+    for column in VALUE_COUNTS:
         for aggregation in ("count", "count_distinct"):
             for filters in ("", FILTERED):
                 measures += (
@@ -158,8 +175,8 @@ def _value_measures() -> str:
     return measures
 
 
-#: (rows, distinct tuples) of each column with the event's ID.
-VALUE_COUNTS = {"info": (3, 2), "amount": (4, 2), "rate": (4, 2)}
+#: A document only Postgres's ``json`` holds: ``jsonb`` refuses the character and the number.
+OTHER_JSON = {("postgres", "JSON"): r'{"a": "\u0000", "b": 1e999999}'}
 
 DECIMALS = {"postgres": "NUMERIC", "bigquery": "NUMERIC"}
 
@@ -169,7 +186,7 @@ def _assert_counts_values(target: VendorTarget, column_type: str, kind: str) -> 
     rows = [
         ("e", '{"a": 1}', "1.0", "0"),
         ("e", '{"a": 1}', "1.00", "-0"),
-        ("e", '{"a": 2}', "1.0", "0"),
+        ("e", OTHER_JSON.get((target.dialect, column_type), '{"a": 2}'), "1.0", "0"),
         ("f", None, "2", "0"),
     ]
     _create(
@@ -190,9 +207,9 @@ def _assert_counts_values(target: VendorTarget, column_type: str, kind: str) -> 
     model, result = ReferenceResolver().resolve(raw, source_map)
     assert result.valid, result.errors
     names = [name for name in model.measures if name != "Refunds"]
-    expected = {
-        name.lower(): VALUE_COUNTS[name.split()[0].lower()]["distinct" in name] for name in names
-    }
+    if target.dialect == "bigquery":  # a CASE of only NULLs is an INT64, which joins no text
+        names = [name for name in names if not re.match("Nothing .* filtered", name)]
+    expected = {name.lower(): VALUE_COUNTS[name.split()[0]]["distinct" in name] for name in names}
     if target.dialect == "clickhouse":  # 0 and -0 are two values to its DISTINCT
         expected |= {"rate count_distinct": 3, "rate count_distinct filtered": 3}
     for beside in ([], ["Refunds"]):

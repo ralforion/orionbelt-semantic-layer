@@ -34,7 +34,10 @@ dataObjects:
       Part: {code: part, abstractType: string}
       Placed: {code: placed, abstractType: timestamp}
       Info: {code: info, abstractType: json}
-      Day: {expression: "date_trunc('day', {[Placed]})", abstractType: timestamp}
+      Backup: {code: backup, abstractType: json}
+      Known: {expression: "coalesce({Info}, {Backup})", abstractType: json}
+      Constant: {expression: "'stable'", abstractType: string}
+      Day: {expression: "date_trunc('day', {Placed})", abstractType: timestamp}
   Returns:
     code: returns
     columns:
@@ -64,6 +67,18 @@ measures:
       - column: {dataObject: Orders, column: Code}
         operator: equals
         values: [{dataType: string, valueString: a}]
+  Known Kinds:
+    columns: [{dataObject: Orders, column: Placed}, {dataObject: Orders, column: Known}]
+    aggregation: count_distinct
+    resultType: int
+  Constants:
+    columns: [{dataObject: Orders, column: Code}, {dataObject: Orders, column: Constant}]
+    aggregation: count_distinct
+    resultType: int
+  Kind Rows:
+    columns: [{dataObject: Orders, column: Placed}, {dataObject: Orders, column: Info}]
+    aggregation: count
+    resultType: int
   Refunds:
     columns: [{dataObject: Returns, column: Refund}]
     aggregation: sum
@@ -122,27 +137,34 @@ def test_a_row_value(model: SemanticModel) -> None:
     assert 'THEN ROW("Orders"."code", "Orders"."part") END' in _sql(model, "duckdb", "Pairs")
 
 
-def test_postgres_compares_json_as_jsonb(model: SemanticModel) -> None:
+def test_postgres_compares_a_text_and_json_as_text(model: SemanticModel) -> None:
     """``json`` has no equality, and joins no text in a union. A model may call
     such a column a string."""
-    info = 'to_jsonb("Orders"."info")'
-    assert f'ROW("Orders"."placed", {info})' in _sql(model, "postgres", "Kinds").replace(
-        "TO_", "to_"
-    ).replace("JSONB(", "jsonb(")
-    legs = _sql(model, "postgres", "Kinds", "Refunds").replace("TO_JSONB(", "to_jsonb(")
-    assert f'{info} AS "Kinds__f1"' in legs and 'CAST(NULL AS JSONB) AS "Kinds__f1"' in legs
+    info = 'CAST("Orders"."info" AS TEXT)'
+    assert f'ROW("Orders"."placed", {info})' in _sql(model, "postgres", "Kinds")
+    assert 'ROW(CAST("Orders"."code" AS TEXT), ' in _sql(model, "postgres", "Pairs")
+    assert "CAST('stable' AS TEXT)" in _sql(model, "postgres", "Constants")
+    for name in ("Kinds", "Kind Rows"):
+        legs = _sql(model, "postgres", name, "Refunds")
+        assert f'{info} AS "{name}__f1"' in legs
+        assert f'CAST(NULL AS VARCHAR) AS "{name}__f1"' in legs
 
 
-@pytest.mark.parametrize("name", ["Kinds", "Some Kinds"])
+def test_postgres_compares_a_filtered_number_as_one(model: SemanticModel) -> None:
+    """Behind a filter the column is a ``CASE``: its declared type goes with it."""
+    for beside in ([], ["Refunds"]):
+        sql = _sql(model, "postgres", "Some Kinds", *beside)
+        assert "TEXT" in sql and 'THEN "Orders"."placed" END AS TEXT' not in sql
+
+
+@pytest.mark.parametrize("name", ["Kinds", "Some Kinds", "Known Kinds"])
 def test_bigquery_writes_json_as_text(model: SemanticModel, name: str) -> None:
-    """Behind a filter too. A NULL stays one: ``TO_JSON_STRING`` makes it a text,
-    and a row of the other fact would count."""
-    alone = _sql(model, "bigquery", name)
-    assert "TO_JSON_STRING(" in alone
+    """Behind a filter, and computed, too. A NULL stays one: ``TO_JSON_STRING``
+    makes it a text, and a row of the other fact would count."""
+    assert "TO_JSON_STRING(" in _sql(model, "bigquery", name)
     legs = _sql(model, "bigquery", name, "Refunds")
-    assert re.search(
-        rf"CASE WHEN .* IS NOT NULL THEN TO_JSON_STRING\(.*\) END AS `{name}__f1`", legs
-    )
+    text = r"CASE WHEN .* IS NOT NULL THEN TO_JSON_STRING\(.*\) END"
+    assert re.search(rf"{text} AS `{name}__f1`", legs)
     assert f"CAST(NULL AS STRING) AS `{name}__f1`" in legs
 
 

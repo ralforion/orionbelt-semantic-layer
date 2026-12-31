@@ -8,11 +8,9 @@ from __future__ import annotations
 
 from orionbelt.ast.nodes import (
     Cast,
-    ColumnRef,
     Expr,
     FunctionCall,
     Literal,
-    NestedField,
     OrderByItem,
     Unnest,
 )
@@ -334,17 +332,12 @@ class PostgresDialect(Dialect):
 
     def _tuple_key(self, args: list[Expr]) -> str:
         """A row value, compared field by field."""
-        return f"ROW({', '.join(self.compile_expr(self.tuple_field(a)) for a in args)})"
+        return f"ROW({', '.join(map(self.compile_expr, args))})"
 
-    tuple_field_type = "JSONB"
-
-    def tuple_field(self, value: Expr) -> Expr:
-        """As ``jsonb``, unless its type is known to be compared: ``json`` has no
-        equality, and a model may declare such a column ``string`` too. In
-        ``jsonb`` a number still equals another by value (1.0 and 1.00), so an
-        expression of any type may be one."""
-        kind = value.abstract_type if isinstance(value, ColumnRef | NestedField) else None
-        return value if kind in _COMPARED_TYPES else FunctionCall(name="to_jsonb", args=[value])
+    def tuple_field(self, value: Expr, kind: str | None) -> Expr:
+        """As text, unless it is a type a row compares: ``json`` has no equality,
+        and a model may declare such a column ``string`` too."""
+        return value if kind in _COMPARED_TYPES else self._as_text_expr(value)
 
     def current_date_sql(self) -> str:
         return "CURRENT_DATE"
