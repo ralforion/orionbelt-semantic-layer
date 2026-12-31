@@ -216,13 +216,13 @@ class TestAggregates:
                 _select(listagg(first), listagg(second))
 
     def test_a_tuple_is_compared_as_its_fields_are(self) -> None:
-        """Under the columns' collation, and without the spaces at a field's end."""
+        """Under the columns' collation, and without the spaces at a field's end.
+        The checksum is of the column's own type: one ``NVARCHAR`` in the tuple
+        compares a ``VARCHAR`` beside it by other rules."""
         name = ColumnRef(name="name", abstract_type="string")
         sql = MSSQL._compile_multi_field_count([name, B], distinct=True)
-        fields = [
-            f"REPLACE(RTRIM(CONCAT([{c}], CAST('' AS VARCHAR(MAX)))), '|', '|1')"
-            for c in ("name", "b")
-        ]
+        texts = [f"CONCAT([{c}], CAST('' AS VARCHAR(MAX)))" for c in ("name", "b")]
+        fields = [f"CHECKSUM({t}), ':', REPLACE(RTRIM({t}), '|', '|1')" for t in texts]
         assert f"THEN CONCAT({fields[0]}, '|0', {fields[1]}) END" in sql
         assert "DATALENGTH" not in sql and "COLLATE" not in sql
 

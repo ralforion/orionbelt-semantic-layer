@@ -120,6 +120,7 @@ These are refused with an error that names them:
 | A filter with a regular expression (`regex`) | Filter with `contains`, `starts_with`, `ends_with` or `like` |
 | `listagg` with `distinct` | Leave `distinct` out |
 | Two `listagg` measures in one query whose `withinGroup` orders differ | Give them the same order, or ask for them in separate queries |
+| A `count_distinct` over two text columns of different collations is an error from SQL Server when the query runs | Give the columns one collation in a view |
 | `split_part` with a delimiter or a field number read from a column | Write both out: `split_part({Path}, '/', 2)` |
 | `split_part` with a field number above 100 | Compute the field in a view |
 | Functions nested in each other so deep that one becomes more than 100,000 characters of SQL, such as four `split_part` in each other | Compute a part of the expression in a view |

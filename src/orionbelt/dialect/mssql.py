@@ -933,18 +933,21 @@ class MSSQLDialect(TypedTemporalLiterals):
     def _tuple_key(self, args: list[Expr]) -> str:
         """The tuple of *args* as one text, equal to another where each field is by
         the column's own collation: ``'a'``, ``'A'`` and ``'a '`` are one value.
+        ``|0`` stands between two fields."""
+        return f"CONCAT({", '|0', ".join(map(self._key_field, args))})"
 
-        So a field keeps its collation, and its spaces at the end go, which count
-        once text follows them. No length stands before it: equal texts differ in
-        theirs (``'ss'`` and ``'ß'``). ``|0`` stands between two fields, and a
-        ``|`` in a field, or what its collation takes for one, becomes ``|1``.
+    def _key_field(self, value: Expr) -> str:
+        """*value* as a text that is the same for equal values, and holds no ``|0``.
+
+        A text keeps its collation, and loses the spaces at its end, which count
+        once more follows. No length stands before it: equal texts differ in theirs
+        (``'ss'`` and ``'ß'``). A ``|``, or what the collation takes for one,
+        becomes ``|1``.
+
+        The ``CHECKSUM``, the same for texts the column calls equal, tells apart
+        those only ``NVARCHAR`` does: a ``VARCHAR`` in a tuple with one becomes
+        ``NVARCHAR``, where ``'ss'`` equals ``'ß'`` whatever the column says.
         """
-        fields = [f"REPLACE(RTRIM({self._key_text(a)}), '|', '|1')" for a in args]
-        return f"CONCAT({", '|0', ".join(fields)})"
-
-    def _key_text(self, value: Expr) -> str:
-        """*value* as a text of any length that is the same for equal values. A
-        ``VARCHAR`` stays one: as ``NVARCHAR`` its collation compares otherwise."""
         rendered = self.compile_expr(value, _parent_prec=self._PREC_ADD)
         if self._is_float(value):
             return f"CONVERT(VARCHAR(MAX), {rendered} + 0E0, 3)"  # -0 is 0
@@ -952,7 +955,8 @@ class MSSQLDialect(TypedTemporalLiterals):
             return f"CONVERT(VARCHAR(MAX), SWITCHOFFSET({rendered}, 0), 121)"
         if self._is_temporal(value):
             return f"CONVERT(VARCHAR(MAX), {rendered}, 121)"
-        return f"CONCAT({rendered}, CAST('' AS VARCHAR(MAX)))"
+        text = f"CONCAT({rendered}, CAST('' AS VARCHAR(MAX)))"
+        return f"CHECKSUM({text}), ':', REPLACE(RTRIM({text}), '|', '|1')"
 
     def equality_key(
         self, column: Expr, abstract_type: str, *, counted: bool
