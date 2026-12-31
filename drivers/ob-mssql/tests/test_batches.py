@@ -44,7 +44,7 @@ def test_reads(sql):
         "SELECT 1; FETCH NEXT FROM c",
         "SELECT a FROM t ORDER BY a OFFSET 0 ROWS; FETCH NEXT FROM c",
         "SELECT a FROM t AS rows FETCH NEXT FROM c",
-        "SELECT a FROM t AS row FETCH NEXT c",
+        "SELECT a FROM t AS row FETCH c",
         "SELECT a FROM t AS rows FETCH FIRST FROM c SELECT 1 ORDER BY 1 OFFSET 0 ROWS "
         "FETCH NEXT 5 ROWS ONLY",
         "SELECT 1; USE hint",
