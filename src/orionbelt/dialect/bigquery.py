@@ -19,6 +19,7 @@ from orionbelt.ast.nodes import (
     IsNull,
     Literal,
     Moment,
+    NestedField,
     OrderByItem,
     RawSQL,
     UtcMoment,
@@ -699,6 +700,11 @@ class BigQueryDialect(Dialect):
         with the one grouped by, even written the same, and refuses the column
         inside it as "neither grouped nor aggregated"."""
         return not isinstance(grouped, ColumnRef)
+
+    def tuple_field(self, value: Expr) -> Expr:
+        """``JSON`` has no equality, and no cast to a text."""
+        kind = value.abstract_type if isinstance(value, ColumnRef | NestedField) else None
+        return FunctionCall(name="TO_JSON_STRING", args=[value]) if kind == "json" else value
 
     def current_date_sql(self) -> str:
         return "CURRENT_DATE()"

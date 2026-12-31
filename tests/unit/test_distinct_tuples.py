@@ -31,6 +31,7 @@ dataObjects:
       Code: {code: code, abstractType: string}
       Part: {code: part, abstractType: string}
       Placed: {code: placed, abstractType: timestamp}
+      Info: {code: info, abstractType: json}
       Day: {expression: "date_trunc('day', {[Placed]})", abstractType: timestamp}
   Returns:
     code: returns
@@ -47,6 +48,10 @@ measures:
     resultType: int
   Dated:
     columns: [{dataObject: Orders, column: Code}, {dataObject: Orders, column: Day}]
+    aggregation: count_distinct
+    resultType: int
+  Kinds:
+    columns: [{dataObject: Orders, column: Placed}, {dataObject: Orders, column: Info}]
     aggregation: count_distinct
     resultType: int
   Refunds:
@@ -103,9 +108,24 @@ def test_a_native_count_of_tuples(model: SemanticModel, dialect: str) -> None:
     assert f"COUNT(DISTINCT {code}, {part})" in _sql(model, dialect, "Pairs")
 
 
-@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
-def test_a_row_value(model: SemanticModel, dialect: str) -> None:
-    assert 'THEN ROW("Orders"."code", "Orders"."part") END' in _sql(model, dialect, "Pairs")
+def test_a_row_value(model: SemanticModel) -> None:
+    assert 'THEN ROW("Orders"."code", "Orders"."part") END' in _sql(model, "duckdb", "Pairs")
+
+
+def test_postgres_compares_json_as_text(model: SemanticModel) -> None:
+    """``json`` has no equality, and joins no text in a union. A model may call
+    such a column a string."""
+    info = 'CAST("Orders"."info" AS TEXT)'
+    assert f'ROW("Orders"."placed", {info})' in _sql(model, "postgres", "Kinds")
+    legs = _sql(model, "postgres", "Kinds", "Refunds")
+    assert f'{info} AS "Kinds__f1"' in legs and 'CAST(NULL AS VARCHAR) AS "Kinds__f1"' in legs
+    assert 'ROW(CAST("Orders"."code" AS TEXT), ' in _sql(model, "postgres", "Pairs")
+
+
+def test_bigquery_writes_json_as_text(model: SemanticModel) -> None:
+    legs = _sql(model, "bigquery", "Kinds", "Refunds")
+    assert "TO_JSON_STRING(`Orders`.`info`) AS `Kinds__f1`" in legs
+    assert "CAST(NULL AS STRING) AS `Kinds__f1`" in legs
 
 
 def test_a_time_keeps_its_clock_behind_the_union(model: SemanticModel) -> None:

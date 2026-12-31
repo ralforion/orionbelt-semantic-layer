@@ -3013,12 +3013,21 @@ class Dialect(ABC):
             return f"{count}(CASE WHEN {present} THEN 1 END)"
         return f"{count}(DISTINCT CASE WHEN {present} THEN {self._tuple_key(args)} END)"
 
+    def tuple_field(self, value: Expr) -> Expr:
+        """*value* as a distinct count of tuples can compare it: as it is, or as
+        text where the engine compares no value of its type. The multi-fact plan
+        carries it so through its union."""
+        return value
+
     def _tuple_key(self, args: list[Expr]) -> str:
         """The tuple of *args*, none of them NULL, as one value that no other tuple
         has. As text: ``|0`` stands between two fields, and a ``|`` in a field
         becomes ``|1``. Joined by ``|`` alone, ``('a|b', 'c')`` and
         ``('a', 'b|c')`` were one."""
-        fields = [f"REPLACE({self.compile_expr(self._as_text_expr(a))}, '|', '|1')" for a in args]
+        fields = [
+            f"REPLACE({self.compile_expr(self._as_text_expr(a))}, '|', '|1')"
+            for a in map(self.tuple_field, args)
+        ]
         return " || '|0' || ".join(fields)
 
     def compile(self, ast: Select) -> str:

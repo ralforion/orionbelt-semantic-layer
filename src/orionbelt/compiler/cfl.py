@@ -1013,10 +1013,13 @@ class CFLPlanner:
                     assert isinstance(m.aggregate, FunctionCall)
                     for i, arg in enumerate(m.aggregate.args):
                         alias = aliases.multi_field[m.name][i]
+                        field = cfl_projection.multi_field_argument(m, arg, dialect)
                         if self._leg_projects_argument(m, arg, obj_name, this_measure_names):
-                            leg_builder.select(AliasedExpr(expr=arg, alias=alias))
+                            leg_builder.select(AliasedExpr(expr=field, alias=alias))
                         elif not union_by_name:
                             null_type = self._resolve_null_type_for_field(m, i, model)
+                            if field is not arg:  # carried as text
+                                null_type = "string"
                             null_expr: Expr = (
                                 Cast(Literal.null(), type_name=null_type)
                                 if null_type

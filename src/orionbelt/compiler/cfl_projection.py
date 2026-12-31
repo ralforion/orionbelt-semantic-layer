@@ -49,6 +49,7 @@ from orionbelt.compiler.type_resolver import resolve_measure_data_type
 from orionbelt.dialect.base import Dialect
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.semantic import (
+    TWO_COLUMN_AGGREGATIONS,
     DataColumnRef,
     DataObjectColumn,
     Measure,
@@ -745,6 +746,14 @@ def build_outer_multi_field_aggregate(
         )
     ]
     return FunctionCall(name=agg, args=args, distinct=distinct)
+
+
+def multi_field_argument(measure: ResolvedMeasure, argument: Expr, dialect: Dialect | None) -> Expr:
+    """What a leg projects for one *argument* of an aggregate of several columns: a
+    field of a tuple as the dialect compares it, as text or as it is."""
+    if dialect is None or measure.aggregation.lower() in TWO_COLUMN_AGGREGATIONS:
+        return argument
+    return dialect.tuple_field(argument)
 
 
 def _argument_type(

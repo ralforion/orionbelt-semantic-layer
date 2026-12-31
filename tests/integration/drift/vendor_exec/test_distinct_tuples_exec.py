@@ -107,6 +107,51 @@ def _prepare(target: VendorTarget) -> SemanticModel:
     return model
 
 
+#: A column of JSON, declared as such and as a string: Postgres compares no two
+#: values of ``json``, and unites none with a text.
+JSON_MODEL_YAML = """
+version: "1.0"
+name: distinct_json_tuples
+dataObjects:
+  Events:
+    code: tuple_events
+    columns:
+      Event ID: {{code: id, abstractType: string, primaryKey: true}}
+      Info: {{code: info, abstractType: {kind}}}
+  Returns:
+    code: tuple_json_returns
+    columns:
+      Return ID: {{code: id, abstractType: string, primaryKey: true}}
+      Refund: {{code: refund, abstractType: int}}
+measures:
+  Kinds:
+    columns: [{{dataObject: Events, column: Event ID}}, {{dataObject: Events, column: Info}}]
+    aggregation: count_distinct
+    resultType: int
+  Refunds:
+    columns: [{{dataObject: Returns, column: Refund}}]
+    aggregation: sum
+    resultType: int
+"""
+
+
+def _assert_counts_json(target: VendorTarget, column_type: str, kind: str) -> None:
+    _create(
+        target,
+        "tuple_events",
+        [("id", 0), ("info", column_type)],
+        [("e", '{"a": 1}'), ("e", '{"a": 1}'), ("e", '{"a": 2}'), ("f", None)],
+    )
+    _create(target, "tuple_json_returns", [("id", 0), ("refund", 2)], [("r1", 5)])
+    raw, source_map = TrackedLoader().load_string(JSON_MODEL_YAML.format(kind=kind))
+    model, result = ReferenceResolver().resolve(raw, source_map)
+    assert result.valid, result.errors
+    for measures in (["Kinds"], ["Kinds", "Refunds"]):
+        query = QueryObject.model_validate({"select": {"measures": measures}})
+        (row,) = _run(target, model, query)
+        assert int(row["kinds"]) == 2
+
+
 def _assert_counts_tuples(target: VendorTarget) -> None:
     model = _prepare(target)
     names = ["Pairs", "Paired Rows", "Dated Units", "Twice Pairs"]
@@ -134,3 +179,19 @@ def test_a_count_of_several_columns_counts_tuples(
     vendor: str, request: pytest.FixtureRequest
 ) -> None:
     _assert_counts_tuples(request.getfixturevalue(f"vendor_{vendor}"))
+
+
+@pytest.mark.parametrize("kind", ["json", "string"])
+@pytest.mark.parametrize("column_type", ["JSON", "JSONB"])
+def test_postgres_counts_json(vendor_postgres: VendorTarget, column_type: str, kind: str) -> None:
+    _assert_counts_json(vendor_postgres, column_type, kind)
+
+
+@pytest.mark.parametrize("kind", ["json", "string"])
+def test_mysql_counts_json(vendor_mysql: VendorTarget, kind: str) -> None:
+    _assert_counts_json(vendor_mysql, "JSON", kind)
+
+
+@pytest.mark.parametrize("kind", ["json", "string"])
+def test_duckdb_counts_json(vendor_duckdb: VendorTarget, kind: str) -> None:
+    _assert_counts_json(vendor_duckdb, "JSON", kind)
