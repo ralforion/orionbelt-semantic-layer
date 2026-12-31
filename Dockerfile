@@ -19,7 +19,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 #     the baked-in DuckDB seed.
 #   - flight — pyarrow + ob-flight-extension + every vendor driver
 #     (BigQuery, ClickHouse, Databricks, Dremio, DuckDB, MySQL, Oracle, Postgres,
-#     Snowflake). Required for integration tests that execute against a
+#     Snowflake, SQL Server). Required for integration tests that execute against a
 #     non-DuckDB backend (e.g. the Dremio Stage-2 suite).
 #   - hardcharger: the driver for DuckDB sources whose queries run on
 #     Hardcharger workers, beside one of the above:

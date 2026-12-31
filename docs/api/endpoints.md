@@ -649,7 +649,7 @@ Return the planner's understanding of a query without compiling SQL or executing
 | `model_id` | string | — | Loaded model id. |
 | `query` | object | — | QueryObject (same shape as `/query/sql`). |
 | `dialect` | string | model/env default | SQL dialect. |
-| `include_database_explain` | bool | `false` | When `true`, also runs `EXPLAIN <sql>` against the configured warehouse and includes the raw output. Costs one round trip; some warehouses bill compute for `EXPLAIN`. |
+| `include_database_explain` | bool | `false` | When `true`, also runs `EXPLAIN <sql>` against the configured warehouse and includes the raw output. Costs one round trip; some warehouses bill compute for `EXPLAIN`. Not on SQL Server. |
 
 **Response (200, OBSL-only plan):**
 
@@ -695,6 +695,8 @@ Adds a `database_explain` block. The `explain_output` is opaque text in the dial
 
 - Resolution / fanout / unsupported-aggregation errors → `status: "error"`, `would_compile: false`, structured `warnings` with the failure cause.
 - `include_database_explain: true` but the warehouse rejects `EXPLAIN` → OBSL plan still returned with a `DATABASE_EXPLAIN_FAILED` warning describing why; `database_explain` is `null`.
+
+- `include_database_explain: true` on SQL Server → the same warning. SQL Server has no `EXPLAIN` statement, so OBSL sends it nothing.
 
 **A query across data sources** has no single statement to explain. `database_explain` is `null` and `database_explain_legs` holds one block per leg, explained on its own data source, with `leg` and `data_source` set. The step combining the legs runs in OBSL's in-memory DuckDB over their results, so no warehouse has a plan for it. A leg whose `EXPLAIN` fails is a `DATABASE_EXPLAIN_FAILED` warning naming the leg and its source; the other legs are still returned. A query on such a model that reads one source is explained as usual, in that source's dialect.
 
@@ -2097,7 +2099,7 @@ schema is read in one query per kind of fact, not one per table.
 
 `kind` is `table`, `view` or `materialized_view`. Keys come from declared constraints:
 PostgreSQL, MySQL, DuckDB, Snowflake (`SHOW PRIMARY KEYS` / `SHOW IMPORTED KEYS`), Databricks,
-BigQuery and Oracle (`ALL_CONSTRAINTS`) have primary and foreign keys; ClickHouse has its primary key only (the sorting
+BigQuery, SQL Server and Oracle (`ALL_CONSTRAINTS`) have primary and foreign keys; ClickHouse has its primary key only (the sorting
 key's index prefix, not a uniqueness constraint), in the order the table declares it, where a
 key expression such as `toDate(ts)` stands for the columns it reads; Dremio has neither, nor
 comments. Dremio lists a table of a file source (such as `$scratch`) once it has been queried

@@ -255,7 +255,16 @@ class TestMissingColumn:
             FakeResult([("order_id", pa.string()), ("ordered_at", pa.timestamp("us"))]),
         )
         probe_datasource(model, dialect="duckdb")
-        assert executor.sql[1] == 'SELECT * FROM "main"."orders" LIMIT 0'
+        assert executor.sql[1] == 'SELECT *\nFROM "main"."orders"\nLIMIT 0'
+
+    def test_the_star_reads_no_row_on_sql_server(self, model: Any) -> None:
+        """It refuses ``FETCH NEXT 0 ROWS``, and has ``TOP (0)`` before the columns."""
+        from orionbelt.dialect.registry import DialectRegistry
+        from orionbelt.service.datasource_probe import _select_star
+
+        (orders,) = model.data_objects.values()
+        sql = _select_star(DialectRegistry.get("mssql"), orders)
+        assert sql == "SELECT TOP (0) *\nFROM [main].[orders]"
 
 
 class TestColumnCase:

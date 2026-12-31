@@ -1,5 +1,5 @@
 ---
-description: "REST API overview for OrionBelt Semantic Layer: FastAPI endpoints for sessions, model management, validation, query compilation, and query execution across 9 SQL dialects."
+description: "REST API overview for OrionBelt Semantic Layer: FastAPI endpoints for sessions, model management, validation, query compilation, and query execution across 10 SQL dialects."
 ---
 
 # API Overview

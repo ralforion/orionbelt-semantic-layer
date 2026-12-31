@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from orionbelt import __version__
 
+from ob_flight.datasources import DataSourceConfigError, implicit_datasource
 from ob_flight.db_router import VENDOR_MAP, connect, get_credentials
 
 
@@ -26,6 +27,7 @@ class TestVendorMap:
             "dremio",
             "databricks",
             "bigquery",
+            "mssql",
             "mysql",
             "oracle",
         }
@@ -96,6 +98,36 @@ class TestGetCredentials:
             "schema": "SALES",
         }
 
+    def test_sql_server_from_env(self, monkeypatch):
+        """ob_mssql.connect() names; a yes or no is a boolean, however spelled."""
+        monkeypatch.setenv("MSSQL_HOST", "sql.example.com")
+        monkeypatch.setenv("MSSQL_PORT", "14330")
+        monkeypatch.setenv("MSSQL_DATABASE", "sales")
+        monkeypatch.setenv("MSSQL_USERNAME", "reporting")
+        monkeypatch.setenv("MSSQL_PASSWORD", "secret")
+        monkeypatch.setenv("MSSQL_ENCRYPT", "True")
+        monkeypatch.setenv("MSSQL_TRUST_SERVER_CERTIFICATE", " no ")
+        monkeypatch.setenv("MSSQL_SSL_CA", "/etc/ssl/ours.pem")
+        assert get_credentials("mssql") == {
+            "host": "sql.example.com",
+            "port": 14330,
+            "database": "sales",
+            "user": "reporting",
+            "password": "secret",
+            "encrypt": True,
+            "trust_server_certificate": False,
+            "ssl_ca": "/etc/ssl/ours.pem",
+        }
+
+    @pytest.mark.parametrize("value", ["", "maybe", "strict"])
+    def test_a_setting_that_is_neither_yes_nor_no_is_refused(self, monkeypatch, value):
+        """Read as text, ``false`` misspelled would be true, and the other way round."""
+        monkeypatch.setenv("MSSQL_ENCRYPT", value)
+        with pytest.raises(DataSourceConfigError, match="MSSQL_ENCRYPT.*true or false"):
+            get_credentials("mssql")
+        # The cache key is made all the same: connecting reports the error.
+        assert implicit_datasource("mssql").fingerprint()
+
     def test_an_oracle_dsn_is_passed_as_one(self, monkeypatch):
         """An Easy Connect string, a descriptor or a tnsnames alias."""
         monkeypatch.setenv("ORACLE_DSN", "ora.example.com:1522/SALESPDB")
@@ -155,6 +187,7 @@ class TestConnect:
         ("dialect", "expected"),
         [
             ("postgres", {"autocommit": True, "read_only": True}),
+            ("mssql", {"autocommit": True}),
             ("mysql", {"autocommit": True, "read_only": True}),
             ("snowflake", {"autocommit": True}),
             ("duckdb", {"read_only": True}),

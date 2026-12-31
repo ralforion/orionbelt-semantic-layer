@@ -832,6 +832,120 @@ class OracleCatalog(Catalog):
         )
 
 
+#: A SQL Server column's type as its DDL writes it. An alias type is shown as
+#: the type it stands for, a CLR type (``geography``) by its own name, and
+#: ``timestamp`` as ``rowversion``, its other name: it holds no time. Lengths
+#: are in bytes, two for each ``n`` character, and -1 for ``max``.
+_MSSQL_COLUMN_TYPE = (
+    "CASE WHEN b.name = 'timestamp' THEN 'rowversion' "
+    "WHEN b.name IN ('decimal', 'numeric') "
+    "THEN CONCAT(b.name, '(', c.precision, ',', c.scale, ')') "
+    "WHEN b.name IN ('datetime2', 'datetimeoffset', 'time') "
+    "THEN CONCAT(b.name, '(', c.scale, ')') "
+    "WHEN b.name IN ('varchar', 'char', 'varbinary', 'binary', 'nvarchar', 'nchar') "
+    "THEN CONCAT(b.name, '(', CASE WHEN c.max_length = -1 THEN 'max' "
+    "WHEN b.name LIKE 'n%' THEN CAST(c.max_length / 2 AS VARCHAR(5)) "
+    "ELSE CAST(c.max_length AS VARCHAR(5)) END, ')') "
+    "ELSE COALESCE(b.name, TYPE_NAME(c.user_type_id)) END"
+)
+
+
+@_register
+class MSSQLCatalog(Catalog):
+    """SQL Server's ``sys`` views, of the database the source connects to.
+
+    ``INFORMATION_SCHEMA`` has no comments, and cuts a view's text at 4000
+    characters. Comments are the ``MS_Description`` extended properties, where
+    SQL Server's own tools keep them. An indexed view is stored, so it is
+    reported as a materialized view. Each view shows a user only what they
+    hold a permission on.
+    """
+
+    dialect = "mssql"
+    _SYSTEM = ("INFORMATION_SCHEMA", "guest", "sys")
+
+    def _relations(self, schema: str, tables: Collection[str] | None) -> str:
+        return (
+            "FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            f"WHERE s.name = {self.lit(schema)} AND o.type IN ('U', 'V') "
+            f"AND o.is_ms_shipped = 0{self.only('o.name', tables)}"
+        )
+
+    @staticmethod
+    def _comment(column: str) -> str:
+        """The description of *o*, or of its column numbered *column*."""
+        return (
+            "(SELECT CAST(p.value AS NVARCHAR(4000)) FROM sys.extended_properties p "
+            "WHERE p.class = 1 AND p.major_id = o.object_id "
+            f"AND p.minor_id = {column} AND p.name = 'MS_Description')"
+        )
+
+    def schemas(self) -> CatalogQuery:
+        # From 16384 on: one schema for each fixed role, which no one uses.
+        return CatalogQuery(
+            "SELECT name AS schema_name FROM sys.schemas "
+            f"WHERE schema_id < 16384 AND {_excluded(self, 'name', self._SYSTEM)} ORDER BY name"
+        )
+
+    def tables(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT o.name AS table_name, CASE WHEN o.type = 'U' THEN 'BASE TABLE' "
+            "WHEN EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = o.object_id "
+            "AND i.type = 1) THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END AS table_type, "
+            f"{self._comment('0')} AS comment {self._relations(schema, tables)} ORDER BY o.name"
+        )
+
+    def columns(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT o.name AS table_name, c.name AS column_name, "
+            f"{_MSSQL_COLUMN_TYPE} AS data_type, c.is_nullable AS is_nullable, "
+            f"c.column_id AS ordinal, {self._comment('c.column_id')} AS comment "
+            "FROM sys.columns c "
+            "LEFT JOIN sys.types b ON b.user_type_id = c.system_type_id "
+            "JOIN sys.objects o ON o.object_id = c.object_id "
+            "JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            f"WHERE s.name = {self.lit(schema)} AND o.type IN ('U', 'V') "
+            f"AND o.is_ms_shipped = 0{self.only('o.name', tables)} "
+            "ORDER BY o.name, c.column_id"
+        )
+
+    def primary_keys(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT o.name AS table_name, c.name AS column_name, k.key_ordinal AS ordinal "
+            "FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id "
+            "JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            "JOIN sys.index_columns k ON k.object_id = i.object_id AND k.index_id = i.index_id "
+            "JOIN sys.columns c ON c.object_id = k.object_id AND c.column_id = k.column_id "
+            f"WHERE i.is_primary_key = 1 AND k.key_ordinal > 0 AND s.name = {self.lit(schema)}"
+            f"{self.only('o.name', tables)}"
+        )
+
+    def foreign_keys(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT f.name AS constraint_name, o.name AS table_name, c.name AS column_name, "
+            "k.constraint_column_id AS ordinal, rs.name AS referred_schema, "
+            "r.name AS referred_table, rc.name AS referred_column "
+            "FROM sys.foreign_keys f JOIN sys.objects o ON o.object_id = f.parent_object_id "
+            "JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            "JOIN sys.foreign_key_columns k ON k.constraint_object_id = f.object_id "
+            "JOIN sys.columns c ON c.object_id = k.parent_object_id "
+            "AND c.column_id = k.parent_column_id "
+            "JOIN sys.objects r ON r.object_id = k.referenced_object_id "
+            "JOIN sys.schemas rs ON rs.schema_id = r.schema_id "
+            "JOIN sys.columns rc ON rc.object_id = k.referenced_object_id "
+            "AND rc.column_id = k.referenced_column_id "
+            f"WHERE s.name = {self.lit(schema)}{self.only('o.name', tables)}"
+        )
+
+    def views(self, schema: str, tables: Collection[str] | None) -> CatalogQuery:
+        return CatalogQuery(
+            "SELECT o.name AS table_name, m.definition AS definition FROM sys.sql_modules m "
+            "JOIN sys.objects o ON o.object_id = m.object_id "
+            "JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            f"WHERE o.type = 'V' AND s.name = {self.lit(schema)}{self.only('o.name', tables)}"
+        )
+
+
 #: The dialects whose catalogs can be read.
 SUPPORTED_DIALECTS: tuple[str, ...] = tuple(sorted(_CATALOGS))
 

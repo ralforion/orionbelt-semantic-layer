@@ -600,3 +600,17 @@ def test_a_compiled_query(sales_model: SemanticModel) -> None:
     assert "[PUBLIC].[ORDERS] AS [Orders]" in sql
     assert "GROUP BY [Customers].[COUNTRY]" in sql
     assert '"' not in sql and "LIMIT" not in sql
+
+
+def test_a_join_key_is_the_same_for_texts_the_column_calls_equal() -> None:
+    """Two legs of a federated query are joined in DuckDB, by bytes. ``=`` ignores
+    spaces at the end, and case where the collation does. Run on SQL Server over
+    every character of eight collations."""
+    dialect = DialectRegistry.get("mssql")
+    key = dialect.match_key(ColumnRef(name="k"), "string")
+
+    assert key is not None
+    assert dialect.compile_expr(key) == (
+        "CASE WHEN LOWER(RTRIM([k])) = UPPER(RTRIM([k])) THEN UPPER(RTRIM([k])) ELSE RTRIM([k]) END"
+    )
+    assert dialect.match_key(ColumnRef(name="k"), "int") is None

@@ -1,10 +1,10 @@
 ---
-description: "The nine SQL dialects OrionBelt compiles to and how each differs in identifier quoting, function names and syntax: PostgreSQL, Snowflake, BigQuery, ClickHouse, Databricks, DuckDB, Dremio, MySQL and Oracle."
+description: "The ten SQL dialects OrionBelt compiles to and how each differs in identifier quoting, function names and syntax: PostgreSQL, Snowflake, BigQuery, ClickHouse, Databricks, DuckDB, Dremio, MySQL, SQL Server and Oracle."
 ---
 
 # SQL Dialects
 
-OrionBelt compiles semantic queries into SQL for nine database dialects. Each dialect has its own identifier quoting, function names, and SQL syntax. The plugin architecture allows adding new dialects without modifying the core compiler.
+OrionBelt compiles semantic queries into SQL for ten database dialects. Each dialect has its own identifier quoting, function names, and SQL syntax. The plugin architecture allows adding new dialects without modifying the core compiler.
 
 ## Supported Dialects
 
@@ -16,7 +16,7 @@ OrionBelt compiles semantic queries into SQL for nine database dialects. Each di
 | Dremio | `dremio` | Data lakehouse with reduced function surface |
 | DuckDB / MotherDuck | `duckdb` | Embedded analytics engine with PostgreSQL-like syntax, QUALIFY, UNION ALL BY NAME |
 | MySQL | `mysql` | MySQL 8.0.17+ with backtick identifiers, DATE_FORMAT time grains, GROUP_CONCAT |
-| Microsoft SQL Server | `mssql` | SQL Server 2022 and later and Azure SQL Database, with `DATETRUNC` time grains and `TOP` for a limit. OrionBelt compiles SQL for it, and does not run queries on it yet ([SQL Server](#sql-server)) |
+| Microsoft SQL Server | `mssql` | SQL Server 2022 and later and Azure SQL Database, with `DATETRUNC` time grains and `TOP` for a limit ([SQL Server](#sql-server)) |
 | Oracle | `oracle` | Oracle Database 23ai and later, with `TRUNC` time grains and `FETCH NEXT` for a limit; the empty string is NULL ([Oracle](#oracle)) |
 | PostgreSQL | `postgres` | Standard PostgreSQL with strict GROUP BY |
 | Snowflake | `snowflake` | Cloud data warehouse with QUALIFY, semi-structured types |
@@ -100,7 +100,27 @@ What is different on Oracle:
 
 ### SQL Server
 
-The `mssql` dialect writes SQL for SQL Server 2022 and later, and for Azure SQL Database. OrionBelt compiles queries for it and does not execute them yet. From your own Python code, the [`ob-mssql` driver](../drivers.md#sql-server) can run them. The SQL was run on SQL Server 2022; Azure SQL Database has not been tested.
+OrionBelt runs on SQL Server 2022 and later, and on Azure SQL Database, through
+the [`ob-mssql` driver](../drivers.md#sql-server), which needs no ODBC driver. An
+older server is refused, and the error names its version. It was tested on SQL
+Server 2022, and not on Azure SQL Database yet.
+
+```bash
+DB_VENDOR=mssql
+MSSQL_HOST=sql.example.com
+MSSQL_PORT=1433
+MSSQL_DATABASE=sales
+MSSQL_USER=obsl
+MSSQL_PASSWORD=...
+```
+
+The connection is encrypted and the server's certificate is checked. If the
+server's certificate is not from a public authority, see
+[which setting to add](../drivers.md#sql-server): `MSSQL_SSL_CA`,
+`MSSQL_TRUST_SERVER_CERTIFICATE` or `MSSQL_ENCRYPT`.
+
+SQL Server has no read-only session, so give OrionBelt a login that may only
+read.
 
 What is different on SQL Server:
 
@@ -110,6 +130,8 @@ What is different on SQL Server:
 | It has no boolean value | A condition used as a value is `1`, `0` or NULL | `CASE WHEN ([a] = [b]) THEN 1 WHEN NOT ([a] = [b]) THEN 0 END` |
 | A decimal quotient is cut at six places, and an integer one at none | `/` divides as `FLOAT`. An average is computed with one place more than its type has, then rounded | `CAST([a] AS FLOAT) / NULLIF([b], 0)` |
 | It knows time zones by their Windows names | Write the IANA name, as for every engine; OrionBelt translates it. A Windows zone stands for several IANA zones that agree today, so a clock time of many years ago can differ from the other engines'. `Antarctica/Troll`, `CST6CDT`, `EST5EDT`, `MST7MDT` and `PST8PDT` have no Windows name and are refused | `queryTimezone: Europe/Berlin` is `W. Europe Standard Time` |
+| It names no time zone for its data | On a server running in UTC, as Azure SQL does, OrionBelt takes times without a zone as UTC. On any other server, set `DB_TIMEZONE` to the zone they were written in | `DB_TIMEZONE=Europe/Berlin` |
+| It has no `EXPLAIN` statement | The [plan endpoint](../api/endpoints.md) gives OrionBelt's own plan, without the database's | |
 | A query has at most 4,096 grouping sets | A `cube` of more than 12 dimensions is refused | |
 
 These are refused with an error that names them:

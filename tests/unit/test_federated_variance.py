@@ -321,6 +321,7 @@ class TestFromRows:
 
 
 SQUARES = {
+    "mssql": "CAST([x] AS DECIMAL(38, 2)) * CAST([x] AS DECIMAL(38, 2))",
     "duckdb": 'CAST("x" AS DECIMAL(38, 2)) * CAST("x" AS DECIMAL(38, 2))',
     "postgres": 'CAST("x" AS NUMERIC) * CAST("x" AS NUMERIC)',
     "mysql": "CAST(`x` AS DECIMAL(27, 2)) * CAST(`x` AS DECIMAL(27, 2))",
@@ -333,6 +334,7 @@ SQUARES = {
 
 # The most places each engine squares exactly, measured or by its rule.
 MOST_PLACES = {
+    "mssql": 3,
     "duckdb": 19,
     "postgres": 16383,
     "mysql": 15,

@@ -361,6 +361,7 @@ class TestSpellings:
         [
             ("postgres", "POSTGRES_DATABASE", "dbname"),
             ("postgres", "POSTGRES_USERNAME", "user"),
+            ("mssql", "MSSQL_USERNAME", "user"),
             ("mysql", "MYSQL_USERNAME", "user"),
             ("snowflake", "SNOWFLAKE_USERNAME", "user"),
             ("bigquery", "BIGQUERY_PROJECT_ID", "project"),

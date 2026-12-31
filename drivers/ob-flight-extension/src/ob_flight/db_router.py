@@ -69,6 +69,7 @@ VENDOR_MAP: dict[str, str] = {
     "clickhouse": "ob_clickhouse",
     "dremio": "ob_dremio",
     "databricks": "ob_databricks",
+    "mssql": "ob_mssql",
     "mysql": "ob_mysql",
     "oracle": "ob_oracle",
 }
@@ -76,7 +77,7 @@ VENDOR_MAP: dict[str, str] = {
 # The drivers that name OBSL to their database, by ``client_name``. Snowflake
 # and Dremio are left out: see ``orionbelt.service.client_name``.
 _CLIENT_NAMED = frozenset(
-    {"bigquery", "clickhouse", "databricks", "duckdb", "mysql", "oracle", "postgres"}
+    {"bigquery", "clickhouse", "databricks", "duckdb", "mssql", "mysql", "oracle", "postgres"}
 )
 
 # The name ``orionbelt.service.client_name`` gives OBSL, built here from the
@@ -150,7 +151,8 @@ def connect(source: DataSource | str, **overrides: Any) -> Any:
 #: may write is what the role it logs in as may write. Dremio's driver already
 #: opens with autocommit on; BigQuery, Databricks and ClickHouse hold no
 #: transaction open across these reads, and an Oracle query opens none.
-#: ClickHouse's ``readonly`` setting is per query, and the driver leaves it to
+#: SQL Server has no read-only session: its ``ApplicationIntent`` only picks a
+#: replica. ClickHouse's ``readonly`` setting is per query, and the driver leaves it to
 #: a user's profile that sets it already. DuckDB: open read-only to avoid
 #: cross-process file lock conflicts. MotherDuck is remote, so no local file
 #: lock exists to conflict over -- but read-only is still correct for a
@@ -158,6 +160,7 @@ def connect(source: DataSource | str, **overrides: Any) -> Any:
 _SESSION_DEFAULTS: dict[str, dict[str, Any]] = {
     "clickhouse": {"read_only": True},
     "duckdb": {"read_only": True},
+    "mssql": {"autocommit": True},
     "mysql": {"autocommit": True, "read_only": True},
     "oracle": {"read_only": True},
     "postgres": {"autocommit": True, "read_only": True},

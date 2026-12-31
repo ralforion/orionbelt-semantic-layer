@@ -386,6 +386,19 @@ class TestDetectDbTimezone:
         cursor = self.MySQLCursor("Europe/Berlin", "UTC")
         assert _detect_db_timezone(cursor, "mysql") == ZoneInfo("Europe/Berlin")
 
+    @pytest.mark.parametrize(
+        ("name", "zone"),
+        [
+            ("UTC", ZoneInfo("UTC")),
+            # A Windows name, which several zones share.
+            ("W. Europe Standard Time", None),
+        ],
+    )
+    def test_sql_server_s_zone_is_known_where_it_is_utc(
+        self, name: str, zone: ZoneInfo | None
+    ) -> None:
+        assert _detect_db_timezone(self.MockCursor(name), "mssql") == zone
+
     def test_mysql_offset(self) -> None:
         assert _detect_db_timezone(self.MockCursor("+02:00"), "mysql") == ZoneInfo("Etc/GMT-2")
 

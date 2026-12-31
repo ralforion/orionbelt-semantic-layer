@@ -555,6 +555,9 @@ _TZ_QUERIES: dict[str, str | None] = {
     # named as its operating system abbreviates it (see _detect_db_timezone).
     "mysql": "SELECT @@session.time_zone, @@system_time_zone",
     "duckdb": "SELECT current_setting('TimeZone')",
+    # The server's zone, by its Windows name. That is a zone's name only for
+    # UTC, as on Azure SQL and in containers: several others share each name.
+    "mssql": "SELECT CURRENT_TIMEZONE_ID()",
     "bigquery": None,
     "clickhouse": "SELECT timezone()",
     "databricks": None,
@@ -639,7 +642,8 @@ def declared_timezone(target: DataSource | str) -> ZoneInfo | None:
     ``DB_<NAME>_TIMEZONE``, then ``DB_TIMEZONE``, which a dialect's implicit
     source (*target* a dialect name) reads alone. It stands for the zone
     detection would find, where there is none to find (Databricks, Dremio,
-    Oracle, a MySQL session in its server's zone where that is not UTC) or the
+    Oracle, a MySQL session in its server's zone or a SQL Server where that is
+    not UTC) or the
     naive timestamps a database returns were written in another.
 
     Raises:
@@ -1351,6 +1355,12 @@ def _fetch_result(
     )
 
 
+#: Dialects where ``EXPLAIN <sql>`` runs the query. SQL Server takes the line for
+#: two statements: a procedure called ``EXPLAIN``, which it does not find, and
+#: then the query.
+_EXPLAIN_RUNS_THE_QUERY = frozenset({"mssql"})
+
+
 def explain_sql(sql: str, *, dialect: str, source: DataSource | None = None) -> str:
     """Run ``EXPLAIN <sql>`` on a data source and return raw text.
 
@@ -1362,8 +1372,10 @@ def explain_sql(sql: str, *, dialect: str, source: DataSource | None = None) -> 
 
     Raises:
         ExecutionUnavailableError: ob-flight or driver missing / not configured.
-        ExecutionError: warehouse rejected the EXPLAIN.
+        ExecutionError: warehouse rejected the EXPLAIN, or has no such statement.
     """
+    if dialect in _EXPLAIN_RUNS_THE_QUERY:
+        raise ExecutionError(f"OrionBelt cannot ask for a query plan on {dialect}.")
     try:
         datasource = _target(dialect, source)
     except ImportError:
@@ -1473,7 +1485,13 @@ def ensure_arrow() -> bool:
 
 
 def try_fetch_arrow(cursor: Any) -> Any:
-    """Try to fetch results as an Arrow Table. Returns None on failure.
+    """The result as an Arrow table, or ``None`` where the cursor has no Arrow.
+
+    That is a cursor without ``fetch_arrow_table``, or one that raises
+    ``NotSupportedError`` from it: Snowflake's does, before it reads a row, for
+    a result the server sent as JSON (``SHOW``). Any other error is the query's
+    and propagates. A driver may have read the result to where it failed, and
+    ``fetchall()`` would then answer no rows as though there were none.
 
     Disabled when pyarrow is not loaded to avoid triggering heavy gRPC
     initialization inside uvicorn on macOS.
@@ -1492,8 +1510,18 @@ def try_fetch_arrow(cursor: Any) -> Any:
         return None
     try:
         return fetch_fn()
-    except Exception:
-        return None
+    except Exception as exc:
+        if _is_not_supported(exc):
+            return None
+        raise
+
+
+def _is_not_supported(exc: Exception) -> bool:
+    """Whether *exc* is a driver's PEP 249 ``NotSupportedError``.
+
+    By name: each driver has a class of its own, and they share no base.
+    """
+    return any(cls.__name__ == "NotSupportedError" for cls in type(exc).__mro__)
 
 
 #: The historical private name, kept for the call sites in this module.

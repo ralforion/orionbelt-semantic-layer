@@ -97,6 +97,24 @@ ENGINES: dict[str, Engine] = {
         schema=SCHEMA.upper(),
         upper=True,
     ),
+    "mssql": Engine(
+        ddl=(
+            "CREATE SCHEMA {s}",
+            _STANDARD_DDL[1],
+            "EXEC sp_addextendedproperty 'MS_Description', 'Sales regions', "
+            "'SCHEMA', '{s}', 'TABLE', 'region'",
+            _STANDARD_DDL[3],
+            "EXEC sp_addextendedproperty 'MS_Description', 'Full name', "
+            "'SCHEMA', '{s}', 'TABLE', 'customer', 'COLUMN', 'name'",
+            _STANDARD_DDL[5],
+        ),
+        drop=(
+            "DROP VIEW IF EXISTS {s}.customer_names",
+            "DROP TABLE IF EXISTS {s}.customer",
+            "DROP TABLE IF EXISTS {s}.region",
+            "DROP SCHEMA IF EXISTS {s}",
+        ),
+    ),
     "mysql": Engine(
         ddl=(
             "CREATE DATABASE {s}",

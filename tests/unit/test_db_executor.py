@@ -23,6 +23,7 @@ from orionbelt.service.db_executor import (
     _serialize_row,
     _serialize_value,
     execute_sql,
+    explain_sql,
 )
 
 _has_ob_driver_core = importlib.util.find_spec("ob_driver_core") is not None
@@ -234,6 +235,46 @@ class TestExecuteSql:
         assert result.rows == [["US", 100], ["UK", 200]]
         assert result.execution_time_ms >= 0
         mock_cursor.close.assert_called_once()
+
+    @_needs_ob_flight
+    @pytest.mark.parametrize("raised_by", ["driver", "pyarrow"])
+    def test_a_query_that_fails_while_it_is_read_is_an_error(self, raised_by: str) -> None:
+        """The driver has read up to the error, and has no more rows to give.
+
+        On SQL Server a division by zero in row 200,000 had answered no rows.
+        """
+        import pyarrow as pa
+        from ob_driver_core.exceptions import OperationalError
+
+        failure = {"driver": OperationalError, "pyarrow": pa.ArrowNotImplementedError}[raised_by]
+        cursor = MagicMock()
+        cursor.fetch_arrow_table.side_effect = failure("Divide by zero")
+        cursor.fetchall.return_value = []
+        with (
+            patch(
+                "ob_flight.db_router.get_connection",
+                side_effect=_mock_get_connection(MagicMock(cursor=lambda: cursor)),
+            ),
+            pytest.raises(ExecutionError, match="Divide by zero"),
+        ):
+            execute_sql("SELECT 1 / n FROM t", dialect="mssql")
+        cursor.fetchall.assert_not_called()
+
+    @_needs_ob_flight
+    def test_a_result_without_arrow_is_read_as_rows(self) -> None:
+        """Snowflake's connector says so before it reads one (``SHOW``)."""
+        import pyarrow  # noqa: F401
+        from ob_driver_core.exceptions import NotSupportedError
+
+        cursor = MagicMock()
+        cursor.description = [("name", "STRING", None, None, None, None, None)]
+        cursor.fetch_arrow_table.side_effect = NotSupportedError
+        cursor.fetchall.return_value = [("orders",)]
+        with patch(
+            "ob_flight.db_router.get_connection",
+            side_effect=_mock_get_connection(MagicMock(cursor=lambda: cursor)),
+        ):
+            assert execute_sql("SHOW TABLES", dialect="snowflake").rows == [["orders"]]
 
     @_needs_ob_flight
     @pytest.mark.parametrize("streams", [True, False], ids=["with a sink", "without"])
@@ -562,3 +603,15 @@ def test_parse_decimal_type() -> None:
     assert parse_decimal_type("number") is None
     assert parse_decimal_type("string") is None
     assert parse_decimal_type("") is None
+
+
+class TestExplainSql:
+    def test_sql_server_is_sent_nothing(self) -> None:
+        """It has no ``EXPLAIN``: it reads the word as a procedure's name, says
+        there is none, and runs the query after it."""
+        with (
+            patch("orionbelt.service.db_executor._target") as target,
+            pytest.raises(ExecutionError, match="query plan on mssql"),
+        ):
+            explain_sql("SELECT 1", dialect="mssql")
+        target.assert_not_called()

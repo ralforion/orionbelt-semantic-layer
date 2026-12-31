@@ -52,7 +52,7 @@ Tables](files-and-lakehouse.md) for its setup statements and memory settings.
 |---|---|
 | `OBSL_DATABASES` | Comma-separated names. Their order is the order sources are listed in |
 | Prefix | `DB_` + the name upper-cased, every run of other characters turned into `_`: `shop-eu` reads `DB_SHOP_EU_*` |
-| `DB_<NAME>_TYPE` | Required. One of `bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mysql`, `oracle`, `postgres`, `snowflake` (`postgresql` is accepted for `postgres`) |
+| `DB_<NAME>_TYPE` | Required. One of `bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mssql` (SQL Server), `mysql`, `oracle`, `postgres`, `snowflake` (`postgresql` is accepted for `postgres`) |
 | `DB_<NAME>_DESCRIPTION` | Optional. What the source holds, shown wherever sources are listed |
 | `DB_<NAME>_POOL_SIZE` | Optional. Idle connections kept for the source; falls back to `DB_POOL_SIZE`, then 5 |
 | `DB_<NAME>_MAX_CONNECTIONS` | Optional. Connections of the source in use at once, by REST, pgwire, Flight SQL and federated legs together; falls back to `DB_MAX_CONNECTIONS`, then 10. `0` means no limit. A query past it waits its turn, in order of arrival |
@@ -294,6 +294,7 @@ OBSL runs, so you can tell them apart from other tools' queries.
 | MySQL | The `program_name` connection attribute | `performance_schema.session_connect_attrs` |
 | Oracle | The session's `PROGRAM` | `PROGRAM` in `V$SESSION` |
 | Postgres | `application_name` | `pg_stat_activity` |
+| SQL Server | The session's `program_name` | `program_name` in `sys.dm_exec_sessions` |
 | Snowflake | Nothing | Snowflake's `application` setting is for its registered partners |
 | Dremio | Nothing | |
 
@@ -311,6 +312,7 @@ database itself refuses a write.
 | MySQL | Yes | Yes, `SET SESSION TRANSACTION READ ONLY` |
 | Oracle | No transaction stays open between reads: a query opens none | Yes, `ALTER SESSION SET READ_ONLY = TRUE` (Oracle refuses a write with ORA-28193) |
 | Snowflake | Yes, also where an account or user turned `AUTOCOMMIT` off | No. What OBSL may write is what its role may write |
+| SQL Server | Yes | No: it has no such setting. What OBSL may write is what its login may write |
 | Dremio | Yes | No. What OBSL may write is what its user may write |
 | DuckDB, MotherDuck | Yes | Yes, the database is opened read-only |
 | ClickHouse | No transaction stays open between reads | Yes, `readonly = 2`, sent with each query. Level 2 still allows the `SETTINGS join_use_nulls = 1` that a query with an outer join ends with; level 1 would refuse it. A user whose profile already sets `readonly` keeps its own level, because ClickHouse doesn't let it be changed |
@@ -369,7 +371,7 @@ delimiter (`^;^` makes `;` separate the variables).
 
 Pick an image with the drivers your sources need. The published API image
 (`orionbelt-semantic-layer-api`) carries the DuckDB driver only; the Flight
-image (`orionbelt-semantic-layer-flight`) carries all nine, and so does an API
+image (`orionbelt-semantic-layer-flight`) carries all ten, and so does an API
 image built with `docker build --build-arg OB_EXTRA=flight .`:
 
 ```bash

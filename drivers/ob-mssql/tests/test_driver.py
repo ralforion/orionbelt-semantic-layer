@@ -247,6 +247,9 @@ class TestErrors:
             cursor.fetchall()
         assert str(caught.value).endswith("Divide by zero error encountered.")
         assert native.busy is None
+        # Not "no more rows": nobody knows.
+        with pytest.raises(ob_mssql.ProgrammingError, match="run the query again"):
+            cursor.fetchall()
         assert cursor.execute("SELECT 7").fetchall() == [(7,)]
 
     @pytest.mark.parametrize("another", [False, True])

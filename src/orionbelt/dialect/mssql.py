@@ -640,6 +640,9 @@ class MSSQLDialect(TypedTemporalLiterals):
     _MOMENTS_INTEGER = "NUMERIC(38, 0)"
     _MOMENTS_COUNT = "NUMERIC(19, 0)"
     _MOMENTS_DOUBLE = "FLOAT"
+    #: A product of more than 38 digits keeps at most 6 places. One past 38
+    #: digits is refused, and so is a sum (error 8115).
+    _EXACT_SQUARE = ("DECIMAL(38, {scale})", 3)
     #: A sum past 38 digits is refused, whichever branch the CASE takes.
     _MOMENTS_ROW_DIGITS = 13
 
@@ -1003,6 +1006,24 @@ class MSSQLDialect(TypedTemporalLiterals):
             ),
             abstract_type,
         )
+
+    def match_key(self, column: Expr, abstract_type: str) -> Expr | None:
+        """A string key without the spaces at its end, which ``=`` ignores, and in
+        upper case where its collation ignores case.
+
+        SQL Server has no function for the key a collation compares by. Measured
+        over every character of eight collations, this one is the same for no two
+        that ``=`` tells apart (but two of ``Turkish_CI_AS`` in a ``VARCHAR``), and
+        differs for some it calls equal: a full-width or raised character and the
+        plain one, and accents where the collation ignores them.
+        """
+        if abstract_type != "string":
+            return None
+        key = FunctionCall(name="RTRIM", args=[column])
+        upper = FunctionCall(name="UPPER", args=[key])
+        lower = FunctionCall(name="LOWER", args=[key])
+        ignores_case = BinaryOp(left=lower, op="=", right=upper)
+        return CaseExpr(when_clauses=[(ignores_case, upper)], else_clause=key)
 
     # -- nested arrays -------------------------------------------------------
 
