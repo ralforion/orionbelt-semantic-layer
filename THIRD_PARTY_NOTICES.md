@@ -131,12 +131,22 @@ this image carries the largest third-party tree of the three. `oracledb`
 (Apache-2.0) and `certifi` (MPL-2.0, the Mozilla list of certificate authorities,
 unmodified).
 
-It also carries one native library that is not a Python package: the
-[ADBC Driver Foundry MySQL driver](https://github.com/adbc-drivers/mysql)
-(Apache-2.0), which `ob-mysql` reads MySQL through. It is installed by
-[`scripts/install_adbc_mysql.py`](scripts/install_adbc_mysql.py), pinned and
-checksummed, into `/opt/adbc/lib/` with its `LICENSE` and `NOTICE`. The API
-image built with `OB_EXTRA=flight` carries it too.
+It also carries two native libraries that are not Python packages:
+
+| Library | Used by | Licence |
+|---|---|---|
+| [ADBC Driver Foundry MySQL driver](https://github.com/adbc-drivers/mysql) | `ob-mysql` | Apache-2.0 |
+| Columnar ADBC Driver for Microsoft SQL Server, Copyright (c) 2025 [Columnar Technologies Inc.](https://columnar.tech/) | `ob-mssql` | Permissive Binary License 1.0 |
+
+The SQL Server driver is not open source. It is a binary its licence lets anyone
+use and redistribute unmodified, and forbids to reverse engineer or decompile.
+Nothing in OrionBelt's own licence changes those terms.
+
+[`scripts/install_adbc_driver.py`](scripts/install_adbc_driver.py) installs both,
+pinned and checksummed, into `/opt/adbc/lib/`, each with its licence and notice
+beside it (`LICENSE.adbc-driver-mssql`, `NOTICE.adbc-driver-mssql`). The licence
+file also holds the notices of the open-source code linked into the driver. The
+API image built with `OB_EXTRA=flight` carries both too.
 
 ### `ralforion/orionbelt-semantic-layer-ui`
 

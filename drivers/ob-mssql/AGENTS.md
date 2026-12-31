@@ -6,7 +6,8 @@ PEP 249 DB-API 2.0 driver that intercepts OBML YAML queries, compiles them to SQ
 the OrionBelt REST API (standalone mode), and executes them natively.
 
 SQL Server is read through Columnar's ADBC driver (`dbc install mssql`) when it is installed, and
-through python-tds otherwise. No ODBC. SQL Server 2022 and later, and Azure SQL Database:
+through python-tds otherwise. The Docker images install a pinned, checksummed release with
+`scripts/install_adbc_driver.py`. No ODBC. SQL Server 2022 and later, and Azure SQL Database:
 `connect()` refuses an older server with `NotSupportedError` naming its version.
 
 **OB dialect string:** `"mssql"`

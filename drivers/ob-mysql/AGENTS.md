@@ -78,7 +78,7 @@ threads fetching 100k rows each took 21 s where one took 0.08 s.
   refused by `SHOW`) and `CONCAT(.., CHAR(0 USING utf8mb4), ..)` for a NUL (an illegal mix with
   `utf8mb4_unicode_ci`).
 - The ADBC driver is not on PyPI: `pip install dbc && dbc install mysql`. The Docker images
-  install a pinned, checksummed release with `scripts/install_adbc_mysql.py`
+  install a pinned, checksummed release with `scripts/install_adbc_driver.py`
   (`ADBC_DRIVER_PATH=/opt/adbc/drivers`).
 - What the ADBC driver does differently, measured against MySQL 8.0, and what the driver does
   about it:
