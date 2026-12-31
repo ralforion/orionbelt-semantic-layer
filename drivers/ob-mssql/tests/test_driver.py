@@ -33,6 +33,7 @@ from ob_mssql.type_codes import NUMBER, STRING
 _FIELDS = pa.schema([pa.field("n", pa.int32(), metadata={"MSSQL:type": "INT"})])
 _DESCRIPTION = [("n", 56, None, 4, None, None, True)]
 _SESSION = (16, 3, "16.0.1000.6")
+_BATCH = "SELECT 3; INSERT INTO t VALUES (1)"
 
 
 class FakeNative:
@@ -121,9 +122,11 @@ def backend(request) -> str:
     return request.param
 
 
-def _connection(backend: str, *results: Any) -> tuple[Connection, FakeNative]:
+def _connection(
+    backend: str, *results: Any, autocommit: bool = False
+) -> tuple[Connection, FakeNative]:
     native = FakeNative(backend, *results)
-    return Connection(native, backend=backend), native
+    return Connection(native, backend=backend, autocommit=autocommit), native
 
 
 def _failure(backend: str) -> Exception:
@@ -247,7 +250,7 @@ class TestErrors:
     def test_commit_reports_an_error_nobody_has_read(self, backend, another):
         """Of a batch such as ``SELECT 3; INSERT ...`` whose last statement fails."""
         connection, native = _connection(backend, [[3], _failure(backend)], [[7]])
-        cursor = connection.cursor().execute("SELECT 3; INSERT INTO t VALUES (1)")
+        cursor = connection.cursor().execute(_BATCH)
         assert cursor.fetchone() == (3,)
         if another:
             assert connection.cursor().execute("SELECT 7").fetchall() == [(7,)]
@@ -258,9 +261,86 @@ class TestErrors:
         connection.commit()
         assert native.calls[-2:] == ["rollback", "commit"]
 
+    def test_commit_reports_each_error(self, backend):
+        batch = [[3], _failure(backend)]
+        connection, native = _connection(backend, batch, batch, [[7]])
+        first, second = connection.cursor(), connection.cursor()
+        first.execute(_BATCH)
+        second.execute(_BATCH)
+        connection.cursor().execute("SELECT 7")
+        with pytest.raises(ob_mssql.OperationalError):
+            first.fetchall()
+        with pytest.raises(ob_mssql.OperationalError):
+            connection.commit()
+        assert "commit" not in native.calls
+
+    @pytest.mark.parametrize("release", ["close", "with", "execute"])
+    @pytest.mark.parametrize("autocommit", [False, True])
+    def test_a_cursor_reports_the_batch_it_lets_go(self, backend, release, autocommit):
+        connection, native = _connection(
+            backend, [[3], [4], _failure(backend)], autocommit=autocommit
+        )
+        cursor = connection.cursor().execute(_BATCH)
+        assert cursor.fetchone() == (3,)
+        with pytest.raises(ob_mssql.OperationalError, match="Divide by zero"):
+            if release == "close":
+                cursor.close()
+            elif release == "execute":
+                cursor.execute("SELECT 7")
+            else:
+                with cursor:
+                    pass
+        assert native.executed == [_BATCH]
+        connection.commit()
+
+    def test_a_buffered_batch_is_reported_too(self, backend):
+        connection, _ = _connection(backend, [[3], _failure(backend)], [[7]])
+        cursor = connection.cursor().execute(_BATCH)
+        connection.cursor().execute("SELECT 7")
+        with pytest.raises(ob_mssql.OperationalError):
+            cursor.close()
+        connection.commit()
+
+    def test_a_blocks_own_error_comes_first_and_commit_has_the_other(self, backend):
+        connection, native = _connection(backend, [[3], [4], _failure(backend)])
+        with pytest.raises(ValueError, match="mine"), connection.cursor() as cursor:
+            cursor.execute(_BATCH)
+            raise ValueError("mine")
+        with pytest.raises(ob_mssql.OperationalError, match="Divide by zero"):
+            connection.commit()
+        assert "commit" not in native.calls
+
+    def test_a_query_let_go_is_stopped(self, backend):
+        read: list[int] = []
+
+        def pages() -> Iterator[list[int]]:
+            for n in range(1000):
+                read.append(n)
+                yield [n]
+
+        connection, native = _connection(backend, pages())
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT n FROM t")
+            cursor.fetchone()
+        assert len(read) < 10
+        assert native.busy is None
+
+    def test_closing_an_autocommit_connection_runs_the_batch_out(self, backend):
+        connection, native = _connection(backend, [[3], [4], _failure(backend)], autocommit=True)
+        connection.cursor().execute(_BATCH)
+        with pytest.raises(ob_mssql.OperationalError, match="Divide by zero"):
+            connection.close()
+        assert native.calls[-1] == "close"
+
+    def test_closing_a_transaction_stops_the_batch(self, backend):
+        connection, native = _connection(backend, [[3], [4], _failure(backend)])
+        connection.cursor().execute(_BATCH)
+        connection.close()
+        assert native.calls[-1] == "close"
+
     def test_commit_does_not_repeat_an_error_already_read(self, backend):
         connection, native = _connection(backend, [[3], _failure(backend)], [[7]])
-        cursor = connection.cursor().execute("SELECT 3; INSERT INTO t VALUES (1)")
+        cursor = connection.cursor().execute(_BATCH)
         connection.cursor().execute("SELECT 7").fetchall()
         with pytest.raises(ob_mssql.OperationalError):
             cursor.fetchall()

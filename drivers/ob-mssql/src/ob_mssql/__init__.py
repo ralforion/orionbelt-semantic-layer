@@ -258,7 +258,9 @@ def connect(
                 # than a login over a slow network takes.
                 disable_connect_retry=True,
             )
-    connection = Connection(native, backend=chosen, ob_api_url=ob_api_url, ob_timeout=ob_timeout)
+    connection = Connection(
+        native, backend=chosen, autocommit=autocommit, ob_api_url=ob_api_url, ob_timeout=ob_timeout
+    )
     try:
         _open_session(connection)
     except BaseException:

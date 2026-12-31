@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 
+from ob_mssql.batches import only_reads
 from ob_mssql.compiler import compile_obml, is_obml, parse_obml
 from ob_mssql.exceptions import Error, NotSupportedError, ProgrammingError, public_errors
 from ob_mssql.type_codes import type_object_for
@@ -32,10 +33,21 @@ if TYPE_CHECKING:
 
 
 class Result:
-    """One query's rows, read from *pages* in turn; *release* ends the query."""
+    """One query's rows, read from *pages* in turn; *release* ends the query.
+
+    *unreported* is the connection's list of errors met while reading ahead that
+    nobody has seen yet. An error of a batch that only reads is not among them:
+    it left nothing half done.
+    """
 
     def __init__(
-        self, schema: pa.Schema, pages: Iterator[pa.Table], release: Callable[[], None]
+        self,
+        schema: pa.Schema,
+        pages: Iterator[pa.Table],
+        release: Callable[[], None],
+        *,
+        sql: str,
+        unreported: list[Error],
     ) -> None:
         self.schema = schema
         self._pages = pages
@@ -43,6 +55,9 @@ class Result:
         self._current: pa.Table | None = None
         self._offset = 0
         self._open = True
+        self._sql = sql
+        self._unreported = unreported
+        self._failure: Error | None = None
 
     @property
     def reading(self) -> bool:
@@ -97,35 +112,63 @@ class Result:
         self._offset += part.num_rows
         return part
 
-    def buffer(self, unreported: list[Error]) -> None:
+    def _read_ahead(self, keep: bool) -> list[pa.Table]:
+        """Read the query to its end, which frees the connection, for its pages
+        if they are to be kept. An error on the way is held in ``_failure``."""
+        pages: list[pa.Table] = []
+        try:
+            while (page := self._next_page()) is not None:
+                if keep:
+                    pages.append(page)
+        except Error as exc:
+            self._failure = exc
+            if not only_reads(self._sql):
+                self._unreported.append(exc)
+        return pages
+
+    def _report(self) -> None:
+        """Raise the error held, if there is one."""
+        failure, self._failure = self._failure, None
+        if failure is not None:
+            if failure in self._unreported:
+                self._unreported.remove(failure)
+            raise failure
+
+    def buffer(self) -> None:
         """Read the rest of the query into memory, freeing the connection.
 
-        An error the query raises on the way is kept for whoever reads that far.
-        Until then it stands in *unreported*, if no earlier one does.
+        An error on the way is raised to whoever reads that far.
         """
         if not self.reading:
             return
-        pages: list[pa.Table] = []
-        failure: Error | None = None
-        try:
-            while (page := self._next_page()) is not None:
-                pages.append(page)
-        except Error as exc:
-            failure = exc
-            if not unreported:
-                unreported.append(exc)
+        pages = self._read_ahead(keep=True)
 
         def replay() -> Iterator[pa.Table]:
             yield from pages
-            if failure is not None:
-                if failure in unreported:
-                    unreported.remove(failure)
-                raise failure
+            self._report()
 
         self._pages = replay()
 
+    def run_out(self) -> None:
+        """Run a batch that may write to its end, dropping the rows on the way."""
+        if self.reading and not only_reads(self._sql):
+            self._read_ahead(keep=False)
+
+    def finish(self) -> None:
+        """Let go of the result; any later read is an error.
+
+        A query is stopped where it is. A batch that may write is run to its
+        end, so that no part of it is left out unnoticed, and an error nobody
+        has seen is raised.
+        """
+        self.run_out()
+        unseen = self._failure in self._unreported
+        self.close()
+        if unseen:
+            self._report()
+
     def close(self) -> None:
-        """Stop the query; any later read is an error."""
+        """Stop the query where it is; any later read is an error."""
         self._open = False
         self._current = None
         self._pages = iter(())
@@ -187,8 +230,8 @@ class Cursor:
 
         Of a batch that returns several results, the first is read. An error in
         a statement after it is raised at the end of that result's rows, or by
-        ``commit()``. Running another statement on this cursor before then
-        stops the batch, wherever it is.
+        ``commit()``, by this cursor's next ``execute()``, which then does not
+        run its own statement, or by its ``close()``.
         """
         self._check_open()
         sql = self._resolve_sql(operation)
@@ -257,11 +300,11 @@ class Cursor:
         return self._result
 
     def _discard_result(self) -> None:
-        """Close the last result, so that no fetch or reader reads it on."""
-        if self._result is not None:
-            self._result.close()
-            self._result = None
+        """Let go of the last result, so that no fetch or reader reads it on."""
+        result, self._result = self._result, None
         self._rowcount = -1
+        if result is not None:
+            result.finish()
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -270,10 +313,13 @@ class Cursor:
             raise ProgrammingError("Cursor is closed.")
 
     def close(self) -> None:
-        """Close the cursor."""
+        """Close the cursor.
+
+        Raises an error of its last batch that no fetch has reached.
+        """
         if not self._closed:
-            self._discard_result()
             self._closed = True
+            self._discard_result()
 
     def setinputsizes(self, _sizes: Any) -> None:
         """No-op, required by PEP 249."""
@@ -284,8 +330,14 @@ class Cursor:
     def __enter__(self) -> Cursor:
         return self
 
-    def __exit__(self, *exc: object) -> None:
-        self.close()
+    def __exit__(self, exc_type: object, *_: object) -> None:
+        try:
+            self.close()
+        except Error as error:
+            if exc_type is None:
+                raise
+            # The block's own error is the one to see; commit() has this one.
+            self._connection._unreported.append(error)
 
     def __iter__(self) -> Cursor:
         return self

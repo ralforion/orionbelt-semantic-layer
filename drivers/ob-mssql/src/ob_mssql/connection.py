@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
 import pyarrow as pa
@@ -36,11 +36,13 @@ class Connection:
         native: Any,
         *,
         backend: Backend,
+        autocommit: bool = False,
         ob_api_url: str = "http://localhost:8000",
         ob_timeout: int = 30,
     ) -> None:
         self._native = native
         self.backend: Backend = backend
+        self._autocommit = autocommit
         self._closed = False
         self._ob_api_url = ob_api_url
         self._ob_timeout = ob_timeout
@@ -48,7 +50,7 @@ class Connection:
         self._active: Result | None = None
         #: Every result a cursor or a reader still holds.
         self._results: weakref.WeakSet[Result] = weakref.WeakSet()
-        #: The first error of a buffered result that nobody has read yet.
+        #: Errors met while reading a writing batch ahead that nobody has seen yet.
         self._unreported: list[Error] = []
 
     def _check_open(self) -> None:
@@ -63,7 +65,7 @@ class Connection:
     def _free(self) -> None:
         """Read any open result to its end, which every statement must wait for."""
         if self._active is not None:
-            self._active.buffer(self._unreported)
+            self._active.buffer()
             self._active = None
 
     @public_errors()
@@ -75,15 +77,16 @@ class Connection:
         cursor = self._native.cursor()
         try:
             cursor.execute(statement)
-            result = _adbc_result(cursor) if self.backend == "adbc" else _tds_result(cursor)
+            read = _adbc_rows if self.backend == "adbc" else _tds_rows
+            rows = read(cursor)
         except BaseException:
             cursor.close()
             raise
-        if result is None:
+        if rows is None:
             rowcount = cursor.rowcount
             cursor.close()
             return None, rowcount
-        self._active = result
+        result = self._active = Result(*rows, sql=statement, unreported=self._unreported)
         self._results.add(result)
         return result, -1
 
@@ -91,13 +94,14 @@ class Connection:
     def commit(self) -> None:
         """Commit the current transaction.
 
-        Raises instead, once, if a query failed while the rest of it was read
-        ahead and no fetch has reached the error: ``rollback()`` is the way out.
+        Raises instead, once for each, if a batch that may write failed while the
+        rest of it was read ahead and nobody has seen the error: ``rollback()``
+        is the way out.
         """
         self._check_open()
         self._free()
         if self._unreported:
-            raise self._unreported.pop()
+            raise self._unreported.pop(0)
         self._native.commit()
 
     @public_errors()
@@ -110,24 +114,42 @@ class Connection:
 
     @public_errors()
     def close(self) -> None:
-        """Close the connection. Every result is discarded, buffered or not."""
+        """Close the connection. Every result is discarded.
+
+        A batch still running is stopped where it is, and undone with its
+        transaction. With autocommit it is run to its end, as nothing would
+        undo its first part, and an error nobody has seen is raised.
+        """
         if self._closed:
             return
         self._closed = True
         try:
+            if self._autocommit and self._active is not None:
+                self._active.run_out()
             for result in list(self._results):
                 result.close()
         finally:
             self._native.close()
+        if self._autocommit and self._unreported:
+            raise self._unreported.pop(0)
 
     def __enter__(self) -> Connection:
         return self
 
-    def __exit__(self, *exc: object) -> None:
-        self.close()
+    def __exit__(self, exc_type: object, *_: object) -> None:
+        try:
+            self.close()
+        except Error:
+            # The block's own error is the one to see.
+            if exc_type is None:
+                raise
 
 
-def _adbc_result(cursor: Any) -> Result | None:
+#: What a client gives for a query: its schema, its pages and how to end it.
+_Rows = tuple[pa.Schema, Iterator[pa.Table], Callable[[], None]]
+
+
+def _adbc_rows(cursor: Any) -> _Rows | None:
     if not cursor.description:
         return None
     reader = cursor.fetch_record_batch()
@@ -138,10 +160,10 @@ def _adbc_result(cursor: Any) -> Result | None:
         reader.close()
         cursor.close()
 
-    return Result(normalize.schema, (normalize(batch) for batch in reader), release)
+    return normalize.schema, (normalize(batch) for batch in reader), release
 
 
-def _tds_result(cursor: Any) -> Result | None:
+def _tds_rows(cursor: Any) -> _Rows | None:
     # python-tds stops at each statement of a batch, the ADBC driver at the
     # first that returns rows.
     while cursor.description is None:
@@ -156,4 +178,4 @@ def _tds_result(cursor: Any) -> Result | None:
         while cursor.nextset():
             pass
 
-    return Result(schema, pages(), cursor.close)
+    return schema, pages(), cursor.close

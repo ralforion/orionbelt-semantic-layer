@@ -22,6 +22,7 @@ through python-tds otherwise. No ODBC. SQL Server 2022 and later, and Azure SQL 
 | `__init__.py` | PEP 249 `connect()`, module constants, the choice of client, the session's settings and version check |
 | `connection.py` | Connection class; one `Result` from either client |
 | `cursor.py` | Cursor class: OBML detection, and `Result`, a query's rows page by page |
+| `batches.py` | Whether a batch may do more than read |
 | `arrow_types.py` | One Arrow schema for both clients |
 | `parameters.py` | Parameters written in as T-SQL literals |
 | `tls.py` | Repairs python-tds's check of the host name in a certificate |
@@ -60,8 +61,11 @@ through python-tds otherwise. No ODBC. SQL Server 2022 and later, and Azure SQL 
   driver is refused, never ignored.
 - **One result at a time.** While a result is still being read, the ADBC driver waits forever on the
   connection's next statement. `Connection._free()` first reads the open result into memory; an
-  error it raises on the way is raised to whoever reads that far, or by `commit()` if nobody has.
-  The same cursor's next statement discards its result instead.
+  error it raises on the way is raised to whoever reads that far.
+- **No error of a writing batch goes unseen.** `Result.finish()` (the cursor closes, or runs another
+  statement) stops a query where it is, but runs a batch that may write to its end and raises its
+  error. `commit()` raises, one by one, the errors met while reading ahead that nobody has seen.
+  `batches.only_reads()` tells the two apart.
 - Of a batch, the first result is read. python-tds stops there, so the rest of the batch is stepped
   through after its rows: a later statement's error would otherwise go unseen.
 - `format` paramstyle, also `%(name)s`. Values are written in as literals for both clients: ADBC
