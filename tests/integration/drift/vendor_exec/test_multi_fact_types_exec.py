@@ -7,7 +7,8 @@
 The multi-fact plan aggregates the column of a union, and a dialect writes a date
 or a float by its type: a ``DISTINCT`` list sorted by its own value needs both
 written alike, and a float in a list needs every digit. A boolean that is summed
-is a number before the union, and has to stay one in it.
+is a number before the union, and has to stay one in it. A counted value reaches the
+count as it is: cast on the way, distinct values were one, or a text was refused.
 """
 
 from __future__ import annotations
@@ -35,13 +36,24 @@ dataObjects:
       Day: {{code: visited, abstractType: date}}
       Units: {{code: units, abstractType: int}}
       Paid: {{code: paid, abstractType: boolean}}
+      Price: {{code: price, abstractType: decimal}}
+      Serial: {{code: serial, abstractType: int}}
   Returns:
     code: typed_returns
     schema: '{schema}'
     columns:
       Return ID: {{code: id, abstractType: string, primaryKey: true}}
       Refund: {{code: refund, abstractType: int}}
+  Accounts:
+    code: typed_returns
+    schema: '{schema}'
+    columns:
+      Account ID: {{code: id, abstractType: string, primaryKey: true}}
 measures:
+  Buyers:
+    columns: [{{dataObject: Accounts, column: Account ID}}]
+    aggregation: count_distinct
+    resultType: int
   Refunds:
     columns: [{{dataObject: Returns, column: Refund}}]
     aggregation: sum
@@ -59,6 +71,15 @@ MEASURES = {
     "Any Paid": ("[Paid]", "max", 'resultType: float, dataType: "decimal(18, 2)"'),
     "Paid Spread": ("[Paid]", "stddev", 'resultType: float, dataType: "decimal(18, 2)"'),
     "Paid Units": ("[Units, Paid]", "count_distinct", "resultType: int"),
+    "Prices": ("[Price]", "count_distinct", "resultType: int"),
+    "Serials": ("[Serial]", "count_distinct", "resultType: int"),
+    "Priced Serials": ("[Price, Serial]", "count_distinct", "resultType: int"),
+    "Price Values": ("{[Visits].[Price]}", "count_distinct", "resultType: int"),
+    "Doubled": ("{[Visits].[Price]} * 2", "count_distinct", "resultType: int"),
+    "Visit Values": ("{[Visits].[Visit ID]}", "count_distinct", "resultType: int"),
+    "Visit Rows": ("{[Visits].[Visit ID]}", "count", "resultType: int"),
+    "Codes": ("upper({[Visits].[Visit ID]})", "count_distinct", "resultType: int"),
+    "Day Values": ("{[Visits].[Day]}", "count_distinct", "resultType: int"),
 }
 
 #: A boolean, and its two values, as each engine takes them in a CAST.
@@ -69,39 +90,54 @@ BOOLEANS = {
 }
 
 
+def _measure(name: str, value: str, aggregation: str, result: str) -> str:
+    """The YAML of a measure over an expression, or over ``[columns]``."""
+    if "{" in value:
+        source = f"expression: '{value}'"
+    else:
+        refs = [f"{{dataObject: Visits, column: {c}}}" for c in value.strip("[]").split(", ")]
+        source = f"columns: [{', '.join(refs)}]"
+        if aggregation == "listagg":
+            source += f", withinGroup: {{column: {refs[0]}, order: ASC}}"
+    return f"  {name}: {{{source}, aggregation: {aggregation}, {result}}}\n"
+
+
 def _assert_same_beside_another_fact(target: VendorTarget) -> None:
     boolean, yes, no = BOOLEANS.get(target.dialect, ("BOOLEAN", "true", "false"))
-    visits = [
-        ("v1", "2026-01-02", 3, yes),
-        ("v2", "2026-01-01", 12, no),
-        ("v3", "2026-01-02", 3, yes),
+    decimal = "BIGNUMERIC" if target.dialect == "bigquery" else "DECIMAL(24, 12)"
+    columns: list[tuple[str, int | str]] = [
+        ("id", 0),
+        ("visited", 3),
+        ("units", 2),
+        ("paid", boolean),
+        ("price", decimal),
+        ("serial", 2),
     ]
-    columns: list[tuple[str, int | str]] = [("id", 0), ("visited", 3), ("units", 2)]
-    _create(target, "typed_visits", [*columns, ("paid", boolean)], visits)
+    visits = [
+        ("v1", "2026-01-02", 3, yes, "1.200000000001", 9007199254740993),
+        ("v2", "2026-01-01", 12, no, "1.200000000002", 9007199254740992),
+        ("v3", "2026-01-02", 3, yes, "1.4", 1),
+    ]
+    _create(target, "typed_visits", columns, visits)
     _create(target, "typed_returns", [("id", 0), ("refund", 2)], [("r1", 5), ("r2", 7)])
     yaml = MODEL_YAML.format(schema=SCHEMAS.get(target.dialect, ""))
-    for name, (columns_read, aggregation, result) in MEASURES.items():
-        refs = [
-            f"{{dataObject: Visits, column: {column}}}"
-            for column in columns_read.strip("[]").split(", ")
-        ]
-        order = f"withinGroup: {{column: {refs[0]}, order: ASC}}, " * (aggregation == "listagg")
-        yaml += (
-            f"  {name}: {{columns: [{', '.join(refs)}], aggregation: {aggregation}, "
-            f"{order}{result}}}\n"
-        )
+    yaml += "".join(_measure(name, *parts) for name, parts in MEASURES.items())
     raw, source_map = TrackedLoader().load_string(yaml)
     model, resolution = ReferenceResolver().resolve(raw, source_map)
     assert resolution.valid, resolution.errors
-    for name in MEASURES:
-        if name.endswith("List") and target.dialect in ("postgres", "bigquery", "dremio"):
-            continue  # they list no dates, alone either
-        alone, beside = (
-            _run(target, model, QueryObject.model_validate({"select": {"measures": measures}}))
-            for measures in ([name], [name, "Refunds"])
-        )
-        assert beside[0][name.lower()] == alone[0][name.lower()], name
-        assert int(beside[0]["refunds"]) == 12
+    names = list(MEASURES)
+    if target.dialect in ("postgres", "bigquery", "dremio"):  # they list no dates, alone either
+        names = [name for name in names if not name.endswith("List")]
+    others = ["Refunds", "Buyers"]
+    (alone,), (beside,) = (
+        _run(target, model, QueryObject.model_validate({"select": {"measures": measures}}))
+        for measures in (names, [*others, *names])
+    )
+    assert {name: beside[name.lower()] for name in names} == {
+        name: alone[name.lower()] for name in names
+    }
+    assert [int(beside[name.lower()]) for name in others] == [12, 2]
+    assert [int(alone[name]) for name in ("prices", "serials", "price values")] == [3, 3, 3]
 
 
 @pytest.mark.parametrize(

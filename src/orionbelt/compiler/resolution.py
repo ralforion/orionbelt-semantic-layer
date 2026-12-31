@@ -3672,8 +3672,7 @@ class QueryResolver:
             name=agg,
             args=[inner],
             distinct=distinct,
-            # The multi-fact plan carries what a LISTAGG expression reads as text.
-            argument_types=[None if agg == "LISTAGG" else _column_type(inner)],
+            argument_types=[_column_type(inner)],
             order_by=(
                 self._within_group_order(ctx, measure, agg) if agg in _ORDERED_VALUE_CALLS else []
             ),

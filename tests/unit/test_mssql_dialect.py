@@ -272,7 +272,7 @@ measures:
         model, result = ReferenceResolver().resolve(raw, source_map)
         assert result.valid, result.errors
         sql = _compile({"select": {"measures": ["Values", "Other"]}}, model)
-        assert sql.count("CAST(NULL AS BIT) AS [Values") == columns
+        assert len(re.findall(r" NULL AS \[Values", sql)) == columns
         assert "SELECT [F].[x] AS [Values" in sql
 
     @pytest.mark.parametrize("filtered", [False, True])
@@ -346,7 +346,7 @@ measures:
         "spelling", ['expression: "{[F].[X]}"', "columns: [{dataObject: F, column: X}]"]
     )
     def test_a_list_of_an_expression_beside_another_fact(self, spelling: str) -> None:
-        """The union carries what an expression lists as text: no float to write."""
+        """A float is written with every digit, in either spelling."""
         yaml = f"""
 version: 1.0
 dataObjects:
@@ -361,10 +361,7 @@ measures:
         assert resolution.valid, resolution.errors
         compiled = _compile({"select": {"measures": ["Value", "Other"]}}, model)
         legs, _, outer = compiled.partition("\n)\nSELECT")
-        assert ("3)" in legs, "3)" in outer) == (
-            ("expression" in spelling),
-            ("columns" in spelling),
-        )
+        assert "3)" not in legs and "3)" in outer
 
     def test_a_null_text_widens_no_column(self) -> None:
         """In a union, ``NVARCHAR`` would make a ``VARCHAR`` column one."""

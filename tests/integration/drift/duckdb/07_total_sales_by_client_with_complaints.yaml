@@ -9,7 +9,7 @@ sql: 'WITH "composite_01" AS (
 
   UNION ALL BY NAME
 
-  SELECT "Clients"."clientname" AS "Complaint Client Name", CAST(1 AS INTEGER) AS "Client Complaints Count"
+  SELECT "Clients"."clientname" AS "Complaint Client Name", 1 AS "Client Complaints Count"
 
   FROM "orionbelt_1"."clientcomplaints" AS "Client Complaints"
 

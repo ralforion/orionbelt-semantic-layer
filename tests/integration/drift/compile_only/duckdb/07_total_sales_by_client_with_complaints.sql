@@ -3,7 +3,7 @@ SELECT "Clients"."clientname" AS "Sales Client Name", "Sales"."salesamount" AS "
 FROM "orionbelt_1"."sales" AS "Sales"
 LEFT JOIN "orionbelt_1"."clients" AS "Clients" ON "Sales"."salesclient" = "Clients"."clientid"
 UNION ALL BY NAME
-SELECT "Clients"."clientname" AS "Complaint Client Name", CAST(1 AS INTEGER) AS "Client Complaints Count"
+SELECT "Clients"."clientname" AS "Complaint Client Name", 1 AS "Client Complaints Count"
 FROM "orionbelt_1"."clientcomplaints" AS "Client Complaints"
 LEFT JOIN "orionbelt_1"."clients" AS "Clients" ON "Client Complaints"."complclientid" = "Clients"."clientid"
 )

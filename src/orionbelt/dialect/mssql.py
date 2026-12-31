@@ -938,12 +938,6 @@ class MSSQLDialect(TypedTemporalLiterals):
             result += f" WITHIN GROUP (ORDER BY {keys})"
         return result
 
-    def union_null_type(self, abstract_type: str) -> str:
-        """A ``BIT`` beside a number: it takes the type of any other one. A union
-        of a ``DECIMAL(24, 12)`` and ``DECIMAL(38, 10)`` rounds to 10 places, and
-        of a ``DECIMAL`` and a ``FLOAT`` to 15 digits."""
-        return "boolean" if abstract_type in _NUMBER_TYPES else abstract_type
-
     def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """The tuple of *args* as one text, equal to another where each field is by
         the column's own collation: ``'a'``, ``'A'`` and ``'a '`` are one value.

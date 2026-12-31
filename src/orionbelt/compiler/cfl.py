@@ -1055,10 +1055,7 @@ class CFLPlanner:
                             AliasedExpr(expr=wg_item.expr, alias=aliases.within_group[m.name])
                         )
                 elif not union_by_name:
-                    model_measure = model.measures.get(m.name)
                     null_type_name = self._resolve_union_alignment_type(m, model, dialect)
-                    if null_type_name is None and model_measure:
-                        null_type_name = model_measure.result_type.value
                     null_expr = (
                         Cast(Literal.null(), type_name=null_type_name)
                         if null_type_name

@@ -827,7 +827,8 @@ class Dialect(ABC):
     #: each type (timestamps with milliseconds and microseconds, a double of
     #: 2e-25, a DECIMAL(20, 0) of 9007199254740993, a date): DuckDB, Snowflake,
     #: Databricks, Dremio, ClickHouse and BigQuery keep the key's own type and
-    #: value; Postgres resolves the NULLs as text and refuses the union
+    #: value, as MySQL, Oracle and SQL Server do; Postgres resolves the NULLs
+    #: as text and refuses the union
     #: (``UNION types text and date cannot be matched``). Where it holds, a sort
     #: key's pads stay bare, so no guessed type can round the key: a pad's type
     #: is read off the model, and the model does not know a DateTime64's
@@ -3030,11 +3031,6 @@ class Dialect(ABC):
         so a dialect can reference it in a value-preserving way if needed.
         """
         return prev_sql
-
-    def union_null_type(self, abstract_type: str) -> str:
-        """The type of a NULL that stands in a union beside a column of
-        *abstract_type*, which keeps the column's own type."""
-        return abstract_type
 
     #: Whether ``COUNT(DISTINCT a, b)`` counts the distinct pairs, leaving out a
     #: row where one is NULL.

@@ -2754,7 +2754,7 @@ def test_cfl_projects_a_listagg_source_column_with_its_own_type() -> None:
         CFL_WITHIN_GROUP_YAML,
     )
     assert "AS FLOAT" not in result.sql.upper()
-    assert 'CAST("Returns"."id" AS VARCHAR) AS "Return List"' in result.sql
+    assert '"Returns"."id" AS "Return List"' in result.sql
 
 
 def test_cfl_refuses_an_ordering_its_own_leg_cannot_reach() -> None:
