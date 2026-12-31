@@ -253,6 +253,8 @@ class MySQLDialect(Dialect):
 
     backslash_escapes_strings = True
 
+    counts_distinct_tuples = True
+
     @property
     def name(self) -> str:
         return "mysql"
@@ -961,14 +963,6 @@ class MySQLDialect(Dialect):
         parts.append(f" SEPARATOR '{escaped_sep}')")
 
         return "".join(parts)
-
-    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
-        """MySQL: use CONCAT instead of || for multi-field COUNT."""
-        parts = [f"CAST({self.compile_expr(a)} AS CHAR)" for a in args]
-        concat = f"CONCAT({', '.join(parts)})"
-        if distinct:
-            return f"COUNT(DISTINCT {concat})"
-        return f"COUNT({concat})"
 
     def current_date_sql(self) -> str:
         return "CURDATE()"

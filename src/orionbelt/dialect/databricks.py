@@ -73,6 +73,8 @@ class DatabricksDialect(Dialect):
     nulls_last_ascending = False
     nulls_last_descending = True
 
+    counts_distinct_tuples = True
+
     @property
     def name(self) -> str:
         return "databricks"

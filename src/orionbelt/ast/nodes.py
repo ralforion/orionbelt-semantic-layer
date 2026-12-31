@@ -111,6 +111,10 @@ class FunctionCall:
     # the separator is, rather than an argument: measure filters wrap every
     # argument, and the multi-fact plan reads a second one as a second column.
     fraction: Decimal | None = None
+    # The abstract type the model declares for each column of an aggregate of
+    # several. The expression of a computed one, or of one behind a measure's
+    # filter, does not show it.
+    argument_types: list[str | None] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

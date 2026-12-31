@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 from orionbelt.ast.nodes import (
     BinaryOp,
     CaseExpr,
-    Cast,
     ColumnRef,
     Exists,
     Expr,
@@ -49,7 +48,6 @@ from orionbelt.compiler.type_resolver import resolve_measure_data_type
 from orionbelt.dialect.base import Dialect
 from orionbelt.models.errors import SemanticError
 from orionbelt.models.semantic import (
-    TWO_COLUMN_AGGREGATIONS,
     DataColumnRef,
     DataObjectColumn,
     Measure,
@@ -712,65 +710,58 @@ def remap_cfl_order_by(expr: Expr, resolved: ResolvedQuery, model: SemanticModel
     return expr
 
 
-def build_outer_concat_count(
-    field_aliases: Sequence[str],
-    agg: str,
-    distinct: bool,
-    cte_name: str,
-) -> Expr:
-    """Build ``COUNT(DISTINCT CAST(f0 AS VARCHAR) || '|' || ...)`` for the outer query.
-
-    *field_aliases* are the composite columns the legs projected the measure's
-    arguments into, in argument order, as allocated by :func:`composite_aliases`.
-    Each is qualified with *cte_name* so it resolves to the raw CTE column rather
-    than any sibling SELECT alias (see ``_substitute_outer_refs`` for the
-    alias-shadowing rationale).
-    """
-    parts: list[Expr] = [
-        Cast(expr=ColumnRef(name=alias, table=cte_name), type_name="VARCHAR")
-        for alias in field_aliases
-    ]
-    concat: Expr = parts[0]
-    for part in parts[1:]:
-        concat = BinaryOp(
-            left=concat,
-            op="||",
-            right=BinaryOp(
-                left=Literal.string("|"),
-                op="||",
-                right=part,
-            ),
-        )
-    return FunctionCall(name=agg, args=[concat], distinct=distinct)
-
-
-def build_outer_paired_aggregate(
+def build_outer_multi_field_aggregate(
     measure: ResolvedMeasure,
     field_aliases: Sequence[str],
     cte_name: str,
 ) -> Expr:
-    """Rebuild a two-column statistical aggregate over the composite CTE.
+    """Rebuild an aggregate of several columns over the composite CTE.
 
-    ``CORR`` / ``COVAR_*`` / ``REGR_*`` read two values *per row*, so unlike a
-    tuple count they cannot be folded into one concatenated argument. They do
-    not need to be: the legs already project each argument as a column of its
-    own, so the outer query re-applies the aggregate over the pair directly.
+    The legs project each argument as a column of its own (*field_aliases*, in
+    argument order, from :func:`composite_aliases`), so the aggregate is
+    re-applied to those columns, and the dialect renders it as it renders the
+    single-fact one: how a tuple is counted, or ``CORR`` read, is decided there
+    and nowhere else. Each column is qualified with *cte_name* so it resolves to
+    the CTE's rather than any sibling SELECT alias.
 
-    Rows the sibling legs contribute carry NULL in both columns, and these
-    aggregates ignore any row where an argument is NULL. What is left is exactly
-    the row set the single-fact plan aggregates, so the multi-fact result equals
-    the single-fact one rather than approximating it.
+    Rows the sibling legs contribute carry NULL in every argument, and an
+    aggregate of several columns leaves out a row where one is NULL. What is left
+    is exactly the row set the single-fact plan aggregates.
 
-    Valid only where one leg owns both arguments; :class:`~orionbelt.compiler
-    .cfl.UnsupportedAggregationForCFLError` refuses the rest before they get
-    here, since no row would carry a complete pair.
+    Valid only where one leg owns every argument of a two-column statistic;
+    :class:`~orionbelt.compiler.cfl.UnsupportedAggregationForCFLError` refuses
+    the rest before they get here, since no row would carry a complete pair.
     """
+    assert isinstance(measure.aggregate, FunctionCall)
     agg, distinct = outer_aggregation(measure)
+    kinds = measure.aggregate.argument_types
+    types = kinds or [None] * len(field_aliases)
     return FunctionCall(
         name=agg,
-        args=[ColumnRef(name=alias, table=cte_name) for alias in field_aliases],
+        args=[
+            ColumnRef(name=alias, table=cte_name, abstract_type=kind)
+            for alias, kind in zip(field_aliases, types, strict=True)
+        ],
         distinct=distinct,
+        argument_types=kinds,
     )
+
+
+def multi_field_arguments(
+    measure: ResolvedMeasure, dialect: Dialect | None
+) -> list[tuple[Expr, bool]]:
+    """What the legs project for the arguments of an aggregate of several columns,
+    and whether it is converted to text: a field of a counted tuple as the dialect
+    compares it, which any union takes too, and any other argument as it is."""
+    call = measure.aggregate
+    assert isinstance(call, FunctionCall)
+    if dialect is None or call.name != "COUNT" or not call.argument_types:
+        return [(argument, False) for argument in call.args]
+    fields = [
+        dialect.tuple_field(argument, kind)
+        for argument, kind in zip(call.args, call.argument_types, strict=True)
+    ]
+    return [(field, field is not own) for field, own in zip(fields, call.args, strict=True)]
 
 
 def build_outer_measure_expr(
@@ -782,7 +773,7 @@ def build_outer_measure_expr(
 
     Which composite columns a measure occupies depends on its shape: a
     multi-field aggregate is spread over one column per argument and has to be
-    rebuilt by concatenating them, while everything else re-aggregates its single
+    rebuilt over them, while everything else re-aggregates its single
     column. Only :func:`composite_aliases` knows the column names, so the choice
     belongs here rather than at each call site.
 
@@ -794,14 +785,9 @@ def build_outer_measure_expr(
     database rejected outright.
     """
     if is_multi_field(measure):
-        field_aliases = aliases.multi_field[measure.name]
-        # Two-column statistics keep their arguments apart; a tuple count folds
-        # them into one string. Both read the same per-argument columns.
-        if measure.aggregation.lower() in TWO_COLUMN_AGGREGATIONS:
-            rebuilt: Expr = build_outer_paired_aggregate(measure, field_aliases, cte_name)
-        else:
-            agg, distinct = outer_aggregation(measure)
-            rebuilt = build_outer_concat_count(field_aliases, agg, distinct, cte_name)
+        rebuilt: Expr = build_outer_multi_field_aggregate(
+            measure, aliases.multi_field[measure.name], cte_name
+        )
     else:
         rebuilt = build_outer_aggregate(measure, cte_name, aliases.within_group)
         flag = aliases.first_flags.get(measure.name)

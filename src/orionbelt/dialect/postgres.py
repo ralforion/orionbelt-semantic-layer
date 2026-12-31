@@ -6,7 +6,14 @@
 
 from __future__ import annotations
 
-from orionbelt.ast.nodes import Cast, Expr, FunctionCall, Literal, OrderByItem, Unnest
+from orionbelt.ast.nodes import (
+    Cast,
+    Expr,
+    FunctionCall,
+    Literal,
+    OrderByItem,
+    Unnest,
+)
 from orionbelt.dialect.base import (
     Dialect,
     DialectCapabilities,
@@ -16,6 +23,11 @@ from orionbelt.dialect.base import (
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.semantic import TimeGrain
 from orionbelt.models.types import DecimalType, OBMLType
+
+#: The types whose values a row compares. Any other column may be ``json``.
+_COMPARED_TYPES = frozenset(
+    {"int", "float", "decimal", "date", "time", "time_tz", "timestamp", "timestamp_tz", "boolean"}
+)
 
 
 @DialectRegistry.register
@@ -317,6 +329,15 @@ class PostgresDialect(Dialect):
             ob = ", ".join(self.compile_order_by(o) for o in order_by)
             inner += f" ORDER BY {ob}"
         return f"STRING_AGG({inner})"
+
+    def _tuple_key(self, args: list[Expr]) -> str:
+        """A row value, compared field by field."""
+        return f"ROW({', '.join(map(self.compile_expr, args))})"
+
+    def tuple_field(self, value: Expr, kind: str | None) -> Expr:
+        """As text, unless it is a type a row compares: ``json`` has no equality,
+        and a model may declare such a column ``string`` too."""
+        return value if kind in _COMPARED_TYPES else self._as_text_expr(value)
 
     def current_date_sql(self) -> str:
         return "CURRENT_DATE"

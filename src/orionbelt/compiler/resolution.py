@@ -3587,6 +3587,7 @@ class QueryResolver:
         numeric_output = _reads_a_number(measure, ctx.model)
 
         args: list[Expr] = []
+        argument_types: list[str | None] = []
         if measure.columns:
             for ref in measure.columns:
                 obj_name = ref.view or ""
@@ -3603,8 +3604,10 @@ class QueryResolver:
                     if numeric_output:
                         col_expr = _flag_as_number(col_expr)
                     args.append(col_expr)
+                    argument_types.append(obj.columns[col_name].abstract_type.value)
                 else:
                     args.append(ColumnRef(name=col_name, table=obj_name))
+                    argument_types.append(None)
         if not args:
             args = [Literal.number(1)]
         # A federated leg's sum of squares squares each value it sums.
@@ -3628,6 +3631,7 @@ class QueryResolver:
             distinct=distinct,
             order_by=order_by,
             separator=separator,
+            argument_types=argument_types if len(args) > 1 else [],
         )
         return self._apply_measure_default(
             measure, _with_percentile(measure, self._apply_measure_filters(ctx, measure, result))
