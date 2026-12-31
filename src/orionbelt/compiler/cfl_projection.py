@@ -459,6 +459,8 @@ def build_outer_aggregate(
     """
     agg, distinct = outer_aggregation(measure)
     source = measure.aggregate if isinstance(measure.aggregate, FunctionCall) else None
+    kinds = source.argument_types if source is not None else []
+    value = ColumnRef(name=measure.name, table=cte_name, abstract_type=kinds[0] if kinds else None)
     order_by: list[OrderByItem] = []
     if source is not None and source.order_by:
         # A self-ordering aggregate orders by the very column it aggregates.
@@ -469,16 +471,17 @@ def build_outer_aggregate(
         # support perfectly well on the single-fact path.
         order_by = [
             OrderByItem(
-                expr=ColumnRef(
-                    name=(measure.name if is_self_ordered(measure) else wg_aliases[measure.name]),
-                    table=cte_name,
+                expr=(
+                    value
+                    if is_self_ordered(measure)
+                    else ColumnRef(name=wg_aliases[measure.name], table=cte_name)
                 ),
                 desc=source.order_by[0].desc,
             )
         ]
     return FunctionCall(
         name=agg,
-        args=[ColumnRef(name=measure.name, table=cte_name)],
+        args=[value],
         distinct=distinct,
         order_by=order_by,
         separator=source.separator if source is not None else None,

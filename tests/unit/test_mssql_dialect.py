@@ -275,6 +275,74 @@ measures:
         assert sql.count("CAST(NULL AS BIT) AS [Values") == columns
         assert "SELECT [F].[x] AS [Values" in sql
 
+    @pytest.mark.parametrize("filtered", [False, True])
+    @pytest.mark.parametrize(
+        ("kind", "aggregation", "result", "sql"),
+        [
+            ("boolean", "min", "boolean", "MIN(CAST({x} AS INT))"),
+            ("boolean", "max", "float", "MAX(CAST({x} AS INT))"),
+            ("boolean", "any_value", "boolean", "MAX(CAST({x} AS INT))"),
+            ("boolean", "stddev", "float", "STDEV(CAST({x} AS INT))"),
+            ("float", "listagg", "string", "ELSE {x} END, 3)"),
+            ("date", "listagg", "string", "CONVERT(NVARCHAR(MAX), {x}, 121)"),
+        ],
+    )
+    def test_an_aggregate_beside_another_fact_knows_its_type(
+        self, kind: str, aggregation: str, result: str, sql: str, filtered: bool
+    ) -> None:
+        """It reads the column of a union there. Without its type a ``BIT`` was
+        refused (error 8117), and a float was written with six digits."""
+        where = (
+            "{column: {dataObject: F, column: K}, operator: equals, "
+            "values: [{dataType: int, valueInt: 1}]}"
+        )
+        yaml = f"""
+version: 1.0
+dataObjects:
+  F:
+    code: f
+    columns:
+      X: {{code: x, abstractType: {kind}}}
+      K: {{code: k, abstractType: int}}
+  G: {{code: g, columns: {{N: {{code: n, abstractType: int}}}}}}
+measures:
+  Value:
+    columns: [{{dataObject: F, column: X}}]
+    aggregation: {aggregation}
+    resultType: {result}
+    filters: [{where if filtered else ""}]
+  Other: {{columns: [{{dataObject: G, column: N}}], aggregation: sum, resultType: int}}
+"""
+        raw, source_map = TrackedLoader().load_string(yaml)
+        model, resolution = ReferenceResolver().resolve(raw, source_map)
+        assert resolution.valid, resolution.errors
+        compiled = _compile({"select": {"measures": ["Value", "Other"]}}, model)
+        assert sql.format(x="[composite_01].[Value]") in compiled
+
+    @pytest.mark.parametrize(
+        "spelling", ['expression: "{[F].[X]}"', "columns: [{dataObject: F, column: X}]"]
+    )
+    def test_a_list_of_an_expression_beside_another_fact(self, spelling: str) -> None:
+        """The union carries what an expression lists as text: no float to write."""
+        yaml = f"""
+version: 1.0
+dataObjects:
+  F: {{code: f, columns: {{X: {{code: x, abstractType: float}}}}}}
+  G: {{code: g, columns: {{N: {{code: n, abstractType: int}}}}}}
+measures:
+  Value: {{{spelling}, aggregation: listagg, resultType: string}}
+  Other: {{columns: [{{dataObject: G, column: N}}], aggregation: sum, resultType: int}}
+"""
+        raw, source_map = TrackedLoader().load_string(yaml)
+        model, resolution = ReferenceResolver().resolve(raw, source_map)
+        assert resolution.valid, resolution.errors
+        compiled = _compile({"select": {"measures": ["Value", "Other"]}}, model)
+        legs, _, outer = compiled.partition("\n)\nSELECT")
+        assert ("3)" in legs, "3)" in outer) == (
+            ("expression" in spelling),
+            ("columns" in spelling),
+        )
+
     def test_a_null_text_widens_no_column(self) -> None:
         """In a union, ``NVARCHAR`` would make a ``VARCHAR`` column one."""
         null = Cast(expr=Literal.null(), type_name="string")
