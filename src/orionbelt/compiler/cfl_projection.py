@@ -355,18 +355,6 @@ def resolve_owning_leg_cast_type(
     return resolve_union_alignment_type(measure, model, dialect)
 
 
-def value_in_leg(measure: ResolvedMeasure, value: Expr, dialect: Dialect) -> Expr:
-    """*value* as the leg that owns *measure* projects it for this engine's aggregate
-    outside the union. A list ordered by its own numbers keeps them: as text, 10
-    comes before 9."""
-    call = measure.aggregate
-    if not isinstance(call, FunctionCall):
-        return value
-    if is_self_ordered(measure) and _argument_kind(measure, 0) in _NUMERIC_KINDS:
-        return value
-    return dialect.value_in_leg(call, value)
-
-
 def outer_aggregation(measure: ResolvedMeasure) -> tuple[str, bool]:
     """The SQL aggregate name and ``DISTINCT`` flag to re-apply outside the union.
 

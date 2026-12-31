@@ -37,6 +37,8 @@ measures:
     resultType: string
     withinGroup: {column: {dataObject: F, column: X}, order: ASC}
   Documents: {columns: [{dataObject: F, column: J}], aggregation: count_distinct, resultType: int}
+  Texts Counted:
+    {columns: [{dataObject: F, column: T}], aggregation: count_distinct, resultType: int}
   Document Rows: {columns: [{dataObject: F, column: J}], aggregation: count, resultType: int}
   Other: {columns: [{dataObject: G, column: N}], aggregation: sum, resultType: int}
   Third: {columns: [{dataObject: H, column: M}], aggregation: sum, resultType: int}
@@ -79,14 +81,18 @@ def test_a_listed_float_expression_keeps_its_digits_on_sql_server() -> None:
     assert ", 3)" not in outer
 
 
-def test_postgres_lists_text() -> None:
-    """``STRING_AGG`` takes nothing else, and a declared string may be a ``uuid``.
-    Numbers a list is ordered by stay numbers: as text, 10 comes before 9."""
-    assert 'CAST("F"."t" AS VARCHAR) AS "Texts"' in _sql("postgres", "Texts", "Other")
-    assert '"F"."x" AS "Ordered"' in _sql("postgres", "Ordered", "Other")
+def test_postgres_lists_text_in_the_order_of_the_values() -> None:
+    """``STRING_AGG`` takes nothing else, and as text 10 comes before 9."""
+    for others in ((), ("Other",)):
+        sql = " ".join(_sql("postgres", "Ordered", *others).split())
+        column = '"composite_01"."Ordered"' if others else '"F"."x"'
+        assert f"STRING_AGG(CAST({column} AS TEXT), ',' ORDER BY {column} ASC)" in sql
 
 
-def test_postgres_counts_distinct_json_as_text() -> None:
-    """``json`` has no equality; a plain count needs none."""
-    assert 'CAST("F"."j" AS VARCHAR) AS "Documents"' in _sql("postgres", "Documents", "Other")
-    assert '"F"."j" AS "Document Rows"' in _sql("postgres", "Document Rows", "Other")
+def test_postgres_reads_the_type_of_a_distinct_json_at_run_time() -> None:
+    """``json`` has no equality and ``jsonb`` its own, and the model tells neither."""
+    for measure, column in (("Documents", "j"), ("Texts Counted", "t")):
+        sql = _sql("postgres", measure, "Other")
+        assert f'CAST(pg_typeof("F"."{column}") AS TEXT) = \'json\'' in sql
+    for measure in ("Document Rows", "Column"):
+        assert "pg_typeof" not in _sql("postgres", measure, "Other")

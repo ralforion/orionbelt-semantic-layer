@@ -6,10 +6,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from orionbelt.ast.nodes import (
+    BinaryOp,
+    CaseExpr,
     Cast,
+    ColumnRef,
     Expr,
     FunctionCall,
+    IsNull,
     Literal,
     OrderByItem,
     Unnest,
@@ -28,6 +34,11 @@ from orionbelt.models.types import DecimalType, OBMLType
 _COMPARED_TYPES = frozenset(
     {"int", "float", "decimal", "date", "time", "time_tz", "timestamp", "timestamp_tz", "boolean"}
 )
+
+
+#: The abstract types a model may declare a ``json`` column as.
+_MAY_BE_JSON = frozenset({"json", "string"})
+_NUMBERS = frozenset({"int", "float", "decimal"})
 
 
 @DialectRegistry.register
@@ -79,12 +90,22 @@ class PostgresDialect(Dialect):
     untyped_union_nulls_resolve = False
 
     def value_in_leg(self, call: FunctionCall, value: Expr) -> Expr:
-        """``STRING_AGG`` takes text only, and ``json`` has no equality to tell two
-        values apart by."""
+        """``json`` has no equality to tell two values apart by, and a model declares
+        it as it does a ``jsonb``, which has, or a string. So the type is read at run
+        time: a row compares its field by the type it has, and a ``json`` is text."""
         told_apart = call.name == "COUNT" and call.distinct
-        if call.name == "LISTAGG" or (told_apart and call.argument_types == ["json"]):
-            return Cast(expr=value, type_name="string")
-        return value
+        if not told_apart or _MAY_BE_JSON.isdisjoint(call.argument_types):
+            return value
+        is_json = BinaryOp(
+            left=self._as_text_expr(FunctionCall(name="pg_typeof", args=[value])),
+            op="=",
+            right=Literal.string("json"),
+        )
+        text = FunctionCall(name="ROW", args=[self._as_text_expr(value)])
+        own = FunctionCall(name="ROW", args=[value])
+        row = CaseExpr(when_clauses=[(is_json, text)], else_clause=own)
+        # A row of a NULL is not NULL.
+        return CaseExpr(when_clauses=[(IsNull(expr=value, negated=True), row)])
 
     def render_obml_type(self, obml_type: OBMLType) -> str:
         if isinstance(obml_type, DecimalType):
@@ -327,12 +348,25 @@ class PostgresDialect(Dialect):
         order_by: list[OrderByItem],
         separator: str | None,
     ) -> str:
-        """PostgreSQL: STRING_AGG([DISTINCT] col, sep [ORDER BY ...])."""
-        sep = separator if separator is not None else ","
-        col_sql = self.compile_expr(args[0]) if args else "''"
+        """PostgreSQL: STRING_AGG([DISTINCT] CAST(col AS TEXT), sep [ORDER BY ...]).
+
+        It takes text only. A list is ordered by the value, not its text, which puts
+        10 before 9. ``DISTINCT`` has to be ordered by what it lists, so a distinct
+        list ordered by its own numbers is an array of them, joined.
+        """
+        sep = self.quote_string_literal(separator if separator is not None else ",")
+        value = args[0] if args else Literal.string("")
+        listed = self._as_text_expr(value)
+        if distinct and any(o.expr == value for o in order_by):
+            if isinstance(value, ColumnRef) and value.abstract_type in _NUMBERS:
+                number = self.compile_expr(value)
+                keys = ", ".join(self.compile_order_by(o) for o in order_by)
+                array = f"ARRAY_AGG(DISTINCT {number} ORDER BY {keys})"
+                # The filter leaves a list of nothing NULL, as STRING_AGG does.
+                return f"ARRAY_TO_STRING({array} FILTER (WHERE {number} IS NOT NULL), {sep})"
+            order_by = [replace(o, expr=listed) if o.expr == value else o for o in order_by]
         distinct_sql = "DISTINCT " if distinct else ""
-        escaped_sep = self.quote_string_literal(sep)[1:-1]
-        inner = f"{distinct_sql}{col_sql}, '{escaped_sep}'"
+        inner = f"{distinct_sql}{self.compile_expr(listed)}, {sep}"
         if order_by:
             ob = ", ".join(self.compile_order_by(o) for o in order_by)
             inner += f" ORDER BY {ob}"

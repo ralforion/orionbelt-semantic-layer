@@ -28,6 +28,7 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
     - a decimal column to ten places on most engines, and a decimal expression to a whole number, so different values counted as one;
     - an `int` column to 32 bits on DuckDB and Postgres, among others, which refuse a larger value;
     - a text or date expression to a number, which failed.
+- **Postgres lists numbers, dates and other values that are not text.** A `listagg` over them failed (`function string_agg(numeric, unknown) does not exist`).
 - **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long list ran out of stack: a query with 300 filters failed on Oracle, one with 400 on MySQL. They are now written in one pass, and a query takes at least 600 filters on every engine. Close to 1,000 can still fail in other steps.
 
 ## [3.4.0] - 2026-12-29

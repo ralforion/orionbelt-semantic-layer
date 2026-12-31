@@ -1047,8 +1047,8 @@ class CFLPlanner:
                     own_type_name = self._resolve_owning_leg_cast_type(m, model, dialect)
                     if own_type_name:
                         own_expr = Cast(expr=own_expr, type_name=own_type_name)
-                    if dialect is not None:
-                        own_expr = cfl_projection.value_in_leg(m, own_expr, dialect)
+                    if dialect is not None and isinstance(m.aggregate, FunctionCall):
+                        own_expr = dialect.value_in_leg(m.aggregate, own_expr)
                     leg_builder.select(AliasedExpr(expr=own_expr, alias=m.name))
                     # An ordered aggregate's sort key rides along as its own
                     # column so the outer re-aggregation can order by it.
