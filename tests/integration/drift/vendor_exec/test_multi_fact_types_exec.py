@@ -158,3 +158,60 @@ def test_an_aggregate_is_the_same_beside_another_fact(
     vendor: str, request: pytest.FixtureRequest
 ) -> None:
     _assert_same_beside_another_fact(request.getfixturevalue(f"vendor_{vendor}"))
+
+
+NATIVE_TYPES = {
+    "uuid": ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"),
+    "jsonb": ('{"a": 1}', '{"a": 2}'),
+    "inet": ("10.0.0.1", "10.0.0.2"),
+    "integer": ("1", "2"),
+    "numeric(40, 20)": ("1.00000000000000000001", "1.00000000000000000002"),
+}
+
+
+@pytest.mark.parametrize("native", NATIVE_TYPES)
+@pytest.mark.parametrize("place", [0, 1, 2])
+def test_postgres_counts_a_native_type(
+    vendor_postgres: VendorTarget, native: str, place: int
+) -> None:
+    """The model declares a string or a number, and the NULLs beside the value take
+    the type it has, wherever its fact stands among the others."""
+    one, two = NATIVE_TYPES[native]
+    rows = [(1, one), (2, two), (3, two)]
+    _create(vendor_postgres, "native_values", [("id", 2), ("val", native)], rows)
+    _create(vendor_postgres, "native_others", [("id", 2)], [(1,), (2,)])
+    number = native.startswith(("integer", "numeric"))
+    # A written text beside a number is a number to Postgres.
+    zero = "CASE WHEN {[V].[Val]} IS NULL THEN ''0'' ELSE {[V].[Val]} END"
+    values = {"Column": "{[V].[Val]}"} | ({"Case": zero} if number else {})
+    measures = "".join(
+        f"  {name} {how}: {{expression: '{value}', aggregation: {how}, resultType: int}}\n"
+        for name, value in values.items()
+        for how in ("count", "count_distinct")
+    )
+    yaml = f"""
+version: 1.0
+dataObjects:
+  V:
+    code: native_values
+    columns: {{Val: {{code: val, abstractType: {"decimal" if number else "string"}}}}}
+  A: {{code: native_others, columns: {{Id: {{code: id, abstractType: int}}}}}}
+  B: {{code: native_others, columns: {{Id: {{code: id, abstractType: int}}}}}}
+measures:
+  Sum A: {{columns: [{{dataObject: A, column: Id}}], aggregation: sum, resultType: int}}
+  Sum B: {{columns: [{{dataObject: B, column: Id}}], aggregation: sum, resultType: int}}
+{measures}"""
+    raw, source_map = TrackedLoader().load_string(yaml)
+    model, resolution = ReferenceResolver().resolve(raw, source_map)
+    assert resolution.valid, resolution.errors
+    for value in values:
+        names = ["Sum A", "Sum B"]
+        names[place:place] = [f"{value} count", f"{value} count_distinct"]
+        query = QueryObject.model_validate({"select": {"measures": names}})
+        (row,) = _run(vendor_postgres, model, query)
+        assert {name: int(row[name.lower()]) for name in names} == {
+            "Sum A": 3,
+            "Sum B": 3,
+            f"{value} count": 3,
+            f"{value} count_distinct": 2,
+        }

@@ -2952,7 +2952,8 @@ def test_a_leg_projects_every_argument_of_the_measure_it_owns(
     )
     # The owning leg supplies the argument rather than padding it away.
     assert '"Return Corr__f1"' in multi.sql
-    assert 'NULL AS "Return Corr__f1"' not in multi.sql.replace("CAST(", "")
+    (owner,) = [leg for leg in multi.sql.split("UNION ALL") if 'FROM "main"."returns"' in leg]
+    assert 'NULL AS "Return Corr__f1"' not in owner
     single = _compile(
         {"select": {"dimensions": ["Year"], "measures": ["Return Corr"]}}, yaml_text, dialect
     )

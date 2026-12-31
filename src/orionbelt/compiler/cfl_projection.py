@@ -26,7 +26,6 @@ from orionbelt.ast.nodes import (
     Literal,
     OrderByItem,
 )
-from orionbelt.compiler.expr_kind import expression_kind
 from orionbelt.compiler.expr_rewrite import (
     collect_column_refs,
     collect_referenced_tables,
@@ -113,45 +112,6 @@ def _source_column(ref: DataColumnRef, model: SemanticModel) -> DataObjectColumn
     return obj.columns.get(ref.column) if obj and ref.column else None
 
 
-def _sort_key_column(measure: ResolvedMeasure, model: SemanticModel) -> DataObjectColumn | None:
-    model_measure = model.effective_measures.get(measure.name)
-    if model_measure is None or model_measure.within_group is None:
-        return None
-    return _source_column(model_measure.within_group.column, model)
-
-
-def resolve_sort_key_type(
-    measure: ResolvedMeasure, model: SemanticModel, dialect: Dialect | None = None
-) -> str | None:
-    """The type of the NULL pads of *measure*'s sort-key column, or ``None`` for
-    bare ones.
-
-    Bare wherever the engine gives a union column of leading NULLs the type of
-    the leg with a value (``Dialect.untyped_union_nulls_resolve``), since a
-    typed pad can only be a guess from the model: cast to it, a DateTime64
-    key lost its milliseconds on ClickHouse and a double of 1e-25 its value in
-    a decimal, and the winning row changed. The owning leg's key is never
-    cast, for the same reason.
-
-    Postgres resolves leading NULLs as text (``UNION types text and bigint
-    cannot be matched``), so there the pads are typed as the key aligns: an
-    integer key on BIGINT, a fractional one on its declared width or the wide
-    decimal, anything else on its own type. Postgres then unifies to the key's
-    own type (numeric with numeric is plain numeric; a numeric pad with a
-    double is a double), where a FLOAT pad had made an exact decimal key a
-    double and tied 9007199254740993 with 9007199254740992.
-    """
-    if dialect is None or dialect.untyped_union_nulls_resolve:
-        return None
-    column = _sort_key_column(measure, model)
-    if column is None:
-        return None
-    kind = column.abstract_type.value
-    if kind not in _NUMERIC_KINDS:
-        return kind
-    return _numeric_alignment(kind, column, dialect)
-
-
 def resolve_null_type_for_field(
     measure: ResolvedMeasure,
     field_idx: int,
@@ -175,18 +135,16 @@ def resolve_null_type_for_field(
     * **Raw values** (COUNT / COUNT_DISTINCT / LISTAGG, and every aggregate of
       several columns): the legs project the value as it is, and it has to
       reach the aggregate as it is, or two values become one. The NULL beside it
-      is bare wherever that takes the value's type (:func:`_raw_value_pad`).
+      is bare, and takes the value's type
+      (:func:`~orionbelt.compiler.union_nulls.type_leading_nulls`).
     """
     model_measure = model.effective_measures.get(measure.name)
     if not model_measure:
         return None
-    columns = [_source_column(ref, model) for ref in model_measure.columns]
-    if len(columns) > 1:
-        column = columns[field_idx] if field_idx < len(columns) else None
-        return _raw_value_pad(measure, field_idx, column, dialect)
-    column = columns[0] if columns else None
-    if (model_measure.aggregation or "").lower() in _RAW_VALUE_AGGREGATIONS:
-        return _raw_value_pad(measure, 0, column, dialect)
+    refs = model_measure.columns
+    if len(refs) > 1 or (model_measure.aggregation or "").lower() in _RAW_VALUE_AGGREGATIONS:
+        return None
+    column = _source_column(refs[0], model) if refs else None
     # A value that is not a number at all. A text or temporal one aggregated by
     # min / max / first / last / mode keeps its own type; aligned on the numeric
     # default it was cast to FLOAT, which no engine does to a string or a date.
@@ -212,24 +170,6 @@ def _argument_kind(
     kinds = call.argument_types if isinstance(call, FunctionCall) else []
     declared = column.abstract_type.value if column else None
     return (kinds[index] if index < len(kinds) else None) or declared
-
-
-def _raw_value_pad(
-    measure: ResolvedMeasure, index: int, column: DataObjectColumn | None, dialect: Dialect | None
-) -> str | None:
-    """The type of the NULL beside a value its leg projects as it is, ``None`` for a
-    bare one: that takes the type of the value, and no guess narrows it. Postgres
-    reads two leading ones as text, so there a number is a wide one, and the union
-    the type of both (see :func:`resolve_sort_key_type`)."""
-    if dialect is not None and dialect.untyped_union_nulls_resolve:
-        return None
-    kind = _argument_kind(measure, index, column)
-    call = measure.aggregate
-    if kind is None and isinstance(call, FunctionCall) and index < len(call.args):
-        kind = expression_kind(call.args[index])
-    if dialect is None or kind is None or kind not in _NUMERIC_KINDS:
-        return kind
-    return _numeric_alignment(kind, column, dialect)
 
 
 #: Abstract types whose legs align on a number: an integer on BIGINT, a
@@ -413,6 +353,18 @@ def resolve_owning_leg_cast_type(
         ):
             return None
     return resolve_union_alignment_type(measure, model, dialect)
+
+
+def value_in_leg(measure: ResolvedMeasure, value: Expr, dialect: Dialect) -> Expr:
+    """*value* as the leg that owns *measure* projects it for this engine's aggregate
+    outside the union. A list ordered by its own numbers keeps them: as text, 10
+    comes before 9."""
+    call = measure.aggregate
+    if not isinstance(call, FunctionCall):
+        return value
+    if is_self_ordered(measure) and _argument_kind(measure, 0) in _NUMERIC_KINDS:
+        return value
+    return dialect.value_in_leg(call, value)
 
 
 def outer_aggregation(measure: ResolvedMeasure) -> tuple[str, bool]:

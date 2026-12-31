@@ -78,6 +78,14 @@ class PostgresDialect(Dialect):
 
     untyped_union_nulls_resolve = False
 
+    def value_in_leg(self, call: FunctionCall, value: Expr) -> Expr:
+        """``STRING_AGG`` takes text only, and ``json`` has no equality to tell two
+        values apart by."""
+        told_apart = call.name == "COUNT" and call.distinct
+        if call.name == "LISTAGG" or (told_apart and call.argument_types == ["json"]):
+            return Cast(expr=value, type_name="string")
+        return value
+
     def render_obml_type(self, obml_type: OBMLType) -> str:
         if isinstance(obml_type, DecimalType):
             p = min(obml_type.precision, self._MAX_DECIMAL_PRECISION)

@@ -225,12 +225,6 @@ class TestMultiFactKeys:
         query = QueryObject(select=QuerySelect(dimensions=["Ticker"], measures=["Bids", measure]))
         return CompilationPipeline().compile(query, model, dialect).sql
 
-    def test_decimal_key_keeps_its_declared_width(self) -> None:
-        """As FLOAT, 9007199254740993 tied with 9007199254740992 on Postgres."""
-        sql = self._sql("Last By Seq", "postgres")
-        assert 'CAST(NULL AS DECIMAL(20, 0)) AS "Last By Seq__wg"' in sql
-        assert "AS FLOAT" not in sql
-
     def test_instant_key_in_no_query_timezone(self) -> None:
         """Converted, a timestamp_tz key was a DATETIME on BigQuery beside TIMESTAMP pads,
         and ordered by wall-clock time, which repeats an hour where a zone falls back."""
@@ -239,10 +233,11 @@ class TestMultiFactKeys:
         assert "DATETIME" not in sql
 
     # DuckDB and Snowflake union by name, with no pads at all.
-    @pytest.mark.parametrize("dialect", ["bigquery", "clickhouse", "databricks"])
+    @pytest.mark.parametrize("dialect", ["bigquery", "clickhouse", "databricks", "postgres"])
     def test_bare_pads_and_an_uncast_key_where_nulls_resolve(self, dialect: str) -> None:
         """A typed pad is a guess from the model: cast to it, a DateTime64 key lost
-        its milliseconds on ClickHouse and a double of 1e-25 its value."""
+        its milliseconds on ClickHouse and a double of 1e-25 its value, and as
+        FLOAT 9007199254740993 tied with 9007199254740992 on Postgres."""
         sql = self._sql("Last By Seq", dialect)
         quote = "`" if dialect in ("bigquery", "databricks") else '"'
         alias = f"{quote}Last By Seq__wg{quote}"

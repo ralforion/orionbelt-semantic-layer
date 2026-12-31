@@ -938,6 +938,14 @@ class MSSQLDialect(TypedTemporalLiterals):
             result += f" WITHIN GROUP (ORDER BY {keys})"
         return result
 
+    def value_in_leg(self, call: FunctionCall, value: Expr) -> Expr:
+        """A listed expression's ``FLOAT`` or time, which :meth:`_text` knows by how
+        it is computed, and not as a column of the union."""
+        if call.name != "LISTAGG" or any(call.argument_types):
+            return value
+        written = self._is_float(value) or self._is_temporal(value)
+        return Cast(expr=value, type_name="string") if written else value
+
     def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """The tuple of *args* as one text, equal to another where each field is by
         the column's own collation: ``'a'``, ``'A'`` and ``'a '`` are one value.
