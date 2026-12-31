@@ -101,7 +101,7 @@ class Warehouse:
                 self.description = self.result.description
 
             def fetch_arrow_table(self) -> Any:
-                return self.result.fetch_arrow_table()
+                return self.result.to_arrow_table()
 
             def fetchall(self) -> list[tuple[Any, ...]]:
                 return list(self.result.fetchall())

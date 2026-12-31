@@ -15,6 +15,7 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ### Fixed
 
+- **A query that fails while its rows are read is an error on every engine.** On Oracle, a query that failed after its first rows had arrived could come back as a successful result without any rows, and be cached. On Postgres it was an error, with a message that did not name the cause.
 - **"The last 7 days" is no longer served from the cache.** A query that reads today is not cached, since its answer changes at midnight. The check missed the date in some queries, and until the cached result expired, the days of the first run were shown:
     - beside a `contains`, `starts_with`, `ends_with` or `like` filter on DuckDB, Dremio and Oracle;
     - in a query over several data sources, where one of them is DuckDB, Dremio or Oracle and another is BigQuery, ClickHouse, Databricks, MySQL or Snowflake;

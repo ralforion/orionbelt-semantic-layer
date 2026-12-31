@@ -344,6 +344,9 @@ class TestNativeErrors:
         cursor.execute("SELECT n FROM t")
         with pytest.raises(ob_oracle.OperationalError, match="DPY-4011"):
             fetch(cursor)
+        # Not "no more rows": nobody knows.
+        with pytest.raises(ob_oracle.ProgrammingError, match="run the query again"):
+            fetch(cursor)
 
     @pytest.mark.parametrize("method", ["commit", "rollback", "close"])
     def test_a_failed_connection_call(self, method: str) -> None:

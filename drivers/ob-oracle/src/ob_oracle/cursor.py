@@ -57,6 +57,8 @@ class _Result:
     def __init__(self, frames: Generator[Any, None, None]) -> None:
         self._frames = frames
         self._open = True
+        #: Whether a fetch raised: there is no telling the rows after that.
+        self._failed = False
         try:
             first = normalize(pa.table(next(frames)))
         except BaseException:
@@ -72,6 +74,15 @@ class _Result:
             raise ProgrammingError(
                 "This result was discarded: its cursor ran another statement or was closed."
             )
+        if self._failed:
+            raise ProgrammingError("Reading this result failed: run the query again.")
+
+    def _next_batch(self) -> pa.Table | None:
+        try:
+            return next(self._batches, None)
+        except BaseException:
+            self._failed = True
+            raise
 
     @public_errors()
     def take_batch(self) -> pa.Table | None:
@@ -79,7 +90,7 @@ class _Result:
         self._check_open()
         while self._current is not None:
             rest = self._current.slice(self._offset)
-            self._current = next(self._batches, None)
+            self._current = self._next_batch()
             self._offset = 0
             if rest.num_rows:
                 return rest
@@ -94,7 +105,7 @@ class _Result:
         while self._current is not None and (wanted is None or wanted > 0):
             available = self._current.num_rows - self._offset
             if available <= 0:
-                self._current = next(self._batches, None)
+                self._current = self._next_batch()
                 self._offset = 0
                 continue
             count = available if wanted is None else min(wanted, available)

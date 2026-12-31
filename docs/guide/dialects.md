@@ -131,6 +131,7 @@ What is different on SQL Server:
 | A decimal quotient is cut at six places, and an integer one at none | `/` divides as `FLOAT`. An average is computed with one place more than its type has, then rounded | `CAST([a] AS FLOAT) / NULLIF([b], 0)` |
 | It knows time zones by their Windows names | Write the IANA name, as for every engine; OrionBelt translates it. A Windows zone stands for several IANA zones that agree today, so a clock time of many years ago can differ from the other engines'. `Antarctica/Troll`, `CST6CDT`, `EST5EDT`, `MST7MDT` and `PST8PDT` have no Windows name and are refused | `queryTimezone: Europe/Berlin` is `W. Europe Standard Time` |
 | It names no time zone for its data | On a server running in UTC, as Azure SQL does, OrionBelt takes times without a zone as UTC. On any other server, set `DB_TIMEZONE` to the zone they were written in | `DB_TIMEZONE=Europe/Berlin` |
+| It has no `EXPLAIN` statement | The [plan endpoint](../api/endpoints.md) gives OrionBelt's own plan, without the database's | |
 | A query has at most 4,096 grouping sets | A `cube` of more than 12 dimensions is refused | |
 
 These are refused with an error that names them:

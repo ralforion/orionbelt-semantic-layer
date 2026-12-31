@@ -55,6 +55,8 @@ class Result:
         self._current: pa.Table | None = None
         self._offset = 0
         self._open = True
+        #: Whether a fetch raised: there is no telling the rows after that.
+        self._failed = False
         self._sql = sql
         self._unreported = unreported
         #: The error met while reading ahead, until it is raised: one at most.
@@ -104,9 +106,15 @@ class Result:
                 "This result was discarded: its cursor ran another statement, or the cursor "
                 "or its connection was closed."
             )
+        if self._failed:
+            raise ProgrammingError("Reading this result failed: run the query again.")
         while self._current is None or self._offset >= self._current.num_rows:
             self._current = None
-            self._current = self._next_page()
+            try:
+                self._current = self._next_page()
+            except BaseException:
+                self._failed = True
+                raise
             self._offset = 0
             if self._current is None:
                 return None
