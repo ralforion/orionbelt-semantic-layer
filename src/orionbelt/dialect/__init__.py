@@ -10,6 +10,7 @@ import orionbelt.dialect.clickhouse as _clickhouse  # noqa: F401
 import orionbelt.dialect.databricks as _databricks  # noqa: F401
 import orionbelt.dialect.dremio as _dremio  # noqa: F401
 import orionbelt.dialect.duckdb as _duckdb  # noqa: F401
+import orionbelt.dialect.mssql as _mssql  # noqa: F401
 import orionbelt.dialect.mysql as _mysql  # noqa: F401
 import orionbelt.dialect.oracle as _oracle  # noqa: F401
 import orionbelt.dialect.postgres as _postgres  # noqa: F401

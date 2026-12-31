@@ -122,10 +122,16 @@ def test_a_catalog_function_that_answers_a_boolean_is_a_condition() -> None:
     assert NUMBERS.compile_expr(call) == value
 
 
-@pytest.mark.parametrize("name", DialectRegistry.available())
-def test_every_engine_so_far_writes_a_condition_as_a_value(name: str) -> None:
+def test_sql_server_alone_has_no_boolean_values() -> None:
+    without = [
+        n for n in DialectRegistry.available() if not DialectRegistry.get(n).has_boolean_values
+    ]
+    assert without == ["mssql"]
+
+
+@pytest.mark.parametrize("name", sorted(set(DialectRegistry.available()) - {"mssql"}))
+def test_every_other_engine_writes_a_condition_as_a_value(name: str) -> None:
     dialect = DialectRegistry.get(name)
-    assert dialect.has_boolean_values
     for expr in (GREATER, FLAG, TRUE, UnaryOp("NOT", GREATER), BinaryOp(FLAG, "OR", GREATER)):
         assert dialect.compile_condition(expr) == dialect.compile_expr(expr)
 

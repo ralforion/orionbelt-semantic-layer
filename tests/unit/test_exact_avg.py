@@ -149,6 +149,9 @@ REWRITTEN = {
     "databricks": "MOD(",
     # Exact, but rounded at six places before the measure's cast rounds again.
     "snowflake": "MOD(",
+    # AVG of an integer is an integer, cut, and of a decimal cut at six places:
+    # averaged with one place more than the result has, which the cast rounds.
+    "mssql": "AVG(CAST([Charges].[qty] AS DECIMAL(38, 3)))",
 }
 # Postgres and MySQL are already exact, so their *expression* is left alone -
 # but their result type is still widened (#330), because an exact average the

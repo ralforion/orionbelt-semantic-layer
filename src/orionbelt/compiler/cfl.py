@@ -1021,7 +1021,7 @@ class CFLPlanner:
                             null_type = (
                                 "string"
                                 if as_text
-                                else self._resolve_null_type_for_field(m, i, model)
+                                else self._resolve_null_type_for_field(m, i, model, dialect)
                             )
                             null_expr: Expr = (
                                 Cast(Literal.null(), type_name=null_type)

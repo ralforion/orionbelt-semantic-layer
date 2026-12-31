@@ -45,9 +45,12 @@ def _reads_in_text(dialect: Dialect) -> re.Pattern[str]:
     reading anything, so a scan steps over it: a filter's value is data
     (:meth:`Dialect.quoted_text_pattern`).
     """
+    opens, closes = '["`]', '["`]'
+    if dialect.quote_identifier("a") == "[a]":  # elsewhere a subscript
+        opens, closes = r"\[", r"\]"
     read = (
-        r"""(?P<clause>\b(?:FROM|JOIN)\s+)(?P<quote>["`])(?P<name>[^"`\\]+)(?P=quote)"""
-        r"""(?!["`]|\s*\.)(?P<alias>\s+(?:AS\b|(?=["`])))?"""
+        rf"""(?P<clause>\b(?:FROM|JOIN)\s+){opens}(?P<name>[^"`\]\\]+){closes}"""
+        rf"""(?!{closes}|\s*\.)(?P<alias>\s+(?:AS\b|(?={opens})))?"""
     )
     return re.compile(f"{read}|{dialect.quoted_text_pattern()}", re.IGNORECASE | re.DOTALL)
 
@@ -99,7 +102,7 @@ def _tables(node: Any, scope: frozenset[str], reads: re.Pattern[str]) -> Iterato
             and isinstance(node.source, str)
             and node.source not in scope
         ):
-            yield node.source.strip('"`')
+            yield node.source.strip('"`[]')
         for f in fields(node):
             yield from _tables(getattr(node, f.name), scope, reads)
 

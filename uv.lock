@@ -2974,7 +2974,7 @@ dev = [
 
 [[package]]
 name = "osi-orionbelt"
-version = "0.10.0"
+version = "0.10.1"
 source = { editable = "packages/osi-orionbelt" }
 dependencies = [
     { name = "jsonschema" },

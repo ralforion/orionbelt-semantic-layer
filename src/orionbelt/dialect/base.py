@@ -279,6 +279,19 @@ class CrossColumnOrderNotSupportedError(UnsupportedAggregationError):
         )
 
 
+class IncompatibleListaggOrdersError(UnsupportedAggregationError):
+    """Raised when one query lists values in orders the engine cannot give at once."""
+
+    def __init__(self, dialect: str) -> None:
+        self.dialect = dialect
+        self.aggregation = "listagg"
+        Exception.__init__(
+            self,
+            f"Dialect '{dialect}' cannot order two LISTAGG measures of one query "
+            f"differently. Give them the same order, or ask for them in separate queries.",
+        )
+
+
 class UnsupportedNestedAccessError(Exception):
     """A dialect cannot unnest an array column in its FROM clause."""
 
@@ -316,6 +329,15 @@ class UnsupportedFunctionError(Exception):
         )
 
 
+class UnsupportedArgumentError(UnsupportedFunctionError):
+    """Raised when an engine has a function, and not for the argument given."""
+
+    def __init__(self, dialect: str, function: str, reason: str) -> None:
+        self.dialect = dialect
+        self.function = function
+        Exception.__init__(self, f"Dialect '{dialect}': '{function}' {reason}")
+
+
 class NestedConditionError(UnsupportedFunctionError):
     """Conditions compared as values too deep in each other, on an engine
     without a boolean type. Surfaced as the other unsupported cases are."""
@@ -329,6 +351,16 @@ class NestedConditionError(UnsupportedFunctionError):
             f"a condition with another more than {_MAX_NESTED_CONDITIONS} levels deep. Write it "
             f"with AND, OR and NOT.",
         )
+
+
+class UnsupportedTimeZoneError(UnsupportedFunctionError):
+    """A time zone the engine has no name for. Surfaced as the other unsupported
+    cases are."""
+
+    def __init__(self, dialect: str, zone: str) -> None:
+        self.dialect = dialect
+        self.function = "time zone"
+        Exception.__init__(self, f"Dialect '{dialect}' does not know the time zone '{zone}'.")
 
 
 class UnsupportedGroupingError(Exception):
@@ -1389,7 +1421,10 @@ class Dialect(ABC):
             backquoted = r"`(?:[^`\\]|(?s:\\.))*`"
         # MySQL reads ``5--3`` as a subtraction.
         line_comment = r"--(?=\s)[^\n]*" if self.name == "mysql" else r"--[^\n]*"
-        return "|".join([string, r'"(?:[^"]|"")*"', backquoted, line_comment, r"/\*(?s:.*?)\*/"])
+        # Elsewhere a bracket is a subscript, and what it holds is read.
+        bracketed = [r"\[(?:[^\]]|\]\])*\]"] if self.quote_identifier("a") == "[a]" else []
+        names = [r'"(?:[^"]|"")*"', backquoted, *bracketed]
+        return "|".join([string, *names, line_comment, r"/\*(?s:.*?)\*/"])
 
     def quote_string_literal(self, value: str) -> str:
         """*value* as a quoted string literal for this engine.
@@ -2996,13 +3031,20 @@ class Dialect(ABC):
         """
         return prev_sql
 
+    def union_null_type(self, abstract_type: str) -> str:
+        """The type of a NULL that stands in a union beside a column of
+        *abstract_type*, which keeps the column's own type."""
+        return abstract_type
+
     #: Whether ``COUNT(DISTINCT a, b)`` counts the distinct pairs, leaving out a
     #: row where one is NULL.
     counts_distinct_tuples: bool = False
 
-    def _compile_multi_field_count(self, args: list[Expr], distinct: bool) -> str:
-        """``COUNT`` of several columns: the rows where every one has a value, or
-        the distinct tuples of them."""
+    def _compile_multi_field_count(
+        self, args: list[Expr], distinct: bool, kinds: list[str | None]
+    ) -> str:
+        """``COUNT`` of several columns, of the abstract types *kinds*: the rows
+        where every one has a value, or the distinct tuples of them."""
         count = self._map_function_name("COUNT")
         if distinct and self.counts_distinct_tuples:
             return f"{count}(DISTINCT {', '.join(map(self.compile_expr, args))})"
@@ -3011,7 +3053,7 @@ class Dialect(ABC):
         )
         if not distinct:
             return f"{count}(CASE WHEN {present} THEN 1 END)"
-        return f"{count}(DISTINCT CASE WHEN {present} THEN {self._tuple_key(args)} END)"
+        return f"{count}(DISTINCT CASE WHEN {present} THEN {self._tuple_key(args, kinds)} END)"
 
     def tuple_field(self, value: Expr, kind: str | None) -> Expr:
         """*value*, of the abstract type *kind*, as a distinct count of tuples can
@@ -3020,7 +3062,7 @@ class Dialect(ABC):
         union."""
         return value
 
-    def _tuple_key(self, args: list[Expr]) -> str:
+    def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """The tuple of *args*, none of them NULL, as one value that no other tuple
         has. As text: ``|0`` stands between two fields, and a ``|`` in a field
         becomes ``|1``. Joined by ``|`` alone, ``('a|b', 'c')`` and
@@ -3425,9 +3467,10 @@ class Dialect(ABC):
                 # Multi-field COUNT: concatenate fields for portability
                 # (Snowflake overrides to use native multi-arg syntax)
                 if fname.upper() == "COUNT" and len(args) > 1:
-                    if distinct and kinds:
+                    kinds = kinds or [None] * len(args)
+                    if distinct:
                         args = [self.tuple_field(a, k) for a, k in zip(args, kinds, strict=True)]
-                    return self._compile_multi_field_count(args, distinct)
+                    return self._compile_multi_field_count(args, distinct, kinds)
                 # Portable scalar catalog (``models/functions.py``): a call the
                 # catalog defines is rendered per its pinned semantics rather
                 # than passed through. A wrong arity falls through to the

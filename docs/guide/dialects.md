@@ -16,6 +16,7 @@ OrionBelt compiles semantic queries into SQL for nine database dialects. Each di
 | Dremio | `dremio` | Data lakehouse with reduced function surface |
 | DuckDB / MotherDuck | `duckdb` | Embedded analytics engine with PostgreSQL-like syntax, QUALIFY, UNION ALL BY NAME |
 | MySQL | `mysql` | MySQL 8.0.17+ with backtick identifiers, DATE_FORMAT time grains, GROUP_CONCAT |
+| Microsoft SQL Server | `mssql` | SQL Server 2022 and later and Azure SQL Database, with `DATETRUNC` time grains and `TOP` for a limit. OrionBelt compiles SQL for it, and does not run queries on it yet ([SQL Server](#sql-server)) |
 | Oracle | `oracle` | Oracle Database 23ai and later, with `TRUNC` time grains and `FETCH NEXT` for a limit; the empty string is NULL ([Oracle](#oracle)) |
 | PostgreSQL | `postgres` | Standard PostgreSQL with strict GROUP BY |
 | Snowflake | `snowflake` | Cloud data warehouse with QUALIFY, semi-structured types |
@@ -96,6 +97,36 @@ What is different on Oracle:
 | A sum, minimum or maximum of a `NUMBER` has no width, and its driver reads it as a double | OrionBelt casts it back to a decimal. For a measure that returns its column's values (`min`, `max`, `first`) and for a federated query's sums, the width is the column's: declare `sqlPrecision` and `sqlScale` on every decimal column, or those arrive as doubles | `Amount: {code: AMOUNT, abstractType: decimal, sqlPrecision: 18, sqlScale: 2}` |
 | The session's time zone is the client machine's | OrionBelt does not read it. Set `DB_TIMEZONE` to the zone that times without a zone were written in | `DB_TIMEZONE=Europe/Berlin` |
 | No `UNNEST` | A [nested data object](model-format.md#nested-data-objects-nestedin) cannot take its rows from an array column. Declare `code` beside `nestedIn` to read a flattening view instead, as on Dremio | `code: V_CHARGE_LABELS` |
+
+### SQL Server
+
+The `mssql` dialect writes SQL for SQL Server 2022 and later, and for Azure SQL Database. OrionBelt compiles queries for it: there is no driver yet, so a query cannot be executed. The SQL was run on SQL Server 2022; Azure SQL Database has not been tested.
+
+What is different on SQL Server:
+
+| SQL Server | What it means for a model | Example |
+|---|---|---|
+| Its default collation ignores case | Filters with a pattern (`contains`, `like`, ...) and text functions match case, as on every other engine. `=`, `in`, sorting and grouping follow the column's collation | `Country = 'us'` finds `US`, and `US` and `us` are one group. For case to count, give the column a `_BIN2` or `_CS` collation |
+| It has no boolean value | A condition used as a value is `1`, `0` or NULL | `CASE WHEN ([a] = [b]) THEN 1 WHEN NOT ([a] = [b]) THEN 0 END` |
+| A decimal quotient is cut at six places, and an integer one at none | `/` divides as `FLOAT`. An average is computed with one place more than its type has, then rounded | `CAST([a] AS FLOAT) / NULLIF([b], 0)` |
+| It knows time zones by their Windows names | Write the IANA name, as for every engine; OrionBelt translates it. A Windows zone stands for several IANA zones that agree today, so a clock time of many years ago can differ from the other engines'. `Antarctica/Troll`, `CST6CDT`, `EST5EDT`, `MST7MDT` and `PST8PDT` have no Windows name and are refused | `queryTimezone: Europe/Berlin` is `W. Europe Standard Time` |
+| A query has at most 4,096 grouping sets | A `cube` of more than 12 dimensions is refused | |
+
+These are refused with an error that names them:
+
+| Not supported | What to do |
+|---|---|
+| `median`, `percentile_cont`, `percentile_disc`, `mode`, `first`, `last`, `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept` | Compute the value in a view, and read it as a column |
+| A filter with a regular expression (`regex`) | Filter with `contains`, `starts_with`, `ends_with` or `like` |
+| `listagg` with `distinct` | Leave `distinct` out |
+| Two `listagg` measures in one query whose `withinGroup` orders differ | Give them the same order, or ask for them in separate queries |
+| A `count_distinct` over two text columns of different collations is an error from SQL Server when the query runs | Give the columns one collation in a view |
+| `split_part` with a delimiter or a field number read from a column | Write both out: `split_part({Path}, '/', 2)` |
+| `split_part` with a field number above 100 | Compute the field in a view |
+| Functions nested in each other so deep that one becomes more than 100,000 characters of SQL, such as four `split_part` in each other | Compute a part of the expression in a view |
+| `position` of a text of more than 4,000 characters. One read from a column is an error from SQL Server when the query runs | `starts_with` and `ends_with` take a text of any length |
+
+The standard deviation or variance of a `FLOAT` column whose values are large and close together (10^9 + 0 to 9) can be 0, as SQL Server computes it. That of an integer or decimal column is exact: declare the column's type.
 
 ## Capabilities Matrix
 

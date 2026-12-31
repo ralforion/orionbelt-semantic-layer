@@ -30,7 +30,7 @@ from orionbelt.ast.nodes import ColumnRef, FunctionCall, Literal
 from orionbelt.dialect.base import UnsupportedAggregationError
 from orionbelt.dialect.registry import DialectRegistry
 
-STANDARD = ["duckdb", "postgres", "dremio", "oracle"]
+STANDARD = ["duckdb", "postgres", "dremio", "oracle", "mssql"]
 BACKSLASH = ["mysql", "clickhouse", "bigquery", "snowflake", "databricks"]
 
 
@@ -130,7 +130,9 @@ class TestDremioOutsideLatin1:
     def test_the_other_dialects_write_it_plainly(self) -> None:
         for dialect in STANDARD:
             if dialect != "dremio":
-                assert DialectRegistry.get(dialect).quote_string_literal("€") == "'€'"
+                # SQL Server reads '€' in the database's code page, N'€' as Unicode.
+                prefix = "N" if dialect == "mssql" else ""
+                assert DialectRegistry.get(dialect).quote_string_literal("€") == f"{prefix}'€'"
 
     def test_an_ascii_listagg_separator_is_written(self) -> None:
         dia = DialectRegistry.get("dremio")

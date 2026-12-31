@@ -1094,9 +1094,8 @@ class TestMySQLDialect:
 
     def test_a_distinct_count_of_several_columns_is_native(self, dialect: MySQLDialect) -> None:
         """Joined by ``CONCAT`` with nothing between, ``('a', 'bc')`` was ``('ab', 'c')``."""
-        sql = dialect._compile_multi_field_count(
-            [ColumnRef(name="a"), ColumnRef(name="b")], distinct=True
-        )
+        args: list[Expr] = [ColumnRef(name="a"), ColumnRef(name="b")]
+        sql = dialect.compile_expr(FunctionCall(name="COUNT", args=args, distinct=True))
         assert sql == "COUNT(DISTINCT `a`, `b`)"
 
     def test_registry_includes_mysql(self) -> None:

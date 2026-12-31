@@ -4,6 +4,10 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
 
 ## [Unreleased]
 
+### Added
+
+- **OrionBelt compiles queries for SQL Server.** The new `mssql` dialect writes SQL for SQL Server 2022 and later, and for Azure SQL Database. It compiles only: there is no driver yet, so a query cannot be executed. The SQL was run on SQL Server 2022 and not on Azure. A time zone is written by its IANA name, as for every engine, and translated to the Windows name SQL Server knows it by. Pattern filters and text functions match case, as on the other engines; `=`, sorting and grouping follow the column's collation. `median`, the percentiles, `mode`, `first`, `last`, `corr`, the covariances and the regression aggregates, regular expressions, `listagg` with `distinct`, two `listagg` measures in different orders, `split_part` with a computed delimiter or field number and a cube of more than 12 dimensions are refused. osi-orionbelt 0.10.1 accepts `mssql` as a model's dialect. See [SQL Server](https://ralforion.com/orionbelt-semantic-layer/guide/dialects/#sql-server).
+
 ### Changed
 
 - **Generated SQL has one `WITH`, at the top of the statement.** A `reaggregate` metric, a filter context's scan, and a sort by a measure the query does not select each brought a query with a `WITH` of its own, nested in a CTE or a derived table. Every such CTE now stands in the statement's one `WITH`, before the CTE that reads it, and takes a number where its name is in use (`base`, `base_2`). The rows are the same; the SQL is easier to read, and engines that refuse a nested `WITH` can take it. MySQL's date list of a period-over-period metric keeps its `WITH RECURSIVE`. The combining query over several data sources is unchanged. Cached results of the queries whose SQL changed are computed once more.
@@ -19,6 +23,7 @@ All notable changes to OrionBelt Semantic Layer are documented here. Releases be
     - `('a|b', 'c')` and `('a', 'b|c')` were one pair on BigQuery, ClickHouse, Databricks, Dremio, DuckDB and Postgres, and `('a', 'bc')` and `('ab', 'c')` were one on MySQL;
     - in a query with a measure of another fact, MySQL counted at most two pairs, and Oracle refused the SQL;
     - BigQuery and Databricks refused the SQL in every query, and ClickHouse where a column holds a NULL.
+- **A boolean can be summed or averaged beside a measure of another fact.** The query made the boolean a number and then a boolean again, which Postgres and DuckDB, among others, refuse to aggregate. A count over several columns with a boolean among them failed on Postgres in such a query.
 - **A query with hundreds of filters compiles on every engine.** Conditions joined by `AND` or `OR` were written one inside the other, and a long list ran out of stack: a query with 300 filters failed on Oracle, one with 400 on MySQL. They are now written in one pass, and a query takes at least 600 filters on every engine. Close to 1,000 can still fail in other steps.
 
 ## [3.4.0] - 2026-12-29

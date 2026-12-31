@@ -1932,6 +1932,7 @@
             "databricks",
             "dremio",
             "duckdb",
+            "mssql",
             "mysql",
             "oracle",
             "postgres",

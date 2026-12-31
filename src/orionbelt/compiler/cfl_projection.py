@@ -201,7 +201,9 @@ def resolve_null_type_for_field(
             ref = model_measure.columns[field_idx]
             obj = model.data_objects.get(ref.view) if ref.view else None
             if obj and ref.column in obj.columns:
-                return obj.columns[ref.column].abstract_type.value
+                return _raw_column_pad(
+                    _argument_kind(measure, field_idx, obj.columns[ref.column]), dialect
+                )
         return model_measure.result_type.value
     # A single column the legs project raw: a passthrough's, or one that is
     # not a number at all. A text or temporal value aggregated by min / max /
@@ -209,10 +211,10 @@ def resolve_null_type_for_field(
     # was cast to FLOAT, which no engine does to a string or a date.
     if len(model_measure.columns) == 1:
         column = _source_column(model_measure.columns[0], model)
-        if column is not None and (
-            is_passthrough_style or column.abstract_type.value not in _NUMERIC_KINDS
-        ):
-            return column.abstract_type.value
+        if column is not None:
+            kind = _argument_kind(measure, 0, column)
+            if is_passthrough_style or kind not in _NUMERIC_KINDS:
+                return _raw_column_pad(kind, dialect)
     # Numeric aggregates: align padding with the outer CAST target.
     if dialect is not None and len(model_measure.columns) <= 1:
         resolved = resolve_measure_data_type(model_measure, model.settings, model)
@@ -220,6 +222,19 @@ def resolve_null_type_for_field(
             return dialect.render_obml_type(resolved)
     # Fallback to measure result_type.
     return model_measure.result_type.value
+
+
+def _argument_kind(measure: ResolvedMeasure, index: int, column: DataObjectColumn) -> str:
+    """The abstract type of what *measure* aggregates: *column*'s, or ``int`` for a
+    boolean the resolver made a number. The union has to keep it one."""
+    call = measure.aggregate
+    kinds = call.argument_types if isinstance(call, FunctionCall) else []
+    return (kinds[index] if index < len(kinds) else None) or column.abstract_type.value
+
+
+def _raw_column_pad(kind: str, dialect: Dialect | None) -> str:
+    """The type of the NULL beside a column of *kind* that its leg projects as it is."""
+    return kind if dialect is None else dialect.union_null_type(kind)
 
 
 #: Abstract types whose legs align on a number: an integer on BIGINT, a
@@ -248,7 +263,7 @@ _RAW_COLUMN_AGGREGATIONS = frozenset({"count", "count_distinct", "listagg"})
 
 
 def _alignment_source(
-    model_measure: Measure, model: SemanticModel
+    measure: ResolvedMeasure, model_measure: Measure, model: SemanticModel
 ) -> tuple[str | None, DataObjectColumn | None]:
     """The numeric kind a measure's legs carry, and its source column if any.
 
@@ -277,7 +292,7 @@ def _alignment_source(
     column = obj.columns.get(ref.column) if obj and ref.column else None
     if column is None:
         return None, None
-    kind = column.abstract_type.value
+    kind = _argument_kind(measure, 0, column)
     return (kind if kind in _NUMERIC_KINDS else None), column
 
 
@@ -319,7 +334,7 @@ def resolve_union_alignment_type(
     if (model_measure.aggregation or "").lower() in _RAW_COLUMN_AGGREGATIONS:
         return resolve_null_type_for_field(measure, 0, model, dialect)
 
-    kind, column = _alignment_source(model_measure, model)
+    kind, column = _alignment_source(measure, model_measure, model)
     if kind is None:
         return resolve_null_type_for_field(measure, 0, model, dialect)
     return _numeric_alignment(kind, column, dialect)
@@ -405,9 +420,14 @@ def resolve_owning_leg_cast_type(
         and dialect is not None
         and dialect.unions_resolve_leg_types
         and (model_measure.aggregation or "").lower() not in _RAW_COLUMN_AGGREGATIONS
-        and _alignment_source(model_measure, model)[0] is not None
+        and _alignment_source(measure, model_measure, model)[0] is not None
     ):
         return None
+    if model_measure is not None and dialect is not None and len(model_measure.columns) == 1:
+        column = _source_column(model_measure.columns[0], model)
+        kind = _argument_kind(measure, 0, column) if column else None
+        if kind is not None and dialect.union_null_type(kind) != kind:
+            return None  # the NULL takes the column's type, and is not one to cast to
     return resolve_union_alignment_type(measure, model, dialect)
 
 
@@ -448,6 +468,8 @@ def build_outer_aggregate(
     """
     agg, distinct = outer_aggregation(measure)
     source = measure.aggregate if isinstance(measure.aggregate, FunctionCall) else None
+    kinds = source.argument_types if source is not None else []
+    value = ColumnRef(name=measure.name, table=cte_name, abstract_type=kinds[0] if kinds else None)
     order_by: list[OrderByItem] = []
     if source is not None and source.order_by:
         # A self-ordering aggregate orders by the very column it aggregates.
@@ -458,16 +480,17 @@ def build_outer_aggregate(
         # support perfectly well on the single-fact path.
         order_by = [
             OrderByItem(
-                expr=ColumnRef(
-                    name=(measure.name if is_self_ordered(measure) else wg_aliases[measure.name]),
-                    table=cte_name,
+                expr=(
+                    value
+                    if is_self_ordered(measure)
+                    else ColumnRef(name=wg_aliases[measure.name], table=cte_name)
                 ),
                 desc=source.order_by[0].desc,
             )
         ]
     return FunctionCall(
         name=agg,
-        args=[ColumnRef(name=measure.name, table=cte_name)],
+        args=[value],
         distinct=distinct,
         order_by=order_by,
         separator=source.separator if source is not None else None,

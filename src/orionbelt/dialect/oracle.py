@@ -26,7 +26,6 @@ section 3). What sets it apart from the other engines:
 from __future__ import annotations
 
 import datetime
-import re
 from dataclasses import replace
 from decimal import Decimal
 
@@ -39,28 +38,29 @@ from orionbelt.ast.nodes import (
     Expr,
     FunctionCall,
     InList,
-    InTimeZone,
     IsNull,
     Literal,
     Moment,
-    MomentClock,
     NestedField,
-    OffsetShift,
-    PeriodOffset,
     UnaryOp,
     Unnest,
     UtcMoment,
-    UtcPeriod,
-    WallClock,
     WindowFunction,
 )
 from orionbelt.dialect.base import (
-    Dialect,
     DialectCapabilities,
     UnsupportedNestedAccessError,
     _cast_target_of,
 )
 from orionbelt.dialect.registry import DialectRegistry
+from orionbelt.dialect.temporal_literals import (
+    COMPARISONS,
+    DATE_LITERAL_RE,
+    PASSING_FUNCTIONS,
+    TIMESTAMP_LITERAL_RE,
+    TypedTemporalLiterals,
+    value_arguments,
+)
 from orionbelt.models.functions import lookup_function
 from orionbelt.models.semantic import TimeGrain, calendar_grain, fiscal_shift
 from orionbelt.models.types import DecimalType, SimpleType
@@ -151,50 +151,8 @@ _DOUBLE_EXPONENTS = 308
 #: Zones whose clock time is the UTC time.
 _UTC_ZONES = frozenset({"UTC", "Etc/UTC"})
 
-#: ISO dates and times, which become typed literals.
-_DATE_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_TIMESTAMP_LITERAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?$")
-#: The operators a text value is compared to a date with.
-_COMPARISONS = frozenset({"=", "<>", "!=", "<", "<=", ">", ">="})
 #: The NULL-safe comparisons Oracle has no syntax for.
 _DISTINCT_FROM = frozenset({"IS DISTINCT FROM", "IS NOT DISTINCT FROM"})
-#: The abstract column types that are a date or a time.
-_TEMPORAL_TYPES = frozenset({"date", "timestamp", "timestamp_tz"})
-#: Catalog functions that return a date or a time, and the functions and
-#: aggregates that return one of their arguments' values, a date over dates.
-_TEMPORAL_FUNCTIONS = frozenset(
-    {"date_trunc", "date_add", "last_day", "current_date", "current_timestamp"}
-)
-_PASSING_FUNCTIONS = frozenset(
-    {
-        "coalesce",
-        "greatest",
-        "least",
-        "nullif",
-        "min",
-        "max",
-        "any_value",
-        "first",
-        "last",
-        "mode",
-        "median",
-        "percentile_cont",
-        "percentile_disc",
-        "lag",
-        "lead",
-        "first_value",
-        "last_value",
-    }
-)
-
-#: Of those, the ones whose every argument is a value; the others' first is, and
-#: the rest are an offset (``LAG(x, 1)``), a default or a value to compare with.
-_ALL_VALUE_FUNCTIONS = frozenset({"coalesce", "greatest", "least"})
-
-
-def _value_arguments(name: str, args: list[Expr]) -> list[Expr]:
-    """The arguments of a call of *name* whose type the call returns."""
-    return args if name.lower() in _ALL_VALUE_FUNCTIONS else args[:1]
 
 
 def _months(n: int) -> FunctionCall:
@@ -241,7 +199,7 @@ def _day_of(value: Expr) -> datetime.date | None:
     if not (isinstance(value, Literal) and isinstance(value.value, str)):
         return None
     text = value.value.strip()
-    if not _DATE_LITERAL_RE.match(text):
+    if not DATE_LITERAL_RE.match(text):
         return None
     try:
         return datetime.date.fromisoformat(text)
@@ -283,7 +241,7 @@ def _is_whole_date(expr: Expr) -> bool:
 
 
 @DialectRegistry.register
-class OracleDialect(Dialect):
+class OracleDialect(TypedTemporalLiterals):
     """Oracle 23ai+: ``OFFSET ... FETCH``, ``TRUNC`` grains, aliases without ``AS``."""
 
     dates_as_timestamps = True
@@ -459,15 +417,15 @@ class OracleDialect(Dialect):
         text = inner.value.strip()
         kind = resolved.upper()
         if kind == "DATE":
-            if _DATE_LITERAL_RE.match(text):
+            if DATE_LITERAL_RE.match(text):
                 return f"DATE {self.quote_string_literal(text)}"
-            if _TIMESTAMP_LITERAL_RE.match(text):
+            if TIMESTAMP_LITERAL_RE.match(text):
                 return f"DATE {self.quote_string_literal(text[:10])}"
             return None
         if kind == "TIMESTAMP":
-            if _DATE_LITERAL_RE.match(text):
+            if DATE_LITERAL_RE.match(text):
                 return f"TIMESTAMP {self.quote_string_literal(text + ' 00:00:00')}"
-            if _TIMESTAMP_LITERAL_RE.match(text):
+            if TIMESTAMP_LITERAL_RE.match(text):
                 clock = text.replace("T", " ")
                 if clock.count(":") == 1:
                     clock += ":00"
@@ -501,7 +459,7 @@ class OracleDialect(Dialect):
     def _compile_binary_op(self, left: Expr, op: str, right: Expr) -> str:
         if op.strip().upper() in _DISTINCT_FROM:
             return self._compile_distinct_from(left, op.strip().upper(), right)
-        if op.strip() in _COMPARISONS:
+        if op.strip() in COMPARISONS:
             day = _day_of(right) if _is_date_column(left) else None
             if day is not None and (bounded := self._day_bounds(left, op.strip(), day)):
                 return bounded
@@ -681,52 +639,6 @@ class OracleDialect(Dialect):
             return ranges
         node = replace(node, values=[self._as_compared(v, node.expr) for v in node.values])
         return super()._compile_in_list(node, _parent_prec)
-
-    def _as_compared(self, value: Expr, other: Expr) -> Expr:
-        """*value*, a text literal compared with *other*, a date or a time, as a
-        typed literal; anything else as it is.
-
-        A filter's value arrives as text (``'2026-01-01'``), which every other
-        engine converts to the column's type. Oracle converts it through the
-        session's ``NLS_DATE_FORMAT``, ``DD-MON-RR`` by default, and refuses
-        an ISO date (ORA-01861). Typed here, it does not depend on the session.
-        The filter marks its value where it knows the field is a date or a time
-        (``Literal.temporal``), which still holds once a wrapper compares it
-        with a CTE's column, whose type the SQL no longer shows.
-        """
-        if not (isinstance(value, Literal) and isinstance(value.value, str)):
-            return value
-        if not (value.temporal or self._is_temporal(other)):
-            return value
-        text = value.value.strip()
-        if _DATE_LITERAL_RE.match(text):
-            return Cast(expr=value, type_name="date")
-        if _TIMESTAMP_LITERAL_RE.match(text):
-            return Cast(expr=value, type_name="timestamp")
-        return value
-
-    def _is_temporal(self, expr: Expr) -> bool:
-        """Whether *expr* is known to be a date or a time: a column declared one,
-        a cast to one, a time read in a zone, or a function that returns one."""
-        match expr:
-            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
-                return kind in _TEMPORAL_TYPES
-            case Cast(type_name=type_name):
-                return self._resolve_type_name(type_name).upper().startswith(("DATE", "TIMESTAMP"))
-            case InTimeZone() | WallClock() | Moment() | MomentClock() | UtcMoment():
-                return True
-            case PeriodOffset() | UtcPeriod() | OffsetShift():
-                return True
-            case CaseExpr(when_clauses=whens, else_clause=otherwise):
-                results = [then for _, then in whens]
-                return any(map(self._is_temporal, [*results, *([otherwise] if otherwise else [])]))
-            case FunctionCall(name=name, args=args) | WindowFunction(func_name=name, args=args):
-                if name.lower() in _TEMPORAL_FUNCTIONS:
-                    return True
-                return name.lower() in _PASSING_FUNCTIONS and any(
-                    map(self._is_temporal, _value_arguments(name, args))
-                )
-        return False
 
     # -- dates and times -----------------------------------------------------
 
@@ -1134,8 +1046,8 @@ class OracleDialect(Dialect):
         """Whether a call of *name* on *args* returns a number."""
         if name.upper() in _NUMERIC_AGGREGATES:
             return True
-        if name.lower() in _PASSING_FUNCTIONS:
-            return any(map(self._is_numeric, _value_arguments(name, args)))
+        if name.lower() in PASSING_FUNCTIONS:
+            return any(map(self._is_numeric, value_arguments(name, args)))
         spec = lookup_function(name)
         if spec is None:
             return False
@@ -1318,7 +1230,7 @@ class OracleDialect(Dialect):
             return f"MAX({kept}) KEEP (DENSE_RANK LAST ORDER BY {ranked} NULLS FIRST)"
         return f"MIN({kept}) KEEP (DENSE_RANK FIRST ORDER BY {ranked} NULLS LAST)"
 
-    def _tuple_key(self, args: list[Expr]) -> str:
+    def _tuple_key(self, args: list[Expr], kinds: list[str | None]) -> str:
         """Each field's length before it: ``REPLACE`` of an empty text is NULL here."""
         return " || ".join(
             f"LENGTH({text}) || ':' || {text}" for text in map(self._as_key_text, args)
@@ -1338,17 +1250,3 @@ class OracleDialect(Dialect):
         if self._is_temporal(value):
             return f"TO_CHAR({_as_timestamp(rendered)}, {_KEY_TIME_FORMAT}, {_GREGORIAN})"
         return f"TO_CHAR({rendered})"
-
-    def _is_zoned(self, expr: Expr) -> bool:
-        """Whether *expr* is a ``TIMESTAMP WITH TIME ZONE``: a zoned column, a cast
-        to one, a moment with its offset, a UTC time as an instant."""
-        match expr:
-            case ColumnRef(abstract_type=kind) | NestedField(abstract_type=kind):
-                return kind == "timestamp_tz"
-            case Cast(type_name=type_name):
-                return self._resolve_type_name(type_name).upper().endswith("WITH TIME ZONE")
-            case Moment(stored_in=stored_in):
-                return stored_in is None
-            case UtcMoment():
-                return True
-        return False

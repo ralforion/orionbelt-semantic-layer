@@ -51,6 +51,10 @@ _NONDETERMINISTIC_FNS: frozenset[str] = frozenset(
         "GETUTCDATE",
         "SYSDATE",
         "SYSTIMESTAMP",
+        # SQL Server's, with the two GET* above.
+        "SYSDATETIME",
+        "SYSUTCDATETIME",
+        "SYSDATETIMEOFFSET",
         "TODAY",
         "UNIX_TIMESTAMP",
         # MySQL: CURDATE() is today in a relative filter, UTC_TIMESTAMP() the
@@ -105,11 +109,12 @@ _SAMPLE_RE = re.compile(r"\bTABLESAMPLE\b", re.IGNORECASE)
 _RANDOM_PACKAGE_RE = re.compile(r"\bDBMS_RANDOM\s*\.", re.IGNORECASE)
 
 
-#: Strings and double-quoted names: where quotes are doubled, and where a
-#: backslash escapes them too.
+#: Strings and quoted names: where quotes are doubled, where a backslash escapes
+#: them too, and where a name stands in brackets.
 _ANY_DIALECTS_TEXT = (
     r"""'(?:[^']|'')*'|"(?:[^"]|"")*\"""",
     r"""'(?:[^'\\]|(?s:\\.)|'')*'|"(?:[^"\\]|(?s:\\.)|"")*\"""",
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]""",
 )
 
 
@@ -128,8 +133,8 @@ def is_nondeterministic_sql(sql: str, quoted_text: str | None = None) -> tuple[b
     (``Dialect.quoted_text_pattern``): a column named ``"NOW"`` reads no clock,
     and a value ending in a backslash does not hide one that follows. Ask for
     each statement of a federated query by itself, since their dialects differ.
-    Without it, *sql* is read both with and without backslash escapes, and a
-    clock read found either way counts.
+    Without it, *sql* is read in each of these ways, and a clock read found
+    in any of them counts.
     """
     for text in _ANY_DIALECTS_TEXT if quoted_text is None else (quoted_text,):
         name = _nondeterministic_name(re.sub(text, " ", sql))

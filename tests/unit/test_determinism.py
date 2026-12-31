@@ -318,8 +318,25 @@ class TestWithoutADialect:
             ("SELECT \"NOW\" FROM t WHERE a = 'now()'", None),
             ("SELECT 1 WHERE d = CURRENT_DATE", "CURRENT_DATE"),
             (r"SELECT 1 WHERE a = 'O\'Brien' AND d = CURRENT_DATE AND b = 'c'", "CURRENT_DATE"),
+            ("SELECT [Customer's Country] WHERE d = SYSDATETIMEOFFSET()", "SYSDATETIMEOFFSET"),
             (r"SELECT 1 WHERE a LIKE 'x' ESCAPE '\' AND d = NOW() AND b = 'c'", "NOW"),
         ],
     )
     def test_the_sql_alone(self, sql: str, clock: str | None) -> None:
         assert is_nondeterministic_sql(sql) == (clock is not None, clock)
+
+
+class TestSQLServer:
+    @pytest.mark.parametrize("name", ["Customer's Country", 'a "b', "a]'b", "a `b"])
+    def test_a_name_in_brackets_hides_no_clock(self, name: str) -> None:
+        dialect = DialectRegistry.get("mssql")
+        sql = f"SELECT {dialect.quote_identifier(name)}, SYSDATETIMEOFFSET() AS [now]"
+        pattern = dialect.quoted_text_pattern()
+        assert is_nondeterministic_sql(sql, pattern) == (True, "SYSDATETIMEOFFSET")
+
+    def test_a_name_in_brackets_reads_no_clock(self) -> None:
+        pattern = DialectRegistry.get("mssql").quoted_text_pattern()
+        assert is_nondeterministic_sql("SELECT [GETDATE()] FROM t", pattern) == (False, None)
+        # An array subscript elsewhere, and read.
+        pattern = DialectRegistry.get("duckdb").quoted_text_pattern()
+        assert is_nondeterministic_sql("SELECT a[random()]", pattern)[0]

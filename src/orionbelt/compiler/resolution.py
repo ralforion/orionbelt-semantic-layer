@@ -263,6 +263,11 @@ def _reads_a_number(measure: Measure, model: SemanticModel) -> bool:
     return isinstance(declared, DecimalType) or declared.name in ("integer", "bigint", "double")
 
 
+def _column_type(expr: Expr) -> str | None:
+    """The abstract type of *expr* where it is a column by itself."""
+    return expr.abstract_type if isinstance(expr, ColumnRef | NestedField) else None
+
+
 def _flag_as_number(expr: Expr) -> Expr:
     """Read *expr* as a number when it is itself a boolean column.
 
@@ -3601,10 +3606,13 @@ class QueryResolver:
                 obj = ctx.model.data_objects.get(obj_name)
                 if obj and col_name in obj.columns:
                     col_expr = make_column_expr(ctx.model, obj_name, col_name)
+                    kind = obj.columns[col_name].abstract_type.value
                     if numeric_output:
-                        col_expr = _flag_as_number(col_expr)
+                        flagged = _flag_as_number(col_expr)
+                        kind = kind if flagged is col_expr else "int"
+                        col_expr = flagged
                     args.append(col_expr)
-                    argument_types.append(obj.columns[col_name].abstract_type.value)
+                    argument_types.append(kind)
                 else:
                     args.append(ColumnRef(name=col_name, table=obj_name))
                     argument_types.append(None)
@@ -3631,7 +3639,7 @@ class QueryResolver:
             distinct=distinct,
             order_by=order_by,
             separator=separator,
-            argument_types=argument_types if len(args) > 1 else [],
+            argument_types=argument_types,
         )
         return self._apply_measure_default(
             measure, _with_percentile(measure, self._apply_measure_filters(ctx, measure, result))
@@ -3664,6 +3672,8 @@ class QueryResolver:
             name=agg,
             args=[inner],
             distinct=distinct,
+            # The multi-fact plan carries what a LISTAGG expression reads as text.
+            argument_types=[None if agg == "LISTAGG" else _column_type(inner)],
             order_by=(
                 self._within_group_order(ctx, measure, agg) if agg in _ORDERED_VALUE_CALLS else []
             ),
