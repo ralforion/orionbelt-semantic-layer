@@ -71,8 +71,8 @@ def _sql(model: SemanticModel, dialect: str, *measures: str) -> str:
 
 def _count(sql: str, name: str) -> str:
     """The rendering of the measure *name* in the outer ``SELECT``."""
-    line = next(line for line in reversed(sql.splitlines()) if "COUNT(" in line and name in line)
-    return line[line.index("COUNT(") :]
+    line = next(line for line in reversed(sql.splitlines()) if "COUNT" in line and name in line)
+    return line[line.index("COUNT") :]
 
 
 @pytest.mark.parametrize("dialect", DIALECTS)
