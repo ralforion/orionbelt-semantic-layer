@@ -248,7 +248,7 @@ The expression is written once. All ten dialects render it into their own JSON a
 | Oracle | `JSON_VALUE(Tags, '$.team')` |
 | SQL Server | `JSON_VALUE(Tags, '$.team')` |
 
-Four things differ, and each was measured rather than assumed:
+The engines differ, and each difference was measured rather than assumed:
 
 - **Postgres** takes the path segments as *separate arguments*; **Snowflake** takes them dotted without the `$`, and bracketed for array subscripts — it rejects `arr.0` outright.
 - **ClickHouse** returns the *empty string* rather than NULL for an absent path, so it is wrapped in `nullIf`.

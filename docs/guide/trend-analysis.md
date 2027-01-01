@@ -354,6 +354,14 @@ measures:
     expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
     aggregation: count
     resultType: int
+  Min Spend:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: min
+    resultType: float
+  Max Spend:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: max
+    resultType: float
   Sum Spend:
     expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
     aggregation: sum
@@ -363,11 +371,11 @@ measures:
     aggregation: sum
     resultType: float
   Sum Spend Squared:
-    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} * {[Orders].[Spend]} END"
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN cast({[Orders].[Spend]}, 'double') * {[Orders].[Spend]} END"
     aggregation: sum
     resultType: float
   Sum Revenue Spend:
-    expression: "{[Orders].[Revenue]} * {[Orders].[Spend]}"
+    expression: "cast({[Orders].[Revenue]}, 'double') * {[Orders].[Spend]}"
     aggregation: sum
     resultType: float
 
@@ -375,9 +383,15 @@ metrics:
   Revenue Slope vs Spend:
     type: derived
     expression: >-
+      CASE WHEN {[Min Spend]} <> {[Max Spend]} THEN
       ({[Pairs]} * {[Sum Revenue Spend]} - {[Sum Spend]} * {[Sum Revenue]})
       / ({[Pairs]} * {[Sum Spend Squared]} - {[Sum Spend]} * {[Sum Spend]})
+      END
 ```
+
+Where the spend is the same in every row there is no slope, and the `CASE`
+returns NULL: rounding can leave the divisor just off zero. The casts keep a
+product of two integers from overflowing.
 
 It subtracts large numbers of similar size, so it loses digits where the values
 are large and close together, most of all over `float` columns.
