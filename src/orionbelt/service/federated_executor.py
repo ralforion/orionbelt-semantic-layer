@@ -43,6 +43,7 @@ module holds what running that plan needs, whatever the surface:
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -61,6 +62,7 @@ from orionbelt.service.db_executor import (
     ExecutionResult,
     ExecutionUnavailableError,
     duckdb_execution_result,
+    execute_sql,
 )
 
 if TYPE_CHECKING:
@@ -69,6 +71,8 @@ if TYPE_CHECKING:
     from ob_flight.datasources import DataSource
 
     from orionbelt.compiler.federation import FederatedLeg, FederatedPlan
+
+logger = logging.getLogger(__name__)
 
 _MB = 1024 * 1024
 
@@ -469,18 +473,37 @@ def key_injection_max_keys(source: DataSource | None, dialect: str) -> int:
     return DialectRegistry.get(dialect).key_injection_max_keys
 
 
+def joins_key_maps(source: DataSource | None, dialect: str) -> bool:
+    """Whether a fact leg on *source* can join a key map (:attr:`Dialect.key_map_probe`).
+
+    Asked for each query, since a database's compatibility level can change. A
+    probe that fails counts as no: the fact leg then runs without maps, and
+    reports what is wrong with its source itself.
+    """
+    probe = DialectRegistry.get(dialect).key_map_probe
+    if probe is None:
+        return True
+    try:
+        rows = execute_sql(probe, dialect=dialect, source=source).rows
+    except (ExecutionError, ExecutionUnavailableError):
+        logger.debug("Could not ask %s whether it joins key maps", dialect, exc_info=True)
+        return False
+    return bool(rows and rows[0][0])
+
+
 def injected_fact_leg(
-    plan: FederatedPlan, tables: dict[str, Any], max_keys: int
+    plan: FederatedPlan, tables: dict[str, Any], max_keys: int, *, maps_keys: bool = True
 ) -> tuple[FederatedLeg, dict[str, Any]]:
     """The fact leg reading only the keys its dimension legs returned, or maps of them.
 
     A dimension leg the fact leg may join as a map of its keys (``plan.key_maps``)
-    is read so, else as a list where it may be. At most *max_keys* keys in
-    all, of lists and maps alike, the legs with the fewest first; a leg past
-    what is left is not read from, and the fact leg reads every value of that
-    key. *tables* holds the dimension legs' results. A list longer than the
-    engine takes in one ``IN``, or gains from (:attr:`Dialect.max_in_list_values`),
-    is not read, nor are lists and maps making the statement longer than the engine parses
+    is read so if *maps_keys* (:func:`joins_key_maps`), else as a list where it
+    may be. At most *max_keys* keys in all, of lists and maps alike, the legs
+    with the fewest first; a leg past what is left is not read from, and the
+    fact leg reads every value of that key. *tables* holds the dimension legs'
+    results. A list longer than the engine takes in one ``IN``, or gains from
+    (:attr:`Dialect.max_in_list_values`), is not read, nor are lists and maps
+    making the statement longer than the engine parses
     (:attr:`Dialect.max_statement_bytes`).
 
     Returns the fact leg, and for each leg it joins a map of, the rows the
@@ -488,7 +511,7 @@ def injected_fact_leg(
     """
     # Each column's keys: a list, or a map with the rows numbered.
     found: dict[str, tuple[list[Any], tuple[str, Any] | None]] = {}
-    for key_map in plan.key_maps:
+    for key_map in plan.key_maps if maps_keys else ():
         built = _key_map(tables[key_map.leg], key_map.column, max_keys)
         if built is not None:
             found[key_map.column] = (built[0], (key_map.leg, built[1]))
@@ -1138,6 +1161,7 @@ __all__ = [
     "configure",
     "federation_limits",
     "injected_fact_leg",
+    "joins_key_maps",
     "key_injection_max_keys",
     "leg_executor",
     "hold_leg",

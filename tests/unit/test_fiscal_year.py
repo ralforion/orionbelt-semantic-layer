@@ -264,7 +264,8 @@ class TestFilters:
     def test_this_fiscal_period(self, unit: str, start: int) -> None:
         today = date.today()
         current = _fiscal_start(today, unit, start)
-        days = [current - timedelta(days=1), current, today]
+        # Today once, also where it starts the period.
+        days = sorted({current - timedelta(days=1), current, today})
         rows = _rows(
             _model(start),
             {
@@ -285,8 +286,7 @@ class TestFilters:
             },
             _connect(days),
         )
-        in_period = {d for d in days if d >= current}
-        assert rows == [(sum(_amount(d, days) for d in in_period),)]
+        assert rows == [(sum(_amount(d, days) for d in days if d >= current),)]
 
 
 class TestMetrics:

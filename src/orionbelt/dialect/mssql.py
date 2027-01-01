@@ -215,6 +215,12 @@ class MSSQLDialect(TypedTemporalLiterals):
     max_in_list_values = 2_000
     #: 5 million groups by key in 6.5 s, joining a map in 0.13-0.85 s.
     pushes_key_maps = True
+    #: ``OPENJSON`` is a syntax error below compatibility level 130, which a
+    #: database keeps when its server is upgraded.
+    key_map_probe = (
+        "SELECT CASE WHEN compatibility_level >= 130 THEN 1 ELSE 0 END AS [joins_key_maps] "
+        "FROM sys.databases WHERE database_id = DB_ID()"
+    )
     #: ``AVG`` of an integer is an integer, of a decimal cut at 6 places.
     avg_rounds_exact_input = True
 

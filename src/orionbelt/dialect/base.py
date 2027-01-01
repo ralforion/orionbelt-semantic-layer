@@ -1375,6 +1375,10 @@ class Dialect(ABC):
     #: ``max_statement_bytes`` bounds.
     pushes_key_maps: bool = False
 
+    #: A query of one value, 1 where the database connected to can join a key
+    #: map, for an engine on which some databases cannot; ``None``: all can.
+    key_map_probe: str | None = None
+
     #: The longest statement the engine parses by default, in bytes, where it
     #: is short enough for a list of keys to reach: ClickHouse's
     #: ``max_query_size`` (256 KiB) refused 100,000 integer keys with code 62,

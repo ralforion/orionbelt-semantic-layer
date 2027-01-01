@@ -132,6 +132,7 @@ What is different on SQL Server:
 | It knows time zones by their Windows names | Write the IANA name, as for every engine; OrionBelt translates it. A Windows zone stands for several IANA zones that agree today, so a clock time of many years ago can differ from the other engines'. `Antarctica/Troll`, `CST6CDT`, `EST5EDT`, `MST7MDT` and `PST8PDT` have no Windows name and are refused | `queryTimezone: Europe/Berlin` is `W. Europe Standard Time` |
 | It names no time zone for its data | On a server running in UTC, as Azure SQL does, OrionBelt takes times without a zone as UTC. On any other server, set `DB_TIMEZONE` to the zone they were written in | `DB_TIMEZONE=Europe/Berlin` |
 | It has no `EXPLAIN` statement | The [plan endpoint](../api/endpoints.md) gives OrionBelt's own plan, without the database's | |
+| A database keeps its compatibility level when its server is upgraded, and some functions need a newer one | [Filling empty periods](period-over-period.md) needs level 160, and a [nested data object](model-format.md#nested-data-objects-nestedin) 130. | `ALTER DATABASE sales SET COMPATIBILITY_LEVEL = 160` |
 | A query has at most 4,096 grouping sets | A `cube` of more than 12 dimensions is refused | |
 
 These are refused with an error that names them:
@@ -462,7 +463,7 @@ An average of an integer or decimal column is exact on every dialect, rounded ha
 | Databricks, Dremio | below 6 places, long division in `DECIMAL(38, 0)` integers with `MOD`; from 6 to 14, `SUM(CAST(col AS DECIMAL(38, 0)))` cast to the scale and divided by `COUNT(col)` | long division, over `SUM(col)` |
 | ClickHouse | `divideDecimal(SUM(toDecimal128(col, 0)), COUNT, s + 2)`, rounded to `s` | `divideDecimal(SUM(col * toDecimal256(1, 0)), COUNT, s + 2)`, rounded to `s` |
 | DuckDB | integer arithmetic over `HUGEINT` | integer arithmetic over `HUGEINT`, the fraction read at 18 places |
-| SQL Server | `AVG(col + 0.0)`; for a result of 6 places or more, `AVG(CAST(col AS DECIMAL(38, s + 1)))` | the same |
+| SQL Server | `AVG(CAST(col AS DECIMAL(38, s + 1)))`, `s` the result's places (14 places at most) | `AVG(col + 0.0)`, which keeps the column's places and 6 at least; where the column declares its precision and scale and `s` is at least 6 and at least that scale, as for an integer |
 
 The exact total is narrowed only by truncating, and never closer than one place past the result, so it rounds as the exact total does, whatever the column's scale; each value is summed as it is.
 

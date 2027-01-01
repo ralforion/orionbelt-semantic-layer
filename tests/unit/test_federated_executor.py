@@ -950,6 +950,30 @@ class TestKeyMaps:
             'LEFT JOIN (SELECT * FROM (VALUES (10, 1), (11, 2), (12, 3), (13, 1)) AS "m"("k", "n"))'
         ) in ran[1][1]
 
+    @pytest.mark.parametrize(
+        ("probe", "mapped"),
+        [("SELECT 1", True), ("SELECT 0", False), ("SELECT nothing", False)],
+        ids=["can", "cannot", "probe_fails"],
+    )
+    async def test_a_source_that_cannot_join_a_map_reads_the_keys_as_a_list(
+        self,
+        client: AsyncClient,
+        ran: list[tuple[str, str]],
+        monkeypatch: pytest.MonkeyPatch,
+        probe: str,
+        mapped: bool,
+    ) -> None:
+        """A SQL Server database below compatibility level 130 has no ``OPENJSON``."""
+        monkeypatch.setattr(type(DialectRegistry.get("duckdb")), "key_map_probe", probe)
+
+        federated = await execute(client, model_yaml(federated=True), EU_REVENUE)
+        single = await execute(client, single_model(), EU_REVENUE)
+
+        assert federated.status_code == 200, federated.text
+        assert federated.json()["rows"] == single.json()["rows"]
+        assert ("__map0" in ran[1][1]) is mapped
+        assert ("IN (10, 13)" in ran[1][1]) is not mapped
+
     async def test_no_map_beside_the_customers_count(
         self, client: AsyncClient, ran: list[tuple[str, str]]
     ) -> None:
