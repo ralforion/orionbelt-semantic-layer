@@ -768,21 +768,22 @@ OrionBelt supports two operator naming conventions — OBML style and SQL style.
 `contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` match
 case on every engine: `Name contains 'smith'` does not find `Smith`. MySQL
 compares text by the column's collation, which ignores case by default, so there
-the pattern is converted to `utf8mb4` and takes `COLLATE utf8mb4_bin`. `icontains`, `istarts_with` and
+the pattern is converted to `utf8mb4` and takes `COLLATE utf8mb4_bin`. SQL Server
+does too, and there it takes `COLLATE Latin1_General_100_BIN2`. `icontains`, `istarts_with` and
 `iends_with` are the same matches ignoring case: `Name icontains 'smith'` finds
 `Smith`, `smith` and `SMITH`. They take a plain value, as `contains` does, and
 are written as `ilike` is on each engine.
 
 `ilike` / `notilike` match case-insensitively. Postgres, Snowflake, DuckDB,
 Databricks and ClickHouse use `ILIKE`; Dremio uses its `ILIKE(value, pattern, escape)`
-function; BigQuery and MySQL, which have no `ILIKE`, compare `LOWER` of both
-sides, MySQL in `utf8mb4_bin` so that accents stay apart (`'%é%'` does not find
+function; BigQuery, MySQL and SQL Server, which have no `ILIKE`, compare `LOWER`
+of both sides, MySQL in `utf8mb4_bin` and SQL Server in `Latin1_General_100_BIN2` so that accents stay apart (`'%é%'` does not find
 `Cafe`), as on the other engines. Non-ASCII letters fold on every engine (`'ÄRGER'` matches `'är%'`).
 
 In a `like` / `ilike` pattern, a backslash escapes the next `%`, `_` or
 backslash: `a\_b` matches `a_b` but not `axb`. This holds on every engine.
-DuckDB, Dremio and Snowflake get an explicit `ESCAPE '\'`, because they read the
-backslash literally without one. `contains`, `starts_with`, `ends_with`,
+DuckDB, Dremio, Snowflake, Oracle and SQL Server get an explicit `ESCAPE '\'`,
+because they read the backslash literally without one. `contains`, `starts_with`, `ends_with`,
 `icontains`, `istarts_with` and `iends_with` take a plain value and escape its
 wildcards themselves: `icontains 'a_b'` finds `A_B` but not `axb`.
 
@@ -805,8 +806,9 @@ Regex syntax is delegated to the target dialect's native regex engine, so the *f
 | Databricks | `(col RLIKE 'pattern')` (Java regex) |
 | Snowflake | `(REGEXP_INSTR(col, 'pattern') > 0)` (POSIX-extended; Snowflake's `REGEXP_LIKE` would match the whole value only) |
 | Dremio, Oracle | `REGEXP_LIKE(col, 'pattern')` (POSIX-extended) |
+| SQL Server | Not supported: SQL Server 2022 has no regular expressions. The query is refused |
 
-On every engine a regex finds the pattern anywhere in the value, and matches case and accents: `regex 'mith'` finds `Smith`, `regex 'SMITH'` does not find `smith`. To match the whole value, anchor the pattern with `^` and `$`: `regex '^Smith$'`.
+On every engine that has them a regex finds the pattern anywhere in the value, and matches case and accents: `regex 'mith'` finds `Smith`, `regex 'SMITH'` does not find `smith`. To match the whole value, anchor the pattern with `^` and `$`: `regex '^Smith$'`.
 
 An empty pattern (`regex ''`, `notregex ''`) is not supported and is refused with `INVALID_FILTER_VALUE`: the engines disagree on it (most match every row, Oracle none, and MySQL raises an error). Give a pattern that is not empty.
 

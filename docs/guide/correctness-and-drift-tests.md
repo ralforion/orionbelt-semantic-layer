@@ -23,7 +23,7 @@ the operator's manual.
 | Full correctness ratification | `uv run pytest tests/integration/correctness/` |
 | Both at once | `uv run pytest tests/integration/correctness/ tests/integration/drift/` |
 | Re-snap after intentional SQL change | `UPDATE_SNAPSHOTS=1 uv run pytest tests/integration/drift/` |
-| Cross-vendor exec (eight engines; see below) | `uv run pytest -m docker tests/integration/drift/vendor_exec/` |
+| Cross-vendor exec (nine engines; see below) | `uv run pytest -m docker tests/integration/drift/vendor_exec/` |
 
 The first four run in well under a second against the bundled DuckDB
 seed (`examples/orionbelt_1_commerce.duckdb`). The vendor-exec sweep
@@ -35,18 +35,18 @@ join in.
 
 | Tier | CI | Why |
 |---|---|---|
-| Tier 1 — correctness | ✅ every push + PR to `main` | Plain pytest, fast (~1 s) |
-| Tier 2 — drift (DuckDB exec + 9-dialect compile-only + metadata gate) | ✅ every push + PR | Plain pytest, fast (~1.5 s) |
-| Phase A — vendor execution sweep | Partly, in the `live tests` job: Postgres's whole sweep, Oracle's tests so far and ClickHouse's read-only sessions | Marked `pytest.mark.docker`; needs containers, and cloud credentials for three of the eight engines |
+| Tier 1 — correctness | ✅ every push to `main`, and every PR to it that changes more than documentation | Plain pytest, fast (~1 s) |
+| Tier 2 — drift (DuckDB exec + 10-dialect compile-only + metadata gate) | ✅ the same | Plain pytest, fast (~1.5 s) |
+| Phase A — vendor execution sweep | Partly, in the `live tests` job: the whole sweep on Postgres, Oracle and SQL Server (once with each client), and ClickHouse's read-only sessions | Marked `pytest.mark.docker`; needs containers, and cloud credentials for three of the nine engines |
 
 CI runs both tiers in a **single pytest invocation**, so a green
 workflow implies every drift snapshot is anchored to a green Tier 1
 check by construction. The rest of the vendor-exec sweep is opt-in: run it
 locally, as below.
 
-Worth knowing what that opt-in costs: a green PR says the SQL compiles
-and matches its snapshot, **not** that any engine will run it. See
-Limitations.
+Worth knowing what that opt-in costs: for an engine without a `live tests`
+job, a green PR says the SQL compiles and matches its snapshot, **not** that
+the engine will run it. See Limitations.
 
 ## Why two tiers
 
@@ -218,13 +218,13 @@ comparison, etc.).
 
 ## Vendor-execution sweep (Phase A)
 
-Compile-only snapshots cover all 9 registered dialects without needing
+Compile-only snapshots cover all 10 registered dialects without needing
 a database. The vendor-execution sweep adds a stronger check: every
 corpus query is *executed* against a real engine and the row set is
 compared cell-by-cell to the DuckDB golden under
 `drift/duckdb/<id>.yaml`.
 
-**Eight engines run today.** DuckDB runs in-process and four come up
+**Nine engines run the corpus today.** DuckDB runs in-process and five come up
 as testcontainers, needing nothing but Docker; three are cloud warehouses
 reached with credentials from the environment, and skip cleanly when
 those are absent.
@@ -234,10 +234,13 @@ those are absent.
 | DuckDB | in-process | nothing |
 | PostgreSQL 16, MySQL 8, ClickHouse | testcontainers | Docker |
 | Oracle AI Database Free (23ai and later), read through `ob-oracle` | testcontainers (`gvenzl/oracle-free:23-slim`, a 2.3 GB image, ready in about 20 seconds) | Docker |
+| SQL Server 2022, read through `ob-mssql` with python-tds or the ADBC driver | testcontainers (`mcr.microsoft.com/mssql/server:2022-latest`, x86 only, emulated on ARM; starting it accepts Microsoft's licence terms) | Docker |
 | Snowflake, BigQuery, Databricks | live connection | credentials in the environment |
 
-Dremio is the one dialect with no fixture here. It has its own opt-in
-stack under `tests/integration/dremio/`, driven by
+Dremio is the one engine that does not run the corpus: nothing loads the
+commerce tables into it. Its fixture, `vendor_dremio`, serves the tests that
+build their own tables, and is skipped unless `DREMIO_HOST` is set. Dremio also
+has an opt-in stack under `tests/integration/dremio/`, driven by
 `tests/integration/dremio/run.sh`.
 
 ```
@@ -284,14 +287,16 @@ preserving money sums up to ~$1 T at 2-dp precision.
 
 ## Limitations
 
-* **The container suites do not run in CI.** Every check that gates a PR
-  is compile-only, so a query that compiles to valid SQL an engine then
-  refuses stays green until someone runs Docker locally. That is not
+* **Most container suites do not run in CI.** The `live tests` jobs run
+  Postgres, Oracle, SQL Server and ClickHouse's read-only sessions. For MySQL,
+  the rest of ClickHouse, Dremio and the cloud warehouses, CI only compiles, so
+  a query that compiles to valid SQL such an engine then refuses stays green
+  until someone runs the sweep. That is not
   hypothetical: four ClickHouse CFL cases failed for a month behind green
   checks, and no compile-only test could have caught them, because the
   SQL was well formed and only the engine rejected it.
-* Dremio has no fixture in this sweep, so its coverage is the separate
-  opt-in stack rather than the corpus.
+* Dremio does not run the corpus. Its coverage is the tests that build their
+  own tables, and the separate opt-in stack.
 * The half-boundary cases on rolling AVG / division-precision ratios
   are intrinsic to each engine's float / decimal arithmetic and are
   marked `xfail` in the vendor-exec sweep, not "fixed" by tightening

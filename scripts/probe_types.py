@@ -6,7 +6,7 @@
 
 A semantic layer's promise is that a measure declared ``decimal(18, 2)``
 arrives as an exact fixed-point number. Whether it does is a property of the
-driver, not of the SQL: seven of the eight ``ob-*`` drivers already hand back
+driver, not of the SQL: nine of the ten ``ob-*`` drivers already hand back
 an Arrow table, so the open question is not "is it Arrow" but "is the Arrow
 faithful" -- does the column come back as ``decimal128(18, 2)``, or as a
 float, or as a string?
@@ -27,8 +27,8 @@ Usage::
     uv run python scripts/probe_types.py postgres snowflake
     uv run python scripts/probe_types.py all             # every reachable engine
 
-All nine engines can be measured on a laptop. Six read their credentials from
-``.env``; the three that do not have containers, and a matrix missing them is an
+All ten engines can be measured on a laptop. Six read their credentials from
+``.env``; the others have containers, and a matrix missing them is an
 incomplete matrix rather than a fact about the world - MySQL is the only engine
 that loses ``boolean``, and nobody saw that while it sat out.
 
@@ -62,6 +62,15 @@ Oracle, on Oracle AI Database Free 23ai, the image the tests pin::
     ORACLE_HOST=localhost ORACLE_PORT=1521 ORACLE_SERVICE_NAME=FREEPDB1 \
     ORACLE_USER=system ORACLE_PASSWORD=probe \
     uv run python scripts/probe_types.py oracle
+
+SQL Server, on the 2022 image the tests pin (``ACCEPT_EULA=Y`` accepts
+Microsoft's licence terms for it)::
+
+    docker run -d --name probe-mssql -p 1433:1433 -e ACCEPT_EULA=Y \
+      -e MSSQL_SA_PASSWORD='Probe_types_1' mcr.microsoft.com/mssql/server:2022-latest
+    MSSQL_HOST=localhost MSSQL_DATABASE=master MSSQL_USER=sa \
+    MSSQL_PASSWORD='Probe_types_1' MSSQL_ENCRYPT=false \
+    uv run python scripts/probe_types.py mssql
 
 Each row prints a verdict, the Arrow type and the round-tripped value:
 
@@ -146,6 +155,7 @@ ENGINES = (
     "databricks",
     "dremio",
     "oracle",
+    "mssql",
 )
 
 

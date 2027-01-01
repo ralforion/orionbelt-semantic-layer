@@ -344,7 +344,7 @@ its exact decimal type:
 | BigQuery | `BIGNUMERIC` |
 | ClickHouse | `Decimal(38, 10)` |
 | MySQL | `DECIMAL(65, 10)` |
-| PostgreSQL, DuckDB, Snowflake, Databricks, Dremio, Oracle | `DECIMAL(38, 10)` |
+| PostgreSQL, DuckDB, Snowflake, Databricks, Dremio, Oracle, SQL Server | `DECIMAL(38, 10)` |
 
 A column the database stores as a floating-point number should stay `float`.
 
@@ -379,7 +379,7 @@ dimension or measure can be cast to.
 
 Wherever a declared `timestamp` produces a cast, it renders to the engine's own
 wall-clock type: `DATETIME` on BigQuery and MySQL, `TIMESTAMP_NTZ` on Databricks
-and Snowflake, `TIMESTAMP` on PostgreSQL, DuckDB and Dremio. A `timestamp`
+and Snowflake, `DATETIME2` on SQL Server, `TIMESTAMP` on PostgreSQL, DuckDB and Dremio. A `timestamp`
 therefore means the same reading on every dialect, rather than picking up
 whichever zone the session happened to be set to.
 
@@ -905,12 +905,12 @@ declared one does.
 | `min` | `MIN(expr)` | Earliest date |
 | `max` | `MAX(expr)` | Latest date |
 | `any_value` | `ANY_VALUE(expr)` | Any single value from the group (`any()` in ClickHouse) |
-| `median` | `MEDIAN(expr)` | Exact, continuous median: the mean of the two middle values of an even count, on every dialect ([per-dialect SQL](dialects.md#median)) |
+| `median` | `MEDIAN(expr)` | Exact, continuous median: the mean of the two middle values of an even count, on every dialect but SQL Server, which refuses it ([per-dialect SQL](dialects.md#median)) |
 | `percentile_cont` | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY expr)` | Exact, continuous percentile at `percentile: p`, interpolated between the two values around position `p * (n - 1)` (90th percentile order value); see [Percentiles](#percentiles) |
 | `percentile_disc` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)` | Exact, discrete percentile: the first value whose cumulative share of the group reaches `p`, a value from the data; see [Percentiles](#percentiles) |
 | `first` | the value at the least `withinGroup` key | Opening price, first status of each group; see [First and last](#first-and-last) |
 | `last` | the value at the greatest `withinGroup` key | Closing price, latest status of each group; see [First and last](#first-and-last) |
-| `mode` | `MODE(expr)` | Most frequent value, NULLs ignored. Of values as frequent as each other, the smallest on PostgreSQL, DuckDB, ClickHouse, Databricks and Oracle; one of them on Snowflake, whose `MODE` picks, and on BigQuery, whose `APPROX_TOP_COUNT` is approximate. Not supported on MySQL and Dremio |
+| `mode` | `MODE(expr)` | Most frequent value, NULLs ignored. Of values as frequent as each other, the smallest on PostgreSQL, DuckDB, ClickHouse, Databricks and Oracle; one of them on Snowflake, whose `MODE` picks, and on BigQuery, whose `APPROX_TOP_COUNT` is approximate. Not supported on MySQL, Dremio and SQL Server |
 | `listagg` | `LISTAGG(expr, sep)` | Concatenated values (dialect-specific: `STRING_AGG` in Postgres, `ARRAY_JOIN(COLLECT_LIST(...))` in Databricks, `arrayStringConcat(groupArray(...))` in ClickHouse) |
 | `measure` | `MEASURE(col)` | A measure of a Databricks metric view, evaluated by the engine; Databricks only, see [Engine-evaluated measures](#engine-evaluated-measures) |
 
@@ -937,7 +937,7 @@ measures:
 | At 0.5 | the `median` | the lower middle value of an even count |
 | Result type | as `median`: a floating-point number on most engines | a value of the column (a DOUBLE on MySQL and Dremio) |
 
-`percentile` is required by the two percentile aggregations and refused with any other; `distinct` is refused with them. Like `median`, a percentile cannot be a `total` (each window would need its own ordering). Both answer the same on every dialect; see [per-dialect SQL](dialects.md#percentile_cont-and-percentile_disc).
+`percentile` is required by the two percentile aggregations and refused with any other; `distinct` is refused with them. Like `median`, a percentile cannot be a `total` (each window would need its own ordering). Both answer the same on every dialect that has them, which SQL Server does not; see [per-dialect SQL](dialects.md#percentile_cont-and-percentile_disc).
 
 #### First and last
 
@@ -1715,12 +1715,13 @@ Pass-through (no CAST emitted): `min`, `max`, `any_value`, `median`, `mode`, `li
     exactly. No output type repairs that: `sumWithOverflow` gives the same
     value on ClickHouse, and so does casting the result to `DECIMAL(38, 0)`,
     because the accumulator has already wrapped. So the **argument** is widened
-    instead, and the result carries `decimal(38, 0)`:
+    instead, and the result carries `decimal(38, 0)`. It is on SQL Server too,
+    whose own `SUM` of an `INT` is an `INT` and raises past 2,147,483,647:
 
     | dialect | `SUM` over a 64-bit measure |
     | --- | --- |
     | ClickHouse | `SUM(toDecimal128(x, 0))` |
-    | Dremio | `SUM(CAST(x AS DECIMAL(38, 0)))` |
+    | Dremio, SQL Server | `SUM(CAST(x AS DECIMAL(38, 0)))` |
     | everyone else | plain `SUM`, cast to `bigint` |
 
     Only a `resultType` of `int` is rewritten, and only a plain `SUM`. A windowed sum
@@ -1753,6 +1754,7 @@ Pass-through (no CAST emitted): `min`, `max`, `any_value`, `median`, `mode`, `li
     | BigQuery | FLOAT64, drifts | `AVG(CAST(x AS NUMERIC))`, BIGNUMERIC above scale 9 |
     | Dremio, Databricks | drift | `CAST(SUM(CAST(x AS DECIMAL(38, 0))) AS DECIMAL(38, s)) / COUNT(x)` |
     | ClickHouse | Float64, drifts | `divideDecimal(SUM(toDecimal128(x, 0)), toDecimal128(COUNT(x), 0), s)`, guarded against a zero count |
+    | SQL Server | cut to a whole number | `AVG(CAST(x AS DECIMAL(38, s + 1)))`, rounded to `s` places by the measure's type |
     | DuckDB | DOUBLE, drifts | `(2 * (SUM(x) * 10^s) + SIGN(SUM(x)) * COUNT(x)) // (2 * COUNT(x)) * 10^-s`, guarded against a zero count - no exact *division* exists there, so the average is assembled from integer arithmetic |
 
     **The inner cast is the load-bearing part** of the Dremio and Databricks
@@ -1873,6 +1875,7 @@ the same measure over the same data, a true total of `100000000000000000` under
 | ClickHouse | raises code 407 |
 | Snowflake | raises |
 | Databricks | raises |
+| SQL Server | raises error 8115, `Arithmetic overflow error` |
 | BigQuery | `100000000000000000` - its `NUMERIC` is (38, 9), so the value fits |
 | MySQL | `9999999999999999.99` - saturated |
 | Dremio | `0.00` from the engine's own cast; now raises `OBSL: a value past DECIMAL(18, 2)` |
@@ -1965,13 +1968,13 @@ measures:
 
 ### Dialect-Specific Type Mapping
 
-| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks | Oracle |
-|-----------|----------|-----------|------------|----------|-------|------------|--------|
-| `decimal(18, 2)` | `NUMERIC(18, 2)` | `NUMBER(18, 2)` | `Decimal(18, 2)` | `NUMERIC(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` |
-| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` | `NUMBER(19)` |
-| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` | `BINARY_DOUBLE` |
+| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks | Oracle | SQL Server |
+|-----------|----------|-----------|------------|----------|-------|------------|--------|------------|
+| `decimal(18, 2)` | `NUMERIC(18, 2)` | `NUMBER(18, 2)` | `Decimal(18, 2)` | `NUMERIC(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` | `DECIMAL(18, 2)` |
+| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` | `NUMBER(19)` | `BIGINT` |
+| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` | `BINARY_DOUBLE` | `FLOAT` |
 
-Each dialect enforces its own maximum decimal precision (Postgres: 131072; Snowflake/DuckDB/Databricks/Dremio/Oracle: 38; ClickHouse: 76; MySQL: 65). Values exceeding the limit are automatically clamped.
+Each dialect enforces its own maximum decimal precision (Postgres: 131072; Snowflake/DuckDB/Databricks/Dremio/Oracle/SQL Server: 38; ClickHouse: 76; MySQL: 65). Values exceeding the limit are automatically clamped.
 
 ### Generated SQL Example
 
@@ -2169,6 +2172,7 @@ A query [federated across data sources](federation.md#timestamps-without-a-time-
 | MySQL | `SELECT @@session.time_zone, @@system_time_zone`: the session's zone, an offset (`+02:00`) read as its zone; for `SYSTEM`, the server's where it is UTC (an abbreviation such as `EST` names a fixed offset, not the server's zone) |
 | DuckDB | `SELECT current_setting('TimeZone')` |
 | ClickHouse | `SELECT timezone()` |
+| SQL Server | `SELECT CURRENT_TIMEZONE_ID()`: the server's zone where it is UTC, as on Azure SQL and in containers (any other name stands for several zones: declare it with `DB_<NAME>_TIMEZONE`) |
 | BigQuery | Fixed: UTC |
 | Databricks | Not detected (declare with `DB_<NAME>_TIMEZONE`) |
 | Dremio | Not detected (declare with `DB_<NAME>_TIMEZONE`) |

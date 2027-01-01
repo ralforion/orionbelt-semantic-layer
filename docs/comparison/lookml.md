@@ -137,7 +137,7 @@ LookML carries UI metadata: `drill_fields: [order_id, customer_name, ...]`, `val
 | Association / regression | `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept` | Via `type: number` + raw SQL — not first-class measure types |
 | Grand totals | `total: bool` on the measure | Looker UI checkbox (`totals: yes`) — visualization-time, not the model |
 
-**The honest difference**: LookML wins decisively on aggregate-variant *shape* — `sum_distinct`, `average_distinct`, `median_distinct` and `percentile_distinct` are all first-class measure types Looker authors reach for daily. Both have a first-class percentile (OBSL's `percentile_cont` and `percentile_disc`, exact on every dialect); OBSL's `any_value` / `mode` / `listagg` cover a different slice. On the statistical side, OBSL ships 9 first-class declarative aggregations with arity validation and per-dialect gating; LookML reaches the same SQL through `type: number` + raw SQL — works, but not validated and not portable across dialects.
+**The honest difference**: LookML wins decisively on aggregate-variant *shape* — `sum_distinct`, `average_distinct`, `median_distinct` and `percentile_distinct` are all first-class measure types Looker authors reach for daily. Both have a first-class percentile (OBSL's `percentile_cont` and `percentile_disc`, exact on every dialect but SQL Server, which has neither); OBSL's `any_value` / `mode` / `listagg` cover a different slice. On the statistical side, OBSL ships 9 first-class declarative aggregations with arity validation and per-dialect gating; LookML reaches the same SQL through `type: number` + raw SQL — works, but not validated and not portable across dialects.
 
 ### 4.2 Metric types
 
@@ -198,7 +198,8 @@ LookML connects via Looker's connector library. Looker supports a very broad lis
 | Dremio | ✅ | ✅ |
 | Redshift | ❌ | ✅ |
 | Athena / Trino / Presto | ❌ | ✅ |
-| SQL Server / Oracle / Teradata | ❌ | ✅ |
+| SQL Server / Oracle | ✅ (SQL Server 2022 and later, Oracle 23ai and later) | ✅ |
+| Teradata | ❌ | ✅ |
 
 Looker is broader on enterprise legacy databases; OBSL is competitive on modern cloud warehouses and uniquely supports DuckDB out of the box.
 
@@ -215,7 +216,7 @@ Looker is broader on enterprise legacy databases; OBSL is competitive on modern 
 | REST API | Yes — first-party FastAPI service | Yes — Looker API (rich, mature, but proprietary) |
 | Arrow Flight SQL | Yes — gRPC server on port 8815 for BI tool connectivity (DBeaver, Tableau, Power BI via Arrow Flight SQL JDBC/ODBC). Multi-model addressing via the `database` gRPC header. | No (Looker is the BI front-end itself) |
 | JDBC | Yes — via Arrow Flight SQL JDBC driver | n/a (Looker is the BI tool) |
-| DB-API 2.0 drivers | Yes — 9 drivers shipped | No |
+| DB-API 2.0 drivers | Yes — 10 drivers shipped | No |
 | MCP | Yes — first-party server | Yes — managed Looker MCP server, plus the open-source MCP Toolbox (2026) |
 | GraphQL | No | No |
 | Native SDK | Python (FastAPI client) | Python, Ruby, TypeScript, Java, etc. (`looker-sdk`) |
@@ -284,7 +285,7 @@ For embedded SaaS, multi-tenant analytics, or air-gapped/on-prem use cases, OBSL
 - You need **fine-grained row/field-level security** baked into the model (`access_filter`, `access_grant`).
 - You need **PDT/NDT materialization** managed by the modeling layer.
 - You need **drill paths** and visualization metadata to drive a coherent BI UI.
-- You're running on enterprise legacy warehouses (Redshift, Oracle, Teradata, Vertica).
+- You're running on enterprise legacy warehouses (Redshift, Teradata, Vertica).
 - Your team is happy living inside the Looker IDE.
 
 ### Pick **OBSL** when:
@@ -313,7 +314,7 @@ A common hybrid: ship Looker for the human BI audience and run OBSL alongside it
 4. **Row-level security primitives** — access filters / grants tied to a session-level user attribute.
 5. **Symmetric aggregates** as an alternative to (or alongside) CFL — let users pick the strategy.
 6. **Drill paths and UI metadata** — `drill_fields:`, `value_format:`, etc., to enable consumer UIs to render coherently.
-7. **More dialect coverage** for legacy enterprise databases (Redshift, Trino/Presto, SQL Server) if those markets matter.
+7. **More dialect coverage** for legacy enterprise databases (Redshift, Trino/Presto) if those markets matter.
 
 ### To match OBSL, LookML/Looker would need:
 

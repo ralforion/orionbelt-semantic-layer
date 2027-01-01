@@ -268,12 +268,12 @@ columns (or vice-versa) raise `INVALID_AGGREGATION_INPUTS`.
 
 ### Dialect coverage
 
-| Aggregation | Postgres | Snowflake | BigQuery | Databricks | DuckDB | ClickHouse | MySQL | Dremio | Oracle |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| stddev / variance family | yes | yes | yes | yes | yes | yes | yes | yes | yes |
-| covar_pop / covar_samp | yes | yes | yes | yes | yes | yes | no | yes | yes |
-| corr | yes | yes | yes | yes | yes | yes | no | no | yes |
-| regr_slope / regr_intercept | yes | yes | no | yes | yes | no | no | no | yes |
+| Aggregation | Postgres | Snowflake | BigQuery | Databricks | DuckDB | ClickHouse | MySQL | Dremio | Oracle | SQL Server |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| stddev / variance family | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| covar_pop / covar_samp | yes | yes | yes | yes | yes | yes | no | yes | yes | no |
+| corr | yes | yes | yes | yes | yes | yes | no | no | yes | no |
+| regr_slope / regr_intercept | yes | yes | no | yes | yes | no | no | no | yes | no |
 
 Each answers the SQL standard's statistic on every dialect, which takes some
 rendering:
@@ -301,6 +301,8 @@ rendering:
   count, sums and sums of squares and products in `DECIMAL(38, 0)`, shifted by
   the integer means, rounded once to a double. A pair counts where both of its
   values are. Snowflake's own variance of a `NUMBER` is exact and is kept.
+- SQL Server's `STDEV` and `VAR` work in doubles and lose digits the same way.
+  OBSL computes them from exact moments too, over integers and declared decimals.
 - PostgreSQL's covariances, `CORR` and regressions, and MySQL's `STDDEV` and
   `VARIANCE`, read their values as doubles, so an integer or a decimal past a
   double's 53 bits loses its last digits first: over 10^17 + 0..5 PostgreSQL's
@@ -314,20 +316,23 @@ rendering:
   so does a decimal of 38 places, or of more than 150 on PostgreSQL, whose
   powers of ten no double holds. Snowflake raises past 128 bits in
   any `SUM` a query computes, so there a value of 10^13 units or more is left
-  out of the exact sums and its group keeps Snowflake's own.
+  out of the exact sums and its group keeps Snowflake's own. SQL Server refuses
+  a sum past 38 digits, so the same holds there.
 - The regression intercept is the mean of the first argument less the slope
   times the second's, in doubles: exact to a double's precision of those two
   terms, as on the engines that compute it themselves.
 
-Precision: Snowflake and Dremio over doubles, and over a decimal column
+Precision: Snowflake, Dremio and SQL Server over doubles, and over a decimal column
 without its declared places, also subtract sums of squares and have no stable
 function, so on values far from zero, relative to their spread, their result
 loses most or all of its digits.
 
 Unsupported combinations raise `UNSUPPORTED_AGGREGATION_FOR_DIALECT` at
-compile time. There is no silent fallback. If you need regression on
-BigQuery / ClickHouse / MySQL, write a `DERIVED` metric with the
-two-aggregate identity:
+compile time. There is no silent fallback. Where an engine has no regression,
+a derived metric can compute the slope.
+
+On BigQuery, ClickHouse and Dremio, divide the covariance by the variance, both
+of them sample statistics (`covar_samp` and `variance`) or both population ones:
 
 ```yaml
 metrics:
@@ -335,6 +340,61 @@ metrics:
     type: derived
     expression: "{[Covariance]} / {[Variance Spend]}"
 ```
+
+The variance must cover the same rows as the covariance, those where both
+columns have a value.
+
+MySQL and SQL Server have no covariance either. Compute the slope from sums,
+which every engine has. This example counts a row only where both columns have
+a value, as `regr_slope` does:
+
+```yaml
+measures:
+  Pairs:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: count
+    resultType: int
+  Min Spend:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: min
+    resultType: float
+  Max Spend:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: max
+    resultType: float
+  Sum Spend:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: sum
+    resultType: float
+  Sum Revenue:
+    expression: "CASE WHEN {[Orders].[Spend]} IS NOT NULL THEN {[Orders].[Revenue]} END"
+    aggregation: sum
+    resultType: float
+  Sum Spend Squared:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN cast({[Orders].[Spend]}, 'double') * {[Orders].[Spend]} END"
+    aggregation: sum
+    resultType: float
+  Sum Revenue Spend:
+    expression: "cast({[Orders].[Revenue]}, 'double') * {[Orders].[Spend]}"
+    aggregation: sum
+    resultType: float
+
+metrics:
+  Revenue Slope vs Spend:
+    type: derived
+    expression: >-
+      CASE WHEN {[Min Spend]} <> {[Max Spend]} THEN
+      ({[Pairs]} * {[Sum Revenue Spend]} - {[Sum Spend]} * {[Sum Revenue]})
+      / ({[Pairs]} * {[Sum Spend Squared]} - {[Sum Spend]} * {[Sum Spend]})
+      END
+```
+
+Where the spend is the same in every row there is no slope, and the `CASE`
+returns NULL: rounding can leave the divisor just off zero. The casts keep a
+product of two integers from overflowing.
+
+It subtracts large numbers of similar size, so it loses digits where the values
+are large and close together, most of all over `float` columns.
 
 ## 4. Worked example — multi-region trend dashboard
 
