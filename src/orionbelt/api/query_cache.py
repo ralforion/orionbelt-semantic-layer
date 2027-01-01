@@ -838,20 +838,28 @@ async def execute_federated_with_cache(
                 # return or joins maps of them; the other legs run beside it.
                 # A leg it joins a map of is combined as the map's rows, which
                 # replace it before the fact leg runs: its own rows are let go.
-                joins_maps = asyncio.get_running_loop().run_in_executor(
-                    pool,
-                    contextvars.copy_context().run,
-                    federation.joins_key_maps,
-                    fact_source,
-                    fact.dialect,
+                joins_maps = (
+                    asyncio.get_running_loop().run_in_executor(
+                        pool,
+                        contextvars.copy_context().run,
+                        federation.joins_key_maps,
+                        fact_source,
+                        fact.dialect,
+                    )
+                    if plan.key_maps
+                    else None
                 )
                 try:
                     tables = await run_at_once([leg for leg in legs[1:] if leg[0].name in first])
                 finally:
                     # Run to its end, as the legs are: it holds a connection.
-                    maps_keys = await joins_maps
+                    maps_keys = joins_maps is not None and await joins_maps
                 fact, maps = federation.injected_fact_leg(
-                    plan, tables, max_keys, maps_keys=maps_keys
+                    plan,
+                    tables,
+                    max_keys,
+                    max_listed=federation.key_list_max_keys(fact_source, fact.dialect),
+                    maps_keys=maps_keys,
                 )
                 tables.update(maps)
                 rest = [leg for leg in legs[1:] if leg[0].name not in first]

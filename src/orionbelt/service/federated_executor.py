@@ -456,12 +456,30 @@ def check_rows_stood_for(leg: FederatedLeg, table: Any) -> None:
 
 
 def key_injection_max_keys(source: DataSource | None, dialect: str) -> int:
-    """The most keys a fact leg on *source* reads as a list; 0 for none.
+    """The most keys a fact leg on *source* reads as lists and maps; 0 for none.
 
-    ``DB_<NAME>_KEY_INJECTION_MAX_KEYS`` for a named source, then
-    ``DB_KEY_INJECTION_MAX_KEYS``, then what the dialect measured
+    As set (:func:`_keys_set`), else what the dialect measured
     (:attr:`Dialect.key_injection_max_keys`).
     """
+    keys = _keys_set(source)
+    return keys if keys is not None else DialectRegistry.get(dialect).key_injection_max_keys
+
+
+def key_list_max_keys(source: DataSource | None, dialect: str) -> int | None:
+    """The most keys one list of a fact leg on *source* holds, within
+    :func:`key_injection_max_keys`; ``None`` for no limit of its own.
+
+    What the dialect measured (:attr:`Dialect.key_list_max_keys`), unless a
+    limit is set, which then counts for lists too.
+    """
+    if _keys_set(source) is not None:
+        return None
+    return DialectRegistry.get(dialect).key_list_max_keys
+
+
+def _keys_set(source: DataSource | None) -> int | None:
+    """``DB_<NAME>_KEY_INJECTION_MAX_KEYS`` for a named source, then
+    ``DB_KEY_INJECTION_MAX_KEYS``; ``None`` where neither is set."""
     environ = source.environ if source is not None else os.environ
     variables = ["DB_KEY_INJECTION_MAX_KEYS"]
     if source is not None and source.prefix:
@@ -470,7 +488,7 @@ def key_injection_max_keys(source: DataSource | None, dialect: str) -> int:
         raw = environ.get(variable)
         if raw:
             return max(0, int(raw))
-    return DialectRegistry.get(dialect).key_injection_max_keys
+    return None
 
 
 def joins_key_maps(source: DataSource | None, dialect: str) -> bool:
@@ -492,7 +510,12 @@ def joins_key_maps(source: DataSource | None, dialect: str) -> bool:
 
 
 def injected_fact_leg(
-    plan: FederatedPlan, tables: dict[str, Any], max_keys: int, *, maps_keys: bool = True
+    plan: FederatedPlan,
+    tables: dict[str, Any],
+    max_keys: int,
+    *,
+    max_listed: int | None = None,
+    maps_keys: bool = True,
 ) -> tuple[FederatedLeg, dict[str, Any]]:
     """The fact leg reading only the keys its dimension legs returned, or maps of them.
 
@@ -501,9 +524,9 @@ def injected_fact_leg(
     may be. At most *max_keys* keys in all, of lists and maps alike, the legs
     with the fewest first; a leg past what is left is not read from, and the
     fact leg reads every value of that key. *tables* holds the dimension legs'
-    results. A list longer than the engine takes in one ``IN``, or gains from
-    (:attr:`Dialect.max_in_list_values`), is not read, nor are lists and maps
-    making the statement longer than the engine parses
+    results. A list longer than *max_listed* (:func:`key_list_max_keys`), or than
+    the engine takes in one ``IN`` (:attr:`Dialect.max_in_list_values`), is not
+    read, nor are lists and maps making the statement longer than the engine parses
     (:attr:`Dialect.max_statement_bytes`).
 
     Returns the fact leg, and for each leg it joins a map of, the rows the
@@ -531,9 +554,9 @@ def injected_fact_leg(
         if len(keys) > left:
             break
         if mapped is None:
-            longest_list = engine.max_in_list_values
-            if longest_list is not None and len(keys) > longest_list:
-                continue  # refused (ORA-01795), or slower than reading every key
+            limits = (max_listed, engine.max_in_list_values)
+            if any(limit is not None and len(keys) > limit for limit in limits):
+                continue  # slower than reading every key, or refused (ORA-01795)
             lists[column] = keys
         else:
             maps[column] = keys
@@ -1163,6 +1186,7 @@ __all__ = [
     "injected_fact_leg",
     "joins_key_maps",
     "key_injection_max_keys",
+    "key_list_max_keys",
     "leg_executor",
     "hold_leg",
     "leg_label",

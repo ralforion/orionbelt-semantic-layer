@@ -211,8 +211,10 @@ class MSSQLDialect(TypedTemporalLiterals):
     key_injection_max_keys = 10_000
     #: Compiling a list takes longer the longer it is: over 5 million rows of 1
     #: million keys, 1,000 keys take 0.19 s, 2,000 0.27 s, 3,000 0.97 s and 10,000
-    #: 1.9 s, where reading every key takes 0.96 s. 60,000 are refused (error 8623).
-    max_in_list_values = 2_000
+    #: 1.9 s, where reading every key takes 0.96 s.
+    key_list_max_keys = 2_000
+    #: 60,000 are refused (error 8623).
+    max_in_list_values = 20_000
     #: 5 million groups by key in 6.5 s, joining a map in 0.13-0.85 s.
     pushes_key_maps = True
     #: ``OPENJSON`` is a syntax error below compatibility level 130, which a
