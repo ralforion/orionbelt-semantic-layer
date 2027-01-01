@@ -151,11 +151,19 @@ def test_oracle_key_maps(vendor_oracle: VendorTarget) -> None:
     _assert_mapped(vendor_oracle)
 
 
-@pytest.mark.skip(
-    reason="SQL Server's fact legs join no key map yet (pushes_key_maps): not measured there"
-)
 def test_mssql_key_maps(vendor_mssql: VendorTarget) -> None:
     _assert_mapped(vendor_mssql)
+
+
+@pytest.mark.parametrize(
+    "keys", [(-(2**63), 2**63 - 1, 2**53 + 1), (2**64 - 1, -5)], ids=["64_bit", "past_64_bits"]
+)
+def test_mssql_key_map_holds_each_key(vendor_mssql: VendorTarget, keys: tuple[int, ...]) -> None:
+    """A map's keys are numbers of a JSON text: each is read whole."""
+    pairs = [(key, n) for n, key in enumerate(keys)]
+    relation = DialectRegistry.get("mssql").key_map("k", "n", pairs)
+    rows = vendor_mssql.execute(f"SELECT * FROM {relation} AS m")
+    assert sorted((int(row["k"]), row["n"]) for row in rows) == sorted(pairs)
 
 
 def test_mysql_key_maps(vendor_mysql: VendorTarget) -> None:

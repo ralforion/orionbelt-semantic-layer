@@ -154,17 +154,17 @@ The standard deviation or variance of a `FLOAT` column whose values are large an
 
 Each dialect declares capability flags that the compiler uses to choose SQL generation strategies.
 
-| Capability | BigQuery | ClickHouse | Databricks | Dremio | DuckDB | MySQL | Oracle | Postgres | Snowflake |
-|-----------|----------|------------|------------|--------|--------|-------|--------|----------|-----------|
-| `supports_cte` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `supports_qualify` | Yes | No | No | No | Yes | No | No | No | Yes |
-| `supports_arrays` | Yes | Yes | Yes | No | Yes | No | No | Yes | Yes |
-| `supports_window_filters` | Yes | No | No | No | Yes | No | No | No | Yes |
-| `supports_ilike` | No | Yes | No | No | Yes | No | No | Yes | Yes |
-| `supports_time_travel` | No | No | No | No | No | No | No | No | Yes |
-| `supports_semi_structured` | Yes | No | No | No | No | No | No | No | Yes |
-| `supports_union_all_by_name` | No | No | No | No | Yes | No | No | No | Yes |
-| `supports_group_by_all` | Yes | Yes | Yes | No | Yes | No | No | No | Yes |
+| Capability | BigQuery | ClickHouse | Databricks | Dremio | DuckDB | MySQL | Oracle | Postgres | Snowflake | SQL Server |
+|-----------|----------|------------|------------|--------|--------|-------|--------|----------|-----------|------------|
+| `supports_cte` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| `supports_qualify` | Yes | No | No | No | Yes | No | No | No | Yes | No |
+| `supports_arrays` | Yes | Yes | Yes | No | Yes | No | No | Yes | Yes | No |
+| `supports_window_filters` | Yes | No | No | No | Yes | No | No | No | Yes | No |
+| `supports_ilike` | No | Yes | No | No | Yes | No | No | Yes | Yes | No |
+| `supports_time_travel` | No | No | No | No | No | No | No | No | Yes | No |
+| `supports_semi_structured` | Yes | No | No | No | No | No | No | No | Yes | No |
+| `supports_union_all_by_name` | No | No | No | No | Yes | No | No | No | Yes | No |
+| `supports_group_by_all` | Yes | Yes | Yes | No | Yes | No | No | No | Yes | No |
 
 ## Identifier Quoting
 
@@ -179,6 +179,7 @@ Each dialect declares capability flags that the compiler uses to choose SQL gene
 | Oracle | Double quotes | `"column_name"` |
 | Postgres | Double quotes | `"column_name"` |
 | Snowflake | Double quotes | `"column_name"` |
+| SQL Server | Brackets | `[column_name]` |
 
 ## Time Grain Functions
 
@@ -276,6 +277,17 @@ The `timeGrain` is rendered differently per dialect:
     DATE_TRUNC('quarter', "order_date")
     ```
 
+=== "SQL Server"
+
+    ```sql
+    DATETRUNC(month, [order_date])
+    DATETRUNC(year, [order_date])
+    DATETRUNC(quarter, [order_date])
+    DATETRUNC(iso_week, [order_date])   -- week (Monday)
+    ```
+
+    A week is `iso_week`, never `week`, which starts on the day the session's `DATEFIRST` names.
+
 ## Pattern Filters
 
 `contains`, `notcontains`, `starts_with`, `ends_with`, `like` and `notlike` are a `LIKE`, and match case on every engine: `Name contains 'smith'` does not find `Smith`. `ilike` and `notilike` ignore case on every engine, and so do `icontains`, `istarts_with` and `iends_with`, which are written as `ilike` is.
@@ -290,6 +302,7 @@ The `timeGrain` is rendered differently per dialect:
 | BigQuery | `` `column` LIKE '%search%' `` | `` LOWER(`column`) LIKE LOWER('%search%') `` |
 | Oracle | `"column" LIKE '%search%' ESCAPE '\'` | `LOWER("column") LIKE LOWER('%search%') ESCAPE '\'` |
 | MySQL | `` `column` LIKE CONVERT('%search%' USING utf8mb4) COLLATE utf8mb4_bin `` | `` LOWER(`column`) LIKE CONVERT(LOWER('%search%') USING utf8mb4) COLLATE utf8mb4_bin `` |
+| SQL Server | `[column] LIKE N'%search%' COLLATE Latin1_General_100_BIN2 ESCAPE '\'` | `LOWER([column]) LIKE LOWER(N'%search%') COLLATE Latin1_General_100_BIN2 ESCAPE '\'` |
 
 MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai_ci`) ignores case and accents. The pattern is converted to `utf8mb4` and takes `utf8mb4_bin`, so the match tells case and accents apart there too, on a `latin1` column and over a `latin1` or `utf8mb3` connection as well. `ilike` lowers both sides and compares them in `utf8mb4_bin`: case folded, accents apart, as every other engine's `ILIKE` does. A `regex` filter (`REGEXP_LIKE(..., 'c')`) and the `starts_with`, `ends_with` and `position` functions tell case and accents apart on MySQL too; `starts_with` and `ends_with` compare in `utf8mb4_0900_bin`, where a trailing space counts. An equality still follows the column's collation on MySQL: a `=` or `in` filter, and `nullif`, so `nullif('smith', 'SMITH')` is NULL there.
 
@@ -297,14 +310,14 @@ MySQL compares text by the column's collation, and its default (`utf8mb4_0900_ai
 
 OrionBelt automatically wraps aggregate expressions with `CAST` based on resolved OBML data types. Each dialect maps OBML types to its native SQL types:
 
-| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks | DuckDB | Dremio | Oracle |
-|-----------|----------|-----------|------------|----------|-------|------------|--------|--------|--------|
-| `decimal(p, s)` | `NUMERIC(p, s)` | `NUMBER(p, s)` | `Decimal(p, s)` | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` |
-| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` | `BIGINT` | `BIGINT` | `NUMBER(19)` |
-| `integer` | `INTEGER` | `NUMBER(38, 0)` | `Int32` | `INT64` | `INTEGER` | `INT` | `INTEGER` | `INTEGER` | `NUMBER(10)` |
-| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` | `DOUBLE` | `DOUBLE` | `BINARY_DOUBLE` |
-| `string` | `TEXT` | `VARCHAR` | `String` | `STRING` | `VARCHAR(65535)` | `STRING` | `VARCHAR` | `VARCHAR` | `VARCHAR2(4000)` |
-| `boolean` | `BOOLEAN` | `BOOLEAN` | `Bool` | `BOOL` | `TINYINT(1)` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` |
+| OBML Type | Postgres | Snowflake | ClickHouse | BigQuery | MySQL | Databricks | DuckDB | Dremio | Oracle | SQL Server |
+|-----------|----------|-----------|------------|----------|-------|------------|--------|--------|--------|------------|
+| `decimal(p, s)` | `NUMERIC(p, s)` | `NUMBER(p, s)` | `Decimal(p, s)` | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` |
+| `bigint` | `BIGINT` | `NUMBER(38, 0)` | `Int64` | `INT64` | `BIGINT` | `BIGINT` | `BIGINT` | `BIGINT` | `NUMBER(19)` | `BIGINT` |
+| `integer` | `INTEGER` | `NUMBER(38, 0)` | `Int32` | `INT64` | `INTEGER` | `INT` | `INTEGER` | `INTEGER` | `NUMBER(10)` | `INT` |
+| `double` | `DOUBLE PRECISION` | `FLOAT` | `Float64` | `FLOAT64` | `DOUBLE` | `DOUBLE` | `DOUBLE` | `DOUBLE` | `BINARY_DOUBLE` | `FLOAT` |
+| `string` | `TEXT` | `VARCHAR` | `String` | `STRING` | `VARCHAR(65535)` | `STRING` | `VARCHAR` | `VARCHAR` | `VARCHAR2(4000)` | `NVARCHAR(MAX)` |
+| `boolean` | `BOOLEAN` | `BOOLEAN` | `Bool` | `BOOL` | `TINYINT(1)` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` | `BIT` |
 
 **Maximum decimal precision** (values are clamped):
 
@@ -313,7 +326,7 @@ OrionBelt automatically wraps aggregate expressions with `CAST` based on resolve
 | Postgres | 131,072 |
 | ClickHouse | 76 |
 | MySQL | 65 |
-| Snowflake, DuckDB, Databricks, Dremio, Oracle | 38 |
+| Snowflake, DuckDB, Databricks, Dremio, Oracle, SQL Server | 38 |
 | BigQuery | 38 |
 
 !!! note "ClickHouse: division is in Float64"
@@ -358,6 +371,14 @@ OrionBelt automatically wraps aggregate expressions with `CAST` based on resolve
     dividend's scale gives 12 places, but then a quotient of 1e26 or more fails
     with "Number out of representable range", which Snowflake answers today. A
     metric declared with more places than that gets zeros past them.
+
+=== "SQL Server"
+
+    ```sql
+    CAST(expr AS INT)
+    CAST(expr AS NVARCHAR(MAX))
+    CAST(expr AS DATE)
+    ```
 
 === "BigQuery / Databricks / Dremio / DuckDB / MySQL / Postgres / Snowflake"
 
@@ -441,6 +462,7 @@ An average of an integer or decimal column is exact on every dialect, rounded ha
 | Databricks, Dremio | below 6 places, long division in `DECIMAL(38, 0)` integers with `MOD`; from 6 to 14, `SUM(CAST(col AS DECIMAL(38, 0)))` cast to the scale and divided by `COUNT(col)` | long division, over `SUM(col)` |
 | ClickHouse | `divideDecimal(SUM(toDecimal128(col, 0)), COUNT, s + 2)`, rounded to `s` | `divideDecimal(SUM(col * toDecimal256(1, 0)), COUNT, s + 2)`, rounded to `s` |
 | DuckDB | integer arithmetic over `HUGEINT` | integer arithmetic over `HUGEINT`, the fraction read at 18 places |
+| SQL Server | `AVG(col + 0.0)`; for a result of 6 places or more, `AVG(CAST(col AS DECIMAL(38, s + 1)))` | the same |
 
 The exact total is narrowed only by truncating, and never closer than one place past the result, so it rounds as the exact total does, whatever the column's scale; each value is summed as it is.
 
@@ -464,6 +486,7 @@ A `float` column is averaged as a double on every dialect.
 | Oracle | `ANY_VALUE(col)` |
 | Postgres | `ANY_VALUE(col)` |
 | Snowflake | `ANY_VALUE(col)` |
+| SQL Server | `MAX(col)` |
 
 ### MEDIAN
 

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -212,6 +212,8 @@ class MSSQLDialect(TypedTemporalLiterals):
     #: (error 8623).
     key_injection_max_keys = 10_000
     max_in_list_values = 20_000
+    #: 5 million groups by key in 6.5 s, joining a map in 0.13-0.85 s.
+    pushes_key_maps = True
     #: ``AVG`` of an integer is an integer, of a decimal cut at 6 places.
     avg_rounds_exact_input = True
 
@@ -653,6 +655,19 @@ class MSSQLDialect(TypedTemporalLiterals):
         if len(aggregate.args) != 1:
             return None
         return self._statistic_from_moments(aggregate, scales)
+
+    def key_map(self, key: str, ordinal: str, pairs: Sequence[tuple[int, int]]) -> str:
+        """A JSON text, read by ``OPENJSON``: rows of ``VALUES`` are parsed one by
+        one, and 10,000 of them joined in 1.5 s, against 0.18 s."""
+        bounds = -(2**63), 2**63 - 1
+        fits = all(bounds[0] <= k <= bounds[1] for k, _ in pairs)
+        key_type = "BIGINT" if fits else "DECIMAL(38, 0)"
+        rows = ",".join(f"[{k},{n}]" for k, n in pairs)
+        columns = (
+            f"{self.quote_identifier(key)} {key_type} '$[0]', "
+            f"{self.quote_identifier(ordinal)} INT '$[1]'"
+        )
+        return f"(SELECT * FROM OPENJSON(N'[{rows}]') WITH ({columns}))"
 
     def _is_moment_quotient(self, left: Expr, right: Expr) -> bool:
         return (

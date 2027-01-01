@@ -319,7 +319,8 @@ A fact leg that groups by more than a key, by a day or another join's key
 beside it, returns a row per combination of them. When the dimension leg on
 the other side of that key is small, the fact leg runs after it and joins its
 keys as a map instead: each key with the number of its row among the
-dimension leg's rows, written into the statement as rows of literals, and it
+dimension leg's rows, written into the statement as rows of literals (a JSON
+text on SQL Server), and it
 groups by that number where it grouped by the key. Keys whose rows hold the
 same values (two products of one category) share a number. The combine step
 reads one row per number for that leg and joins as before. The answer is the
@@ -335,7 +336,7 @@ same; the fact leg returns a row per group of what the query reads there:
 | When | A dimension leg joined from the fact leg on one integer column on both sides, in a query whose fact leg returns partial results grouped by more than that key; on MySQL, 8.0.19 or later. Not where the query reads the key otherwise: a dimension or a count of distinct values on its column, a `nonexists` on that source, a measure [computed from rows](#computed-from-rows) or a [measure of the joined table](#measures-of-a-joined-table) |
 | How many | The [key injection](#key-injection) limit, shared: the keys of lists and maps together, the legs with the fewest keys first. A map takes the place of its key's list, as an inner join where the dimension leg runs a filter. A leg with more keys than are left is not mapped, and the fact leg groups by its key |
 | Cost | The fact leg waits for the dimension leg rather than running beside it, and joining the map costs time in proportion to the fact rows: a fact leg that groups few rows can take longer |
-| Not mapped | Any key of a fact leg on Oracle: it parses rows of literals in a time growing faster than their number, 2 s for 1,000 keys, and a map of 10,000 failed (ORA-00600), so its fact leg groups by the key. Any key of a fact leg on SQL Server, where maps have not been measured. A string key: in the fact source's collation one key can equal two of the map's (`'a'` and `'A'` under MySQL's `utf8mb4_0900_ai_ci`), which would count its fact rows in both groups. A map making the statement longer than the engine parses. A dimension leg that, with the copy of its rows the map takes, would hold more than `FEDERATION_MAX_LEG_MB` in memory (a spilled leg counts its bytes on disk as held). On ClickHouse, a key declared (`sqlType`) a 128- or 256-bit integer, which has no common type with the map's `Decimal(38, 0)` keys; ClickHouse refuses a join of keys of two types without one, so declare such a key's type |
+| Not mapped | Any key of a fact leg on Oracle: it parses rows of literals in a time growing faster than their number, 2 s for 1,000 keys, and a map of 10,000 failed (ORA-00600), so its fact leg groups by the key. A string key: in the fact source's collation one key can equal two of the map's (`'a'` and `'A'` under MySQL's `utf8mb4_0900_ai_ci`), which would count its fact rows in both groups. A map making the statement longer than the engine parses. A dimension leg that, with the copy of its rows the map takes, would hold more than `FEDERATION_MAX_LEG_MB` in memory (a spilled leg counts its bytes on disk as held). On ClickHouse, a key declared (`sqlType`) a 128- or 256-bit integer, which has no common type with the map's `Decimal(38, 0)` keys; ClickHouse refuses a join of keys of two types without one, so declare such a key's type |
 
 Measured with 5 million fact rows grouped by 10,000 products and 500 days,
 5 million groups (the row limit), each product mapped to one of 10, 100 or
@@ -351,10 +352,12 @@ Measured with 5 million fact rows grouped by 10,000 products and 500 days,
 | Snowflake | 3.64 s | 0.86 s | 1.48 s | 1.40 s |
 | Databricks | 20.6 s | 1.26 s | 1.73 s | 3.63 s |
 | Dremio | 2.36 s | 0.84 s | 0.78 s | 0.95 s |
+| SQL Server 2022 | 6.45 s | 0.13 s | 0.18 s | 0.85 s |
 
 Median of three runs, the fact leg alone, fetched as Arrow through OBSL's
-executor: Postgres, MySQL, ClickHouse and DuckDB on a laptop, the others in
-their clouds and Dremio in a local container. Mapped, the leg returned 5,000,
+executor (SQL Server through its driver): Postgres, MySQL, ClickHouse, DuckDB
+and SQL Server on a laptop, the others in their clouds and Dremio in a local
+container. Mapped, the leg returned 5,000,
 50,000 or 500,000 rows instead of 5,000,000 rows of 155 MiB, which spill to
 disk and reach `FEDERATION_MAX_LEG_ROWS`; fetching them is most of BigQuery's
 time. ClickHouse and DuckDB group 5 million rows so fast that only the leg's

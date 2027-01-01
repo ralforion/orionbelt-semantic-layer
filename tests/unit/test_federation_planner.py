@@ -1681,6 +1681,7 @@ class TestKeyMaps:
             "bigquery",
             "databricks",
             "dremio",
+            "mssql",
         ],
     )
     def test_each_engine_measured_joins_a_map(
