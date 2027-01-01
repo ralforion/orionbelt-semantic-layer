@@ -75,7 +75,9 @@ REVENUE_BY_REGION = {
 
 
 @pytest.fixture(autouse=True)
-def _default_limits() -> Iterator[None]:
+def _default_limits(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    for variable in ("DB_KEY_INJECTION_MAX_KEYS", "DB_SHOP_KEY_INJECTION_MAX_KEYS"):
+        monkeypatch.delenv(variable, raising=False)
     federation.configure(FederationLimits())
     yield
     federation.configure(FederationLimits())
@@ -903,15 +905,11 @@ class TestKeyInjection:
             ("dremio", 1_000),
         ],
     )
-    def test_each_engine_lists_as_many_keys_as_measured(
-        self, dialect: str, limit: int, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_each_engine_lists_as_many_keys_as_measured(self, dialect: str, limit: int) -> None:
         """5 million rows over 1 million keys (``design/PLAN_federation.md``
         §4.3.1): BigQuery took 21 s for every key and 2.2 s for 10,000;
         Snowflake, Databricks and Dremio 0.4-2.1 s for every key, so 10,000
         gained little or lost."""
-        monkeypatch.delenv("DB_KEY_INJECTION_MAX_KEYS", raising=False)
-
         assert federation.key_injection_max_keys(None, dialect) == limit
 
     @pytest.mark.parametrize(
