@@ -15,6 +15,7 @@ as in ``test_federated_equality_exec``.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pyarrow as pa
@@ -22,7 +23,13 @@ import pytest
 
 from orionbelt.dialect.registry import DialectRegistry
 from orionbelt.models.query import QueryObject
-from orionbelt.service.federated_executor import combine, injected_fact_leg, normalize_leg
+from orionbelt.service.db_executor import execute_sql
+from orionbelt.service.federated_executor import (
+    combine,
+    injected_fact_leg,
+    joins_key_maps,
+    normalize_leg,
+)
 from orionbelt.service.model_store import ModelStore
 
 from .conftest import VendorTarget
@@ -106,7 +113,7 @@ def _lowered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(({k.lower(): v for k, v in row.items()} for row in rows), key=repr)
 
 
-def _assert_mapped(target: VendorTarget, key: str | None = None) -> None:
+def _assert_mapped(target: VendorTarget, key: str | None = None, *, maps_keys: bool = True) -> None:
     for name, raw in QUERIES.items():
         store = ModelStore()
         query = QueryObject.model_validate(raw)
@@ -123,8 +130,8 @@ def _assert_mapped(target: VendorTarget, key: str | None = None) -> None:
             return normalize_leg(leg, pa.Table.from_pylist(rows))
 
         tables = {leg.name: run(leg) for leg in plan.legs[1:]}
-        fact, maps = injected_fact_leg(plan, tables, 10_000)
-        assert list(maps) == ["leg_1"], f"{target.name}: {name}: the map was not joined"
+        fact, maps = injected_fact_leg(plan, tables, 10_000, maps_keys=maps_keys)
+        assert bool(maps) is maps_keys, f"{target.name}: {name}: mapped {list(maps)}"
         tables.update(maps)
         tables[fact.name] = run(fact)
         combined = combine(plan, tables, None).arrow_table.to_pylist()
@@ -151,11 +158,55 @@ def test_oracle_key_maps(vendor_oracle: VendorTarget) -> None:
     _assert_mapped(vendor_oracle)
 
 
-@pytest.mark.skip(
-    reason="SQL Server's fact legs join no key map yet (pushes_key_maps): not measured there"
-)
 def test_mssql_key_maps(vendor_mssql: VendorTarget) -> None:
     _assert_mapped(vendor_mssql)
+
+
+@pytest.mark.parametrize(("level", "joined"), [(120, False), (130, True)])
+def test_mssql_key_maps_need_compatibility_level_130(
+    vendor_mssql: VendorTarget, monkeypatch: pytest.MonkeyPatch, level: int, joined: bool
+) -> None:
+    """A database keeps its level when its server is upgraded, and ``OPENJSON``
+    is a syntax error below 130: the query then runs without a map."""
+    import ob_mssql
+
+    env, database = vendor_mssql.connection_env, f"level_{level}"
+    for name, value in (env | {"MSSQL_DATABASE": database}).items():
+        monkeypatch.setenv(name, value)
+
+    def execute(sql: str) -> list[dict[str, Any]]:
+        result = execute_sql(sql, dialect="mssql")
+        names = [column.name for column in result.columns]
+        return [dict(zip(names, row, strict=True)) for row in result.rows]
+
+    with ob_mssql.connect(
+        env["MSSQL_HOST"],
+        port=int(env["MSSQL_PORT"]),
+        user=env["MSSQL_USER"],
+        password=env["MSSQL_PASSWORD"],
+        encrypt=False,
+        autocommit=True,
+    ) as admin:
+        cursor = admin.cursor()
+        cursor.execute(f"CREATE DATABASE {database}")
+        try:
+            cursor.execute(f"ALTER DATABASE {database} SET COMPATIBILITY_LEVEL = {level}")
+            assert joins_key_maps(None, "mssql") is joined
+            _assert_mapped(replace(vendor_mssql, execute=execute), maps_keys=joined)
+        finally:
+            cursor.execute(f"ALTER DATABASE {database} SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
+            cursor.execute(f"DROP DATABASE {database}")
+
+
+@pytest.mark.parametrize(
+    "keys", [(-(2**63), 2**63 - 1, 2**53 + 1), (2**64 - 1, -5)], ids=["64_bit", "past_64_bits"]
+)
+def test_mssql_key_map_holds_each_key(vendor_mssql: VendorTarget, keys: tuple[int, ...]) -> None:
+    """A map's keys are numbers of a JSON text: each is read whole."""
+    pairs = [(key, n) for n, key in enumerate(keys)]
+    relation = DialectRegistry.get("mssql").key_map("k", "n", pairs)
+    rows = vendor_mssql.execute(f"SELECT * FROM {relation} AS m")
+    assert sorted((int(row["k"]), row["n"]) for row in rows) == sorted(pairs)
 
 
 def test_mysql_key_maps(vendor_mysql: VendorTarget) -> None:

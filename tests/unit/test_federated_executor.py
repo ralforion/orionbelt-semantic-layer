@@ -75,7 +75,9 @@ REVENUE_BY_REGION = {
 
 
 @pytest.fixture(autouse=True)
-def _default_limits() -> Iterator[None]:
+def _default_limits(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    for variable in ("DB_KEY_INJECTION_MAX_KEYS", "DB_SHOP_KEY_INJECTION_MAX_KEYS"):
+        monkeypatch.delenv(variable, raising=False)
     federation.configure(FederationLimits())
     yield
     federation.configure(FederationLimits())
@@ -865,11 +867,14 @@ class TestKeyInjection:
         assert federation.injected_fact_leg(plan, short, 10_000)[0].sql.startswith("IN (")
         assert federation.injected_fact_leg(plan, long, 10_000) == (fact, {})
 
-    def test_a_list_longer_than_oracle_takes_in_one_in_is_not_read(self) -> None:
-        """Oracle 23ai caps an ``IN`` list at 65,535 values (ORA-01795): a limit
-        set past it reads every key rather than refuse the query."""
+    @pytest.mark.parametrize(("dialect", "longest"), [("oracle", 65_535), ("mssql", 20_000)])
+    def test_a_list_longer_than_the_engine_takes_in_one_in_is_not_read(
+        self, dialect: str, longest: int
+    ) -> None:
+        """Oracle 23ai caps an ``IN`` list at 65,535 values (ORA-01795), and SQL
+        Server refuses 60,000 (error 8623): a limit set past it reads every key."""
         fact = FederatedLeg(
-            name="leg_0", data_source="shop", dialect="oracle", sql="", data_objects=()
+            name="leg_0", data_source="shop", dialect=dialect, sql="", data_objects=()
         )
         injected: list[dict[str, list[Any]]] = []
         plan = FederatedPlan(
@@ -878,11 +883,11 @@ class TestKeyInjection:
             injections=(KeyInjection("leg_1", "__fk0_0", "int"),),
             inject=lambda keys, maps: injected.append(keys) or fact,
         )
-        most = {"leg_1": pa.table({"__fk0_0": list(range(65_535))})}
-        more = {"leg_1": pa.table({"__fk0_0": list(range(65_536))})}
+        most = {"leg_1": pa.table({"__fk0_0": list(range(longest))})}
+        more = {"leg_1": pa.table({"__fk0_0": list(range(longest + 1))})}
 
         federation.injected_fact_leg(plan, most, 100_000)
-        assert [len(keys["__fk0_0"]) for keys in injected] == [65_535]
+        assert [len(keys["__fk0_0"]) for keys in injected] == [longest]
         assert federation.injected_fact_leg(plan, more, 100_000) == (fact, {})
         assert len(injected) == 1
 
@@ -900,16 +905,52 @@ class TestKeyInjection:
             ("dremio", 1_000),
         ],
     )
-    def test_each_engine_lists_as_many_keys_as_measured(
-        self, dialect: str, limit: int, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_each_engine_lists_as_many_keys_as_measured(self, dialect: str, limit: int) -> None:
         """5 million rows over 1 million keys (``design/PLAN_federation.md``
         §4.3.1): BigQuery took 21 s for every key and 2.2 s for 10,000;
         Snowflake, Databricks and Dremio 0.4-2.1 s for every key, so 10,000
         gained little or lost."""
-        monkeypatch.delenv("DB_KEY_INJECTION_MAX_KEYS", raising=False)
-
         assert federation.key_injection_max_keys(None, dialect) == limit
+
+    @pytest.mark.parametrize(
+        ("limit", "keys", "listed"),
+        [
+            (None, 2_000, True),
+            (None, 2_001, False),
+            ("10000", 2_001, True),
+            ("10000", 10_001, False),
+        ],
+    )
+    def test_sql_server_lists_2000_keys_unless_a_limit_is_set(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        limit: str | None,
+        keys: int,
+        listed: bool,
+    ) -> None:
+        """A longer list is slower there than reading every key, but it can keep
+        a fact leg within ``FEDERATION_MAX_LEG_ROWS``: a limit set is followed."""
+        if limit:
+            monkeypatch.setenv("DB_KEY_INJECTION_MAX_KEYS", limit)
+        fact = FederatedLeg(
+            name="leg_0", data_source="shop", dialect="mssql", sql="", data_objects=()
+        )
+        injected: list[dict[str, list[Any]]] = []
+        plan = FederatedPlan(
+            legs=(fact,),
+            combine_sql="",
+            injections=(KeyInjection("leg_1", "__fk0_0", "int"),),
+            inject=lambda keys, maps: injected.append(keys) or fact,
+        )
+
+        federation.injected_fact_leg(
+            plan,
+            {"leg_1": pa.table({"__fk0_0": list(range(keys))})},
+            federation.key_injection_max_keys(None, "mssql"),
+            max_listed=federation.key_list_max_keys(None, "mssql"),
+        )
+
+        assert bool(injected) is listed
 
     def test_an_integral_decimal_key_is_listed_as_an_integer(self) -> None:
         injected: list[dict[str, list[Any]]] = []
@@ -945,6 +986,51 @@ class TestKeyMaps:
         assert (
             'LEFT JOIN (SELECT * FROM (VALUES (10, 1), (11, 2), (12, 3), (13, 1)) AS "m"("k", "n"))'
         ) in ran[1][1]
+
+    @pytest.mark.parametrize(
+        ("probe", "mapped"),
+        [("SELECT 1", True), ("SELECT 0", False), ("SELECT nothing", False)],
+        ids=["can", "cannot", "probe_fails"],
+    )
+    async def test_a_source_that_cannot_join_a_map_reads_the_keys_as_a_list(
+        self,
+        client: AsyncClient,
+        ran: list[tuple[str, str]],
+        monkeypatch: pytest.MonkeyPatch,
+        probe: str,
+        mapped: bool,
+    ) -> None:
+        """A SQL Server database below compatibility level 130 has no ``OPENJSON``."""
+        monkeypatch.setattr(type(DialectRegistry.get("duckdb")), "key_map_probe", probe)
+
+        federated = await execute(client, model_yaml(federated=True), EU_REVENUE)
+        single = await execute(client, single_model(), EU_REVENUE)
+
+        assert federated.status_code == 200, federated.text
+        assert federated.json()["rows"] == single.json()["rows"]
+        assert ("__map0" in ran[1][1]) is mapped
+        assert ("IN (10, 13)" in ran[1][1]) is not mapped
+
+    async def test_a_query_that_joins_no_map_does_not_ask_whether_it_could(
+        self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+        monkeypatch.setattr(
+            federation, "joins_key_maps", lambda source, dialect: asked.append(dialect) or True
+        )
+        listed = {
+            "select": {"measures": ["Revenue"]},
+            "where": [{"field": "Region", "op": "equals", "value": "EU"}],
+        }
+        _, _, compiled = compiled_federated(listed)
+        assert compiled.federation.injections and not compiled.federation.key_maps
+
+        response = await execute(client, model_yaml(federated=True), listed)
+
+        assert response.status_code == 200, response.text
+        assert asked == []
+        await execute(client, model_yaml(federated=True), EU_REVENUE)
+        assert asked == ["duckdb"]
 
     async def test_no_map_beside_the_customers_count(
         self, client: AsyncClient, ran: list[tuple[str, str]]

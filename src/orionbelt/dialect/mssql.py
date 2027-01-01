@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -208,10 +208,21 @@ class MSSQLDialect(TypedTemporalLiterals):
     nulls_last_ascending = False
     nulls_last_descending = True
     like_needs_escape_clause = True
-    #: A list of 5,000 keys takes 0.24 s, of 20,000 1.65 s; 60,000 is refused
-    #: (error 8623).
     key_injection_max_keys = 10_000
+    #: Compiling a list takes longer the longer it is: over 5 million rows of 1
+    #: million keys, 1,000 keys take 0.19 s, 2,000 0.27 s, 3,000 0.97 s and 10,000
+    #: 1.9 s, where reading every key takes 0.96 s.
+    key_list_max_keys = 2_000
+    #: 60,000 are refused (error 8623).
     max_in_list_values = 20_000
+    #: 5 million groups by key in 6.5 s, joining a map in 0.13-0.85 s.
+    pushes_key_maps = True
+    #: ``OPENJSON`` is a syntax error below compatibility level 130, which a
+    #: database keeps when its server is upgraded.
+    key_map_probe = (
+        "SELECT CASE WHEN compatibility_level >= 130 THEN 1 ELSE 0 END AS [joins_key_maps] "
+        "FROM sys.databases WHERE database_id = DB_ID()"
+    )
     #: ``AVG`` of an integer is an integer, of a decimal cut at 6 places.
     avg_rounds_exact_input = True
 
@@ -653,6 +664,19 @@ class MSSQLDialect(TypedTemporalLiterals):
         if len(aggregate.args) != 1:
             return None
         return self._statistic_from_moments(aggregate, scales)
+
+    def key_map(self, key: str, ordinal: str, pairs: Sequence[tuple[int, int]]) -> str:
+        """A JSON text, read by ``OPENJSON``: rows of ``VALUES`` are parsed one by
+        one, and 10,000 of them joined in 1.5 s, against 0.18 s."""
+        bounds = -(2**63), 2**63 - 1
+        fits = all(bounds[0] <= k <= bounds[1] for k, _ in pairs)
+        key_type = "BIGINT" if fits else "DECIMAL(38, 0)"
+        rows = ",".join(f"[{k},{n}]" for k, n in pairs)
+        columns = (
+            f"{self.quote_identifier(key)} {key_type} '$[0]', "
+            f"{self.quote_identifier(ordinal)} INT '$[1]'"
+        )
+        return f"(SELECT * FROM OPENJSON(N'[{rows}]') WITH ({columns}))"
 
     def _is_moment_quotient(self, left: Expr, right: Expr) -> bool:
         return (

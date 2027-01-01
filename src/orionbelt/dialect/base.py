@@ -1375,6 +1375,10 @@ class Dialect(ABC):
     #: ``max_statement_bytes`` bounds.
     pushes_key_maps: bool = False
 
+    #: A query of one value, 1 where the database connected to can join a key
+    #: map, for an engine on which some databases cannot; ``None``: all can.
+    key_map_probe: str | None = None
+
     #: The longest statement the engine parses by default, in bytes, where it
     #: is short enough for a list of keys to reach: ClickHouse's
     #: ``max_query_size`` (256 KiB) refused 100,000 integer keys with code 62,
@@ -1387,6 +1391,11 @@ class Dialect(ABC):
     #: 65,535 (ORA-01795; the 1,000 of releases before 23ai is gone). A fact leg
     #: whose list of keys would pass it reads every value of that key instead.
     max_in_list_values: int | None = None
+
+    #: The most keys a fact leg lists where no setting says how many, where a
+    #: longer list is slower than reading every key; ``None``: as many as
+    #: ``key_injection_max_keys``, which then counts for maps alone.
+    key_list_max_keys: int | None = None
 
     #: Whether a condition is a value: ``SELECT a > b``, ``TRUE``, and ``WHERE
     #: flag`` for a boolean column. Not on SQL Server, whose ``BIT`` is a number:

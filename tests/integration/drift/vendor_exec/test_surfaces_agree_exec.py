@@ -33,6 +33,7 @@ import contextlib
 import gzip
 import json
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -219,10 +220,17 @@ def _check_clock(
 # -- the server -----------------------------------------------------------------
 
 
-def _port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+def _ports(count: int) -> list[int]:
+    """*count* free ports, below those a system gives its outgoing connections:
+    one of these was taken again before the server could listen on it."""
+    free: list[int] = []
+    for port in random.sample(range(20_000, 32_000), 200):
+        with socket.socket() as probe, contextlib.suppress(OSError):
+            probe.bind(("127.0.0.1", port))
+            free.append(port)
+        if len(free) == count:
+            return free
+    raise AssertionError("no free port")
 
 
 class Surfaces:
@@ -234,7 +242,7 @@ class Surfaces:
         self.model_file = workdir / "surfaces.yaml"
         self.santiago_file = workdir / "santiago.yaml"
         self.apart_file = workdir / "apart.yaml"
-        self.rest_port, self.flight_port, self.pg_port = _port(), _port(), _port()
+        self.rest_port, self.flight_port, self.pg_port = _ports(3)
         self.env = dict(os.environ, **target.connection_env)
 
     def models(self, schema: str) -> list[Path]:
