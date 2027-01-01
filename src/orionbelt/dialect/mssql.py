@@ -208,10 +208,11 @@ class MSSQLDialect(TypedTemporalLiterals):
     nulls_last_ascending = False
     nulls_last_descending = True
     like_needs_escape_clause = True
-    #: A list of 5,000 keys takes 0.24 s, of 20,000 1.65 s; 60,000 is refused
-    #: (error 8623).
     key_injection_max_keys = 10_000
-    max_in_list_values = 20_000
+    #: Compiling a list takes longer the longer it is: over 5 million rows of 1
+    #: million keys, 1,000 keys take 0.19 s, 2,000 0.27 s, 3,000 0.97 s and 10,000
+    #: 1.9 s, where reading every key takes 0.96 s. 60,000 are refused (error 8623).
+    max_in_list_values = 2_000
     #: 5 million groups by key in 6.5 s, joining a map in 0.13-0.85 s.
     pushes_key_maps = True
     #: ``AVG`` of an integer is an integer, of a decimal cut at 6 places.

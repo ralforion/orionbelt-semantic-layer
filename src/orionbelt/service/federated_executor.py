@@ -479,8 +479,8 @@ def injected_fact_leg(
     all, of lists and maps alike, the legs with the fewest first; a leg past
     what is left is not read from, and the fact leg reads every value of that
     key. *tables* holds the dimension legs' results. A list longer than the
-    engine takes in one ``IN`` (:attr:`Dialect.max_in_list_values`) is not read,
-    nor are lists and maps making the statement longer than the engine parses
+    engine takes in one ``IN``, or gains from (:attr:`Dialect.max_in_list_values`),
+    is not read, nor are lists and maps making the statement longer than the engine parses
     (:attr:`Dialect.max_statement_bytes`).
 
     Returns the fact leg, and for each leg it joins a map of, the rows the
@@ -510,7 +510,7 @@ def injected_fact_leg(
         if mapped is None:
             longest_list = engine.max_in_list_values
             if longest_list is not None and len(keys) > longest_list:
-                continue  # the engine refuses the list (ORA-01795): read every key
+                continue  # refused (ORA-01795), or slower than reading every key
             lists[column] = keys
         else:
             maps[column] = keys

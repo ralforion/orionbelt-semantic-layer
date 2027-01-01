@@ -279,9 +279,9 @@ index or sort key on the column reads only those. The answer is the same.
 |---|---|
 | When | A dimension leg joined from the fact leg runs a filter of the query, joined on one column of the same type on both sides, an integer or a string. A leg further along a [chain of sources](#chains-of-sources) narrows nothing: the fact leg does not hold its keys |
 | How many | At most the fact source's limit of keys, over every such leg together, the legs with the fewest keys first. A leg with more keys than are left is not listed, and the fact leg reads all of that key. No key at all reads no fact row |
-| Limit | Postgres, MySQL, ClickHouse, BigQuery, Oracle and SQL Server 10,000; DuckDB, Snowflake, Databricks and Dremio 1,000. `DB_<NAME>_KEY_INJECTION_MAX_KEYS` sets it for the fact leg's source, `DB_KEY_INJECTION_MAX_KEYS` for every source; `0` turns it off, and [key maps](#key-maps) with it |
+| Limit | Postgres, MySQL, ClickHouse, BigQuery, Oracle and SQL Server 10,000; DuckDB, Snowflake, Databricks and Dremio 1,000. `DB_<NAME>_KEY_INJECTION_MAX_KEYS` sets it for the fact leg's source, `DB_KEY_INJECTION_MAX_KEYS` for every source; `0` turns it off, and [key maps](#key-maps) with it. On SQL Server a list holds at most 2,000 keys whatever the limit, which then counts for maps |
 | Cost | The fact leg waits for the dimension legs rather than running beside them. A list past the limit gains nothing over aggregating every key |
-| Not listed | A list making a statement longer than the engine parses, ClickHouse's default `max_query_size` (256 KiB) or BigQuery's 1,024K characters, and a string key holding a NUL, which ends a Postgres statement's text: the fact leg reads every key instead. Snowflake refused a list of 300,000 values, where 200,000 passed. On Oracle, a list of more than 65,535 values (ORA-01795): the fact leg reads every key instead |
+| Not listed | A list making a statement longer than the engine parses, ClickHouse's default `max_query_size` (256 KiB) or BigQuery's 1,024K characters, and a string key holding a NUL, which ends a Postgres statement's text: the fact leg reads every key instead. Snowflake refused a list of 300,000 values, where 200,000 passed. On Oracle, a list of more than 65,535 values (ORA-01795): the fact leg reads every key instead. On SQL Server, a list of more than 2,000 values, which takes longer to compile than it saves |
 
 The limits come from a measurement with 5 million orders over 1 million
 customers, the filter keeping 10 to 100,000 of them:
@@ -300,9 +300,12 @@ customers, the filter keeping 10 to 100,000 of them:
 | Dremio | 0.41 s | 0.12 s | 0.17 s | 0.44 s | 1.38 s |
 | Oracle 23ai | 2.15 s | 0.14 s | 0.09 s | 0.19 s | refused (65,535 values at most: 1.07 s) |
 | Oracle 23ai, indexed | 2.11 s | 0.001 s | 0.021 s | 0.22 s | refused (65,535 values at most: 1.06 s) |
+| SQL Server 2022 | 0.96 s | 0.09 s | 0.19 s | 1.90 s (2,000 keys: 0.27 s) | refused |
+| SQL Server 2022, indexed | 1.40 s | 0.004 s | 0.057 s | 2.25 s (2,000 keys: 0.10 s) | refused |
 
 Median of three runs on a laptop, the dimension leg on Postgres 16; the last
-six timed on the fact leg alone, Oracle in a local container, through OBSL's executor, which fetches the
+eight timed on the fact leg alone, Oracle and SQL Server in a local container,
+through OBSL's executor (SQL Server through its driver), which fetches the
 million rows of every key as Arrow. Snowflake answered a list sent again under
 another comment three to eight times faster, but a filter's list is new each
 time, so its row shows the first. (*) For every key Postgres chose an index

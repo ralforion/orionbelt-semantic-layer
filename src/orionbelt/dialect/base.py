@@ -1383,8 +1383,9 @@ class Dialect(ABC):
     #: instead.
     max_statement_bytes: int | None = None
 
-    #: The most values an ``IN`` list takes, where the engine caps it: Oracle's
-    #: 65,535 (ORA-01795; the 1,000 of releases before 23ai is gone). A fact leg
+    #: The most values an ``IN`` list takes, where the engine caps it, Oracle's
+    #: 65,535 (ORA-01795; the 1,000 of releases before 23ai is gone), or where a
+    #: longer one is slower than reading every key, SQL Server's 2,000. A fact leg
     #: whose list of keys would pass it reads every value of that key instead.
     max_in_list_values: int | None = None
 
