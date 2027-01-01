@@ -192,7 +192,8 @@ hidden:
 | BigQuery | project |
 | ClickHouse | database |
 | Databricks | catalog, schema |
-| MySQL | database |
+| MySQL, SQL Server | database |
+| Oracle | service name, schema |
 | Postgres | dbname, schema |
 | Snowflake | database, schema |
 | DuckDB, Dremio | nothing (a MotherDuck database string can carry its token) |

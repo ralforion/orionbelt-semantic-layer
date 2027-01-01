@@ -23,7 +23,7 @@ the operator's manual.
 | Full correctness ratification | `uv run pytest tests/integration/correctness/` |
 | Both at once | `uv run pytest tests/integration/correctness/ tests/integration/drift/` |
 | Re-snap after intentional SQL change | `UPDATE_SNAPSHOTS=1 uv run pytest tests/integration/drift/` |
-| Cross-vendor exec (eight engines; see below) | `uv run pytest -m docker tests/integration/drift/vendor_exec/` |
+| Cross-vendor exec (nine engines; see below) | `uv run pytest -m docker tests/integration/drift/vendor_exec/` |
 
 The first four run in well under a second against the bundled DuckDB
 seed (`examples/orionbelt_1_commerce.duckdb`). The vendor-exec sweep
@@ -36,8 +36,8 @@ join in.
 | Tier | CI | Why |
 |---|---|---|
 | Tier 1 — correctness | ✅ every push + PR to `main` | Plain pytest, fast (~1 s) |
-| Tier 2 — drift (DuckDB exec + 9-dialect compile-only + metadata gate) | ✅ every push + PR | Plain pytest, fast (~1.5 s) |
-| Phase A — vendor execution sweep | Partly, in the `live tests` job: Postgres's whole sweep, Oracle's tests so far and ClickHouse's read-only sessions | Marked `pytest.mark.docker`; needs containers, and cloud credentials for three of the eight engines |
+| Tier 2 — drift (DuckDB exec + 10-dialect compile-only + metadata gate) | ✅ every push + PR | Plain pytest, fast (~1.5 s) |
+| Phase A — vendor execution sweep | Partly, in the `live tests` job: the whole sweep on Postgres, Oracle and SQL Server (once with each client), and ClickHouse's read-only sessions | Marked `pytest.mark.docker`; needs containers, and cloud credentials for three of the nine engines |
 
 CI runs both tiers in a **single pytest invocation**, so a green
 workflow implies every drift snapshot is anchored to a green Tier 1
@@ -224,7 +224,7 @@ corpus query is *executed* against a real engine and the row set is
 compared cell-by-cell to the DuckDB golden under
 `drift/duckdb/<id>.yaml`.
 
-**Eight engines run today.** DuckDB runs in-process and four come up
+**Nine engines run today.** DuckDB runs in-process and five come up
 as testcontainers, needing nothing but Docker; three are cloud warehouses
 reached with credentials from the environment, and skip cleanly when
 those are absent.
@@ -234,6 +234,7 @@ those are absent.
 | DuckDB | in-process | nothing |
 | PostgreSQL 16, MySQL 8, ClickHouse | testcontainers | Docker |
 | Oracle AI Database Free (23ai and later), read through `ob-oracle` | testcontainers (`gvenzl/oracle-free:23-slim`, a 2.3 GB image, ready in about 20 seconds) | Docker |
+| SQL Server 2022, read through `ob-mssql` with python-tds or the ADBC driver | testcontainers (`mcr.microsoft.com/mssql/server:2022-latest`, x86 only, emulated on ARM; starting it accepts Microsoft's licence terms) | Docker |
 | Snowflake, BigQuery, Databricks | live connection | credentials in the environment |
 
 Dremio is the one dialect with no fixture here. It has its own opt-in

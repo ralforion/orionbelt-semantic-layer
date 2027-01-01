@@ -491,7 +491,7 @@ A `float` column is averaged as a double on every dialect.
 
 ### MEDIAN
 
-`median` is the exact, continuous median on every dialect: the middle value of an odd count, and the mean of the two middle values of an even one (6 for 1, 2, 10, 20). NULLs are ignored, and a group of NULLs is NULL. A [reaggregate metric](model-format.md#reaggregate-metrics) with `aggregation: median` renders its second stage the same way, over the stage-1 values.
+`median` is the exact, continuous median on every dialect that has it: the middle value of an odd count, and the mean of the two middle values of an even one (6 for 1, 2, 10, 20). NULLs are ignored, and a group of NULLs is NULL. A [reaggregate metric](model-format.md#reaggregate-metrics) with `aggregation: median` renders its second stage the same way, over the stage-1 values.
 
 | Dialect | SQL |
 |---------|-----|
@@ -504,8 +504,9 @@ A `float` column is averaged as a double on every dialect.
 | Oracle | `MEDIAN(col)` |
 | Postgres | `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY col)` |
 | Snowflake | `MEDIAN(col)` |
+| SQL Server | Not supported: `PERCENTILE_CONT` is a window function there, not an aggregate |
 
-Each engine's own shortcut answers something else, measured on all nine: BigQuery's `APPROX_QUANTILES` is approximate, Postgres' `PERCENTILE_DISC` takes the lower middle value, ClickHouse's `median` samples (and has no upper-case `MEDIAN`), DuckDB's `MEDIAN` of a DECIMAL rounds to the column's scale, and Dremio's loses small DECIMAL values (0.0 for 0.000000001). The result is a floating-point number on Postgres, DuckDB, ClickHouse, MySQL and Dremio, and on Oracle, whose exact `MEDIAN` is a `NUMBER` without a precision, which its driver reads as a double. It is computed as one on Snowflake and Databricks (Snowflake's `MEDIAN` returns a NUMBER, but 9007199254740992 for a single 9007199254740993, as `PERCENTILE_CONT` does). On BigQuery it is exact NUMERIC for an INT64 or NUMERIC column (rounded once to its scale), BIGNUMERIC for a BIGNUMERIC one and FLOAT64 for a FLOAT64 one, the same for a filtered or multi-fact measure. The midpoint adds two values only of opposite signs and subtracts them only of the same sign, so it never overflows the column's type, and it rounds once, away from zero, like the mean.
+Each engine's own shortcut answers something else, measured on the nine that have a median: BigQuery's `APPROX_QUANTILES` is approximate, Postgres' `PERCENTILE_DISC` takes the lower middle value, ClickHouse's `median` samples (and has no upper-case `MEDIAN`), DuckDB's `MEDIAN` of a DECIMAL rounds to the column's scale, and Dremio's loses small DECIMAL values (0.0 for 0.000000001). The result is a floating-point number on Postgres, DuckDB, ClickHouse, MySQL and Dremio, and on Oracle, whose exact `MEDIAN` is a `NUMBER` without a precision, which its driver reads as a double. It is computed as one on Snowflake and Databricks (Snowflake's `MEDIAN` returns a NUMBER, but 9007199254740992 for a single 9007199254740993, as `PERCENTILE_CONT` does). On BigQuery it is exact NUMERIC for an INT64 or NUMERIC column (rounded once to its scale), BIGNUMERIC for a BIGNUMERIC one and FLOAT64 for a FLOAT64 one, the same for a filtered or multi-fact measure. The midpoint adds two values only of opposite signs and subtracts them only of the same sign, so it never overflows the column's type, and it rounds once, away from zero, like the mean.
 
 !!! warning "Dremio: a median over no rows returns no row"
     An ungrouped query whose `median` reads no rows (a filter removed them all) returns no row on Dremio, with every other column of it, where the other engines return one row of NULLs. This is the engine's behavior for `MEDIAN` and `PERCENTILE_CONT` alike. Grouped queries are unaffected: a group with no rows has no row anywhere.
@@ -515,7 +516,7 @@ Each engine's own shortcut answers something else, measured on all nine: BigQuer
 
 ### PERCENTILE_CONT and PERCENTILE_DISC
 
-`percentile_cont` interpolates between the two values around position `p * (n - 1)`; `percentile_disc` is the first value whose cumulative share of the group reaches `p`. NULLs are ignored, and a group of NULLs is NULL. Measured at 0.00001, 0.1, 0.25, 0.3, 0.5, 0.75 and 0.9 of the values 1 to 10, every dialect gives the same answer. A [reaggregate metric](model-format.md#reaggregate-metrics) with either aggregation renders its second stage the same way.
+`percentile_cont` interpolates between the two values around position `p * (n - 1)`; `percentile_disc` is the first value whose cumulative share of the group reaches `p`. NULLs are ignored, and a group of NULLs is NULL. Measured at 0.00001, 0.1, 0.25, 0.3, 0.5, 0.75 and 0.9 of the values 1 to 10, every dialect that has them gives the same answer. A [reaggregate metric](model-format.md#reaggregate-metrics) with either aggregation renders its second stage the same way.
 
 | Dialect | `percentile_cont` | `percentile_disc` |
 |---------|-----|-----|
@@ -528,6 +529,7 @@ Each engine's own shortcut answers something else, measured on all nine: BigQuer
 | Oracle | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY col)` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)`, cast to the column's type |
 | Postgres | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY col)` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)` |
 | Snowflake | `PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY col)` | `PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY col)` |
+| SQL Server | Not supported, as for the median | Not supported |
 
 The renderings that find the position themselves (BigQuery, ClickHouse's and Databricks' discrete one, MySQL) compute it in integers from the fraction as a ratio of a power of ten: as a double, `0.3 * 10` is 3.0000000000000004, whose ceiling would be the 4th value. That is why `percentile` takes at most 9 decimal places. ClickHouse's `quantileExact` and `quantileExactLow` are not `PERCENTILE_DISC` (2, 4 and 10 at 0.1, 0.3 and 0.9 of 1 to 10, where it is 1, 3 and 9), and Databricks' and Dremio's `PERCENTILE_DISC` return a DOUBLE, which rounds an integer past 2^53. Databricks reads the sorted array instead; Dremio indexes arrays only by a literal, so its discrete percentile stays a DOUBLE, as MySQL's is.
 
@@ -548,6 +550,7 @@ The continuous percentile has the median's types: a floating-point number on Pos
 | Oracle | `MAX(CASE WHEN k IS NOT NULL THEN v END) KEEP (DENSE_RANK LAST ORDER BY CASE WHEN v IS NOT NULL THEN k END NULLS FIRST)` |
 | Postgres | `(ARRAY_AGG(v ORDER BY k DESC, v DESC) FILTER (WHERE v IS NOT NULL AND k IS NOT NULL))[1]` |
 | Snowflake | `MAX_BY(v, IFF(k IS NULL OR v IS NULL, NULL, ARRAY_CONSTRUCT(k, v)))` (arrays order as their elements: probed over numbers, dates, timestamps with and without a zone, strings and booleans) |
+| SQL Server | Not supported: no `MAX_BY`, and `FIRST_VALUE` / `LAST_VALUE` are window functions |
 
 
 ### MODE
@@ -563,6 +566,7 @@ The continuous percentile has the median's types: a floating-point number on Pos
 | Oracle | `STATS_MODE(col)` |
 | Postgres | `MODE() WITHIN GROUP (ORDER BY col)` |
 | Snowflake | `MODE(col)` |
+| SQL Server | Not supported |
 
 ### LISTAGG
 
@@ -577,6 +581,7 @@ The continuous percentile has the median's types: a floating-point number on Pos
 | Oracle | `LISTAGG(col, sep)` | `LISTAGG(DISTINCT col, sep)` | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY col)` |
 | Postgres | `STRING_AGG(CAST(col AS TEXT), sep)` | `ARRAY_TO_STRING(ARRAY_AGG(DISTINCT col), sep)`, or `STRING_AGG(DISTINCT col, sep)` for text | `STRING_AGG(CAST(col AS TEXT), sep ORDER BY col)` |
 | Snowflake | `LISTAGG(col, sep)` | `LISTAGG(DISTINCT col, sep)` | `LISTAGG(col, sep) WITHIN GROUP (ORDER BY col)` |
+| SQL Server | `STRING_AGG(CAST(col AS NVARCHAR(MAX)), sep)` | Not supported | `STRING_AGG(CAST(col AS NVARCHAR(MAX)), sep) WITHIN GROUP (ORDER BY col)` |
 
 !!! warning "LISTAGG ordering limitations"
     ClickHouse and Databricks only support self-ordering (sorting by the aggregated column). Ordering by a different column raises an error at compile time.
@@ -660,6 +665,7 @@ Period-over-period metrics require generating a date series (spine). Each dialec
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |
 | Dremio | Numbers from a cross join of ten-row value sets + `TIMESTAMPADD` |
 | Oracle | Numbers from two `CONNECT BY LEVEL` row sources, blocks of a thousand by the places in a block, + month intervals or days |
+| SQL Server | `GENERATE_SERIES(0, n)` + `DATEADD` |
 
 For details, see the [Period-over-Period Metrics](period-over-period.md) guide.
 

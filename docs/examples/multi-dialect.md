@@ -1,10 +1,10 @@
 ---
-description: "One semantic model and one query compiled to all nine supported SQL dialects side by side, showing how quoting, function names and syntax differ."
+description: "One semantic model and one query compiled to all ten supported SQL dialects side by side, showing how quoting, function names and syntax differ."
 ---
 
 # Multi-Dialect Output
 
-This example shows how the same semantic model and query produce different SQL for each of the nine supported dialects.
+This example shows how the same semantic model and query produce different SQL for each of the ten supported dialects.
 
 ## The Model
 
@@ -168,6 +168,22 @@ query = QueryObject(
 
     **Key traits:** Double-quoted identifiers (case-sensitive), `NUMBER` type, `DATE_TRUNC()` (uppercase), supports `QUALIFY` and window filters.
 
+=== "SQL Server"
+
+    ```sql
+    SELECT TOP (1000)
+      [Customers].[COUNTRY] AS [Customer Country],
+      CAST(SUM([Orders].[PRICE] * [Orders].[QUANTITY]) AS DECIMAL(18, 2)) AS [Revenue]
+    FROM [WAREHOUSE].[PUBLIC].[ORDERS] AS [Orders]
+    LEFT JOIN [WAREHOUSE].[PUBLIC].[CUSTOMERS] AS [Customers]
+      ON [Orders].[CUSTOMER_ID] = [Customers].[CUSTOMER_ID]
+    WHERE [Customers].[SEGMENT] IN ('SMB', 'MidMarket')
+    GROUP BY [Customers].[COUNTRY]
+    ORDER BY SUM([Orders].[PRICE] * [Orders].[QUANTITY]) DESC
+    ```
+
+    **Key traits:** Identifiers in brackets, `TOP (n)` for a limit, `DATETRUNC()` for time grains, no boolean values, text compared by the column's collation, which ignores case by default.
+
 ## Key Differences
 
 ### Identifier Quoting
@@ -176,6 +192,7 @@ query = QueryObject(
 |---------|-------|---------|
 | ClickHouse, Dremio, DuckDB, Oracle, Postgres, Snowflake | Double quotes | `"column"` |
 | BigQuery, Databricks | Backticks | `` `column` `` |
+| SQL Server | Brackets | `[column]` |
 
 ### Time Grain: Monthly Aggregation
 
@@ -227,6 +244,12 @@ If the query included `"Order Date:month"` as a dimension:
 
     ```sql
     DATE_TRUNC('month', "Orders"."ORDER_DATE") AS "Order Date"
+    ```
+
+=== "SQL Server"
+
+    ```sql
+    DATETRUNC(month, [Orders].[ORDER_DATE]) AS [Order Date]
     ```
 
 ### String Contains Filter
@@ -287,6 +310,12 @@ If the query filtered with `{ field: "Customer Country", op: "contains", value: 
     "Customers"."COUNTRY" LIKE '%United%' ESCAPE '\\'
     ```
 
+=== "SQL Server"
+
+    ```sql
+    [Customers].[COUNTRY] LIKE N'%United%' COLLATE Latin1_General_100_BIN2 ESCAPE '\'
+    ```
+
 ## Compiling for All Dialects
 
 ```python
@@ -294,7 +323,7 @@ from orionbelt.compiler.pipeline import CompilationPipeline
 
 pipeline = CompilationPipeline()
 
-for dialect in ["bigquery", "clickhouse", "databricks", "dremio", "duckdb", "mysql", "oracle", "postgres", "snowflake"]:
+for dialect in ["bigquery", "clickhouse", "databricks", "dremio", "duckdb", "mysql", "mssql", "oracle", "postgres", "snowflake"]:
     result = pipeline.compile(query, model, dialect)
     print(f"--- {dialect} ---")
     print(result.sql)

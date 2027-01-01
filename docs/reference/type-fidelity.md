@@ -1,5 +1,5 @@
 ---
-description: "Which Arrow type each engine's driver returns for a declared OBML type, so a client knows what to expect across the nine supported dialects."
+description: "Which Arrow type each engine's driver returns for a declared OBML type, so a client knows what to expect across the ten supported dialects."
 ---
 
 # Arrow type fidelity
@@ -12,7 +12,9 @@ cast rendering, not of the SQL.
 Measured **2026-09-06** with `scripts/probe_types.py`, against all eight engines
 of the time, live. Postgres re-measured **2026-12-07**, after `ob_postgres` started reading
 the width of a NUMERIC (3.3.1). Oracle measured **2026-12-14**, on Oracle AI
-Database Free 23ai through `ob_oracle`. Each case is rendered through the engine's own `cast_to_obml_type`, so
+Database Free 23ai through `ob_oracle`. SQL Server measured **2027-01-01**, on
+SQL Server 2022 through `ob_mssql`, with the same types from its ADBC driver and
+from python-tds. Each case is rendered through the engine's own `cast_to_obml_type`, so
 this is what OBSL emits rather than a hand-spelled approximation.
 
 ```bash
@@ -33,35 +35,35 @@ uv run python scripts/probe_types.py --json all   # regenerate the data below
 
 ## The matrix
 
-| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio | Oracle |
-|---|---|---|---|---|---|---|---|---|---|
-| `decimal(18,2)` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT | EXACT |
-| `decimal(38,9)` | EXACT | EXACT | WIDENED | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `decimal(19,2) big` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT | EXACT |
-| `SUM decimal(18,2)` | WIDENED | TEXT | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | LOSSY |
-| `integer` | EXACT | EXACT | FAMILY | EXACT | FAMILY | FAMILY | EXACT | EXACT | FAMILY |
-| `bigint` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `double` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `string` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `boolean` | EXACT | EXACT | LOSSY | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
-| `date` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | FAMILY | LOSSY |
-| `timestamp` | EXACT | EXACT | EXACT | ZONED | EXACT | EXACT | EXACT | EXACT | EXACT |
+| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio | Oracle | SQL Server |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `decimal(18,2)` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT | EXACT | EXACT |
+| `decimal(38,9)` | EXACT | EXACT | WIDENED | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `decimal(19,2) big` | EXACT | EXACT | WIDENED | EXACT | WIDENED | WIDENED | EXACT | EXACT | EXACT | EXACT |
+| `SUM decimal(18,2)` | WIDENED | TEXT | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | WIDENED | LOSSY | WIDENED |
+| `integer` | EXACT | EXACT | FAMILY | EXACT | FAMILY | FAMILY | EXACT | EXACT | FAMILY | EXACT |
+| `bigint` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `double` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `string` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `boolean` | EXACT | EXACT | LOSSY | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
+| `date` | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT | FAMILY | LOSSY | EXACT |
+| `timestamp` | EXACT | EXACT | EXACT | ZONED | EXACT | EXACT | EXACT | EXACT | EXACT | EXACT |
 
 ### Arrow types returned
 
-| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio | Oracle |
-|---|---|---|---|---|---|---|---|---|---|
-| `decimal(18,2)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal256(76, 2)` | `decimal128(18, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal128(18, 2)` |
-| `decimal(38,9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal256(76, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` |
-| `decimal(19,2) big` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal256(76, 2)` | `decimal128(19, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal128(19, 2)` |
-| `SUM decimal(18,2)` | `decimal128(38, 2)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 2)` | `decimal128(38, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(28, 2)` | `decimal128(38, 2)` | `double` |
-| `integer` | `int32` | `int32` | `int64` | `int32` | `int64` | `int64` | `int32` | `int32` | `int64` |
-| `bigint` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` |
-| `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` |
-| `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` |
-| `boolean` | `bool` | `bool` | `int64` | `bool` | `bool` | `bool` | `bool` | `bool` | `bool` |
-| `date` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date64[ms]` | `timestamp[us]` |
-| `timestamp` | `timestamp[us]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms, tz=Europe/Berlin]` | `timestamp[ns]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms]` | `timestamp[us]` |
+| Declared | DuckDB | Postgres | MySQL | ClickHouse | Snowflake | BigQuery | Databricks | Dremio | Oracle | SQL Server |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `decimal(18,2)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal256(76, 2)` | `decimal128(18, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal128(18, 2)` | `decimal128(18, 2)` |
+| `decimal(38,9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal256(76, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` | `decimal128(38, 9)` |
+| `decimal(19,2) big` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal256(76, 2)` | `decimal128(19, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal128(19, 2)` | `decimal128(19, 2)` |
+| `SUM decimal(18,2)` | `decimal128(38, 2)` | `extension<arrow.opaque[storage_type=string, type_name=numeric, vendor_name=PostgreSQL]>` | `decimal256(76, 2)` | `decimal128(38, 2)` | `decimal128(38, 2)` | `decimal128(38, 9)` | `decimal128(28, 2)` | `decimal128(38, 2)` | `double` | `decimal128(38, 2)` |
+| `integer` | `int32` | `int32` | `int64` | `int32` | `int64` | `int64` | `int32` | `int32` | `int64` | `int32` |
+| `bigint` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` | `int64` |
+| `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` | `double` |
+| `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` | `string` |
+| `boolean` | `bool` | `bool` | `int64` | `bool` | `bool` | `bool` | `bool` | `bool` | `bool` | `bool` |
+| `date` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date32[day]` | `date64[ms]` | `timestamp[us]` | `date32[day]` |
+| `timestamp` | `timestamp[us]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms, tz=Europe/Berlin]` | `timestamp[ns]` | `timestamp[us]` | `timestamp[us]` | `timestamp[ms]` | `timestamp[us]` | `timestamp[us]` |
 
 ## What the table measures, and what OBSL delivers
 
@@ -209,14 +211,15 @@ So `tests/integration/test_type_fidelity.py` asserts through
 the one engine needing no credentials, and therefore the one every CI machine
 can reach.
 
-Three checks compare what a client receives with what the response says:
+These checks compare what a client receives with what the response says:
 
 | Check | Runs | What it asserts |
 |---|---|---|
 | `tests/integration/test_response_agrees_with_itself.py` | Every CI run, no database | On every REST delivery (JSON and Arrow, a miss and its cache hit), each column's data is the kind its own metadata names, or a warning names the column. The driver tables are built the way each engine's driver builds them. |
 | CI job "live tests (Postgres)" | Every pull request | The Postgres live suite, on a Postgres container. |
 | CI job "live tests (Oracle)" | Every pull request | Every Oracle vendor test, on an Oracle AI Database Free container. |
-| `tests/integration/drift/vendor_exec/test_delivered_types_exec.py` | Live, all nine engines | REST's Arrow data and metadata, Flight's table and pgwire's OIDs, for a decimal, integer, float, date, boolean and string column. |
+| CI jobs "live tests (SQL Server, ...)" | Every pull request | Every SQL Server vendor test, on a SQL Server 2022 container, once with each client. |
+| `tests/integration/drift/vendor_exec/test_delivered_types_exec.py` | Live, all ten engines | REST's Arrow data and metadata, Flight's table and pgwire's OIDs, for a decimal, integer, float, date, boolean and string column. |
 
 Two structural guards cover what those defects had in common, both of which
 were one rule duplicated across surfaces: the Arrow-to-hint mapping is a single

@@ -394,6 +394,8 @@ From a day up, each dialect uses a different technique to generate the date spin
 | MySQL | Numbers from a recursive CTE, `WITH RECURSIVE numbers AS (...)`, + `DATE_ADD` |
 | ClickHouse | `arrayJoin(range(...))` + date arithmetic |
 | Dremio | Numbers from a cross join of ten-row value sets + `TIMESTAMPADD` |
+| Oracle | Numbers from two `CONNECT BY LEVEL` row sources, blocks of a thousand by the places in a block, + month intervals or days |
+| SQL Server | `GENERATE_SERIES(0, n)` + `DATEADD` |
 
 !!! note "Without a series function"
     MySQL and Dremio have no built-in function that generates a series, Snowflake's takes a constant length, and BigQuery's holds at most 1,048,575 dates. These four number the periods from 0 to the last one and add each number to `min_date`. MySQL makes the numbers with a recursive CTE, Snowflake and Dremio by multiplying out thousands and units, and BigQuery from arrays of a thousand.

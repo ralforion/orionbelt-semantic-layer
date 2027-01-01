@@ -430,6 +430,7 @@ The compiler emits the dialect-appropriate form:
 | Dremio | `GROUP BY ROLLUP(a, b)`, each dimension returned as `CASE WHEN GROUPING(a) = 0 THEN a END` | the same, with `CUBE(a, b)` |
 | Snowflake | `GROUP BY ROLLUP(a, b)` | `GROUP BY CUBE(a, b)`; past 128 grouping sets (7 dimensions), chunks of 128 |
 | Postgres, BigQuery | `GROUP BY ROLLUP(a, b)` | `GROUP BY CUBE(a, b)`; past 4096 grouping sets (12 dimensions), chunks of 4096 |
+| SQL Server | `GROUP BY ROLLUP(a, b)` | `GROUP BY CUBE(a, b)`; refused past 12 dimensions, 4096 grouping sets |
 | ClickHouse | `GROUP BY a, b WITH ROLLUP` | `GROUP BY a, b WITH CUBE` |
 | MySQL | `GROUP BY a, b WITH ROLLUP` | refused: MySQL has no `CUBE` |
 

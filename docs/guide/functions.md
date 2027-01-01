@@ -1,5 +1,5 @@
 ---
-description: "The portable scalar-function catalog: 41 entries whose meaning OBSL pins across all nine dialects, with the engine disagreements each one settles."
+description: "The portable scalar-function catalog: 41 entries whose meaning OBSL pins across all ten dialects, with the engine disagreements each one settles."
 ---
 
 # Portable functions
@@ -48,6 +48,7 @@ ROUND(CAST(x AS numeric))                             -- PostgreSQL
 TRUNCATE(x + SIGN(x) * 0.5, 0)                        -- MySQL
 truncate(x + SIGN(x) * toDecimal256('0.5', 1), 0)     -- ClickHouse
 CASE WHEN ABS(x) >= 1E126D THEN x ELSE ROUND(x, 0) END -- Oracle
+ROUND(x + 0.0, 0)                                     -- SQL Server
 ```
 
 Two shapes, and which one an engine gets depends on whether it has a decimal
@@ -152,7 +153,7 @@ Canonical names are lowercase and snake_case; OBML is case-insensitive about
 them, so `SUBSTRING(...)` and `substring(...)` are the same entry. `?` marks an
 optional argument.
 
-Every entry renders on all nine dialects. On Databricks `json_value` reads
+Every entry renders on all ten dialects. On Databricks `json_value` reads
 through `try_variant_get` behind a `schema_of_variant` guard, available on
 Databricks SQL and on Runtime 15.3 or
 above; on Dremio through `TRY_CONVERT_FROM(x AS ROW(...))`, whose row type is
@@ -235,7 +236,7 @@ rather than a footnote on it. A cast over a number is portable. A cast over
 
 | `cast('abc', 'double')` | answer |
 |---|---|
-| DuckDB, PostgreSQL, BigQuery, Snowflake, Databricks, Oracle | error |
+| DuckDB, PostgreSQL, BigQuery, Snowflake, Databricks, Oracle, SQL Server | error |
 | ClickHouse | NULL |
 | MySQL | **0** |
 
@@ -245,9 +246,9 @@ Measured, one `SELECT` per engine. A JSON field is exactly this case, since
 ## to_number, where NULL is the pinned answer
 
 `to_number(x)` is the other half of `cast`: **text that does not name a number
-is NULL, on all nine dialects**. Every dialect tests the text against a pattern
-for a decimal numeral **before** converting it. Six have a safe cast — `TRY_CAST`
-on DuckDB, Snowflake and Databricks, `SAFE_CAST` on BigQuery, `toFloat64OrNull`
+is NULL, on all ten dialects**. Every dialect tests the text against a pattern
+for a decimal numeral **before** converting it. Seven have a safe cast — `TRY_CAST`
+on DuckDB, Snowflake, Databricks and SQL Server, `SAFE_CAST` on BigQuery, `toFloat64OrNull`
 on ClickHouse, `CAST(... DEFAULT NULL ON CONVERSION ERROR)` on Oracle — and it stays *inside* the test, since a pattern says whether the
 text is a numeral and not whether the numeral fits. PostgreSQL, MySQL and Dremio
 have none at any version, and on MySQL the test is the only thing between the
@@ -256,9 +257,9 @@ downstream can tell from a genuine zero.
 
 Testing everywhere is also what settles the special float tokens.
 `TRY_CAST('NaN' AS DOUBLE)` is `nan` on DuckDB and ClickHouse, and a numeral
-pattern matches neither `NaN` nor `Infinity`, so without it the six engines
+pattern matches neither `NaN` nor `Infinity`, so without it the seven engines
 with a safe cast would answer one thing and the three without it another. They
-are NULL on all nine: they do not name a number in decimal notation, which is
+are NULL on all ten: they do not name a number in decimal notation, which is
 what this entry converts.
 
 The argument is read through the dialect's string type, because it is not always
@@ -272,7 +273,7 @@ argument is trimmed and the answer is 42 everywhere.
 
 **Magnitude is not pinned**, and it splits four ways. `to_number('1e999')` is
 infinity on DuckDB, ClickHouse, BigQuery, Databricks and Dremio, the largest
-double on MySQL, NULL on Snowflake, and an exact unbounded `numeric` on
+double on MySQL, NULL on Snowflake and SQL Server, and an exact unbounded `numeric` on
 PostgreSQL — which
 is the result type there, the same consequence `round` has on that engine, and
 the reason a pattern test suffices for it where it would not over a float.
@@ -289,9 +290,9 @@ catalog only carries what it can pin:
 
 | target | what splits |
 |---|---|
-| `integer`, `bigint` | 2.5 is **3** on DuckDB, PostgreSQL, MySQL, BigQuery, Snowflake and Oracle, **2** on ClickHouse and Databricks |
-| `string` | 2.50 is **'2.50'** on DuckDB, PostgreSQL, MySQL and Databricks, **'2.5'** on BigQuery, ClickHouse, Snowflake and Oracle |
-| `date` | `'08/15/2026'` is accepted on PostgreSQL — because its `DateStyle` says MDY, which OBSL does not set — and on Snowflake, NULL on MySQL and ClickHouse, an error on the rest |
+| `integer`, `bigint` | 2.5 is **3** on DuckDB, PostgreSQL, MySQL, BigQuery, Snowflake and Oracle, **2** on ClickHouse, Databricks and SQL Server |
+| `string` | 2.50 is **'2.50'** on DuckDB, PostgreSQL, MySQL, Databricks and SQL Server, **'2.5'** on BigQuery, ClickHouse, Snowflake and Oracle |
+| `date` | `'08/15/2026'` is accepted on PostgreSQL — because its `DateStyle` says MDY, which OBSL does not set — on SQL Server, by the login's language, and on Snowflake, NULL on MySQL and ClickHouse, an error on the rest |
 | `timestamp` | the value agrees, the type does not: zoned on PostgreSQL, Snowflake, BigQuery and Databricks |
 | `boolean` | MySQL has no cast target for it at all |
 
@@ -311,7 +312,7 @@ A path resolving to an **object or array** is NULL, and that rule is enforced
 rather than inherited: DuckDB, Postgres, Snowflake, MySQL and Databricks all
 return the *serialized JSON* for a non-scalar path, so each is wrapped in a
 type guard (`json_type`, `json_typeof`, `TYPEOF`, `JSON_TYPE`,
-`schema_of_variant`). BigQuery, ClickHouse and Oracle already answer NULL. Dremio alone
+`schema_of_variant`). BigQuery, ClickHouse, Oracle and SQL Server already answer NULL. Dremio alone
 gets the rule from a cast that declines rather than fails,
 `TRY_CONVERT_FROM(x AS ROW(… VARCHAR))`, whose innermost `VARCHAR` will not
 accept an object or an array. Reach an array element with a subscript instead —
@@ -364,11 +365,11 @@ The pinned meaning is the point. Six of those rules are places where engines
 disagree on the *answer* rather than on the spelling, and OBSL rewrites the call
 so every engine gives the catalog's answer:
 
-- `concat('a', NULL, 'c')` is NULL. DuckDB, Postgres and Dremio skip NULL
+- `concat('a', NULL, 'c')` is NULL. DuckDB, Postgres, Dremio and SQL Server skip NULL
   arguments in their own `CONCAT`, so on those dialects the call is rendered as
-  a `||` chain (DuckDB, Postgres) or a NULL-guarded `CASE` (Dremio).
+  a `||` chain (DuckDB, Postgres) or a NULL-guarded `CASE` (Dremio, SQL Server).
 - `greatest(1, NULL, 3)` is NULL, for the same reason and by the same guard on
-  DuckDB, Postgres, ClickHouse and Databricks. To take the largest of the
+  DuckDB, Postgres, ClickHouse, Databricks and SQL Server. To take the largest of the
   values that are *present*, say so: `greatest(coalesce({A}, 0), coalesce({B}, 0))`.
 - `length('äbcd')` is 4. ClickHouse and MySQL count bytes in `LENGTH`, so they
   render `lengthUTF8` and `CHAR_LENGTH`.
@@ -435,7 +436,7 @@ settings:
 ```
 
 A timestamp column is then converted **at the column**, so every expression
-reading it starts from the same frame — `AT TIME ZONE` on DuckDB and Postgres,
+reading it starts from the same frame — `AT TIME ZONE` on DuckDB, Postgres and SQL Server,
 `toTimeZone` on ClickHouse, `CONVERT_TIMEZONE` on Snowflake and Dremio,
 `CONVERT_TZ` on MySQL, `DATETIME(x, zone)` on BigQuery — where a naive column
 is declared with `TIMESTAMP(x, defaultTimezone)` first, since BigQuery's wall
@@ -621,6 +622,7 @@ so each renders the wall clock itself:
 | Databricks | the instant's UTC clock converted with `convert_timezone('UTC', 'zone', ...)` |
 | MySQL | `CONVERT_TZ(UTC_TIMESTAMP(6), '+00:00', 'zone')` |
 | Dremio | `CONVERT_TIMEZONE('zone', CURRENT_TIMESTAMP)` |
+| SQL Server | `SYSDATETIMEOFFSET() AT TIME ZONE 'zone'` as `DATETIME2`, the zone by its Windows name |
 
 `current_time()` is its time of day: `CAST(... AS TIME)`, `TIME(6)` on MySQL to
 keep the fraction of a second, and `'HH:MM:SS'` text on ClickHouse and

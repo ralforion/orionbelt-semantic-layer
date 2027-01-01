@@ -11,7 +11,7 @@ A feature comparison between **OrionBelt Semantic Layer (OBSL)** and **Malloy** 
 ## TL;DR
 
 - **Malloy wins on**: an expressive query language (pipelines with `->`, refinements, nesting), **aggregate locality**, which picks in each expression the table a sum or an average counts by (both tools keep sums, counts and averages right across joins, see 3.1), hierarchical query results via `nest:`, **ungrouped aggregates** (`all()`, `exclude()`) for totals and percent of total, written in a single query or once as a source measure, a polished VS Code extension with autocomplete, inline visualizations and a no-code Explorer, a chart and dashboard renderer, **materialization** of sources and rollups (persistence in Malloy, `#(materialize)` in Publisher), and Trino / Presto support.
-- **OBSL wins on**: **queries across databases** (a model whose tables live in several warehouses, answered as one query; Malloy refuses a join between two connections), more dialects where they differ (ClickHouse, Dremio and Oracle in OBSL; Malloy adds Trino, Presto and an experimental SQL Server), **richer modeling topologies** (multi-rooted DAG with first-class named secondary join paths) where Malloy roots each source at one table, **first-class metric types** for cumulative, period-over-period, window and re-aggregation where Malloy writes these per query or per view, **23 aggregations** on every engine that has them (median, percentiles, mode, first / last, correlation, covariance, regression), each deduplicated when a join repeats its rows, where Malloy's portable set is the basic six plus `stddev` and `string_agg`, **fiscal years** and **empty periods filled**, **SQL wire protocols** for BI tools (Arrow Flight SQL, PostgreSQL wire) and DB-API drivers, **built-in sign-in** (API keys, OpenID Connect, BI tokens) with **warehouse single sign-on**, a result cache with freshness contracts, **lineage** of every artefact and query, business rules, an RDF / SPARQL view of the model, and Apache Ossie interchange.
+- **OBSL wins on**: **queries across databases** (a model whose tables live in several warehouses, answered as one query; Malloy refuses a join between two connections), more dialects where they differ (ClickHouse, Dremio and Oracle in OBSL, and SQL Server, which Malloy has as an experiment; Malloy adds Trino and Presto), **richer modeling topologies** (multi-rooted DAG with first-class named secondary join paths) where Malloy roots each source at one table, **first-class metric types** for cumulative, period-over-period, window and re-aggregation where Malloy writes these per query or per view, **23 aggregations** on every engine that has them (median, percentiles, mode, first / last, correlation, covariance, regression), each deduplicated when a join repeats its rows, where Malloy's portable set is the basic six plus `stddev` and `string_agg`, **fiscal years** and **empty periods filled**, **SQL wire protocols** for BI tools (Arrow Flight SQL, PostgreSQL wire) and DB-API drivers, **built-in sign-in** (API keys, OpenID Connect, BI tokens) with **warehouse single sign-on**, a result cache with freshness contracts, **lineage** of every artefact and query, business rules, an RDF / SPARQL view of the model, and Apache Ossie interchange.
 - **Different niches**: Malloy is "a new query language with semantic modeling baked in", best for analyst-driven exploration and BI development. OBSL is "an API-first semantic compiler", best for embedding into SaaS products and exposing metrics to LLMs, agents, BI tools and external apps without teaching them a DSL.
 
 ---
@@ -123,7 +123,7 @@ Both tools handle it, and both treat it as a join rather than an accessor.
 |---|---|---|
 | How it is modelled | A repeated record is a built-in `join_many`; read with dot notation | Declared as a data object with `nestedIn: {dataObject, column}` |
 | Ceremony | None: it is simply there in the schema | One declaration per array column |
-| Dialect reach | DuckDB, BigQuery, Snowflake, Trino and Presto read record and array columns; Postgres, MySQL, Databricks and SQL Server do not | 7 of 9 dialects unnest natively; Dremio and Oracle, which have no `FROM`-clause unnest, read a flattening view declared as `code` beside `nestedIn` |
+| Dialect reach | DuckDB, BigQuery, Snowflake, Trino and Presto read record and array columns; Postgres, MySQL, Databricks and SQL Server do not | 8 of 10 dialects unnest natively; Dremio and Oracle, which have no `FROM`-clause unnest, read a flattening view declared as `code` beside `nestedIn` |
 | Double counting a parent measure | Handled by symmetric aggregates; a parent without `primary_key` gets a generated row key | Deduplicated on the parent's `primaryKey`; refused if it has none |
 
 Malloy has the nicer ergonomics here, and it is the tool's home ground: reading
@@ -224,9 +224,9 @@ OBSL is built on a **directed join graph (DAG)** with explicit support for riche
 | Oracle | ✅ (Database 23ai and later) | ❌ |
 | Trino | ❌ | ✅ |
 | Presto | ❌ | ✅ |
-| SQL Server | ❌ | Experimental (`##! experimental.dialect.sqlserver`, 0.0.435), also against the Microsoft Fabric SQL endpoint; no `nest:` |
+| SQL Server | ✅ (2022 and later) | Experimental (`##! experimental.dialect.sqlserver`, 0.0.435), also against the Microsoft Fabric SQL endpoint; no `nest:` |
 
-**OBSL: 9 dialects. Malloy: 8, plus experimental SQL Server.** Six are shared. OBSL adds ClickHouse, Dremio and Oracle; Malloy adds Trino, Presto and SQL Server. Both projects have strong DuckDB stories.
+**OBSL: 10 dialects. Malloy: 8, plus experimental SQL Server.** Six are shared, and SQL Server is a seventh, experimental in Malloy. OBSL adds ClickHouse, Dremio and Oracle; Malloy adds Trino and Presto. Both projects have strong DuckDB stories.
 
 ---
 
@@ -234,13 +234,13 @@ OBSL is built on a **directed join graph (DAG)** with explicit support for riche
 
 This is the newest gap between the two, and it runs in OBSL's favour.
 
-**OBSL** lets a model's data objects live in different databases: each data object names its [data source](../guide/data-sources.md) (`dataSource`), and a query that reads several is a [federated query](../guide/federation.md). OBSL splits it into one query per source, runs them at once, and combines their results in an in-memory DuckDB. The answer is the one a single database holding all the tables would return, or the query is refused with a named `FEDERATION_*` error and a hint. Sums, counts, averages, distinct counts and variances combine from each source's partial results; a median, a percentile or a correlation is computed from rows. A filter on one source can narrow another source's leg to the keys it kept. Cumulative, period-over-period, window and re-aggregation metrics, `ROLLUP` / `CUBE` and role-playing dimensions all work across sources, and any of the nine engines can be a source.
+**OBSL** lets a model's data objects live in different databases: each data object names its [data source](../guide/data-sources.md) (`dataSource`), and a query that reads several is a [federated query](../guide/federation.md). OBSL splits it into one query per source, runs them at once, and combines their results in an in-memory DuckDB. The answer is the one a single database holding all the tables would return, or the query is refused with a named `FEDERATION_*` error and a hint. Sums, counts, averages, distinct counts and variances combine from each source's partial results; a median, a percentile or a correlation is computed from rows. A filter on one source can narrow another source's leg to the keys it kept. Cumulative, period-over-period, window and re-aggregation metrics, `ROLLUP` / `CUBE` and role-playing dimensions all work across sources, and any of the ten engines can be a source.
 
 **Malloy** binds every source to one connection. Since 0.0.429 (August 2026), joining a source on another connection is a compile error ("Cannot join '…', which is on connection '…', into a source on connection '…'"); before that, the query was sent to the first connection without a warning. The documented route across databases is DuckDB's `ATTACH`: Publisher can attach BigQuery, Snowflake and Postgres databases to a DuckDB connection (`attachedDatabases`), and DuckDB then reads the remote tables itself.
 
 | | OBSL | Malloy |
 |---|---|---|
-| One query over tables in several databases | ✅ federated, any of the nine engines as a source | ❌ refused; DuckDB `ATTACH` as a workaround (BigQuery, Snowflake, Postgres via Publisher) |
+| One query over tables in several databases | ✅ federated, any of the ten engines as a source | ❌ refused; DuckDB `ATTACH` as a workaround (BigQuery, Snowflake, Postgres via Publisher) |
 | Where the work runs | Each source's own engine, then a DuckDB combine step | One engine per query |
 | Limits stated | ✅ every refusal named, and [listed](../guide/federation.md#limitations) | n/a |
 
@@ -259,7 +259,7 @@ This is the newest gap between the two, and it runs in OBSL's favour.
 | Arrow Flight SQL | Yes: gRPC server on port 8815; BI tools (DBeaver, Tableau, Power BI) connect via Arrow Flight SQL JDBC. Multi-model addressing via the `database` gRPC header. | No |
 | PostgreSQL wire | Yes: Tableau, Power BI, DBeaver, Superset, Metabase, `psql` and DuckDB `ATTACH` | No |
 | JDBC / ODBC | Yes: via the Arrow Flight SQL and PostgreSQL drivers | No |
-| DB-API 2.0 drivers | Yes: 9 drivers shipped | No |
+| DB-API 2.0 drivers | Yes: 10 drivers shipped | No |
 | MCP | Yes: first-party server | Yes: Publisher (`/mcp`, ten tools), `malloy-cli mcp` (stdio), and `malloyyo` (MCP with role-based access) |
 | GraphQL | No | No |
 | Native SDK | Python: 9 DB-API 2.0 drivers (`ob-*`) and the `obsl` CLI; no TypeScript SDK | TypeScript (`@malloydata/malloy`, `@malloydata/malloy-query-builder`) and a React SDK for Publisher (`@malloy-publisher/sdk`). The Python package `malloy` was last released in 2024, and Publisher states there is no supported Python client |
@@ -352,7 +352,8 @@ Malloy's givens put a per-caller filter into the model itself, which OBSL does n
 | Result cache | ✅ | ❌ |
 | Materialization / rollups | ❌ | ✅ |
 | Dialect breadth (ClickHouse / Dremio / Oracle) | ✅ | ❌ |
-| Trino / Presto / SQL Server | ❌ | ✅ (SQL Server experimental) |
+| SQL Server | ✅ | Experimental |
+| Trino / Presto | ❌ | ✅ |
 | VS Code-native authoring | ✅ via Jupyter notebook (also one-click in Colab) | ✅ first-party extension with autocomplete, inline viz and Explorer |
 | Visualization renderer | ❌ (results tables in the playground) | ✅ first-class chart and dashboard renderer |
 | BI tools over SQL (Flight SQL, PostgreSQL wire, JDBC) | ✅ | ❌ |
@@ -368,7 +369,7 @@ Malloy's givens put a per-caller filter into the model itself, which OBSL does n
 - You need **hierarchical / nested** result shapes for dashboards (this is the killer feature).
 - You want to choose **in each query** which table a sum or an average counts by (aggregate locality).
 - You want **materialized** sources and rollups managed by the semantic layer.
-- You're heavy on Trino / Presto, or on SQL Server.
+- You're heavy on Trino / Presto.
 - You want a **language-aware** VS Code editor with autocomplete, inline visualizations and a no-code Explorer (OBSL has a Jupyter-notebook path in VS Code / Colab, which is a great Python-driven loop but not a language-aware editor for OBML itself).
 - You want an MIT-licensed stack.
 
@@ -378,7 +379,7 @@ Malloy's givens put a per-caller filter into the model itself, which OBSL does n
 - Your tables live in **more than one database** and you need them in one answer.
 - You need first-class, *reusable* **cumulative**, **period-over-period**, **window** and **re-aggregation** metric definitions (vs. embedding window logic in each query), or **fiscal years**.
 - You need **median, percentiles, mode, correlation or regression** as measures on every engine that has them.
-- You target **ClickHouse, Dremio or Oracle**.
+- You target **ClickHouse, Dremio, Oracle or SQL Server**.
 - You need **named alternative join paths** for ambiguous graphs.
 - You want the layer to **sign users in** and reach the warehouse **as them**, so its row-level security applies.
 - You want a **graph view of the model** (RDF/SPARQL) and **lineage per artefact and per query** (REST, CLI, UI) for governance tooling.
@@ -398,7 +399,7 @@ It's plausible to use both: Malloy as the analyst-facing modeling/exploration la
 2. **Aggregate locality in a query**: choosing in each expression which table an aggregate counts by, where OBSL fixes it per measure; and a generated row key for the parent of a nested array that declares none. OBSL already keeps sums, counts and averages right across joins, for every aggregation (see 3.1).
 3. **Materialization**: persisted sources and rollups the layer builds and routes queries to.
 4. **Per-caller filters in the model**, like Malloy's givens, for row-level access without warehouse single sign-on.
-5. **Trino / Presto and SQL Server dialects**: straightforward to add given the existing dialect plugin system.
+5. **Trino / Presto dialects**: straightforward to add given the existing dialect plugin system.
 6. **Named views with refinements**: a way to register a parameterized query template and apply per-call overrides.
 7. **A language-aware authoring experience**: a VS Code extension for `.obml` with autocomplete, inline diagnostics, and inline visualizations. The Jupyter notebook + Colab + Gradio playground combination covers the dev loop, but a first-class editor extension would close the polish gap.
 
@@ -409,7 +410,7 @@ It's plausible to use both: Malloy as the analyst-facing modeling/exploration la
 3. **Median, percentiles, mode, first / last, correlation and regression** as portable aggregates.
 4. **Fiscal calendars and empty-period filling.**
 5. **Named secondary join paths** with per-query selection.
-6. **More warehouse dialects**: ClickHouse, Dremio, Oracle.
+6. **More warehouse dialects**: ClickHouse, Dremio, Oracle, and SQL Server past the experiment.
 7. **A SQL surface for BI tools**: a wire protocol (Flight SQL or PostgreSQL) over the model.
 8. **Built-in sign-in and warehouse single sign-on** in Publisher.
 9. **Lineage, business rules and an RDF/SPARQL graph surface** for governance.
