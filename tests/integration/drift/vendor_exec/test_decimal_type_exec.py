@@ -54,6 +54,10 @@ def test_oracle_decimal_type(vendor_oracle: VendorTarget) -> None:
     _assert_exact(vendor_oracle)
 
 
+def test_mssql_decimal_type(vendor_mssql: VendorTarget) -> None:
+    _assert_exact(vendor_mssql)
+
+
 def test_mysql_decimal_type(vendor_mysql: VendorTarget) -> None:
     _assert_exact(vendor_mysql)
 

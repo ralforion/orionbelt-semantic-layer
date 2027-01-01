@@ -187,6 +187,10 @@ def test_oracle_window_span(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_window_span(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_window_span(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

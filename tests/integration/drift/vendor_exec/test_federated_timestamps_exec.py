@@ -76,6 +76,7 @@ GROUPS = [(1, "x"), (2, "x"), (3, "y"), (4, "y"), (5, "z"), (6, "z"), (7, "z")]
 
 # A timestamp without a time zone, as each engine spells one.
 TIMESTAMP = {
+    "mssql": "DATETIME2",
     "postgres": "TIMESTAMP",
     "mysql": "DATETIME",
     "snowflake": "TIMESTAMP_NTZ",
@@ -182,6 +183,12 @@ def test_oracle_federated_timestamps(
     vendor_oracle: VendorTarget, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _assert_in_the_query_zone(vendor_oracle, monkeypatch)
+
+
+def test_mssql_federated_timestamps(
+    vendor_mssql: VendorTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _assert_in_the_query_zone(vendor_mssql, monkeypatch)
 
 
 def test_mysql_federated_timestamps(

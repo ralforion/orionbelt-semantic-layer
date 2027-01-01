@@ -176,6 +176,10 @@ def test_oracle_no_wrong_number(vendor_oracle: VendorTarget) -> None:
     _assert_no_wrong_number(vendor_oracle)
 
 
+def test_mssql_no_wrong_number(vendor_mssql: VendorTarget) -> None:
+    _assert_no_wrong_number(vendor_mssql)
+
+
 def test_mysql_no_wrong_number(vendor_mysql: VendorTarget) -> None:
     _assert_no_wrong_number(vendor_mysql)
 

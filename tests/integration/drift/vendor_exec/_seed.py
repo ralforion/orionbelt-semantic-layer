@@ -142,6 +142,8 @@ class VendorSpec:
     # Verified that Postgres, MySQL, ClickHouse, DuckDB, Snowflake and Dremio
     # all accept ``''``; Snowflake accepts either form.
     backslash_escape: bool = False
+    # ``N'...'``: SQL Server reads a bare literal in its code page.
+    national_text: bool = False
     notes: tuple[str, ...] = ()
 
     def q(self, name: str) -> str:
@@ -235,6 +237,15 @@ _SPECS: dict[str, VendorSpec] = {
             "that can create users, such as SYSTEM: the schema is a user.",
         ),
     ),
+    "mssql": VendorSpec(
+        name="mssql",
+        types={"VARCHAR": "NVARCHAR(255)", "DATE": "DATE", "DOUBLE": "DECIMAL(18, 2)"},
+        quote='"',
+        container="SCHEMA",
+        executed=True,
+        national_text=True,
+        notes=("SQL Server 2022 or later. USE <database> first.",),
+    ),
     "dremio": VendorSpec(
         name="dremio",
         types={"VARCHAR": "VARCHAR", "DATE": "DATE", "DOUBLE": "DECIMAL(18, 2)"},
@@ -258,7 +269,13 @@ VENDORS: tuple[str, ...] = tuple(_SPECS)
 # ----------------------------------------------------------------------
 
 
-def _lit(v: Any, *, date_literals: bool = False, backslash_escape: bool = False) -> str:
+def _lit(
+    v: Any,
+    *,
+    date_literals: bool = False,
+    backslash_escape: bool = False,
+    national_text: bool = False,
+) -> str:
     if v is None:
         return "NULL"
     if isinstance(v, (int, float, Decimal)):
@@ -270,7 +287,7 @@ def _lit(v: Any, *, date_literals: bool = False, backslash_escape: bool = False)
     # as ``''``. In the backslash path, escape backslashes first so they don't
     # consume the quote escape.
     s = s.replace("\\", "\\\\").replace("'", "\\'") if backslash_escape else s.replace("'", "''")
-    return f"'{s}'"
+    return f"N'{s}'" if national_text else f"'{s}'"
 
 
 def _values_batches(
@@ -279,6 +296,7 @@ def _values_batches(
     *,
     date_literals: bool = False,
     backslash_escape: bool = False,
+    national_text: bool = False,
 ) -> list[str]:
     """Yield ``(...), (...)`` strings, ``batch_size`` rows per chunk."""
     out: list[str] = []
@@ -288,7 +306,12 @@ def _values_batches(
             ", ".join(
                 "("
                 + ", ".join(
-                    _lit(v, date_literals=date_literals, backslash_escape=backslash_escape)
+                    _lit(
+                        v,
+                        date_literals=date_literals,
+                        backslash_escape=backslash_escape,
+                        national_text=national_text,
+                    )
                     for v in row
                 )
                 + ")"
@@ -304,7 +327,7 @@ _BATCH_SIZE = 500
 # ----------------------------------------------------------------------
 # Statement builders
 #
-# One spec-driven builder covers all nine dialects. The five
+# One spec-driven builder covers all ten dialects. The six
 # container-tested vendors get exactly the statements their seeder runs;
 # the four cloud/remote ones are script-only (their tests bulk-load
 # parquet through a native loader instead — see ``VendorSpec.executed``).
@@ -349,9 +372,18 @@ def plan(vendor: str, *, grant_user: str | None = None) -> SeedPlan:
     if spec.container:
         # MySQL and ClickHouse reject CASCADE on DROP DATABASE, which drops
         # its contents unconditionally; Oracle needs it to drop a user's tables.
+        # SQL Server has none, and drops an empty schema only.
         cascade = " CASCADE" if spec.container in ("SCHEMA", "USER") else ""
+        if vendor == "mssql":
+            cascade = ""
+            setup.extend(f"DROP TABLE IF EXISTS {spec.table(tbl)}" for tbl in get_source())
         setup.append(f"DROP {spec.container} IF EXISTS {spec.q(SCHEMA)}{cascade}")
-        setup.append(f"CREATE {spec.container} {spec.q(SCHEMA)}{spec.container_opts}")
+        create = f"CREATE {spec.container} {spec.q(SCHEMA)}{spec.container_opts}"
+        if vendor == "mssql":
+            # It has to be the first statement of its batch, and the dumped
+            # script is one batch.
+            create = f"EXEC(N'{create}')"
+        setup.append(create)
     grants: list[str] = []
     if grant_user and vendor == "mysql":
         grants.append(f"GRANT ALL PRIVILEGES ON {spec.q(SCHEMA)}.* TO '{grant_user}'@'%'")
@@ -377,6 +409,7 @@ def plan(vendor: str, *, grant_user: str | None = None) -> SeedPlan:
                 _BATCH_SIZE,
                 date_literals=spec.date_literals,
                 backslash_escape=spec.backslash_escape,
+                national_text=spec.national_text,
             )
         ]
         tables.append((table_ddl, inserts))
@@ -506,6 +539,13 @@ def seed_oracle(conn: Any, *, grant_user: str | None = None) -> None:
     cur = conn.cursor()
     _run(seed_plan, cur.execute)
     conn.commit()
+
+
+def seed_mssql(conn: Any) -> None:
+    """Load the ``orionbelt_1`` schema into *conn*'s database."""
+    seed_plan = plan("mssql")
+    dump_scripts("mssql", seed_plan)
+    _run(seed_plan, conn.cursor().execute)
 
 
 def seed_duckdb(conn: Any) -> None:

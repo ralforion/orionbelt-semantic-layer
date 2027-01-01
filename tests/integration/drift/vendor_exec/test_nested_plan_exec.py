@@ -77,6 +77,17 @@ DDL: dict[str, list[str]] = {
             ('c2', 100, [{{'Key':'team','Value':'prod'}}], [{{'Type':'SUD','Amount':-1}}]),
             ('c3',  50, [], [])""",
     ],
+    "mssql": [
+        f"DROP TABLE IF EXISTS {TABLE}",
+        f"CREATE TABLE {TABLE} (id VARCHAR(8), cost FLOAT, "
+        f"[Labels] NVARCHAR(MAX), [Credits] NVARCHAR(MAX))",
+        f"""INSERT INTO {TABLE} VALUES
+            ('c1', 100,
+             '[{{"Key":"team","Value":"prod"}},{{"Key":"env","Value":"prod"}}]',
+             '[{{"Type":"CUD","Amount":-5}},{{"Type":"CUD","Amount":-5}}]'),
+            ('c2', 100, '[{{"Key":"team","Value":"prod"}}]', '[{{"Type":"SUD","Amount":-1}}]'),
+            ('c3',  50, '[]', '[]')""",
+    ],
     "postgres": [
         f"DROP TABLE IF EXISTS {TABLE}",
         "DROP TYPE IF EXISTS ob_kv CASCADE",
@@ -164,6 +175,11 @@ OWNERS_DDL: dict[str, list[str]] = {
         f"DROP TABLE IF EXISTS {OWNERS}",
         f"CREATE TABLE {OWNERS} AS SELECT 'prod' AS owner_key, 'Ann' AS name"
         " UNION ALL SELECT 'dev', 'Bob'",
+    ],
+    "mssql": [
+        f"DROP TABLE IF EXISTS {OWNERS}",
+        f"CREATE TABLE {OWNERS} (owner_key VARCHAR(8), name VARCHAR(8))",
+        f"INSERT INTO {OWNERS} VALUES ('prod', 'Ann'), ('dev', 'Bob')",
     ],
     "postgres": [
         f"DROP TABLE IF EXISTS {OWNERS}",
@@ -392,6 +408,10 @@ def test_duckdb_nested_plan(vendor_duckdb: VendorTarget) -> None:
 
 def test_postgres_nested_plan(vendor_postgres: VendorTarget) -> None:
     _assert_all(vendor_postgres)
+
+
+def test_mssql_nested_plan(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
 
 
 def test_mysql_nested_plan(vendor_mysql: VendorTarget) -> None:

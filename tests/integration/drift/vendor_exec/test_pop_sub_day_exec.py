@@ -42,6 +42,7 @@ pytestmark = pytest.mark.docker
 #: The engine's other timestamp: with a time zone, or of another width.
 OTHER_TIMESTAMP = {
     "duckdb": "TIMESTAMPTZ",
+    "mssql": "DATETIMEOFFSET",
     "postgres": "TIMESTAMPTZ",
     "clickhouse": "Nullable(DateTime64(3))",
     "snowflake": "TIMESTAMP_TZ",
@@ -52,6 +53,7 @@ OTHER_TIMESTAMP = {
 VENDORS = [
     "duckdb",
     "postgres",
+    "mssql",
     "oracle",
     "mysql",
     "clickhouse",

@@ -43,6 +43,7 @@ READ_ONLY = {"postgres", "mysql", "clickhouse", "oracle"}
 #: How long the other session's DROP may wait for a lock before it fails,
 #: rather than waiting for ever: (set, reset).
 LOCK_WAIT = {
+    "mssql": ("SET LOCK_TIMEOUT 10000", "SET LOCK_TIMEOUT -1"),
     "postgres": ("SET lock_timeout = '10s'", "RESET lock_timeout"),
     "mysql": ("SET SESSION lock_wait_timeout = 10", "SET SESSION lock_wait_timeout = DEFAULT"),
 }

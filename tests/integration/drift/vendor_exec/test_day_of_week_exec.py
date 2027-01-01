@@ -77,6 +77,10 @@ def test_oracle_day_of_week(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_day_of_week(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_day_of_week(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

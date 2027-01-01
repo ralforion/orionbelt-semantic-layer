@@ -98,6 +98,7 @@ ROWS: list[tuple[int, str | None, str, int, str]] = [
 
 # int, string, decimal(10, 2)
 TYPES = {
+    "mssql": ("BIGINT", "VARCHAR(10)", "DECIMAL(10,2)"),
     "postgres": ("BIGINT", "VARCHAR(10)", "NUMERIC(10,2)"),
     "mysql": ("SIGNED", "CHAR", "DECIMAL(10,2)"),
     "snowflake": ("BIGINT", "VARCHAR", "NUMBER(10,2)"),
@@ -149,6 +150,7 @@ def _close(got: Any, want: float | None) -> bool:
 def _mismatches(target: VendorTarget) -> list[str]:
     amounts = [r[3] for r in ROWS]
     wrong: list[str] = []
+    median = [] if target.dialect == "mssql" else ["Median Total"]  # it has none
     rows = _run(
         target,
         {
@@ -158,7 +160,7 @@ def _mismatches(target: VendorTarget) -> list[str]:
                     "Revenue Total",
                     "SD Total",
                     "Amounts Total",
-                    "Median Total",
+                    *median,
                     "Price Total",
                     "Price Total Places",
                     "Scaled Price",
@@ -175,7 +177,7 @@ def _mismatches(target: VendorTarget) -> list[str]:
             wrong.append(f"sd total {row['sd total']}")
         if int(row["amounts total"]) != len(set(amounts)):
             wrong.append(f"amounts total {row['amounts total']}")
-        if not _close(row["median total"], statistics.median(amounts)):
+        if median and not _close(row["median total"], statistics.median(amounts)):
             wrong.append(f"median total {row['median total']}")
         # Cast once, from 1.20; cast per group first, the window summed zeros.
         for measure in ("price total", "price total places"):
@@ -226,6 +228,10 @@ def test_postgres_total_apart(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_total_apart(vendor_oracle: VendorTarget) -> None:
     _assert_apart(vendor_oracle)
+
+
+def test_mssql_total_apart(vendor_mssql: VendorTarget) -> None:
+    _assert_apart(vendor_mssql)
 
 
 def test_mysql_total_apart(vendor_mysql: VendorTarget) -> None:

@@ -274,6 +274,17 @@ def test_oracle_vendor_exec(
 
 
 @pytest.mark.parametrize("entry", CORPUS, ids=lambda e: e.id)
+def test_mssql_vendor_exec(
+    entry: CorpusEntry,
+    vendor_mssql: VendorTarget,
+    commerce_model: SemanticModel,
+    pipeline: CompilationPipeline,
+) -> None:
+    """SQL Server 2022 testcontainer, read through ob-mssql."""
+    _assert_matches_golden(entry, vendor_mssql, commerce_model, pipeline)
+
+
+@pytest.mark.parametrize("entry", CORPUS, ids=lambda e: e.id)
 def test_snowflake_vendor_exec(
     entry: CorpusEntry,
     vendor_snowflake: VendorTarget,

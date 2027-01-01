@@ -46,6 +46,7 @@ FISCAL_START = 2
 #: A column stored without a zone, as each engine spells one; the rest as MOMENT.
 NAIVE = {
     "duckdb": "TIMESTAMP",
+    "mssql": "DATETIME2",
     "postgres": "TIMESTAMP",
     "databricks": "TIMESTAMP_NTZ",
     "bigquery": "DATETIME",
@@ -242,6 +243,7 @@ DATES = [
 ]
 TEXT = {
     "duckdb": "CAST({} AS VARCHAR)",
+    "mssql": "CONVERT(VARCHAR(19), {}, 120)",
     "postgres": "CAST({} AS TEXT)",
     "mysql": "CAST({} AS CHAR)",
     "clickhouse": "toString({})",
@@ -251,7 +253,7 @@ TEXT = {
     "dremio": "CAST({} AS VARCHAR)",
     "oracle": "TO_CHAR({}, 'YYYY-MM-DD HH24:MI:SS')",
 }
-DATE_LITERAL = {"clickhouse": "toDate('{}')"}
+DATE_LITERAL = {"clickhouse": "toDate('{}')", "mssql": "CAST('{}' AS DATE)"}
 
 
 @pytest.mark.parametrize(("zone_name", "day"), DATES)

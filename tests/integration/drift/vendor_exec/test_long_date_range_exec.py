@@ -35,6 +35,7 @@ pytestmark = pytest.mark.docker
 VENDORS = [
     "duckdb",
     "postgres",
+    "mssql",
     "oracle",
     "mysql",
     "clickhouse",

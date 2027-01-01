@@ -61,6 +61,7 @@ ROWS: list[tuple[str, int | None, int | None, str | None, str | None]] = [
 
 #: string, integer, decimal(18, 2), double, as each engine spells them in a CAST.
 TYPES = {
+    "mssql": ("VARCHAR(10)", "BIGINT", "DECIMAL(18,2)", "FLOAT"),
     "postgres": ("VARCHAR(10)", "BIGINT", "NUMERIC(18,2)", "DOUBLE PRECISION"),
     "mysql": ("CHAR", "SIGNED", "DECIMAL(18,2)", "DOUBLE"),
     "snowflake": ("VARCHAR", "BIGINT", "NUMBER(18,2)", "DOUBLE"),
@@ -78,13 +79,14 @@ TYPES = {
 TOLERANCE = Fraction(1, 10**6)
 
 #: The statistics an engine computes by subtracting sums of squares, which
-#: cancel far from zero, with no stable function to render instead: Snowflake's
-#: and Dremio's over doubles answer 0, NaN or a negative variance. Over
+#: cancel far from zero, with no stable function to render instead: Snowflake's,
+#: Dremio's and SQL Server's over doubles answer 0, NaN or a negative variance. Over
 #: integers and decimals they are computed exactly instead
 #: (``Dialect.exact_statistic``). Asserted apart, as failing.
 CANCELLING: dict[str, set[str]] = {
     "snowflake": {f"F {a}" for a in SINGLE},
     "dremio": {f"F {a}" for a in SINGLE},
+    "mssql": {f"F {a}" for a in SINGLE},
 }
 
 MODEL = """\
@@ -222,6 +224,10 @@ def test_postgres_statistics(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_statistics(vendor_oracle: VendorTarget) -> None:
     assert _mismatches(vendor_oracle) == []
+
+
+def test_mssql_statistics(vendor_mssql: VendorTarget) -> None:
+    assert _mismatches(vendor_mssql) == []
 
 
 def test_mysql_statistics(vendor_mysql: VendorTarget) -> None:

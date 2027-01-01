@@ -44,6 +44,7 @@ MODEL = "delivered"
 #: boolean: its integer is what the reconciliation exists for.
 DECIMAL = {
     "duckdb": "DECIMAL(18, 2)",
+    "mssql": "DECIMAL(18, 2)",
     "postgres": "NUMERIC(18, 2)",
     "mysql": "DECIMAL(18, 2)",
     "clickhouse": "Nullable(Decimal(18, 2))",
@@ -55,6 +56,7 @@ DECIMAL = {
 }
 BOOLEAN = {
     "duckdb": "BOOLEAN",
+    "mssql": "BIT",
     "postgres": "BOOLEAN",
     "mysql": "SIGNED",
     "clickhouse": "Nullable(Bool)",
@@ -93,9 +95,9 @@ PG_OIDS = {
     "date": {1082},
     "boolean": {16},
 }
-#: ClickHouse and Dremio sum an integer in a decimal, so that a total past
+#: ClickHouse, Dremio and SQL Server sum an integer in a decimal, so that a total past
 #: BIGINT is exact (#338): pgwire sends the integer total as NUMERIC there.
-EXACT_INTEGER_SUMS = {"clickhouse", "dremio"}
+EXACT_INTEGER_SUMS = {"clickhouse", "dremio", "mssql"}
 #: A measure with a governed decimal type is NUMERIC on pgwire (#116).
 PG_NUMERIC = 1700
 

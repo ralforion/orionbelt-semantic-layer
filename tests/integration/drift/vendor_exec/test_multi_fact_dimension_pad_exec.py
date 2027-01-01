@@ -119,6 +119,7 @@ DIMENSIONS = {
 #: A ``DECIMAL(38, 18)`` as each engine spells it.
 EXACT = {
     "duckdb": "DECIMAL(38, 18)",
+    "mssql": "DECIMAL(38, 18)",
     "postgres": "NUMERIC(38, 18)",
     "mysql": "DECIMAL(38, 18)",
     "clickhouse": "Nullable(Decimal(38, 18))",
@@ -134,6 +135,7 @@ def _prepare(target: VendorTarget) -> SemanticModel:
     clickhouse = target.dialect == "clickhouse"
     timestamp = {
         "duckdb": "TIMESTAMP",
+        "mssql": "DATETIME2",
         "postgres": "TIMESTAMP",
         "mysql": "DATETIME",
         "clickhouse": "Nullable(DateTime)",
@@ -350,6 +352,10 @@ def test_postgres_multi_fact_dimension_pad(vendor_postgres: VendorTarget) -> Non
 
 def test_oracle_multi_fact_dimension_pad(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
+
+
+def test_mssql_multi_fact_dimension_pad(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
 
 
 def test_mysql_multi_fact_dimension_pad(vendor_mysql: VendorTarget) -> None:

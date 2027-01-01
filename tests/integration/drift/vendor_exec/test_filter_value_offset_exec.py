@@ -597,7 +597,7 @@ def test_having_on_a_measure_that_only_reads_a_time(target: VendorTarget) -> Non
 def test_a_column_declared_without_a_zone(target: VendorTarget) -> None:
     """Written in UTC, as the model says, and read in Berlin."""
     naive = {"databricks": "TIMESTAMP_NTZ", "bigquery": "DATETIME", "snowflake": "TIMESTAMP_NTZ"}
-    kinds = {"duckdb": "TIMESTAMP", "postgres": "TIMESTAMP", **naive}
+    kinds = {"duckdb": "TIMESTAMP", "mssql": "DATETIME2", "postgres": "TIMESTAMP", **naive}
     table = f"{TABLE}_naive"
     _load(target, kinds.get(target.dialect, MOMENT[target.dialect]), table, offset=False)
     model = _model(

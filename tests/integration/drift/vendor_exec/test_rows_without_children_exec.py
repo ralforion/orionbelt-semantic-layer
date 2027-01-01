@@ -203,6 +203,10 @@ def test_oracle_rows_without_children(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_rows_without_children(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_rows_without_children(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

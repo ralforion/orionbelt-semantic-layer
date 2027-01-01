@@ -48,6 +48,7 @@ ROWS = [
 #: type, and its BIGNUMERIC holds 38 places.
 FINE_DECIMAL = {
     "duckdb": "DECIMAL(38, 12)",
+    "mssql": "DECIMAL(38, 12)",
     "postgres": "NUMERIC(38, 12)",
     "mysql": "DECIMAL(38, 12)",
     "clickhouse": "Decimal(38, 12)",
@@ -111,6 +112,7 @@ metrics:
 #: Snowflake 37, so neither has one.
 POINT_DECIMAL = {
     "duckdb": "DECIMAL(38, 38)",
+    "mssql": "DECIMAL(38, 38)",
     "postgres": "NUMERIC(38, 38)",
     "clickhouse": "Decimal(38, 38)",
     "bigquery": "BIGNUMERIC",
@@ -281,6 +283,10 @@ def test_postgres_integer_division(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_integer_division(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
+
+
+def test_mssql_integer_division(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
 
 
 def test_mysql_integer_division(vendor_mysql: VendorTarget) -> None:

@@ -368,6 +368,10 @@ def test_oracle_count_never_null(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_count_never_null(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_count_never_null(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

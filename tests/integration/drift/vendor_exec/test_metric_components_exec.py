@@ -64,11 +64,11 @@ metrics:
 
 #: The engines whose integer ``SUM`` of two rows of 9e18 answers; BigQuery and
 #: Databricks raise, for the measure alone too.
-SUMS_PAST_64_BITS = {"postgres", "mysql", "snowflake", "clickhouse", "dremio", "duckdb"}
+SUMS_PAST_64_BITS = {"mssql", "postgres", "mysql", "snowflake", "clickhouse", "dremio", "duckdb"}
 
 #: The engines that divide an integer at more than 10 places. MySQL keeps 4
 #: and Snowflake 6, by design (``test_decimal_division_exec``).
-TEN_PLACES = {"postgres", "clickhouse", "bigquery", "databricks", "dremio", "duckdb"}
+TEN_PLACES = {"mssql", "postgres", "clickhouse", "bigquery", "databricks", "dremio", "duckdb"}
 
 #: (case, metric, rows as (x, f), expected, relative tolerance or None for
 #: exact, engines or None for all).
@@ -158,6 +158,10 @@ def test_postgres_metric_components(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_metric_components(vendor_oracle: VendorTarget) -> None:
     _assert_exact_components(vendor_oracle)
+
+
+def test_mssql_metric_components(vendor_mssql: VendorTarget) -> None:
+    _assert_exact_components(vendor_mssql)
 
 
 def test_mysql_metric_components(vendor_mysql: VendorTarget) -> None:

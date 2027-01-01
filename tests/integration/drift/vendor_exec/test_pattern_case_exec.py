@@ -153,6 +153,8 @@ def _assert_all(target: VendorTarget) -> None:
     named = {f"p{n}": name for n, name in enumerate(NAMES, start=1)}
     failures: dict[str, Any] = {}
     for op, value, kept in CASES:
+        if target.dialect == "mssql" and op in ("regex", "notregex"):
+            continue  # refused: SQL Server 2022 has no regular expressions
         query = {
             "select": {"fields": ["People.Person ID"]},
             "where": [{"field": "Name", "op": op, "value": value}],
@@ -181,6 +183,10 @@ def test_postgres_pattern_case(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_pattern_case(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
+
+
+def test_mssql_pattern_case(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
 
 
 def test_mysql_pattern_case(vendor_mysql: VendorTarget) -> None:

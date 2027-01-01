@@ -174,6 +174,10 @@ def test_oracle_dimension_only_roots(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_dimension_only_roots(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_dimension_only_roots(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

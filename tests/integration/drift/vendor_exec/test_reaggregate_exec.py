@@ -69,6 +69,7 @@ SCHEMAS = {
 #: (string, double, bigint, date) as each engine spells them in a CAST.
 TYPES: dict[str, tuple[str, str, str, str]] = {
     "duckdb": ("VARCHAR", "DOUBLE", "BIGINT", "DATE"),
+    "mssql": ("NVARCHAR(400)", "FLOAT", "BIGINT", "DATE"),
     "postgres": ("TEXT", "DOUBLE PRECISION", "BIGINT", "DATE"),
     "mysql": ("CHAR(8)", "DOUBLE", "SIGNED", "DATE"),
     "clickhouse": ("Nullable(String)", "Float64", "Int64", "Date"),
@@ -507,7 +508,7 @@ def _create(
         for row in rows
     )
     engine = " ENGINE = Memory" if target.dialect == "clickhouse" else ""
-    for statement in (f"DROP TABLE IF EXISTS {ref}", f"CREATE TABLE {ref}{engine} AS {legs}"):
+    for statement in (f"DROP TABLE IF EXISTS {ref}", target.create_as(ref, legs, engine)):
         # DDL returns no cursor description for the fixture to read.
         with contextlib.suppress(TypeError):
             target.execute(statement)
@@ -561,7 +562,8 @@ def _assert_grouped(target: VendorTarget, model: SemanticModel) -> None:
         "Lower Quartile Customer Revenue",
         "Lower Quartile Customer Observed",
     ]
-    got = _by_country(target, model, measures)
+    compared = 5 if target.dialect == "mssql" else len(measures)  # it has no median
+    got = _by_country(target, model, measures[:compared])
     # Decimal equality ignores trailing zeros, so 27 and 27.00 agree; 1.33 is
     # only reached if the second stage is cast to the model's decimal type.
     # The medians: of the customers (DE 1, 30, 50; FR 5, 1000; NULL 10, 30),
@@ -584,26 +586,24 @@ def _assert_grouped(target: VendorTarget, model: SemanticModel) -> None:
         ),
         None: (40, 20, 30, 2, Decimal("1.5"), 20, 20, 15, 10),
     }
+    want = {country: values[:compared] for country, values in want.items()}
     assert got == {k: tuple(Decimal(v) for v in vs) for k, vs in want.items()}, (
         f"{target.name}: {got}"
     )
 
 
 def _assert_ungrouped(target: VendorTarget, model: SemanticModel) -> None:
-    rows = _run(
-        target,
-        model,
-        QueryObject(
-            select=QuerySelect(
-                measures=["Avg Revenue per Customer", "Customers", "Median Customer Revenue"]
-            )
-        ),
-    )
+    measures = ["Avg Revenue per Customer", "Customers", "Median Customer Revenue"]
+    if target.dialect == "mssql":  # it has no median
+        measures.pop()
+    rows = _run(target, model, QueryObject(select=QuerySelect(measures=measures)))
     # (30 + 50 + 1 + 5 + 1000 + 10 + 30) / 7 customers = 160.857..., and the
     # middle of 1, 5, 10, 30, 30, 50, 1000 is 30.
-    measures = ["avg revenue per customer", "customers", "median customer revenue"]
-    got = [tuple(_number(r[m]) for m in measures) for r in rows]
-    assert got == [(Decimal("160.86"), Decimal(7), Decimal(30))], f"{target.name}: {got}"
+    got = [tuple(_number(r[m.lower()]) for m in measures) for r in rows]
+    want = (Decimal("160.86"), Decimal(7), Decimal(30))[: len(measures)]
+    assert got == [want], f"{target.name}: {got}"
+    if target.dialect == "mssql":
+        return
 
     # A median of integers is not one: the NULL country's customers have 2 and
     # 1 orders, a median of 1.5, beside DE's 1 and FR's 1. Averaged as if the
@@ -947,11 +947,11 @@ def _assert_first_last_month(target: VendorTarget, model: SemanticModel) -> None
     """The earliest / latest month's revenue, ordered by the time ``per`` entry.
 
     By month: DE Jan 80, Feb 1; FR Jan 5, Feb 1000; NULL Feb 40 alone. In all,
-    Jan 85 and Feb 1041. MySQL has no ordered aggregate to take them with, and
-    Dremio's answers an empty array for the NULL country.
+    Jan 85 and Feb 1041. MySQL and SQL Server have no ordered aggregate to take
+    them with, and Dremio's answers an empty array for the NULL country.
     """
     measures = ["First Month Revenue", "Last Month Revenue"]
-    if target.dialect in ("mysql", "dremio"):
+    if target.dialect in ("mysql", "dremio", "mssql"):
         with pytest.raises(UnsupportedAggregationError):
             _by_country(target, model, measures)
         return
@@ -1310,6 +1310,10 @@ def test_postgres_reaggregate(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_reaggregate(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
+
+
+def test_mssql_reaggregate(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
 
 
 def test_mysql_reaggregate(vendor_mysql: VendorTarget) -> None:

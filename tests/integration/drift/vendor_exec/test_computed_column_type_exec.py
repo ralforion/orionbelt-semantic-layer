@@ -99,6 +99,10 @@ def test_oracle_computed_date_column(vendor_oracle: VendorTarget) -> None:
     _assert_dates(vendor_oracle)
 
 
+def test_mssql_computed_date_column(vendor_mssql: VendorTarget) -> None:
+    _assert_dates(vendor_mssql)
+
+
 def test_mysql_computed_date_column(vendor_mysql: VendorTarget) -> None:
     _assert_dates(vendor_mysql)
 

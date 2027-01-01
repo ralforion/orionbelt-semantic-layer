@@ -152,6 +152,10 @@ def test_oracle_raw_field_names(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_raw_field_names(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_raw_field_names(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

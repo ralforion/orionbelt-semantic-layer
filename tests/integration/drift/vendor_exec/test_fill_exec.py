@@ -41,6 +41,7 @@ ORDERS = "fill_orders"
 #: A timestamp, as each engine spells it in a CAST.
 TIMESTAMP = {
     "duckdb": "TIMESTAMP",
+    "mssql": "DATETIME2",
     "postgres": "TIMESTAMP",
     "mysql": "DATETIME",
     "clickhouse": "Nullable(DateTime)",
@@ -344,6 +345,10 @@ def test_oracle_fill(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_fill(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_fill(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 
@@ -378,6 +383,10 @@ def test_postgres_fill_cumulative(vendor_postgres: VendorTarget) -> None:
 
 def test_oracle_fill_cumulative(vendor_oracle: VendorTarget) -> None:
     _assert_cumulative(vendor_oracle)
+
+
+def test_mssql_fill_cumulative(vendor_mssql: VendorTarget) -> None:
+    _assert_cumulative(vendor_mssql)
 
 
 def test_mysql_fill_cumulative(vendor_mysql: VendorTarget) -> None:

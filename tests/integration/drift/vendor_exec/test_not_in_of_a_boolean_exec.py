@@ -35,12 +35,14 @@ VENDORS = [
     "snowflake",
     "databricks",
     "dremio",
+    "mssql",
     "oracle",
 ]
 TABLE = "not_in_boolean"
 #: Each engine's Boolean type; MySQL's is a number, 1 or 0.
 BOOLEAN = {
     "duckdb": "BOOLEAN",
+    "mssql": "BIT",
     "postgres": "BOOLEAN",
     "mysql": "SIGNED",
     "clickhouse": "Nullable(Bool)",
@@ -81,7 +83,10 @@ measures:
 def model(request: pytest.FixtureRequest) -> tuple[VendorTarget, SemanticModel]:
     target: VendorTarget = request.getfixturevalue(f"vendor_{request.param}")
     boolean = BOOLEAN[target.dialect]
-    _create(target, TABLE, [("id", 0), ("a", boolean), ("b", boolean)], ROWS)
+    rows = ROWS
+    if target.dialect == "mssql":  # no word for either
+        rows = [tuple(int(v) if isinstance(v, bool) else v for v in row) for row in ROWS]
+    _create(target, TABLE, [("id", 0), ("a", boolean), ("b", boolean)], rows)
     yaml_text = MODEL_YAML.format(table=TABLE, schema=SCHEMAS.get(target.dialect, ""))
     raw, source_map = TrackedLoader().load_string(yaml_text)
     loaded, result = ReferenceResolver().resolve(raw, source_map)

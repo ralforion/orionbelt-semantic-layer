@@ -107,6 +107,7 @@ def _assert_null_comparison_keeps_the_aggregate(vendor: VendorTarget) -> None:
     [
         "vendor_duckdb",
         "vendor_postgres",
+        "vendor_mssql",
         "vendor_oracle",
         "vendor_mysql",
         "vendor_clickhouse",
@@ -134,6 +135,10 @@ def test_oracle_operators(vendor_oracle: VendorTarget) -> None:
     _assert_operators(vendor_oracle)
 
 
+def test_mssql_operators(vendor_mssql: VendorTarget) -> None:
+    _assert_operators(vendor_mssql)
+
+
 # Pairs where Oracle's ``DECODE`` converts the second value to the type of the
 # first and so disagrees with ``=``, in one order or the other.
 ORACLE_MIXED_TYPES = [
@@ -144,10 +149,21 @@ ORACLE_MIXED_TYPES = [
 ]
 
 
-def test_oracle_distinct_from_agrees_with_equality(vendor_oracle: VendorTarget) -> None:
+#: The same for SQL Server, whose ``=`` pads a text with spaces, too.
+MSSQL_MIXED_TYPES = [
+    ("CAST('2024-01-01 00:00:00.123456' AS DATETIME2)", "CAST('2024-01-01' AS DATE)"),
+    ("1", "'01'"),
+    ("CAST('a' AS CHAR(3))", "'a'"),
+    ("'a '", "'A'"),
+]
+
+
+def _assert_distinct_from_agrees_with_equality(
+    vendor: VendorTarget, pairs: list[tuple[str, str]]
+) -> None:
     """Two values that are not NULL are distinct exactly where ``=`` says they
     differ, whichever is written first."""
-    engine = DialectRegistry.get("oracle")
+    engine = DialectRegistry.get(vendor.dialect)
 
     def flag(a: str, op: str, b: str) -> str:
         test = BinaryOp(RawSQL(a), op, RawSQL(b))
@@ -155,13 +171,13 @@ def test_oracle_distinct_from_agrees_with_equality(vendor_oracle: VendorTarget) 
             CaseExpr(when_clauses=[(test, Literal.number(1))], else_clause=Literal.number(0))
         )
 
-    orders = [(a, b) for pair in ORACLE_MIXED_TYPES for a, b in (pair, pair[::-1])]
+    orders = [(a, b) for pair in pairs for a, b in (pair, pair[::-1])]
     projections = [
         f"{flag(a, op, b)} AS c{index}_{column}"
         for index, (a, b) in enumerate(orders)
         for column, op in enumerate(("=", "IS NOT DISTINCT FROM", "IS DISTINCT FROM"))
     ]
-    row = list(vendor_oracle.execute("SELECT " + ", ".join(projections))[0].values())
+    row = list(vendor.execute("SELECT " + ", ".join(projections))[0].values())
     mismatches = [
         f"{a} vs {b}: = {equal}, not distinct {same}, distinct {distinct}"
         for (a, b), (equal, same, distinct) in zip(
@@ -170,6 +186,14 @@ def test_oracle_distinct_from_agrees_with_equality(vendor_oracle: VendorTarget) 
         if not (int(same) == int(equal) and int(distinct) == 1 - int(equal))
     ]
     assert not mismatches, "\n".join(mismatches)
+
+
+def test_oracle_distinct_from_agrees_with_equality(vendor_oracle: VendorTarget) -> None:
+    _assert_distinct_from_agrees_with_equality(vendor_oracle, ORACLE_MIXED_TYPES)
+
+
+def test_mssql_distinct_from_agrees_with_equality(vendor_mssql: VendorTarget) -> None:
+    _assert_distinct_from_agrees_with_equality(vendor_mssql, MSSQL_MIXED_TYPES)
 
 
 def test_mysql_operators(vendor_mysql: VendorTarget) -> None:

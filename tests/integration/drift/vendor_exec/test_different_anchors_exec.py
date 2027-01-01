@@ -131,6 +131,10 @@ def test_oracle_different_anchors(vendor_oracle: VendorTarget) -> None:
     _assert_all(vendor_oracle)
 
 
+def test_mssql_different_anchors(vendor_mssql: VendorTarget) -> None:
+    _assert_all(vendor_mssql)
+
+
 def test_mysql_different_anchors(vendor_mysql: VendorTarget) -> None:
     _assert_all(vendor_mysql)
 

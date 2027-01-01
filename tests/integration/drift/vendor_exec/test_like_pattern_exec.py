@@ -86,6 +86,10 @@ def test_oracle_like_pattern(vendor_oracle: VendorTarget) -> None:
     _assert_like(vendor_oracle)
 
 
+def test_mssql_like_pattern(vendor_mssql: VendorTarget) -> None:
+    _assert_like(vendor_mssql)
+
+
 def test_mysql_like_pattern(vendor_mysql: VendorTarget) -> None:
     _assert_like(vendor_mysql)
 

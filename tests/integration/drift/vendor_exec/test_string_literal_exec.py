@@ -193,6 +193,10 @@ def test_oracle_string_literals(vendor_oracle: VendorTarget) -> None:
     _assert_round_trip(vendor_oracle)
 
 
+def test_mssql_string_literals(vendor_mssql: VendorTarget) -> None:
+    _assert_round_trip(vendor_mssql)
+
+
 def test_mysql_string_literals(vendor_mysql: VendorTarget) -> None:
     _assert_round_trip(vendor_mysql)
 
@@ -227,6 +231,10 @@ def test_postgres_text_outside_latin1_in_a_model(vendor_postgres: VendorTarget) 
 
 def test_oracle_text_outside_latin1_in_a_model(vendor_oracle: VendorTarget) -> None:
     _assert_model(vendor_oracle)
+
+
+def test_mssql_text_outside_latin1_in_a_model(vendor_mssql: VendorTarget) -> None:
+    _assert_model(vendor_mssql)
 
 
 def test_mysql_text_outside_latin1_in_a_model(vendor_mysql: VendorTarget) -> None:

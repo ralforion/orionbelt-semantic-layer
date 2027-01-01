@@ -647,8 +647,9 @@ class MSSQLDialect(TypedTemporalLiterals):
     _MOMENTS_ROW_DIGITS = 13
 
     def exact_statistic(self, aggregate: FunctionCall, scales: tuple[int, ...]) -> Expr | None:
-        """A spread from exact moments: ``STDEV`` works in ``FLOAT``, and is 0 for
-        10^17 + 0, 1, 2 and 3."""
+        """A spread from exact moments: ``STDEV`` works in ``FLOAT``, and can be 0
+        for 10^9 + 0 to 9. A group with a value of more digits than
+        :attr:`_MOMENTS_ROW_DIGITS` keeps ``STDEV``."""
         if len(aggregate.args) != 1:
             return None
         return self._statistic_from_moments(aggregate, scales)
