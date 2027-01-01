@@ -37,13 +37,13 @@ query = QueryObject(
     ```sql
     SELECT
       `Customers`.`COUNTRY` AS `Customer Country`,
-      CAST(SUM((`Orders`.`PRICE` * `Orders`.`QUANTITY`)) AS NUMERIC(18, 2)) AS `Revenue`
+      ROUND(CAST(SUM(`Orders`.`PRICE` * `Orders`.`QUANTITY`) AS NUMERIC), 2) AS `Revenue`
     FROM `WAREHOUSE`.`PUBLIC`.`ORDERS` AS `Orders`
     LEFT JOIN `WAREHOUSE`.`PUBLIC`.`CUSTOMERS` AS `Customers`
-      ON (`Orders`.`CUSTOMER_ID` = `Customers`.`CUSTOMER_ID`)
-    WHERE (`Customers`.`SEGMENT` IN ('SMB', 'MidMarket'))
-    GROUP BY `Customers`.`COUNTRY`
-    ORDER BY SUM((`Orders`.`PRICE` * `Orders`.`QUANTITY`)) DESC
+      ON `Orders`.`CUSTOMER_ID` = `Customers`.`CUSTOMER_ID`
+    WHERE `Customers`.`SEGMENT` IN ('SMB', 'MidMarket')
+    GROUP BY ALL
+    ORDER BY SUM(`Orders`.`PRICE` * `Orders`.`QUANTITY`) DESC
     LIMIT 1000
     ```
 
@@ -54,14 +54,15 @@ query = QueryObject(
     ```sql
     SELECT
       "Customers"."COUNTRY" AS "Customer Country",
-      CAST(SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) AS Decimal(18, 2)) AS "Revenue"
+      CAST(round(toDecimal256(toString(SUM("Orders"."PRICE" * "Orders"."QUANTITY")), 3), 2) AS Nullable(Decimal(18, 2))) AS "Revenue"
     FROM "PUBLIC"."ORDERS" AS "Orders"
     LEFT JOIN "PUBLIC"."CUSTOMERS" AS "Customers"
-      ON ("Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID")
-    WHERE ("Customers"."SEGMENT" IN ('SMB', 'MidMarket'))
-    GROUP BY "Customers"."COUNTRY"
-    ORDER BY SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) DESC
+      ON "Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID"
+    WHERE "Customers"."SEGMENT" IN ('SMB', 'MidMarket')
+    GROUP BY ALL
+    ORDER BY SUM("Orders"."PRICE" * "Orders"."QUANTITY") DESC
     LIMIT 1000
+    SETTINGS join_use_nulls = 1
     ```
 
     **Key traits:** Double-quoted identifiers, `Decimal(p, s)` type syntax, time grains over `dateTrunc()` and `toDate32()`, which hold dates before 1970, native type conversion (`toInt64()`, `toFloat64()`).
@@ -71,13 +72,13 @@ query = QueryObject(
     ```sql
     SELECT
       `Customers`.`COUNTRY` AS `Customer Country`,
-      CAST(SUM((`Orders`.`PRICE` * `Orders`.`QUANTITY`)) AS DECIMAL(18, 2)) AS `Revenue`
+      CAST(SUM(`Orders`.`PRICE` * `Orders`.`QUANTITY`) AS DECIMAL(18, 2)) AS `Revenue`
     FROM `WAREHOUSE`.`PUBLIC`.`ORDERS` AS `Orders`
     LEFT JOIN `WAREHOUSE`.`PUBLIC`.`CUSTOMERS` AS `Customers`
-      ON (`Orders`.`CUSTOMER_ID` = `Customers`.`CUSTOMER_ID`)
-    WHERE (`Customers`.`SEGMENT` IN ('SMB', 'MidMarket'))
-    GROUP BY `Customers`.`COUNTRY`
-    ORDER BY SUM((`Orders`.`PRICE` * `Orders`.`QUANTITY`)) DESC
+      ON `Orders`.`CUSTOMER_ID` = `Customers`.`CUSTOMER_ID`
+    WHERE `Customers`.`SEGMENT` IN ('SMB', 'MidMarket')
+    GROUP BY ALL
+    ORDER BY SUM(`Orders`.`PRICE` * `Orders`.`QUANTITY`) DESC
     LIMIT 1000
     ```
 
@@ -88,34 +89,55 @@ query = QueryObject(
     ```sql
     SELECT
       "Customers"."COUNTRY" AS "Customer Country",
-      CAST(SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) AS DECIMAL(18, 2)) AS "Revenue"
+      CASE
+        WHEN CAST(CASE WHEN CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS DECIMAL(18, 2)) = 0 AND ABS(CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS DOUBLE)) >= CAST('1E-2' AS DOUBLE)
+          OR ABS(CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS DECIMAL(38, 2))) >= 10000000000000000
+          THEN 'OBSL: a value past DECIMAL(18, 2)' ELSE '0' END AS INT) = 0
+        THEN CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS DECIMAL(18, 2)) END AS "Revenue"
     FROM "WAREHOUSE"."PUBLIC"."ORDERS" AS "Orders"
     LEFT JOIN "WAREHOUSE"."PUBLIC"."CUSTOMERS" AS "Customers"
-      ON ("Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID")
-    WHERE ("Customers"."SEGMENT" IN ('SMB', 'MidMarket'))
+      ON "Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID"
+    WHERE "Customers"."SEGMENT" IN ('SMB', 'MidMarket')
     GROUP BY "Customers"."COUNTRY"
-    ORDER BY SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) DESC
+    ORDER BY SUM("Orders"."PRICE" * "Orders"."QUANTITY") DESC
     LIMIT 1000
     ```
 
-    **Key traits:** Double-quoted identifiers, `DECIMAL` type, `DATE_TRUNC()`, no `ILIKE` support (uses `LOWER()` + `LIKE` workaround), minimal capability set.
+    **Key traits:** Double-quoted identifiers, `DECIMAL` type, `DATE_TRUNC()`, `ILIKE(value, pattern, escape)` for case-insensitive matching. The `CASE` fails the query where a value does not fit its type, for which Dremio's own cast returns 0.
 
 === "DuckDB"
 
     ```sql
     SELECT
       "Customers"."COUNTRY" AS "Customer Country",
-      CAST(SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) AS DECIMAL(18, 2)) AS "Revenue"
+      CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS DECIMAL(18, 2)) AS "Revenue"
     FROM "PUBLIC"."ORDERS" AS "Orders"
     LEFT JOIN "PUBLIC"."CUSTOMERS" AS "Customers"
-      ON ("Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID")
-    WHERE ("Customers"."SEGMENT" IN ('SMB', 'MidMarket'))
-    GROUP BY "Customers"."COUNTRY"
-    ORDER BY SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) DESC
+      ON "Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID"
+    WHERE "Customers"."SEGMENT" IN ('SMB', 'MidMarket')
+    GROUP BY ALL
+    ORDER BY SUM("Orders"."PRICE" * "Orders"."QUANTITY") DESC
     LIMIT 1000
     ```
 
     **Key traits:** Double-quoted identifiers (PostgreSQL-compatible), `DECIMAL` type, two-part table refs, `date_trunc()`, `ILIKE`, `UNION ALL BY NAME`.
+
+=== "MySQL"
+
+    ```sql
+    SELECT
+      `Customers`.`COUNTRY` AS `Customer Country`,
+      CAST(SUM(`Orders`.`PRICE` * `Orders`.`QUANTITY`) AS DECIMAL(38, 2)) AS `Revenue`
+    FROM `PUBLIC`.`ORDERS` AS `Orders`
+    LEFT JOIN `PUBLIC`.`CUSTOMERS` AS `Customers`
+      ON `Orders`.`CUSTOMER_ID` = `Customers`.`CUSTOMER_ID`
+    WHERE `Customers`.`SEGMENT` IN ('SMB', 'MidMarket')
+    GROUP BY `Customers`.`COUNTRY`
+    ORDER BY SUM(`Orders`.`PRICE` * `Orders`.`QUANTITY`) DESC
+    LIMIT 1000
+    ```
+
+    **Key traits:** Backtick-quoted identifiers, `DATE_FORMAT()` for the month grain, `DECIMAL(38, 2)` in the cast because MySQL returns the largest value of a narrower type rather than an error, text compared by the column's collation, which ignores case by default.
 
 === "Oracle"
 
@@ -139,30 +161,30 @@ query = QueryObject(
     ```sql
     SELECT
       "Customers"."COUNTRY" AS "Customer Country",
-      CAST(SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) AS NUMERIC(18, 2)) AS "Revenue"
+      CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS DECIMAL(18, 2)) AS "Revenue"
     FROM "PUBLIC"."ORDERS" AS "Orders"
     LEFT JOIN "PUBLIC"."CUSTOMERS" AS "Customers"
-      ON ("Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID")
-    WHERE ("Customers"."SEGMENT" IN ('SMB', 'MidMarket'))
+      ON "Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID"
+    WHERE "Customers"."SEGMENT" IN ('SMB', 'MidMarket')
     GROUP BY "Customers"."COUNTRY"
-    ORDER BY SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) DESC
+    ORDER BY SUM("Orders"."PRICE" * "Orders"."QUANTITY") DESC
     LIMIT 1000
     ```
 
-    **Key traits:** Double-quoted identifiers, `NUMERIC` type, `date_trunc()` for time grains, `ILIKE` for case-insensitive matching.
+    **Key traits:** Double-quoted identifiers, `DECIMAL` type, `DATE_TRUNC()` for time grains, `ILIKE` for case-insensitive matching.
 
 === "Snowflake"
 
     ```sql
     SELECT
       "Customers"."COUNTRY" AS "Customer Country",
-      CAST(SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) AS NUMBER(18, 2)) AS "Revenue"
+      CAST(SUM("Orders"."PRICE" * "Orders"."QUANTITY") AS NUMBER(18, 2)) AS "Revenue"
     FROM "WAREHOUSE"."PUBLIC"."ORDERS" AS "Orders"
     LEFT JOIN "WAREHOUSE"."PUBLIC"."CUSTOMERS" AS "Customers"
-      ON ("Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID")
-    WHERE ("Customers"."SEGMENT" IN ('SMB', 'MidMarket'))
-    GROUP BY "Customers"."COUNTRY"
-    ORDER BY SUM(("Orders"."PRICE" * "Orders"."QUANTITY")) DESC
+      ON "Orders"."CUSTOMER_ID" = "Customers"."CUSTOMER_ID"
+    WHERE "Customers"."SEGMENT" IN ('SMB', 'MidMarket')
+    GROUP BY ALL
+    ORDER BY SUM("Orders"."PRICE" * "Orders"."QUANTITY") DESC
     LIMIT 1000
     ```
 
@@ -191,7 +213,7 @@ query = QueryObject(
 | Dialect | Style | Example |
 |---------|-------|---------|
 | ClickHouse, Dremio, DuckDB, Oracle, Postgres, Snowflake | Double quotes | `"column"` |
-| BigQuery, Databricks | Backticks | `` `column` `` |
+| BigQuery, Databricks, MySQL | Backticks | `` `column` `` |
 | SQL Server | Brackets | `[column]` |
 
 ### Time Grain: Monthly Aggregation
@@ -201,31 +223,37 @@ If the query included `"Order Date:month"` as a dimension:
 === "BigQuery"
 
     ```sql
-    DATE_TRUNC(`Orders`.`ORDER_DATE`, 'month') AS `Order Date`
+    CAST(DATE_TRUNC(`Orders`.`ORDER_DATE`, MONTH) AS DATE) AS `Order Date`
     ```
 
 === "ClickHouse"
 
     ```sql
-    dateTrunc('month', toDate32("Orders"."ORDER_DATE")) AS "Order Date"
+    CAST(dateTrunc('month', toDate32("Orders"."ORDER_DATE")) AS Nullable(Date32)) AS "Order Date"
     ```
 
 === "Databricks"
 
     ```sql
-    date_trunc('month', `Orders`.`ORDER_DATE`) AS `Order Date`
+    CAST(CAST(DATE_TRUNC('month', `Orders`.`ORDER_DATE`) AS TIMESTAMP_NTZ) AS DATE) AS `Order Date`
     ```
 
 === "Dremio"
 
     ```sql
-    DATE_TRUNC('month', "Orders"."ORDER_DATE") AS "Order Date"
+    CAST(DATE_TRUNC('month', "Orders"."ORDER_DATE") AS DATE) AS "Order Date"
     ```
 
 === "DuckDB"
 
     ```sql
-    date_trunc('month', "Orders"."ORDER_DATE") AS "Order Date"
+    CAST(DATE_TRUNC('month', "Orders"."ORDER_DATE") AS DATE) AS "Order Date"
+    ```
+
+=== "MySQL"
+
+    ```sql
+    CAST(DATE_FORMAT(`Orders`.`ORDER_DATE`, '%Y-%m-01') AS DATE) AS `Order Date`
     ```
 
 === "Oracle"
@@ -237,19 +265,19 @@ If the query included `"Order Date:month"` as a dimension:
 === "Postgres"
 
     ```sql
-    date_trunc('month', "Orders"."ORDER_DATE") AS "Order Date"
+    CAST(DATE_TRUNC('month', "Orders"."ORDER_DATE") AS DATE) AS "Order Date"
     ```
 
 === "Snowflake"
 
     ```sql
-    DATE_TRUNC('month', "Orders"."ORDER_DATE") AS "Order Date"
+    CAST(DATE_TRUNC('month', "Orders"."ORDER_DATE") AS DATE) AS "Order Date"
     ```
 
 === "SQL Server"
 
     ```sql
-    DATETRUNC(month, [Orders].[ORDER_DATE]) AS [Order Date]
+    CAST(DATETRUNC(month, [Orders].[ORDER_DATE]) AS DATE) AS [Order Date]
     ```
 
 ### String Contains Filter

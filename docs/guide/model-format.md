@@ -937,7 +937,7 @@ measures:
 | At 0.5 | the `median` | the lower middle value of an even count |
 | Result type | as `median`: a floating-point number on most engines | a value of the column (a DOUBLE on MySQL and Dremio) |
 
-`percentile` is required by the two percentile aggregations and refused with any other; `distinct` is refused with them. Like `median`, a percentile cannot be a `total` (each window would need its own ordering). Both answer the same on every dialect; see [per-dialect SQL](dialects.md#percentile_cont-and-percentile_disc).
+`percentile` is required by the two percentile aggregations and refused with any other; `distinct` is refused with them. Like `median`, a percentile cannot be a `total` (each window would need its own ordering). Both answer the same on every dialect that has them, which SQL Server does not; see [per-dialect SQL](dialects.md#percentile_cont-and-percentile_disc).
 
 #### First and last
 

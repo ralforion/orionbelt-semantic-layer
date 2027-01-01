@@ -137,7 +137,7 @@ LookML carries UI metadata: `drill_fields: [order_id, customer_name, ...]`, `val
 | Association / regression | `corr`, `covar_pop`, `covar_samp`, `regr_slope`, `regr_intercept` | Via `type: number` + raw SQL — not first-class measure types |
 | Grand totals | `total: bool` on the measure | Looker UI checkbox (`totals: yes`) — visualization-time, not the model |
 
-**The honest difference**: LookML wins decisively on aggregate-variant *shape* — `sum_distinct`, `average_distinct`, `median_distinct` and `percentile_distinct` are all first-class measure types Looker authors reach for daily. Both have a first-class percentile (OBSL's `percentile_cont` and `percentile_disc`, exact on every dialect); OBSL's `any_value` / `mode` / `listagg` cover a different slice. On the statistical side, OBSL ships 9 first-class declarative aggregations with arity validation and per-dialect gating; LookML reaches the same SQL through `type: number` + raw SQL — works, but not validated and not portable across dialects.
+**The honest difference**: LookML wins decisively on aggregate-variant *shape* — `sum_distinct`, `average_distinct`, `median_distinct` and `percentile_distinct` are all first-class measure types Looker authors reach for daily. Both have a first-class percentile (OBSL's `percentile_cont` and `percentile_disc`, exact on every dialect but SQL Server, which has neither); OBSL's `any_value` / `mode` / `listagg` cover a different slice. On the statistical side, OBSL ships 9 first-class declarative aggregations with arity validation and per-dialect gating; LookML reaches the same SQL through `type: number` + raw SQL — works, but not validated and not portable across dialects.
 
 ### 4.2 Metric types
 

@@ -211,14 +211,16 @@ So `tests/integration/test_type_fidelity.py` asserts through
 the one engine needing no credentials, and therefore the one every CI machine
 can reach.
 
-These checks compare what a client receives with what the response says:
+These checks compare what a client receives with what the response says. The CI
+jobs among them run for a pull request into `main` that changes more than
+documentation, and for every push to `main`:
 
 | Check | Runs | What it asserts |
 |---|---|---|
 | `tests/integration/test_response_agrees_with_itself.py` | Every CI run, no database | On every REST delivery (JSON and Arrow, a miss and its cache hit), each column's data is the kind its own metadata names, or a warning names the column. The driver tables are built the way each engine's driver builds them. |
-| CI job "live tests (Postgres)" | Every pull request | The Postgres live suite, on a Postgres container. |
-| CI job "live tests (Oracle)" | Every pull request | Every Oracle vendor test, on an Oracle AI Database Free container. |
-| CI jobs "live tests (SQL Server, ...)" | Every pull request | Every SQL Server vendor test, on a SQL Server 2022 container, once with each client. |
+| CI job "live tests (Postgres)" | Pull requests into `main` and pushes to it | The Postgres live suite, on a Postgres container. |
+| CI job "live tests (Oracle)" | Pull requests into `main` and pushes to it | Every Oracle vendor test, on an Oracle AI Database Free container. |
+| CI jobs "live tests (SQL Server, ...)" | Pull requests into `main` and pushes to it | Every SQL Server vendor test, on a SQL Server 2022 container, once with each client. |
 | `tests/integration/drift/vendor_exec/test_delivered_types_exec.py` | Live, all ten engines | REST's Arrow data and metadata, Flight's table and pgwire's OIDs, for a decimal, integer, float, date, boolean and string column. |
 
 Two structural guards cover what those defects had in common, both of which

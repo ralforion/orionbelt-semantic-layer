@@ -328,9 +328,11 @@ function, so on values far from zero, relative to their spread, their result
 loses most or all of its digits.
 
 Unsupported combinations raise `UNSUPPORTED_AGGREGATION_FOR_DIALECT` at
-compile time. There is no silent fallback. If you need regression on
-BigQuery / ClickHouse / MySQL / SQL Server, write a `DERIVED` metric with the
-two-aggregate identity:
+compile time. There is no silent fallback. Where an engine has no regression,
+a derived metric can compute the slope.
+
+On BigQuery, ClickHouse and Dremio, divide the covariance by the variance, both
+of them sample statistics (`covar_samp` and `variance`) or both population ones:
 
 ```yaml
 metrics:
@@ -338,6 +340,47 @@ metrics:
     type: derived
     expression: "{[Covariance]} / {[Variance Spend]}"
 ```
+
+The variance must cover the same rows as the covariance, those where both
+columns have a value.
+
+MySQL and SQL Server have no covariance either. Compute the slope from sums,
+which every engine has. This example counts a row only where both columns have
+a value, as `regr_slope` does:
+
+```yaml
+measures:
+  Pairs:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: count
+    resultType: int
+  Sum Spend:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} END"
+    aggregation: sum
+    resultType: float
+  Sum Revenue:
+    expression: "CASE WHEN {[Orders].[Spend]} IS NOT NULL THEN {[Orders].[Revenue]} END"
+    aggregation: sum
+    resultType: float
+  Sum Spend Squared:
+    expression: "CASE WHEN {[Orders].[Revenue]} IS NOT NULL THEN {[Orders].[Spend]} * {[Orders].[Spend]} END"
+    aggregation: sum
+    resultType: float
+  Sum Revenue Spend:
+    expression: "{[Orders].[Revenue]} * {[Orders].[Spend]}"
+    aggregation: sum
+    resultType: float
+
+metrics:
+  Revenue Slope vs Spend:
+    type: derived
+    expression: >-
+      ({[Pairs]} * {[Sum Revenue Spend]} - {[Sum Spend]} * {[Sum Revenue]})
+      / ({[Pairs]} * {[Sum Spend Squared]} - {[Sum Spend]} * {[Sum Spend]})
+```
+
+It subtracts large numbers of similar size, so it loses digits where the values
+are large and close together, most of all over `float` columns.
 
 ## 4. Worked example — multi-region trend dashboard
 

@@ -324,6 +324,9 @@ the common case but cannot distinguish an absent path from a genuine
 empty-string value — both are NULL there. On Oracle an empty-string value is
 NULL too, as Oracle stores the empty string as NULL.
 
+On SQL Server, `json_value` returns NULL for a value of more than 4,000
+characters, the most its `JSON_VALUE` reads.
+
 Some arguments are refused when they are written out with a value the engines
 answer differently, some of them with an error. The model is rejected with
 `INVALID_FUNCTION_ARGUMENT`:
