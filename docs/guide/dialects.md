@@ -102,8 +102,7 @@ What is different on Oracle:
 
 OrionBelt runs on SQL Server 2022 and later, and on Azure SQL Database, through
 the [`ob-mssql` driver](../drivers.md#sql-server), which needs no ODBC driver. An
-older server is refused, and the error names its version. It was tested on SQL
-Server 2022, and not on Azure SQL Database yet.
+older server is refused, and the error names its version.
 
 ```bash
 DB_VENDOR=mssql
@@ -118,6 +117,25 @@ The connection is encrypted and the server's certificate is checked. If the
 server's certificate is not from a public authority, see
 [which setting to add](../drivers.md#sql-server): `MSSQL_SSL_CA`,
 `MSSQL_TRUST_SERVER_CERTIFICATE` or `MSSQL_ENCRYPT`.
+
+On Azure SQL, OrionBelt can sign in with Microsoft Entra ID. Set
+`MSSQL_ENTRA_AUTH` in place of the user and password:
+
+```bash
+MSSQL_ENTRA_AUTH=service_principal   # or managed_identity, cli, default
+MSSQL_TENANT_ID=...
+MSSQL_CLIENT_ID=...
+MSSQL_CLIENT_SECRET=...
+```
+
+[The driver page](../drivers.md#sql-server) says what each one needs, and how to
+give the app a user in the database.
+
+A serverless Azure SQL database pauses when nothing is connected to it. OrionBelt
+closes a connection that was idle for five minutes
+([`DB_CONNECTION_IDLE_SECONDS`](../reference/configuration.md)), so the database
+can pause, and the first query afterwards waits for it to wake up, for up to two
+minutes.
 
 SQL Server has no read-only session, so give OrionBelt a login that may only
 read.

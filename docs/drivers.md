@@ -239,8 +239,34 @@ The connection is encrypted and the server's certificate is checked:
 | The certificate SQL Server makes for itself when it is given none | `trust_server_certificate=True`, with the ADBC driver. Someone between you and the server could then read the connection |
 | No encryption, on a test machine | `encrypt=False`. The password is sent in the clear |
 
-It refuses a server older than SQL Server 2022, naming its version. It has not
-been tested on Azure SQL yet, and sign-in is by SQL login. A column of type
+On Azure SQL you can sign in with Microsoft Entra ID instead of a user and
+password:
+
+| What signs in | What to pass |
+|---|---|
+| An app registration (service principal) | `entra_auth="service_principal"`, `tenant_id`, `client_id` and `client_secret` |
+| The Azure resource the program runs on | `entra_auth="managed_identity"`; for a user-assigned identity, its `client_id` too |
+| You, on your own machine, after `az login` | `entra_auth="cli"` |
+| Whichever of these Azure's own search order finds first | `entra_auth="default"` |
+
+The app or identity needs a user in the database. An Entra administrator of the
+server creates it, here one that may only read:
+
+```sql
+CREATE USER [my-app] FROM EXTERNAL PROVIDER;
+ALTER ROLE db_datareader ADD MEMBER [my-app];
+```
+
+The ADBC driver needs nothing more for this. Without it, install
+`pip install "ob-mssql[entra]"`.
+
+The connection has to be encrypted, so `encrypt=False`, or an `encrypt` in
+`options` that turns encryption off, is refused.
+
+A serverless Azure SQL database that is paused wakes up when it is connected to.
+`connect()` waits for it, for up to two minutes.
+
+It refuses a server older than SQL Server 2022, naming its version. A column of type
 `SQL_VARIANT`, `GEOGRAPHY`, `GEOMETRY` or `HIERARCHYID` cannot be read: cast it
 in the query.
 
@@ -279,7 +305,7 @@ conn = ob_duckdb.connect(ob_api_url="http://my-api:9000")
 | `ob-dremio`     | `host`, `port`, `username`, `password`, `tls`, `db_kwargs`                                |
 | `ob-databricks` | `server_hostname`, `http_path`, `access_token`, `catalog`, `schema`                       |
 | `ob-oracle`     | `dsn`, `host`, `port`, `service_name`, `user`, `password`, `schema`, `client_name`, `autocommit`, `read_only`, `options`, `batch_size` |
-| `ob-mssql`      | `host`, `port`, `database`, `user`, `password`, `encrypt`, `trust_server_certificate`, `ssl_ca`, `backend`, `client_name`, `autocommit`, `options` |
+| `ob-mssql`      | `host`, `port`, `database`, `user`, `password`, `entra_auth`, `tenant_id`, `client_id`, `client_secret`, `encrypt`, `trust_server_certificate`, `ssl_ca`, `backend`, `client_name`, `autocommit`, `options` |
 
 The drivers' defaults are unchanged, so a program can write through them:
 `ob-postgres`, `ob-mysql` and `ob-oracle` keep `autocommit` and `read_only` off, as the
@@ -414,7 +440,7 @@ POSTGRES_PASSWORD=secret
 | `dremio`     | ob-dremio     | `DREMIO_HOST`, `DREMIO_PORT`, `DREMIO_USERNAME`, `DREMIO_PASSWORD`                                                           |
 | `databricks` | ob-databricks | `DATABRICKS_SERVER_HOSTNAME`, `DATABRICKS_HTTP_PATH`, `DATABRICKS_ACCESS_TOKEN` (or `DATABRICKS_TOKEN`), `DATABRICKS_CATALOG`, `DATABRICKS_SCHEMA` |
 | `bigquery`   | ob-bigquery   | `BIGQUERY_PROJECT`, `BIGQUERY_LOCATION`, `BIGQUERY_CREDENTIALS_FILE`                                                         |
-| `mssql`      | ob-mssql      | `MSSQL_HOST`, `MSSQL_PORT`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD`; `MSSQL_SSL_CA`, `MSSQL_TRUST_SERVER_CERTIFICATE`, `MSSQL_ENCRYPT` ([which to set](#sql-server)) |
+| `mssql`      | ob-mssql      | `MSSQL_HOST`, `MSSQL_PORT`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD`, or `MSSQL_ENTRA_AUTH` with `MSSQL_TENANT_ID`, `MSSQL_CLIENT_ID`, `MSSQL_CLIENT_SECRET`; `MSSQL_SSL_CA`, `MSSQL_TRUST_SERVER_CERTIFICATE`, `MSSQL_ENCRYPT` ([which to set](#sql-server)) |
 | `mysql`      | ob-mysql      | `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`                                                  |
 | `oracle`     | ob-oracle     | `ORACLE_HOST`, `ORACLE_PORT`, `ORACLE_SERVICE_NAME` (or `ORACLE_DSN` for all three, not both), `ORACLE_USER`, `ORACLE_PASSWORD`, `ORACLE_SCHEMA` |
 

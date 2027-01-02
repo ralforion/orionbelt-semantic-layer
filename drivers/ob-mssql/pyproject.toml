@@ -24,6 +24,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Signing in with Entra ID through python-tds; the ADBC driver needs nothing.
+entra = ["azure-identity>=1.17"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
