@@ -10,8 +10,10 @@ SELECT MIN([__ob_pop_src].[__ob_bucket]) AS min_date,
 SELECT DATEADD(month, value, (SELECT min_date FROM [date_range])) AS spine_date,
        CASE WHEN DATEADD(year, -1, DATEADD(month, value, (SELECT min_date FROM [date_range]))) >= (SELECT min_date FROM [date_range])
             THEN DATEADD(year, -1, DATEADD(month, value, (SELECT min_date FROM [date_range]))) END AS spine_date_prev
-FROM GENERATE_SERIES(0, DATEDIFF(month, (SELECT min_date FROM [date_range]), (SELECT max_date FROM [date_range])), 1)
-WHERE (SELECT min_date FROM [date_range]) <= (SELECT max_date FROM [date_range])
+FROM (SELECT TOP (CASE WHEN (SELECT min_date FROM [date_range]) <= (SELECT max_date FROM [date_range]) THEN DATEDIFF(month, (SELECT min_date FROM [date_range]), (SELECT max_date FROM [date_range])) + 1 ELSE 0 END)
+             value
+      FROM GENERATE_SERIES(0, 2147483646, 1)
+      ORDER BY value) AS [series]
 ),
 [pop_base] AS (
 SELECT [date_spine].spine_date AS [Sales Month],
