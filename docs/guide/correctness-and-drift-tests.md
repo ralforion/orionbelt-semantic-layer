@@ -234,7 +234,7 @@ those are absent.
 | DuckDB | in-process | nothing |
 | PostgreSQL 16, MySQL 8, ClickHouse | testcontainers | Docker |
 | Oracle AI Database Free (23ai and later), read through `ob-oracle` | testcontainers (`gvenzl/oracle-free:23-slim`, a 2.3 GB image, ready in about 20 seconds) | Docker |
-| SQL Server 2022, read through `ob-mssql` with python-tds or the ADBC driver | testcontainers (`mcr.microsoft.com/mssql/server:2022-latest`, x86 only, emulated on ARM; starting it accepts Microsoft's licence terms) | Docker |
+| SQL Server 2022, or 2025 with `OBSL_TEST_MSSQL_RELEASE=2025`, read through `ob-mssql` with python-tds or the ADBC driver | testcontainers (`mcr.microsoft.com/mssql/server:2022-latest` or `2025-latest`, x86 only, emulated on ARM; starting it accepts Microsoft's licence terms) | Docker |
 | Snowflake, BigQuery, Databricks | live connection | credentials in the environment |
 
 Dremio is the one engine that does not run the corpus: nothing loads the

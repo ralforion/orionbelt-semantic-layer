@@ -557,8 +557,16 @@ class TestDates:
         """``DATEDIFF`` counts boundaries: March 1st to February 1st is no quarter,
         so the series alone still gave one row."""
         sql = MSSQL.render_date_spine_cte_sql("[lo]", "[hi]", "quarter", -1, "quarter")
-        assert "GENERATE_SERIES(0, " in sql
-        assert sql.endswith("WHERE [lo] <= [hi]")
+        assert (
+            "TOP (CASE WHEN [lo] <= [hi] THEN DATEDIFF(quarter, [lo], [hi]) + 1 ELSE 0 END)" in sql
+        )
+
+    def test_the_spine_is_cut_from_a_fixed_series(self) -> None:
+        """Of ``GENERATE_SERIES(0, DATEDIFF(...))`` compatibility level 170 expects
+        one row: a period over period of ten years by day then never ended."""
+        sql = MSSQL.render_date_spine_cte_sql("[lo]", "[hi]", "week", -1, "week")
+        assert "THEN DATEDIFF(day, [lo], [hi]) / 7 + 1 ELSE" in sql
+        assert "GENERATE_SERIES(0, 2147483646, 1)\n      ORDER BY value" in sql
 
     def test_a_zone_has_its_windows_name(self) -> None:
         """``AT TIME ZONE 'Europe/Berlin'`` is refused (error 9820)."""

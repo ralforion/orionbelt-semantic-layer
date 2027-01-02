@@ -199,6 +199,11 @@ def _with_values(node: Any, values: dict[str, Expr]) -> Any:
     )
 
 
+#: The end of the series a date spine takes its periods from, as many as
+#: ``DATEDIFF`` counts.
+_MOST_PERIODS = 2_147_483_646
+
+
 @DialectRegistry.register
 class MSSQLDialect(TypedTemporalLiterals):
     """SQL Server 2022 and Azure SQL Database."""
@@ -1162,7 +1167,12 @@ class MSSQLDialect(TypedTemporalLiterals):
     ) -> str:
         """``GENERATE_SERIES`` of the periods between the two, which start at one;
         it is empty for a NULL. ``DATEDIFF`` counts boundaries: from March 1st back
-        to February 1st is no quarter, so the order is tested too."""
+        to February 1st is no quarter, so the order is tested too.
+
+        ``TOP`` of a fixed series, which is read no further, rather than a series
+        that ends at the last period: of that, compatibility level 170 (Azure SQL,
+        SQL Server 2025) expects one row, and joins what the periods are joined to
+        by computing it again for each."""
         between = f"DATEDIFF({'day' if grain == 'week' else grain}, {min_date}, {max_date})"
         if grain == "week":
             between += " / 7"
@@ -1172,8 +1182,10 @@ class MSSQLDialect(TypedTemporalLiterals):
             f"SELECT {period} AS spine_date,\n"
             f"       CASE WHEN {prev} >= {min_date}\n"
             f"            THEN {prev} END AS spine_date_prev\n"
-            f"FROM GENERATE_SERIES(0, {between}, 1)\n"
-            f"WHERE {min_date} <= {max_date}"
+            f"FROM (SELECT TOP (CASE WHEN {min_date} <= {max_date} THEN {between} + 1 ELSE 0 END)\n"
+            f"             value\n"
+            f"      FROM GENERATE_SERIES(0, {_MOST_PERIODS}, 1)\n"
+            f"      ORDER BY value) AS {self.quote_identifier('series')}"
         )
 
     # -- time zones ----------------------------------------------------------
