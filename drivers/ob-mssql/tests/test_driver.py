@@ -31,6 +31,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import ob_mssql
 from ob_mssql.connection import Connection
+from ob_mssql.entra import EntraSignIn
 from ob_mssql.type_codes import NUMBER, STRING
 
 _FIELDS = pa.schema([pa.field("n", pa.int32(), metadata={"MSSQL:type": "INT"})])
@@ -540,6 +541,152 @@ class TestConnect:
             ob_mssql.connect()
         assert native.executed[0].startswith("SET LANGUAGE us_english; SELECT")
         assert native.calls == ["execute", "close"]
+
+
+# -- signing in with Entra ID --------------------------------------------------
+
+_APP = {"tenant_id": "t-1", "client_id": "c-1", "client_secret": "s@/1"}
+
+
+class TestEntra:
+    @pytest.mark.parametrize(
+        "arguments,userinfo,fedauth",
+        [
+            (
+                {"entra_auth": "service_principal", **_APP},
+                "c-1%40t-1:s%40%2F1@",
+                "ActiveDirectoryServicePrincipal",
+            ),
+            ({"entra_auth": "managed_identity"}, "", "ActiveDirectoryManagedIdentity"),
+            (
+                {"entra_auth": "managed_identity", "client_id": "c-1"},
+                "c-1@",
+                "ActiveDirectoryManagedIdentity",
+            ),
+            ({"entra_auth": "cli"}, "", "ActiveDirectoryAzCli"),
+            ({"entra_auth": "default"}, "", "ActiveDirectoryDefault"),
+        ],
+    )
+    def test_adbc_gets_its_own_token(self, arguments, userinfo, fedauth):
+        open_adbc, _, _ = _connect(FakeNative("adbc"), host="sql.test", **arguments)
+        parts, params = _uri(open_adbc)
+        assert parts.netloc == f"{userinfo}sql.test:1433"
+        assert params["fedauth"] == fedauth
+        assert params["encrypt"] == "true"
+
+    @pytest.mark.parametrize(
+        "arguments,credential,made_with",
+        [
+            (
+                {"entra_auth": "service_principal", **_APP},
+                "ClientSecretCredential",
+                (("t-1", "c-1", "s@/1"), {}),
+            ),
+            (
+                {"entra_auth": "managed_identity", "client_id": "c-1"},
+                "ManagedIdentityCredential",
+                ((), {"client_id": "c-1"}),
+            ),
+            ({"entra_auth": "cli"}, "AzureCliCredential", ((), {})),
+            ({"entra_auth": "default"}, "DefaultAzureCredential", ((), {})),
+        ],
+    )
+    def test_python_tds_is_given_one(self, arguments, credential, made_with):
+        identity = pytest.importorskip("azure.identity")
+        with patch.object(identity, credential) as made:
+            made.return_value.__enter__.return_value = made.return_value
+            made.return_value.get_token.return_value.token = "the-token"
+            _, open_tds, _ = _connect(_not_found(), **arguments)
+            sent = open_tds.call_args.kwargs
+            assert sent["access_token_callable"]() == "the-token"
+        assert (made.call_args.args, made.call_args.kwargs) == made_with
+        made.return_value.get_token.assert_called_once_with("https://database.windows.net/.default")
+        assert sent["user"] is None and sent["password"] is None
+
+    def test_a_refused_token_is_a_failed_connection(self):
+        identity = pytest.importorskip("azure.identity")
+        with patch.object(identity, "AzureCliCredential") as made:
+            made.return_value.get_token.side_effect = identity.CredentialUnavailableError(
+                message="Please run 'az login'"
+            )
+            _, open_tds, _ = _connect(None, backend="pytds", entra_auth="cli")
+            with pytest.raises(ob_mssql.OperationalError, match="az login"):
+                open_tds.call_args.kwargs["access_token_callable"]()
+
+    def test_without_azure_identity_the_error_says_what_to_install(self):
+        with (
+            patch.dict("sys.modules", {"azure.identity": None}),
+            pytest.raises(ob_mssql.InterfaceError, match=r"ob-mssql\[entra\]"),
+        ):
+            _connect(_not_found(), entra_auth="cli")
+
+    @pytest.mark.parametrize(
+        "arguments,says",
+        [
+            ({"entra_auth": "password"}, "one of service_principal, managed_identity"),
+            ({"entra_auth": "cli", "user": "me"}, "not both"),
+            ({"entra_auth": "cli", "encrypt": False}, "encrypt=True"),
+            ({"entra_auth": "cli", "client_id": "c-1"}, "does not use client_id"),
+            (
+                {"entra_auth": "service_principal", "client_id": "c-1"},
+                "needs client_secret, tenant_id",
+            ),
+            ({"client_id": "c-1"}, "need entra_auth"),
+        ],
+    )
+    def test_settings_that_do_not_fit_are_refused(self, arguments, says):
+        with pytest.raises(ob_mssql.ProgrammingError, match=says):
+            _connect(FakeNative("adbc"), **arguments)
+
+    def test_the_secret_is_not_shown(self):
+        assert "s@/1" not in repr(EntraSignIn("service_principal", **_APP))
+
+
+# -- a database that is waking up ----------------------------------------------
+
+
+def _refused(backend: str, number: int) -> Exception:
+    """What each client raises for a sign-in SQL Server refuses with *number*."""
+    if backend == "adbc":
+        return adbc_driver_manager.OperationalError(
+            "refused",
+            status_code=adbc_driver_manager.AdbcStatusCode.IO,
+            vendor_code=number,
+        )
+    error = pytds.OperationalError("refused", None)
+    error.number = number
+    return error
+
+
+class TestWakingUp:
+    def _connect(self, backend: str, *answers: Any, seconds: float = 120.0) -> list[float]:
+        """Connect with the client giving each of *answers* in turn, on a clock
+        that only waiting moves: the waits."""
+        waits: list[float] = []
+        target = "adbc_driver_manager.dbapi.connect" if backend == "adbc" else "pytds.connect"
+        with (
+            patch(target, side_effect=answers),
+            patch("ob_mssql.cursor.Cursor.execute", autospec=True) as execute,
+            patch("ob_mssql.time.sleep", side_effect=waits.append),
+            patch("ob_mssql.time.monotonic", side_effect=lambda: sum(waits)),
+            patch("ob_mssql._RESUME_SECONDS", seconds),
+        ):
+            execute.return_value.fetchone.return_value = _SESSION
+            ob_mssql.connect(backend=backend)
+        return waits
+
+    def test_the_sign_in_is_tried_again(self, backend):
+        asleep = [_refused(backend, 40613) for _ in range(3)]
+        assert self._connect(backend, *asleep, FakeNative(backend)) == [5.0, 5.0, 5.0]
+
+    def test_another_error_is_raised_at_once(self, backend):
+        with pytest.raises(ob_mssql.OperationalError, match="refused"):
+            self._connect(backend, _refused(backend, 18456))
+
+    def test_a_database_that_stays_away_is_given_up(self, backend):
+        asleep = [_refused(backend, 40613) for _ in range(4)]
+        with pytest.raises(ob_mssql.OperationalError, match="refused"):
+            self._connect(backend, *asleep, seconds=10.0)
 
 
 # -- python-tds's certificate check --------------------------------------------

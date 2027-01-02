@@ -34,6 +34,11 @@ conn = ob_mssql.connect(host="sql.example.com", database="sales", user="me", pas
 The connection is encrypted and the server's certificate is checked. For a server whose
 certificate no public authority signed, pass the authority's file as `ssl_ca`.
 
+On Azure SQL, sign in with Microsoft Entra ID by passing `entra_auth` in place of `user` and
+`password`: `"service_principal"` (with `tenant_id`, `client_id` and `client_secret`),
+`"managed_identity"`, `"cli"` (after `az login`) or `"default"`. Without the ADBC driver this needs
+`pip install "ob-mssql[entra]"`.
+
 ## License
 
 BUSL-1.1 - see [LICENSE](LICENSE) for details.

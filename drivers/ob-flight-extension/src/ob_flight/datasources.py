@@ -133,13 +133,18 @@ _CREDENTIAL_KEYS: dict[str, list[str]] = {
     ],
     # Encrypted, and the server's certificate checked, unless these say
     # otherwise. MSSQL_SSL_CA is the authority of a certificate no public one
-    # signed.
+    # signed. MSSQL_ENTRA_AUTH signs in with Microsoft Entra ID instead of a
+    # user and password (_SIGN_IN_FORMS).
     "mssql": [
         "MSSQL_HOST",
         "MSSQL_PORT",
         "MSSQL_DATABASE",
         "MSSQL_USER",
         "MSSQL_PASSWORD",
+        "MSSQL_ENTRA_AUTH",
+        "MSSQL_TENANT_ID",
+        "MSSQL_CLIENT_ID",
+        "MSSQL_CLIENT_SECRET",
         "MSSQL_ENCRYPT",
         "MSSQL_TRUST_SERVER_CERTIFICATE",
         "MSSQL_SSL_CA",
@@ -185,11 +190,19 @@ _ENDPOINT_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: source's own password is never replaced by a shared key file, nor its own
 #: key file by a shared password.
 _SIGN_IN_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "mssql": (
+        ("MSSQL_ENTRA_AUTH", "MSSQL_TENANT_ID", "MSSQL_CLIENT_ID", "MSSQL_CLIENT_SECRET"),
+        ("MSSQL_USER", "MSSQL_PASSWORD"),
+    ),
     "snowflake": (
         ("SNOWFLAKE_PRIVATE_KEY_FILE", "SNOWFLAKE_PRIVATE_KEY_FILE_PWD"),
         ("SNOWFLAKE_PASSWORD",),
     ),
 }
+
+#: How long an idle connection is kept, in seconds, where a dialect needs a
+#: limit: an open connection keeps a serverless Azure SQL database from pausing.
+_CONNECTION_IDLE_SECONDS: dict[str, str] = {"mssql": "300"}
 
 #: ``connect()`` arguments naming a key file whose content, not only its path,
 #: is part of a source's identity (:meth:`DataSource.fingerprint`): a key
@@ -331,6 +344,10 @@ _ENV_TO_KWARG: dict[str, str] = {
     "MSSQL_DATABASE": "database",
     "MSSQL_USER": "user",
     "MSSQL_PASSWORD": "password",
+    "MSSQL_ENTRA_AUTH": "entra_auth",
+    "MSSQL_TENANT_ID": "tenant_id",
+    "MSSQL_CLIENT_ID": "client_id",
+    "MSSQL_CLIENT_SECRET": "client_secret",
     "MSSQL_ENCRYPT": "encrypt",
     "MSSQL_TRUST_SERVER_CERTIFICATE": "trust_server_certificate",
     "MSSQL_SSL_CA": "ssl_ca",
@@ -549,7 +566,8 @@ class DataSource:
         """The sign-in variables this source leaves unused, and a conflict, if any.
 
         Chosen as :meth:`endpoint` chooses: Snowflake signs in with a key pair
-        or a password (:data:`_SIGN_IN_FORMS`), and the one set where the
+        or a password, SQL Server with Entra ID or a user and password
+        (:data:`_SIGN_IN_FORMS`), and the one set where the
         source's settings are most specific is used, so a shared
         ``SNOWFLAKE_PRIVATE_KEY_FILE`` never replaces a named source's own
         ``DB_<NAME>_SNOWFLAKE_PASSWORD``. Both set at that level are a conflict.
@@ -678,6 +696,13 @@ class DataSource:
     def pool_size(self) -> int:
         """Idle connections to keep: ``DB_<NAME>_POOL_SIZE``, then ``DB_POOL_SIZE``."""
         return int(self._pool_setting("POOL_SIZE", "5"))
+
+    def connection_idle_seconds(self) -> float:
+        """How long an idle connection is kept: ``DB_<NAME>_CONNECTION_IDLE_SECONDS``,
+        then ``DB_CONNECTION_IDLE_SECONDS``, then 300 on SQL Server and no limit
+        elsewhere; 0 keeps none."""
+        default = _CONNECTION_IDLE_SECONDS.get(self.dialect, "inf")
+        return float(self._pool_setting("CONNECTION_IDLE_SECONDS", default))
 
     def user_connection_idle_seconds(self) -> float:
         """How long a user's idle connection waits for their next query, for a source

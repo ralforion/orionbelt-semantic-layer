@@ -27,6 +27,7 @@ through python-tds otherwise. The Docker images install a pinned, checksummed re
 | `arrow_types.py` | One Arrow schema for both clients |
 | `parameters.py` | Parameters written in as T-SQL literals |
 | `tls.py` | Repairs python-tds's check of the host name in a certificate |
+| `entra.py` | Signing in with Microsoft Entra ID: the ADBC driver's `fedauth` parameters, and the token python-tds is given |
 | `compiler.py` | Re-export from ob-driver-core (OBML detection + REST compilation) |
 | `exceptions.py` | PEP 249 exception hierarchy; `public_errors()` raises a client's exception as the class of the same name |
 | `type_codes.py` | PEP 249 type objects, and the one an Arrow type stands for |
@@ -41,6 +42,8 @@ through python-tds otherwise. The Docker images install a pinned, checksummed re
 | port | int | 1433 | Server port; a named instance is reached by its port |
 | database | str | None | Database (the login's default otherwise) |
 | user, password | str | None | SQL login |
+| entra_auth | str | None | Microsoft Entra ID in place of user and password: `service_principal`, `managed_identity`, `cli`, `default` |
+| tenant_id, client_id, client_secret | str | None | For `entra_auth` |
 | encrypt | bool | True | Encrypt and check the certificate; `False` sends the password in the clear |
 | trust_server_certificate | bool | False | Encrypt, accept any certificate (ADBC only) |
 | ssl_ca | str | None | PEM file of the authority that signed the certificate |

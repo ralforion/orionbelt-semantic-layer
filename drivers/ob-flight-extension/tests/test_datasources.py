@@ -13,6 +13,7 @@ behind a ``DB_<NAME>_`` prefix. Ported from OrionBelt Analytics'
 
 from __future__ import annotations
 
+import math
 import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -219,6 +220,32 @@ class TestSnowflakeSignIn:
         (source,) = configured_datasources(env)
 
         assert source.credentials()["private_key_file_pwd"] == "shared-phrase"
+
+    def test_sql_server_signs_in_one_way(self) -> None:
+        """A source's own user and password replace a shared Entra sign-in, and
+        its own Entra sign-in a shared password."""
+        env = {
+            "OBSL_DATABASES": "sales,hr",
+            "DB_SALES_TYPE": "mssql",
+            "DB_SALES_MSSQL_USER": "sales",
+            "DB_SALES_MSSQL_PASSWORD": "sales-pw",
+            "DB_HR_TYPE": "mssql",
+            "DB_HR_MSSQL_CLIENT_ID": "hr-app",
+            "MSSQL_HOST": "s",
+            "MSSQL_ENTRA_AUTH": "managed_identity",
+        }
+        sales, hr = configured_datasources(env)
+        assert sales.credentials() == {"host": "s", "user": "sales", "password": "sales-pw"}
+        assert hr.credentials() == {
+            "host": "s",
+            "entra_auth": "managed_identity",
+            "client_id": "hr-app",
+        }
+        assert sales.fingerprint() != hr.fingerprint()
+
+        both = implicit_datasource("mssql", {"MSSQL_ENTRA_AUTH": "cli", "MSSQL_USER": "me"})
+        with pytest.raises(DataSourceConfigError, match="MSSQL_ENTRA_AUTH and MSSQL_USER"):
+            both.credentials()
 
     @pytest.mark.parametrize(
         ("env", "named"),
@@ -618,6 +645,71 @@ class TestPools:
                 pass
 
         assert module.connect.call_count == 1
+
+
+class TestIdleConnections:
+    """An open connection keeps a serverless Azure SQL database from pausing."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        now = [1000.0]
+        monkeypatch.setattr(db_router.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(db_router, "_start_sweeper", lambda: None)
+        return now
+
+    def _use(self, source: DataSource, module: MagicMock) -> None:
+        with (
+            patch("importlib.import_module", return_value=module),
+            db_router.get_connection(source),
+        ):
+            pass
+
+    def test_the_limit_is_read_per_source(self) -> None:
+        assert implicit_datasource("mssql", {}).connection_idle_seconds() == 300
+        assert implicit_datasource("postgres", {}).connection_idle_seconds() == math.inf
+        env = {
+            "OBSL_DATABASES": "a,b",
+            "DB_A_TYPE": "mssql",
+            "DB_B_TYPE": "mysql",
+            "DB_A_CONNECTION_IDLE_SECONDS": "60",
+            "DB_CONNECTION_IDLE_SECONDS": "900",
+        }
+        assert [s.connection_idle_seconds() for s in configured_datasources(env)] == [60, 900]
+
+    def test_one_idle_too_long_is_closed_not_used(
+        self, clock: list[float], fresh_pools: None
+    ) -> None:
+        source, module = implicit_datasource("mssql", {"MSSQL_HOST": "s"}), MagicMock()
+        self._use(source, module)
+        clock[0] += 299
+        self._use(source, module)
+        assert module.connect.call_count == 1
+
+        clock[0] += 300
+        self._use(source, module)
+        assert module.connect.call_count == 2
+        module.connect.return_value.close.assert_called_once()
+
+    def test_the_sweep_closes_it_without_another_query(
+        self, clock: list[float], fresh_pools: None
+    ) -> None:
+        sql_server, postgres = MagicMock(), MagicMock()
+        self._use(implicit_datasource("mssql", {"MSSQL_HOST": "s"}), sql_server)
+        self._use(implicit_datasource("postgres", {"POSTGRES_HOST": "p"}), postgres)
+        clock[0] += 299
+        db_router.sweep_idle_connections()
+        sql_server.connect.return_value.close.assert_not_called()
+
+        clock[0] += 1
+        db_router.sweep_idle_connections()
+        sql_server.connect.return_value.close.assert_called_once()
+        postgres.connect.return_value.close.assert_not_called()
+
+    def test_zero_keeps_none(self, clock: list[float], fresh_pools: None) -> None:
+        env = {"MSSQL_HOST": "s", "DB_CONNECTION_IDLE_SECONDS": "0"}
+        source, module = implicit_datasource("mssql", env), MagicMock()
+        self._use(source, module)
+        module.connect.return_value.close.assert_called_once()
 
 
 class TestTwoDuckDBFiles:

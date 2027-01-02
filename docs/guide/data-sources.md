@@ -55,6 +55,7 @@ Tables](files-and-lakehouse.md) for its setup statements and memory settings.
 | `DB_<NAME>_TYPE` | Required. One of `bigquery`, `clickhouse`, `databricks`, `dremio`, `duckdb`, `mssql` (SQL Server), `mysql`, `oracle`, `postgres`, `snowflake` (`postgresql` is accepted for `postgres`) |
 | `DB_<NAME>_DESCRIPTION` | Optional. What the source holds, shown wherever sources are listed |
 | `DB_<NAME>_POOL_SIZE` | Optional. Idle connections kept for the source; falls back to `DB_POOL_SIZE`, then 5 |
+| `DB_<NAME>_CONNECTION_IDLE_SECONDS` | Optional. How long an idle connection is kept; falls back to `DB_CONNECTION_IDLE_SECONDS`, then 300 seconds on SQL Server and no limit elsewhere |
 | `DB_<NAME>_MAX_CONNECTIONS` | Optional. Connections of the source in use at once, by REST, pgwire, Flight SQL and federated legs together; falls back to `DB_MAX_CONNECTIONS`, then 10. `0` means no limit. A query past it waits its turn, in order of arrival |
 | `DB_<NAME>_ACQUIRE_TIMEOUT_SECONDS` | Optional. How long a query waits for one of those connections; falls back to `DB_ACQUIRE_TIMEOUT_SECONDS`, then 30. A query still waiting then is refused with `DATA_SOURCE_BUSY` (HTTP 503), naming the source and the setting to raise |
 | `DB_<NAME>_KEY_INJECTION_MAX_KEYS` | Optional. The most keys a [federated query](federation.md#key-injection) lists or [maps](federation.md#key-maps) in a leg on this source; falls back to `DB_KEY_INJECTION_MAX_KEYS`, then the engine's measured limit. `0` turns lists and maps off |

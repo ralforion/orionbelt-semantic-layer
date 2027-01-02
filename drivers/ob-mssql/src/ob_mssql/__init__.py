@@ -27,6 +27,8 @@ Usage::
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
@@ -37,6 +39,7 @@ import pytds
 
 import ob_mssql.tls  # noqa: F401  (repairs python-tds's certificate check)
 from ob_mssql.connection import Backend, Connection
+from ob_mssql.entra import EntraAuth, EntraSignIn
 from ob_mssql.exceptions import (
     DatabaseError,
     DataError,
@@ -128,6 +131,29 @@ def _connect_adbc(uri: str, *, autocommit: bool) -> Any | None:
         raise
 
 
+#: The error of a serverless Azure SQL database that is paused: the sign-in that
+#: gets it wakes the database, and one a little later is let in.
+_RESUMING = 40613
+
+#: How long to keep signing in to a database that is waking up, and how often.
+_RESUME_SECONDS = 120.0
+_RESUME_INTERVAL_SECONDS = 5.0
+
+
+def _when_awake[T](sign_in: Callable[[], T]) -> T:
+    """*sign_in*'s result, tried again while the database wakes up."""
+    give_up = time.monotonic() + _RESUME_SECONDS
+    while True:
+        try:
+            return sign_in()
+        except OperationalError as error:
+            client = error.__cause__
+            number = getattr(client, "vendor_code", None) or getattr(client, "number", None)
+            if number != _RESUMING or time.monotonic() >= give_up:
+                raise
+        time.sleep(_RESUME_INTERVAL_SECONDS)
+
+
 def _open_session(connection: Connection) -> None:
     """Set the session up, and refuse a server older than the dialect needs."""
     with connection.cursor() as cursor:
@@ -148,6 +174,10 @@ def connect(
     database: str | None = None,
     user: str | None = None,
     password: str | None = None,
+    entra_auth: EntraAuth | None = None,
+    tenant_id: str | None = None,
+    client_id: str | None = None,
+    client_secret: str | None = None,
     encrypt: bool = True,
     trust_server_certificate: bool = False,
     ssl_ca: str | None = None,
@@ -166,6 +196,9 @@ def connect(
     same name, here and from every connection and cursor method; a connection
     that fails is an :class:`OperationalError`.
 
+    A serverless Azure SQL database that is paused wakes up when it is connected
+    to: this then waits for it, for up to two minutes.
+
     Parameters
     ----------
     host : str
@@ -178,6 +211,16 @@ def connect(
         SQL login.
     password : str, optional
         Password.
+    entra_auth : str, optional
+        Sign in to Azure SQL with Microsoft Entra ID instead of a user and
+        password: ``"service_principal"`` (an app registration: ``tenant_id``,
+        ``client_id`` and ``client_secret``), ``"managed_identity"`` (the Azure
+        resource this runs on, or the one ``client_id`` names), ``"cli"`` (the
+        account ``az login`` signed in) or ``"default"`` (the first of these
+        that Azure's own search order finds). Through python-tds, needs
+        ``pip install "ob-mssql[entra]"``.
+    tenant_id, client_id, client_secret : str, optional
+        For ``entra_auth``, as above.
     encrypt : bool
         Encrypt the connection and check the server's certificate (default:
         ``True``, which Azure SQL requires). ``False`` sends everything in the
@@ -211,29 +254,44 @@ def connect(
         raise ProgrammingError(
             "encrypt=False uses no certificate: leave out trust_server_certificate and ssl_ca."
         )
-    native: Any = None
-    with public_errors(connecting=True):
-        if backend != "pytds":
-            uri = _adbc_uri(
-                host=host,
-                port=port,
-                database=database,
-                user=user,
-                password=password,
-                encrypt=encrypt,
-                trust_server_certificate=trust_server_certificate,
-                ssl_ca=ssl_ca,
-                client_name=client_name,
-                options=options or {},
+    entra: EntraSignIn | None = None
+    if entra_auth is not None:
+        if user is not None or password is not None:
+            raise ProgrammingError("Sign in with entra_auth or with user and password, not both.")
+        if not encrypt:
+            raise ProgrammingError(
+                "entra_auth needs encrypt=True: a token is not sent in the clear."
             )
-            native = _connect_adbc(uri, autocommit=autocommit)
-            if native is None and backend == "adbc":
-                raise InterfaceError(
-                    "The ADBC SQL Server driver is not installed: run `pip install dbc` and "
-                    "`dbc install mssql`, or connect with backend='pytds'."
+        entra = EntraSignIn(entra_auth, tenant_id, client_id, client_secret)
+    elif tenant_id is not None or client_id is not None or client_secret is not None:
+        raise ProgrammingError("tenant_id, client_id and client_secret need entra_auth.")
+
+    def sign_in() -> tuple[Any, Backend]:
+        with public_errors(connecting=True):
+            if backend != "pytds":
+                adbc_user, adbc_password, adbc_options = (
+                    entra.adbc() if entra is not None else (user, password, {})
                 )
-        chosen: Backend = "adbc" if native is not None else "pytds"
-        if native is None:
+                uri = _adbc_uri(
+                    host=host,
+                    port=port,
+                    database=database,
+                    user=adbc_user,
+                    password=adbc_password,
+                    encrypt=encrypt,
+                    trust_server_certificate=trust_server_certificate,
+                    ssl_ca=ssl_ca,
+                    client_name=client_name,
+                    options=adbc_options | (options or {}),
+                )
+                native = _connect_adbc(uri, autocommit=autocommit)
+                if native is not None:
+                    return native, "adbc"
+                if backend == "adbc":
+                    raise InterfaceError(
+                        "The ADBC SQL Server driver is not installed: run `pip install dbc` and "
+                        "`dbc install mssql`, or connect with backend='pytds'."
+                    )
             for name, given in (
                 ("trust_server_certificate", trust_server_certificate),
                 ("options", options),
@@ -250,14 +308,15 @@ def connect(
                 database=database,
                 user=user,
                 password=password,
-                # Without a file of authorities python-tds does not encrypt.
+                access_token_callable=entra.token() if entra is not None else None,
                 cafile=(ssl_ca or certifi.where()) if encrypt else None,
                 appname=client_name,
                 autocommit=autocommit,
-                # Otherwise the first of its attempts gets 1.2 seconds, less
-                # than a login over a slow network takes.
                 disable_connect_retry=True,
             )
+            return native, "pytds"
+
+    native, chosen = _when_awake(sign_in)
     connection = Connection(
         native, backend=chosen, autocommit=autocommit, ob_api_url=ob_api_url, ob_timeout=ob_timeout
     )

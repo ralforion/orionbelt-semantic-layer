@@ -431,7 +431,7 @@ class TestConnectionReuse:
     ) -> None:
         self._query(crm, "alice")
         clock[0] += 301
-        db_router.sweep_idle_user_connections()
+        db_router.sweep_idle_connections()
         assert databricks.closed == 1
 
     def test_the_sweep_runs_by_itself_once_a_connection_is_kept(
@@ -444,7 +444,7 @@ class TestConnectionReuse:
     ) -> None:
         monkeypatch.setattr(db_router, "_SWEEP_INTERVAL_SECONDS", 0.01)
         self._query(crm, "alice")
-        assert "obsl-user-connection-sweep" in {t.name for t in threading.enumerate()}
+        assert "obsl-connection-sweep" in {t.name for t in threading.enumerate()}
         clock[0] += 301
         deadline = time.monotonic_ns() + 2_000_000_000  # the real clock: 2 s
         while databricks.closed == 0 and time.monotonic_ns() < deadline:
@@ -487,7 +487,7 @@ class TestConnectionReuse:
         assert len(databricks.connections) == 2
         assert databricks.closed == 1
         clock[0] += 90  # crm2 kept it for 60 s: past that, even for crm
-        db_router.sweep_idle_user_connections()
+        db_router.sweep_idle_connections()
         assert databricks.closed == 2
 
     def test_shutdown_closes_the_idle_connections(
