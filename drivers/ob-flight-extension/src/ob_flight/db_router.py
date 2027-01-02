@@ -380,10 +380,12 @@ def _stop_sweeper() -> None:
 class ConnectionPool:
     """Thread-safe connection pool for a single data source.
 
-    Idle connections are held in a bounded queue, each for at most
-    ``idle_seconds``.  ``acquire()`` returns a pooled connection when
-    available, otherwise creates a new one.  ``release()`` returns a
-    connection to the pool (or closes it if full).
+    Idle connections are held in a bounded queue.  ``acquire()`` returns a
+    pooled connection when available, otherwise creates a new one.
+    ``release()`` returns a connection to the pool (or closes it if full).
+    Each is given the calling source's idle limit, as
+    :class:`IdleUserConnections` is: two names for one target share a pool,
+    and each keeps its own limit.
     ``slots`` bounds the connections of the source in use at once, pooled
     or not (see :func:`connection_slot`).
     """
@@ -394,40 +396,44 @@ class ConnectionPool:
         max_size: int = 5,
         max_connections: int = 0,
         acquire_timeout: float = 30.0,
-        idle_seconds: float = math.inf,
     ) -> None:
         self._source = _source(source)
         if max_connections > 0:
             max_size = min(max_size, max_connections)
-        # (connection, when it has been idle too long)
-        self._pool: queue.Queue[tuple[Any, float]] = queue.Queue(maxsize=max_size)
-        self._idle_seconds = idle_seconds
+        # (connection, deadline, kept at)
+        self._pool: queue.Queue[tuple[Any, float, float]] = queue.Queue(maxsize=max_size)
         self.slots = ConnectionSlots(self._source, max_connections, acquire_timeout)
         # A source that logs in as the user keeps its idle connections per user.
         self.users = IdleUserConnections(max_size)
 
-    def acquire(self, **overrides: Any) -> Any:
-        """Get a connection from the pool or create a new one."""
-        while True:
+    def acquire(self, idle_seconds: float = math.inf, **overrides: Any) -> Any:
+        """Get a connection from the pool or create a new one.
+
+        One idle for ``idle_seconds`` or longer is closed, and with 0 none is taken.
+        """
+        while idle_seconds > 0:
             try:
-                conn, deadline = self._pool.get_nowait()
+                conn, deadline, kept_at = self._pool.get_nowait()
             except queue.Empty:
-                return connect(self._source, **overrides)
-            if time.monotonic() < deadline:
+                break
+            now = time.monotonic()
+            if now < deadline and now - kept_at < idle_seconds:
                 return conn
             _close_all([conn])
+        return connect(self._source, **overrides)
 
-    def release(self, conn: Any) -> None:
-        """Return a connection to the pool (closes it if the pool is full or keeps none)."""
-        if self._idle_seconds <= 0:
+    def release(self, conn: Any, idle_seconds: float = math.inf) -> None:
+        """Keep a connection for at most ``idle_seconds`` (closes it if the pool is full)."""
+        if idle_seconds <= 0:
             _close_all([conn])
             return
+        now = time.monotonic()
         try:
-            self._pool.put_nowait((conn, time.monotonic() + self._idle_seconds))
+            self._pool.put_nowait((conn, now + idle_seconds, now))
         except queue.Full:
             _close_all([conn])
             return
-        if self._idle_seconds < math.inf:
+        if idle_seconds < math.inf:
             _start_sweeper()
 
     def sweep(self) -> None:
@@ -437,7 +443,7 @@ class ConnectionPool:
             idle = list(self._pool.queue)
             self._pool.queue.clear()
             self._pool.queue.extend(entry for entry in idle if now < entry[1])
-        _close_all([conn for conn, deadline in idle if deadline <= now])
+        _close_all([entry[0] for entry in idle if entry[1] <= now])
         self.users.sweep()
 
 
@@ -466,7 +472,6 @@ def _get_pool(source: DataSource) -> ConnectionPool:
                 max_size=pinned.pool_size(),
                 max_connections=pinned.max_connections(),
                 acquire_timeout=pinned.acquire_timeout_seconds(),
-                idle_seconds=pinned.connection_idle_seconds(),
             )
         return _pools[key]
 
@@ -526,11 +531,15 @@ def get_connection(
         owner: str | None = None
         usable_until = 0.0
         # The calling source's own limit, also when it shares the pool.
-        idle_seconds = datasource.user_connection_idle_seconds() if per_user else 0.0
+        idle_seconds = (
+            datasource.user_connection_idle_seconds()
+            if per_user
+            else datasource.connection_idle_seconds()
+        )
         if per_user:
             conn, owner, usable_until = _user_connection(datasource, pool, overrides, idle_seconds)
         else:
-            conn = pool.acquire(**overrides)
+            conn = pool.acquire(idle_seconds, **overrides)
         ok = False
         try:
             yield conn
@@ -539,7 +548,7 @@ def get_connection(
             if ok and owner is not None:
                 pool.users.put(owner, conn, usable_until, idle_seconds)
             elif ok and not per_user:
-                pool.release(conn)
+                pool.release(conn, idle_seconds)
             else:
                 _close_all([conn])
     finally:
@@ -577,7 +586,7 @@ def close_all_pools() -> None:
         for pool in _pools.values():
             while True:
                 try:
-                    conn, _ = pool._pool.get_nowait()
+                    conn = pool._pool.get_nowait()[0]
                     with contextlib.suppress(Exception):
                         conn.close()
                 except queue.Empty:

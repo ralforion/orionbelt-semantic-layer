@@ -243,6 +243,52 @@ class TestSnowflakeSignIn:
         }
         assert sales.fingerprint() != hr.fingerprint()
 
+    @pytest.mark.parametrize(
+        ("shared", "own", "used"),
+        [
+            ("service_principal", {"ENTRA_AUTH": "managed_identity"}, {}),
+            ("service_principal", {"ENTRA_AUTH": "cli"}, {}),
+            ("service_principal", {"ENTRA_AUTH": "default"}, {}),
+            (
+                "service_principal",
+                {"ENTRA_AUTH": "managed_identity", "CLIENT_ID": "hr"},
+                {"client_id": "hr"},
+            ),
+            (
+                "service_principal",
+                {"ENTRA_AUTH": "service_principal", "CLIENT_ID": "hr"},
+                {"tenant_id": "t", "client_id": "hr", "client_secret": "s"},
+            ),
+            ("managed_identity", {"ENTRA_AUTH": "managed_identity"}, {"client_id": "c"}),
+            (
+                "managed_identity",
+                {"ENTRA_AUTH": "service_principal"},
+                {"tenant_id": "t", "client_secret": "s"},
+            ),
+            # Its own setting that does not fit is kept, for the driver to refuse.
+            (
+                "service_principal",
+                {"ENTRA_AUTH": "cli", "TENANT_ID": "hr"},
+                {"tenant_id": "hr"},
+            ),
+        ],
+    )
+    def test_shared_entra_settings_of_another_way_are_not_used(
+        self, shared: str, own: dict[str, str], used: dict[str, str]
+    ) -> None:
+        env = {
+            "OBSL_DATABASES": "hr",
+            "DB_HR_TYPE": "mssql",
+            "MSSQL_ENTRA_AUTH": shared,
+            "MSSQL_TENANT_ID": "t",
+            "MSSQL_CLIENT_ID": "c",
+            "MSSQL_CLIENT_SECRET": "s",
+            **{f"DB_HR_MSSQL_{name}": value for name, value in own.items()},
+        }
+        (hr,) = configured_datasources(env)
+        assert hr.credentials() == {"entra_auth": own["ENTRA_AUTH"], **used}
+
+    def test_sql_server_set_up_both_ways_is_refused(self) -> None:
         both = implicit_datasource("mssql", {"MSSQL_ENTRA_AUTH": "cli", "MSSQL_USER": "me"})
         with pytest.raises(DataSourceConfigError, match="MSSQL_ENTRA_AUTH and MSSQL_USER"):
             both.credentials()
@@ -704,6 +750,29 @@ class TestIdleConnections:
         db_router.sweep_idle_connections()
         sql_server.connect.return_value.close.assert_called_once()
         postgres.connect.return_value.close.assert_not_called()
+
+    @pytest.mark.parametrize("keeps_first", [True, False])
+    def test_two_names_of_one_pool_keep_their_own_limits(
+        self, clock: list[float], fresh_pools: None, keeps_first: bool
+    ) -> None:
+        env = {
+            "OBSL_DATABASES": "keeps,none",
+            "DB_KEEPS_TYPE": "mssql",
+            "DB_NONE_TYPE": "mssql",
+            "DB_NONE_CONNECTION_IDLE_SECONDS": "0",
+            "MSSQL_HOST": "s",
+        }
+        keeps, none = configured_datasources(env)
+        module = MagicMock()
+        module.connect.side_effect = lambda **_: MagicMock()
+        for source in (keeps, none) if keeps_first else (none, keeps):
+            self._use(source, module)
+        assert module.connect.call_count == 2  # neither took the other's
+
+        self._use(keeps, module)
+        assert module.connect.call_count == 2
+        self._use(none, module)
+        assert module.connect.call_count == 3
 
     def test_zero_keeps_none(self, clock: list[float], fresh_pools: None) -> None:
         env = {"MSSQL_HOST": "s", "DB_CONNECTION_IDLE_SECONDS": "0"}

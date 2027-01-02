@@ -638,6 +638,38 @@ class TestEntra:
         with pytest.raises(ob_mssql.ProgrammingError, match=says):
             _connect(FakeNative("adbc"), **arguments)
 
+    @pytest.mark.parametrize(
+        "options,says",
+        [
+            ({"encrypt": "disable"}, "encrypted connection"),
+            ({"Encrypt": "FALSE"}, "encrypted connection"),
+            ({" ENCRYPT ": "optional"}, "encrypted connection"),
+            ({"FedAuth": "ActiveDirectoryDefault"}, "FedAuth"),
+            ({"User ID": "me"}, "User ID"),
+            ({"pwd": "x"}, "pwd"),
+        ],
+    )
+    def test_options_cannot_undo_it(self, options, says):
+        with pytest.raises(ob_mssql.ProgrammingError, match=says):
+            _connect(FakeNative("adbc"), entra_auth="cli", options=options)
+
+    def test_other_options_are_passed_on(self):
+        options = {"encrypt": "strict", "ApplicationIntent": "ReadOnly"}
+        open_adbc, _, _ = _connect(FakeNative("adbc"), entra_auth="cli", options=options)
+        params = _uri(open_adbc)[1]
+        assert (params["encrypt"], params["ApplicationIntent"]) == ("strict", "ReadOnly")
+
+    def test_an_invalid_tenant_is_the_drivers_error(self):
+        pytest.importorskip("azure.identity")
+        with pytest.raises(ob_mssql.ProgrammingError, match="tenant"):
+            _connect(
+                _not_found(),
+                entra_auth="service_principal",
+                tenant_id="not a tenant!",
+                client_id="c",
+                client_secret="s",
+            )
+
     def test_the_secret_is_not_shown(self):
         assert "s@/1" not in repr(EntraSignIn("service_principal", **_APP))
 
@@ -678,6 +710,29 @@ class TestWakingUp:
     def test_the_sign_in_is_tried_again(self, backend):
         asleep = [_refused(backend, 40613) for _ in range(3)]
         assert self._connect(backend, *asleep, FakeNative(backend)) == [5.0, 5.0, 5.0]
+
+    def test_python_tds_hides_the_number_in_a_timeout(self):
+        """Below ``pytds.connect()``: it tries the sign-in again itself, then
+        raises an empty ``TimeoutError`` from the server's error."""
+        refused = [_refused("pytds", 40613) for _ in range(2)]
+        for error in refused:
+            error.msg_no = 40613
+        now, waits = [0.0], []
+
+        def wait(seconds: float) -> None:
+            waits.append(seconds)
+            now[0] += seconds
+
+        with (
+            patch("pytds._connect", side_effect=[*refused, FakeNative("pytds")]) as signed_in,
+            patch("ob_mssql.cursor.Cursor.execute", autospec=True) as execute,
+            patch("pytds.utils.time.time", side_effect=lambda: now[0]),
+            patch("pytds.utils.time.sleep", side_effect=wait),
+        ):
+            execute.return_value.fetchone.return_value = _SESSION
+            ob_mssql.connect(backend="pytds")
+        assert signed_in.call_count == 3
+        assert waits == [15, 5.0, 15, 5.0]
 
     def test_another_error_is_raised_at_once(self, backend):
         with pytest.raises(ob_mssql.OperationalError, match="refused"):

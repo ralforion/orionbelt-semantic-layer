@@ -260,6 +260,9 @@ ALTER ROLE db_datareader ADD MEMBER [my-app];
 The ADBC driver needs nothing more for this. Without it, install
 `pip install "ob-mssql[entra]"`.
 
+The connection has to be encrypted, so `encrypt=False`, or an `encrypt` in
+`options` that turns encryption off, is refused.
+
 A serverless Azure SQL database that is paused wakes up when it is connected to.
 `connect()` waits for it, for up to two minutes.
 

@@ -579,7 +579,31 @@ class DataSource:
         forms = _SIGN_IN_FORMS.get(self.dialect)
         if forms and self.login == USER_LOGIN:
             return frozenset(v for form in forms for v in form), None
-        return self._chosen_form(forms, "how it signs in")
+        unused, conflict = self._chosen_form(forms, "how it signs in")
+        return unused | self._other_entra_settings(), conflict
+
+    def _other_entra_settings(self) -> frozenset[str]:
+        """The shared Entra ID settings that are not for this source.
+
+        A named source with its own ``MSSQL_ENTRA_AUTH`` may sign in another way
+        than the shared one. A shared setting its way has no use for is another
+        source's then, and so is the client ID of a shared managed identity for
+        an app, or the other way round. What the source sets itself is always
+        kept, for the driver to refuse if it does not fit.
+        """
+        mode = "MSSQL_ENTRA_AUTH"
+        if self.dialect != "mssql" or not self.prefix or not self._set_in(self.prefix, mode):
+            return frozenset()
+        own, shared = self.getenv(mode), self.environ.get(mode)
+        inherited: set[str] = set()
+        if own == "service_principal":
+            inherited = {"MSSQL_TENANT_ID", "MSSQL_CLIENT_ID", "MSSQL_CLIENT_SECRET"}
+            if shared == "managed_identity":
+                inherited.remove("MSSQL_CLIENT_ID")
+        elif own == "managed_identity" == shared:
+            inherited = {"MSSQL_CLIENT_ID"}
+        settings = {"MSSQL_TENANT_ID", "MSSQL_CLIENT_ID", "MSSQL_CLIENT_SECRET"}
+        return frozenset(v for v in settings - inherited if not self._set_in(self.prefix, v))
 
     def unused_settings(self) -> tuple[frozenset[str], str | None]:
         """:meth:`endpoint` and :meth:`sign_in` together: every variable this

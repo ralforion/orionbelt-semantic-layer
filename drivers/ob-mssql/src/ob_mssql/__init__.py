@@ -28,7 +28,7 @@ Usage::
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
@@ -39,7 +39,7 @@ import pytds
 
 import ob_mssql.tls  # noqa: F401  (repairs python-tds's certificate check)
 from ob_mssql.connection import Backend, Connection
-from ob_mssql.entra import EntraAuth, EntraSignIn
+from ob_mssql.entra import EntraAuth, EntraSignIn, check_options
 from ob_mssql.exceptions import (
     DatabaseError,
     DataError,
@@ -140,6 +140,17 @@ _RESUME_SECONDS = 120.0
 _RESUME_INTERVAL_SECONDS = 5.0
 
 
+def _error_numbers(error: BaseException | None) -> Iterator[int]:
+    """SQL Server's error numbers in *error* and what caused it: python-tds
+    tries a refused sign-in again itself, and then raises a timeout whose cause
+    has the number."""
+    while error is not None:
+        for name in ("vendor_code", "number"):
+            if isinstance(number := getattr(error, name, None), int):
+                yield number
+        error = error.__cause__ or error.__context__
+
+
 def _when_awake[T](sign_in: Callable[[], T]) -> T:
     """*sign_in*'s result, tried again while the database wakes up."""
     give_up = time.monotonic() + _RESUME_SECONDS
@@ -147,9 +158,7 @@ def _when_awake[T](sign_in: Callable[[], T]) -> T:
         try:
             return sign_in()
         except OperationalError as error:
-            client = error.__cause__
-            number = getattr(client, "vendor_code", None) or getattr(client, "number", None)
-            if number != _RESUMING or time.monotonic() >= give_up:
+            if _RESUMING not in _error_numbers(error) or time.monotonic() >= give_up:
                 raise
         time.sleep(_RESUME_INTERVAL_SECONDS)
 
@@ -263,6 +272,7 @@ def connect(
                 "entra_auth needs encrypt=True: a token is not sent in the clear."
             )
         entra = EntraSignIn(entra_auth, tenant_id, client_id, client_secret)
+        check_options(options or {})
     elif tenant_id is not None or client_id is not None or client_secret is not None:
         raise ProgrammingError("tenant_id, client_id and client_secret need entra_auth.")
 

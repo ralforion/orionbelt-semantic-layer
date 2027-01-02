@@ -32,6 +32,28 @@ _FEDAUTH: dict[str, str] = {
 _SCOPE = "https://database.windows.net/.default"
 
 
+#: The ADBC driver's parameters that say who signs in: ``entra_auth`` does.
+_SIGN_IN_OPTIONS = frozenset({"fedauth", "user id", "user", "uid", "password", "pwd"})
+
+#: The values of its ``encrypt`` that encrypt the whole connection.
+_ENCRYPTED = frozenset({"strict", "mandatory", "true", "yes", "t", "1"})
+
+
+def check_options(options: dict[str, str]) -> None:
+    """Refuse further ADBC parameters that would undo an Entra sign-in: another
+    way to sign in, or a token sent in the clear. The driver reads their names
+    in any case."""
+    for name, value in options.items():
+        key = name.strip().lower()
+        if key in _SIGN_IN_OPTIONS:
+            raise ProgrammingError(f"options has '{name}', which entra_auth sets.")
+        if key == "encrypt" and str(value).strip().lower() not in _ENCRYPTED:
+            raise ProgrammingError(
+                f"options has {name}='{value}', but entra_auth needs an encrypted connection: "
+                "a token is not sent in the clear."
+            )
+
+
 @dataclass(frozen=True)
 class EntraSignIn:
     """How a connection signs in with Entra ID, checked when it is made."""
@@ -83,16 +105,19 @@ class EntraSignIn:
                 "(`pip install dbc`, `dbc install mssql`)."
             ) from error
         credential: Any
-        if self.auth == "service_principal":
-            credential = identity.ClientSecretCredential(
-                self.tenant_id, self.client_id, self.client_secret
-            )
-        elif self.auth == "managed_identity":
-            credential = identity.ManagedIdentityCredential(client_id=self.client_id)
-        elif self.auth == "cli":
-            credential = identity.AzureCliCredential()
-        else:
-            credential = identity.DefaultAzureCredential()
+        try:
+            if self.auth == "service_principal":
+                credential = identity.ClientSecretCredential(
+                    self.tenant_id, self.client_id, self.client_secret
+                )
+            elif self.auth == "managed_identity":
+                credential = identity.ManagedIdentityCredential(client_id=self.client_id)
+            elif self.auth == "cli":
+                credential = identity.AzureCliCredential()
+            else:
+                credential = identity.DefaultAzureCredential()
+        except ValueError as error:  # such as a tenant ID that cannot be one
+            raise ProgrammingError(str(error)) from error
 
         def token() -> str:
             try:
