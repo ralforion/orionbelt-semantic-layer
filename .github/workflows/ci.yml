@@ -140,15 +140,18 @@ jobs:
           # every vendor test with an Oracle run, read through ob-oracle.
           - name: Oracle
             tests: tests/integration/drift/vendor_exec -k oracle
-          # SQL Server 2022 Developer edition, whose licence terms the container
+          # SQL Server Developer edition, whose licence terms the container
           # accepts (ACCEPT_EULA=Y; not for production): once with each client
-          # ob-mssql reads through.
+          # ob-mssql reads through, one on 2022, the oldest supported, and one
+          # on 2025, whose optimizer Azure SQL has too.
           - name: SQL Server, python-tds
             tests: tests/integration/drift/vendor_exec -k mssql
             mssql_backend: pytds
+            mssql_release: "2022"
           - name: SQL Server, ADBC
             tests: tests/integration/drift/vendor_exec -k mssql
             mssql_backend: adbc
+            mssql_release: "2025"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -179,6 +182,7 @@ jobs:
       - name: Run the ${{ matrix.name }} live tests
         env:
           OBSL_TEST_MSSQL_BACKEND: ${{ matrix.mssql_backend }}
+          OBSL_TEST_MSSQL_RELEASE: ${{ matrix.mssql_release }}
         run: uv run pytest -m docker ${{ matrix.tests }} --tb=short -q
 
   coverage:

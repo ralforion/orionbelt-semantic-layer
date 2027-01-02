@@ -398,8 +398,11 @@ def vendor_oracle() -> VendorTarget:
 # SQL Server
 # ---------------------------------------------------------------------------
 
-#: The oldest release ``ob-mssql`` connects to.
-MSSQL_IMAGE = "mcr.microsoft.com/mssql/server:2022-latest"
+#: The oldest release ``ob-mssql`` connects to, unless a run names another:
+#: ``OBSL_TEST_MSSQL_RELEASE=2025`` has the optimizer of compatibility level 170,
+#: which Azure SQL has too, and on which a query can be a thousand times slower.
+MSSQL_RELEASE = os.environ.get("OBSL_TEST_MSSQL_RELEASE") or "2022"
+MSSQL_IMAGE = f"mcr.microsoft.com/mssql/server:{MSSQL_RELEASE}-latest"
 
 
 @pytest.fixture(scope="session")
