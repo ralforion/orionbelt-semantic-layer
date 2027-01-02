@@ -157,15 +157,23 @@ def _error_number(error: BaseException | None) -> int | None:
 
 def _when_awake[T](sign_in: Callable[[float], T]) -> T:
     """*sign_in*'s result, tried again while the database wakes up. It is given
-    the seconds it may take."""
+    the seconds it may take.
+
+    Once the server has said that it is waking the database, a sign-in it does
+    not answer, which has no error number, is waited for too: Azure SQL let one
+    time out between two refusals.
+    """
     give_up = time.monotonic() + _RESUME_SECONDS
+    waking = False
     while True:
         try:
             return sign_in(min(_SIGN_IN_SECONDS, give_up - time.monotonic()))
         except OperationalError as error:
+            number = _error_number(error)
+            waking = number == _RESUMING or (waking and number is None)
             left = give_up - time.monotonic() - _RESUME_INTERVAL_SECONDS
             # Less than a second is no time to sign in.
-            if _error_number(error) != _RESUMING or left < 1:
+            if not waking or left < 1:
                 raise
         time.sleep(_RESUME_INTERVAL_SECONDS)
 

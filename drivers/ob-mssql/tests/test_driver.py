@@ -692,6 +692,15 @@ def _refused(backend: str, number: int) -> Exception:
     return error
 
 
+def _silent(backend: str) -> Exception:
+    """What each client raises for a sign-in that gets no answer."""
+    if backend == "adbc":
+        return adbc_driver_manager.OperationalError(
+            "timed out", status_code=adbc_driver_manager.AdbcStatusCode.IO
+        )
+    return TimeoutError("timed out")
+
+
 class TestWakingUp:
     def _connect(self, backend: str, *answers: Any, seconds: float = 120.0) -> list[float]:
         """Connect with the client giving each of *answers* in turn, on a clock
@@ -744,6 +753,18 @@ class TestWakingUp:
         asleep = [_refused(backend, 40613) for _ in range(4)]
         with pytest.raises(ob_mssql.OperationalError, match="refused"):
             self._connect(backend, *asleep, seconds=10.0)
+
+    def test_one_that_is_not_answered_is_waited_for(self, backend):
+        answers = [_refused(backend, 40613), _silent(backend), _refused(backend, 40613)]
+        assert self._connect(backend, *answers, FakeNative(backend)) == [5.0, 5.0, 5.0]
+
+    def test_a_server_that_never_answered_is_not(self, backend):
+        with pytest.raises(ob_mssql.OperationalError, match="timed out"):
+            self._connect(backend, _silent(backend))
+
+    def test_a_refusal_ends_the_wait(self, backend):
+        with pytest.raises(ob_mssql.OperationalError, match="refused"):
+            self._connect(backend, _refused(backend, 40613), _refused(backend, 18456))
 
     def test_an_error_being_handled_is_not_the_cause(self, backend):
         """A program may connect elsewhere while it handles a 40613."""
