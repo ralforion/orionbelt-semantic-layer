@@ -28,7 +28,7 @@ Usage::
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
 
@@ -139,28 +139,40 @@ _RESUMING = 40613
 _RESUME_SECONDS = 120.0
 _RESUME_INTERVAL_SECONDS = 5.0
 
+#: How long one sign-in may take: both clients' own default.
+_SIGN_IN_SECONDS = 15.0
 
-def _error_numbers(error: BaseException | None) -> Iterator[int]:
-    """SQL Server's error numbers in *error* and what caused it: python-tds
+
+def _error_number(error: BaseException | None) -> int | None:
+    """SQL Server's error number for *error*: its own, or its cause's. python-tds
     tries a refused sign-in again itself, and then raises a timeout whose cause
     has the number."""
     while error is not None:
-        for name in ("vendor_code", "number"):
-            if isinstance(number := getattr(error, name, None), int):
-                yield number
-        error = error.__cause__ or error.__context__
+        number = getattr(error, "vendor_code", None) or getattr(error, "number", None)
+        if number:
+            return int(number)
+        error = error.__cause__
+    return None
 
 
-def _when_awake[T](sign_in: Callable[[], T]) -> T:
-    """*sign_in*'s result, tried again while the database wakes up."""
+def _when_awake[T](sign_in: Callable[[float], T]) -> T:
+    """*sign_in*'s result, tried again while the database wakes up. It is given
+    the seconds it may take."""
     give_up = time.monotonic() + _RESUME_SECONDS
     while True:
         try:
-            return sign_in()
+            return sign_in(min(_SIGN_IN_SECONDS, give_up - time.monotonic()))
         except OperationalError as error:
-            if _RESUMING not in _error_numbers(error) or time.monotonic() >= give_up:
+            left = give_up - time.monotonic() - _RESUME_INTERVAL_SECONDS
+            # Less than a second is no time to sign in.
+            if _error_number(error) != _RESUMING or left < 1:
                 raise
         time.sleep(_RESUME_INTERVAL_SECONDS)
+
+
+def _dial_timeout(seconds: float) -> dict[str, str]:
+    """The ADBC driver's parameter for a sign-in that may take less than usual."""
+    return {"dial timeout": str(int(seconds))} if seconds < _SIGN_IN_SECONDS else {}
 
 
 def _open_session(connection: Connection) -> None:
@@ -276,7 +288,7 @@ def connect(
     elif tenant_id is not None or client_id is not None or client_secret is not None:
         raise ProgrammingError("tenant_id, client_id and client_secret need entra_auth.")
 
-    def sign_in() -> tuple[Any, Backend]:
+    def sign_in(seconds: float) -> tuple[Any, Backend]:
         with public_errors(connecting=True):
             if backend != "pytds":
                 adbc_user, adbc_password, adbc_options = (
@@ -292,7 +304,7 @@ def connect(
                     trust_server_certificate=trust_server_certificate,
                     ssl_ca=ssl_ca,
                     client_name=client_name,
-                    options=adbc_options | (options or {}),
+                    options=adbc_options | _dial_timeout(seconds) | (options or {}),
                 )
                 native = _connect_adbc(uri, autocommit=autocommit)
                 if native is not None:
@@ -322,6 +334,7 @@ def connect(
                 cafile=(ssl_ca or certifi.where()) if encrypt else None,
                 appname=client_name,
                 autocommit=autocommit,
+                login_timeout=seconds,
                 disable_connect_retry=True,
             )
             return native, "pytds"

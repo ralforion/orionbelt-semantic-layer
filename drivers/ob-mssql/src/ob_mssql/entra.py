@@ -33,7 +33,25 @@ _SCOPE = "https://database.windows.net/.default"
 
 
 #: The ADBC driver's parameters that say who signs in: ``entra_auth`` does.
-_SIGN_IN_OPTIONS = frozenset({"fedauth", "user id", "user", "uid", "password", "pwd"})
+_SIGN_IN_OPTIONS = frozenset(
+    {
+        "fedauth",
+        "authenticator",
+        "user id",
+        "user",
+        "uid",
+        "password",
+        "pwd",
+        "resource id",
+        "applicationclientid",
+        "clientcertpath",
+        "clientassertion",
+        "userassertion",
+        "serviceconnectionid",
+        "systemtoken",
+        "tokenfilepath",
+    }
+)
 
 #: The values of its ``encrypt`` that encrypt the whole connection.
 _ENCRYPTED = frozenset({"strict", "mandatory", "true", "yes", "t", "1"})

@@ -600,7 +600,7 @@ class DataSource:
             inherited = {"MSSQL_TENANT_ID", "MSSQL_CLIENT_ID", "MSSQL_CLIENT_SECRET"}
             if shared == "managed_identity":
                 inherited.remove("MSSQL_CLIENT_ID")
-        elif own == "managed_identity" == shared:
+        elif own == "managed_identity" and shared in (None, own):
             inherited = {"MSSQL_CLIENT_ID"}
         settings = {"MSSQL_TENANT_ID", "MSSQL_CLIENT_ID", "MSSQL_CLIENT_SECRET"}
         return frozenset(v for v in settings - inherited if not self._set_in(self.prefix, v))

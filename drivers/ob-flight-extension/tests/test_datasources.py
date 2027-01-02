@@ -260,6 +260,7 @@ class TestSnowflakeSignIn:
                 {"tenant_id": "t", "client_id": "hr", "client_secret": "s"},
             ),
             ("managed_identity", {"ENTRA_AUTH": "managed_identity"}, {"client_id": "c"}),
+            (None, {"ENTRA_AUTH": "managed_identity"}, {"client_id": "c"}),
             (
                 "managed_identity",
                 {"ENTRA_AUTH": "service_principal"},
@@ -274,12 +275,12 @@ class TestSnowflakeSignIn:
         ],
     )
     def test_shared_entra_settings_of_another_way_are_not_used(
-        self, shared: str, own: dict[str, str], used: dict[str, str]
+        self, shared: str | None, own: dict[str, str], used: dict[str, str]
     ) -> None:
         env = {
             "OBSL_DATABASES": "hr",
             "DB_HR_TYPE": "mssql",
-            "MSSQL_ENTRA_AUTH": shared,
+            **({"MSSQL_ENTRA_AUTH": shared} if shared else {}),
             "MSSQL_TENANT_ID": "t",
             "MSSQL_CLIENT_ID": "c",
             "MSSQL_CLIENT_SECRET": "s",

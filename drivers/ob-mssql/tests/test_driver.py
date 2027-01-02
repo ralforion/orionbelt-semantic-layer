@@ -647,6 +647,8 @@ class TestEntra:
             ({"FedAuth": "ActiveDirectoryDefault"}, "FedAuth"),
             ({"User ID": "me"}, "User ID"),
             ({"pwd": "x"}, "pwd"),
+            ({"Resource ID": "/subscriptions/x"}, "Resource ID"),
+            ({"clientcertpath": "/x.pem"}, "clientcertpath"),
         ],
     )
     def test_options_cannot_undo_it(self, options, says):
@@ -742,6 +744,43 @@ class TestWakingUp:
         asleep = [_refused(backend, 40613) for _ in range(4)]
         with pytest.raises(ob_mssql.OperationalError, match="refused"):
             self._connect(backend, *asleep, seconds=10.0)
+
+    def test_an_error_being_handled_is_not_the_cause(self, backend):
+        """A program may connect elsewhere while it handles a 40613."""
+        try:
+            raise _refused(backend, 40613)
+        except (adbc_driver_manager.Error, pytds.Error):
+            with pytest.raises(ob_mssql.OperationalError, match="refused"):
+                self._connect(backend, _refused(backend, 18456))
+
+    def test_the_last_sign_in_ends_in_time(self, backend):
+        """Each sign-in takes all the time it is given."""
+        now, given = [0.0], []
+
+        def sign_in(*_: Any, **sent: Any) -> Any:
+            if backend == "adbc":
+                query = parse_qs(urlsplit(sent["db_kwargs"]["uri"]).query)
+                seconds = float(query.get("dial timeout", ["15"])[0])
+            else:
+                seconds = sent["login_timeout"]
+            given.append(seconds)
+            now[0] += seconds
+            raise _refused(backend, 40613)
+
+        def wait(seconds: float) -> None:
+            now[0] += seconds
+
+        target = "adbc_driver_manager.dbapi.connect" if backend == "adbc" else "pytds.connect"
+        with (
+            patch(target, side_effect=sign_in),
+            patch("ob_mssql.time.sleep", side_effect=wait),
+            patch("ob_mssql.time.monotonic", side_effect=lambda: now[0]),
+            patch("ob_mssql._RESUME_SECONDS", 50.0),
+            pytest.raises(ob_mssql.OperationalError, match="refused"),
+        ):
+            ob_mssql.connect(backend=backend)
+        assert given == [15, 15, 10]
+        assert now == [50]
 
 
 # -- python-tds's certificate check --------------------------------------------
